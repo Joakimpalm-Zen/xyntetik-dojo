@@ -94,6 +94,19 @@ private final class Rig {
 
 @Suite struct RelayRunTests {
     private func run(_ rig: Rig, _ words: [String], pane: String = "p", timeout: TimeInterval = 5) async -> Relay.Outcome {
+        // The rig's program was written a moment ago. On Linux a test beside this one that starts a
+        // process then can carry the open file into its child for an instant, and the kernel refuses to
+        // run a file that is open for writing ("Text file busy"). That is the test's own doing, never
+        // the relay's, whose program is a file that was there before: so it asks again.
+        for _ in 0..<50 {
+            let out = await once(rig, words, pane: pane, timeout: timeout)
+            if out.code != 127 || !out.stderr.contains("Text file busy") { return out }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return await once(rig, words, pane: pane, timeout: timeout)
+    }
+
+    private func once(_ rig: Rig, _ words: [String], pane: String, timeout: TimeInterval) async -> Relay.Outcome {
         await withCheckedContinuation { c in
             Relay.run(program: rig.program.path, words: words, pane: pane, timeout: timeout) { c.resume(returning: $0) }
         }
