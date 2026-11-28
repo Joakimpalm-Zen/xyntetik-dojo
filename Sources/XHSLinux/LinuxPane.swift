@@ -77,9 +77,20 @@ final class LinuxPane: PaneIO {
         if let ui { dojo_pane_focus(ui) }
     }
 
-    func setHeader(name: String, detail: String, state: PaneState) {
-        if let ui { dojo_pane_set_header(ui, name, detail, state.rawValue) }
+    func setHeader(name: String, detail: String, state: PaneState, unseen: Bool) {
+        if let ui { dojo_pane_set_header(ui, name, detail, state.rawValue, unseen ? 1 : 0) }
     }
+
+    /// The pane's tab, which fills the window.
+    func showAlone() {
+        if let ui { dojo_pane_show_alone(ui) }
+    }
+
+    /// Whether the pane's tab is the one showing.
+    var isAlone: Bool { ui.map { dojo_pane_is_alone($0) != 0 } ?? false }
+
+    /// Whether the pane has the keys, in the window in front.
+    var hasKeys: Bool { ui.map { dojo_pane_has_keys($0) != 0 } ?? false }
 
     func setTextSize(_ points: Double) {
         if let ui { dojo_pane_set_font_size(ui, points) }

@@ -19,6 +19,10 @@ typedef struct {
     void (*saved)(void *ctx, int reopen);
     // The window is closing: 1 lets it.
     int (*closing)(void *ctx);
+    // The window came to the front.
+    void (*active)(void *ctx);
+    // A click on a notification for the pane of that name.
+    void (*open_pane)(void *ctx, const char *name);
 } DojoAppCallbacks;
 
 typedef struct {
@@ -32,14 +36,19 @@ typedef struct {
     void (*dropped)(void *ctx, const char *paths);
 } DojoPaneCallbacks;
 
-// Runs the application until its window closes. Returns its exit status.
-int dojo_app_run(const char *application_id, DojoAppCallbacks callbacks);
+// Runs the application until its window closes. Returns its exit status. A unique application is one a
+// machine: starting it again brings the window that is open to the front.
+int dojo_app_run(const char *application_id, int unique, DojoAppCallbacks callbacks);
 void dojo_app_quit(DojoApp *app);
 // A line under the title bar for what the owner should see; empty hides it.
 void dojo_app_set_problem(DojoApp *app, const char *text);
 // The bar that offers the panes of the last run; empty hides it.
 void dojo_app_set_saved(DojoApp *app, const char *text);
 void dojo_app_open_picker(DojoApp *app);
+// Whether the window is the one in front, with the keys.
+int dojo_app_is_active(DojoApp *app);
+// A desktop notification named for a pane; a click on it comes back as `open_pane`.
+void dojo_app_notify(DojoApp *app, const char *pane, const char *body);
 // Writes a picture of the window. Returns 1 when it was written.
 int dojo_app_screenshot(DojoApp *app, const char *png_path);
 
@@ -47,8 +56,16 @@ int dojo_app_screenshot(DojoApp *app, const char *png_path);
 DojoPane *dojo_pane_new(DojoApp *app, const char *kind, DojoPaneCallbacks callbacks);
 // Bytes from the program, to the screen.
 void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
-// The header: the name, the line beside it, and the state's raw name, which picks the dot's colour.
-void dojo_pane_set_header(DojoPane *pane, const char *name, const char *detail, const char *state);
+// The header and the tab: the name, the line beside it, the state's raw name, which picks the dot's colour,
+// and whether the pane has something the owner has not seen, which marks its tab.
+void dojo_pane_set_header(DojoPane *pane, const char *name, const char *detail, const char *state, int unseen);
+// The pane's tab: it fills the window, alone.
+void dojo_pane_show_alone(DojoPane *pane);
+// Whether the pane's tab is the one showing; and whether any pane's is, rather than the grid of all.
+int dojo_pane_is_alone(DojoPane *pane);
+int dojo_app_shows_one(DojoApp *app);
+// Whether the pane has the keys, in the window in front.
+int dojo_pane_has_keys(DojoPane *pane);
 void dojo_pane_get_size(DojoPane *pane, int *columns, int *rows);
 void dojo_pane_focus(DojoPane *pane);
 void dojo_pane_set_font_size(DojoPane *pane, double points);

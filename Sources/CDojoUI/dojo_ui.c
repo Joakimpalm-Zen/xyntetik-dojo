@@ -14,6 +14,9 @@ struct DojoApp {
     GtkWidget *window;
     GtkWidget *stack;
     GtkWidget *grid;
+    GtkWidget *tabs;
+    GtkWidget *all_tab;
+    DojoPane *solo;
     GtkWidget *problem;
     GtkWidget *saved_bar;
     GtkWidget *saved_label;
@@ -30,6 +33,9 @@ struct DojoPane {
     GtkWidget *name;
     GtkWidget *detail;
     GtkWidget *term;
+    GtkWidget *tab;
+    GtkWidget *tab_dot;
+    GtkWidget *tab_name;
     DojoPaneCallbacks cb;
     int columns;
     int rows;
@@ -54,6 +60,9 @@ static const char *STYLE =
     ".dojo-bar { padding: 5px 10px; background: alpha(#FF7A5C, 0.22); }"
     ".dojo-saved { padding: 5px 10px; background: alpha(#14A08F, 0.16); }"
     ".dojo-empty { color: alpha(#16232A, 0.6); font-size: 1.2em; }"
+    ".dojo-tabs { padding: 4px 6px 0 6px; }"
+    ".dojo-tabs button { padding: 2px 10px; min-height: 0; }"
+    ".dojo-tabs button.unseen label { font-weight: bold; color: #8C3A21; }"
     ".dojo-error { color: #8C3A21; }";
 
 static const guint32 ANSI[16] = {
@@ -75,18 +84,56 @@ static int columns_for(guint count) {
     return 4;
 }
 
-// Every pane back in its place: a row fills before the next begins.
+// Every pane back in its place: a row fills before the next begins. With a pane's tab showing, that pane
+// alone fills the grid. The tabs follow: All, and one for each pane, once there are two panes.
 static void reflow(DojoApp *app) {
     for (guint i = 0; i < app->panes->len; i++) {
         DojoPane *pane = g_ptr_array_index(app->panes, i);
         if (gtk_widget_get_parent(pane->box) == app->grid) gtk_grid_remove(GTK_GRID(app->grid), pane->box);
     }
-    int columns = columns_for(app->panes->len);
-    for (guint i = 0; i < app->panes->len; i++) {
-        DojoPane *pane = g_ptr_array_index(app->panes, i);
-        gtk_grid_attach(GTK_GRID(app->grid), pane->box, i % columns, i / columns, 1, 1);
+    if (app->solo) {
+        gtk_grid_attach(GTK_GRID(app->grid), app->solo->box, 0, 0, 1, 1);
+    } else {
+        int columns = columns_for(app->panes->len);
+        for (guint i = 0; i < app->panes->len; i++) {
+            DojoPane *pane = g_ptr_array_index(app->panes, i);
+            gtk_grid_attach(GTK_GRID(app->grid), pane->box, i % columns, i / columns, 1, 1);
+        }
     }
     gtk_stack_set_visible_child_name(GTK_STACK(app->stack), app->panes->len == 0 ? "empty" : "grid");
+    gtk_widget_set_visible(app->tabs, app->panes->len >= 2);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->all_tab), app->solo == NULL);
+    for (guint i = 0; i < app->panes->len; i++) {
+        DojoPane *pane = g_ptr_array_index(app->panes, i);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(pane->tab), pane == app->solo);
+    }
+}
+
+// Shows one pane's tab, or the grid of all for NULL, and gives a pane the keys.
+static void show_tab(DojoApp *app, DojoPane *pane) {
+    DojoPane *before = app->solo;
+    app->solo = pane;
+    reflow(app);
+    DojoPane *keys = pane ? pane : before;
+    if (!keys && app->panes->len) keys = g_ptr_array_index(app->panes, 0);
+    if (keys) gtk_widget_grab_focus(keys->term);
+}
+
+// The tab `step` places on from the one showing, through All and round.
+static void step_tab(DojoApp *app, int step) {
+    int count = (int)app->panes->len + 1, now = 0;
+    for (guint i = 0; i < app->panes->len; i++) if (g_ptr_array_index(app->panes, i) == app->solo) now = (int)i + 1;
+    int next = ((now + step) % count + count) % count;
+    show_tab(app, next == 0 ? NULL : g_ptr_array_index(app->panes, next - 1));
+}
+
+static void on_all_tab_clicked(GtkButton *button, gpointer data) {
+    show_tab(data, NULL);
+}
+
+static void on_pane_tab_clicked(GtkButton *button, gpointer data) {
+    DojoPane *pane = data;
+    if (pane->live) show_tab(pane->app, pane);
 }
 
 // A pane's size in cells is asked ten times a second: VTE has no signal for it without a pty of its own.
@@ -242,6 +289,19 @@ DojoPane *dojo_pane_new(DojoApp *app, const char *kind, DojoPaneCallbacks callba
     gtk_box_append(GTK_BOX(pane->box), header);
     gtk_box_append(GTK_BOX(pane->box), pane->term);
 
+    pane->tab = gtk_toggle_button_new();
+    gtk_widget_set_focus_on_click(pane->tab, FALSE);
+    GtkWidget *tab_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    pane->tab_dot = gtk_label_new("\u25CF");
+    gtk_widget_add_css_class(pane->tab_dot, "dojo-dot");
+    gtk_widget_add_css_class(pane->tab_dot, "dot-starting");
+    pane->tab_name = gtk_label_new("");
+    gtk_box_append(GTK_BOX(tab_row), pane->tab_dot);
+    gtk_box_append(GTK_BOX(tab_row), pane->tab_name);
+    gtk_button_set_child(GTK_BUTTON(pane->tab), tab_row);
+    g_signal_connect(pane->tab, "clicked", G_CALLBACK(on_pane_tab_clicked), pane);
+    gtk_box_append(GTK_BOX(app->tabs), pane->tab);
+
     g_object_ref_sink(pane->box);
     g_ptr_array_add(app->panes, pane);
     reflow(app);
@@ -252,17 +312,41 @@ void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length) {
     if (pane->live) vte_terminal_feed(VTE_TERMINAL(pane->term), bytes, (gssize)length);
 }
 
-void dojo_pane_set_header(DojoPane *pane, const char *name, const char *detail, const char *state) {
+void dojo_pane_set_header(DojoPane *pane, const char *name, const char *detail, const char *state, int unseen) {
     if (!pane->live) return;
     gtk_label_set_text(GTK_LABEL(pane->name), name);
     gtk_label_set_text(GTK_LABEL(pane->detail), detail);
+    gtk_label_set_text(GTK_LABEL(pane->tab_name), name);
     static const char *states[] = { "starting", "running", "idle", "prompt", "exited" };
     for (size_t i = 0; i < G_N_ELEMENTS(states); i++) {
         char *class = g_strconcat("dot-", states[i], NULL);
-        if (g_strcmp0(states[i], state) == 0) gtk_widget_add_css_class(pane->dot, class);
-        else gtk_widget_remove_css_class(pane->dot, class);
+        if (g_strcmp0(states[i], state) == 0) {
+            gtk_widget_add_css_class(pane->dot, class);
+            gtk_widget_add_css_class(pane->tab_dot, class);
+        } else {
+            gtk_widget_remove_css_class(pane->dot, class);
+            gtk_widget_remove_css_class(pane->tab_dot, class);
+        }
         g_free(class);
     }
+    if (unseen) gtk_widget_add_css_class(pane->tab, "unseen");
+    else gtk_widget_remove_css_class(pane->tab, "unseen");
+}
+
+void dojo_pane_show_alone(DojoPane *pane) {
+    if (pane->live) show_tab(pane->app, pane);
+}
+
+int dojo_pane_is_alone(DojoPane *pane) {
+    return pane->live && pane->app->solo == pane;
+}
+
+int dojo_app_shows_one(DojoApp *app) {
+    return app->solo != NULL;
+}
+
+int dojo_pane_has_keys(DojoPane *pane) {
+    return pane->live && gtk_widget_has_focus(pane->term) && gtk_window_is_active(GTK_WINDOW(pane->app->window));
 }
 
 void dojo_pane_get_size(DojoPane *pane, int *columns, int *rows) {
@@ -285,6 +369,9 @@ void dojo_pane_remove(DojoPane *pane) {
     DojoApp *app = pane->app;
     g_ptr_array_remove(app->panes, pane);
     if (gtk_widget_get_parent(pane->box) == app->grid) gtk_grid_remove(GTK_GRID(app->grid), pane->box);
+    gtk_box_remove(GTK_BOX(app->tabs), pane->tab);
+    // Its tab goes with it; the grid shows what is left.
+    if (app->solo == pane) app->solo = NULL;
     reflow(app);
     // the last reference: the widgets go, and the struct with them
     g_object_unref(pane->box);
@@ -461,13 +548,39 @@ static gboolean on_close_request(GtkWindow *window, gpointer data) {
     return FALSE;
 }
 
-// Ctrl-Shift-T adds a pane, as it adds a tab in a terminal.
+// Ctrl-Shift-T adds a pane, as it adds a tab in a terminal. Alt-1 is All and Alt-2 to Alt-9 the first
+// eight panes; Ctrl-PageDown and Ctrl-PageUp step through the tabs.
 static gboolean on_window_key(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
-    GdkModifierType wanted = GDK_CONTROL_MASK | GDK_SHIFT_MASK;
-    if ((state & (wanted | GDK_ALT_MASK | GDK_SUPER_MASK)) != wanted) return FALSE;
-    if (keyval != GDK_KEY_T && keyval != GDK_KEY_t) return FALSE;
-    dojo_app_open_picker(data);
-    return TRUE;
+    DojoApp *app = data;
+    GdkModifierType held = state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK | GDK_SUPER_MASK);
+    if (held == (GDK_CONTROL_MASK | GDK_SHIFT_MASK) && (keyval == GDK_KEY_T || keyval == GDK_KEY_t)) {
+        dojo_app_open_picker(app);
+        return TRUE;
+    }
+    if (held == GDK_ALT_MASK && keyval >= GDK_KEY_1 && keyval <= GDK_KEY_9 && app->panes->len >= 2) {
+        guint place = keyval - GDK_KEY_1;
+        if (place == 0) show_tab(app, NULL);
+        else if (place - 1 < app->panes->len) show_tab(app, g_ptr_array_index(app->panes, place - 1));
+        return TRUE;
+    }
+    if (held == GDK_CONTROL_MASK && (keyval == GDK_KEY_Page_Down || keyval == GDK_KEY_Page_Up) && app->panes->len >= 2) {
+        step_tab(app, keyval == GDK_KEY_Page_Down ? 1 : -1);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void on_active_changed(GObject *window, GParamSpec *spec, gpointer data) {
+    DojoApp *app = data;
+    if (gtk_window_is_active(GTK_WINDOW(window)) && app->cb.active) app->cb.active(app->cb.ctx);
+}
+
+// A click on a notification: the window in front, and the pane it was for.
+static void on_open_pane(GSimpleAction *action, GVariant *parameter, gpointer data) {
+    DojoApp *app = data;
+    if (!app->window) return;
+    gtk_window_present(GTK_WINDOW(app->window));
+    if (parameter && app->cb.open_pane) app->cb.open_pane(app->cb.ctx, g_variant_get_string(parameter, NULL));
 }
 
 static void on_activate(GtkApplication *gtk, gpointer data) {
@@ -518,6 +631,14 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_box_append(GTK_BOX(app->saved_bar), dismiss);
     gtk_widget_set_visible(app->saved_bar, FALSE);
 
+    app->tabs = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    gtk_widget_add_css_class(app->tabs, "dojo-tabs");
+    app->all_tab = gtk_toggle_button_new_with_label("All");
+    gtk_widget_set_focus_on_click(app->all_tab, FALSE);
+    g_signal_connect(app->all_tab, "clicked", G_CALLBACK(on_all_tab_clicked), app);
+    gtk_box_append(GTK_BOX(app->tabs), app->all_tab);
+    gtk_widget_set_visible(app->tabs, FALSE);
+
     app->grid = gtk_grid_new();
     gtk_grid_set_row_spacing(GTK_GRID(app->grid), 6);
     gtk_grid_set_column_spacing(GTK_GRID(app->grid), 6);
@@ -538,6 +659,7 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
 
     gtk_box_append(GTK_BOX(column), app->problem);
     gtk_box_append(GTK_BOX(column), app->saved_bar);
+    gtk_box_append(GTK_BOX(column), app->tabs);
     gtk_box_append(GTK_BOX(column), app->stack);
     gtk_window_set_child(GTK_WINDOW(app->window), column);
 
@@ -547,19 +669,25 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_widget_add_controller(app->window, keys);
 
     g_signal_connect(app->window, "close-request", G_CALLBACK(on_close_request), app);
+    g_signal_connect(app->window, "notify::is-active", G_CALLBACK(on_active_changed), app);
     app->size_timer = g_timeout_add(100, watch_sizes, app);
     gtk_window_present(GTK_WINDOW(app->window));
     if (app->cb.activate) app->cb.activate(app->cb.ctx, app);
 }
 
-int dojo_app_run(const char *application_id, DojoAppCallbacks callbacks) {
+int dojo_app_run(const char *application_id, int unique, DojoAppCallbacks callbacks) {
     DojoApp *app = g_new0(DojoApp, 1);
     app->cb = callbacks;
     app->panes = g_ptr_array_new();
     app->font_points = 10.5;
-    // Not unique: a second copy says that the bus port is taken, as on the Mac.
-    app->gtk = gtk_application_new(application_id, G_APPLICATION_NON_UNIQUE);
+    // Unique, the app is one a machine, and a notification's click finds it. A launch proof is not, so
+    // that it runs beside a Dojo that is open.
+    app->gtk = gtk_application_new(application_id, unique ? G_APPLICATION_DEFAULT_FLAGS : G_APPLICATION_NON_UNIQUE);
     g_signal_connect(app->gtk, "activate", G_CALLBACK(on_activate), app);
+    GSimpleAction *open = g_simple_action_new("open-pane", G_VARIANT_TYPE_STRING);
+    g_signal_connect(open, "activate", G_CALLBACK(on_open_pane), app);
+    g_action_map_add_action(G_ACTION_MAP(app->gtk), G_ACTION(open));
+    g_object_unref(open);
     int status = g_application_run(G_APPLICATION(app->gtk), 0, NULL);
     g_object_unref(app->gtk);
     return status;
@@ -578,6 +706,18 @@ void dojo_app_set_problem(DojoApp *app, const char *text) {
 void dojo_app_set_saved(DojoApp *app, const char *text) {
     gtk_label_set_text(GTK_LABEL(app->saved_label), text);
     gtk_widget_set_visible(app->saved_bar, text && *text);
+}
+
+int dojo_app_is_active(DojoApp *app) {
+    return app->window && gtk_window_is_active(GTK_WINDOW(app->window)) && gtk_widget_get_mapped(app->window);
+}
+
+void dojo_app_notify(DojoApp *app, const char *pane, const char *body) {
+    GNotification *notification = g_notification_new(pane);
+    g_notification_set_body(notification, body);
+    g_notification_set_default_action_and_target_value(notification, "app.open-pane", g_variant_new_string(pane));
+    g_application_send_notification(G_APPLICATION(app->gtk), NULL, notification);
+    g_object_unref(notification);
 }
 
 int dojo_app_screenshot(DojoApp *app, const char *png_path) {

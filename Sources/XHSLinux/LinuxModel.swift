@@ -5,8 +5,8 @@ import XHSCore
 /// The Linux window's state: the panes, the bus and its HTTP server. The Mac's is `AppModel`; what the two
 /// share is in XHSCore, and what is here follows `AppModel` step for step where the platform allows.
 ///
-/// Not here yet, and on the Mac: tabs, renaming a pane, swapping two, the coordinator's menu, the Runner
-/// strip and its model choice, notifications, and reopening a remote pane whose connection dropped.
+/// Not here yet, and on the Mac: renaming a pane, swapping two, the coordinator's menu, the Runner strip
+/// and its model choice, and reopening a remote pane whose connection dropped.
 @MainActor
 final class LinuxModel {
     struct StatePaths {
@@ -61,6 +61,8 @@ final class LinuxModel {
     private let live: LiveState
     private lazy var outside = OutsideRoute(switchFile: state.outsideSwitch, tokenFile: state.outsideTokenFile, port: port)
     private var problem = "" { didSet { showProblem() } }
+    /// Panes with a prompt or a finished turn the owner has not viewed. Their tabs are marked.
+    private var unseen: Set<ObjectIdentifier> = []
 
     init() {
         let env = ProcessInfo.processInfo.environment
@@ -103,7 +105,17 @@ final class LinuxModel {
             MainActor.assumeIsolated { LinuxModel.from(ctx).closeAll() }
             return 1
         }
-        return dojo_app_run("com.xyntetik.dojo", callbacks)
+        callbacks.active = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).markSeen() }
+        }
+        callbacks.open_pane = { ctx, name in
+            guard let ctx, let name else { return }
+            let pane = String(cString: name)
+            MainActor.assumeIsolated { LinuxModel.from(ctx).open(pane) }
+        }
+        // A launch proof runs beside a Dojo that is open; the app itself is one a machine.
+        return dojo_app_run("com.xyntetik.dojo", smoke ? 0 : 1, callbacks)
     }
 
     private nonisolated static func from(_ ctx: UnsafeMutableRawPointer) -> LinuxModel {
@@ -127,6 +139,7 @@ final class LinuxModel {
         }
         live.write([])
         bus.onSession = { [weak self] in self?.savePanes() }
+        bus.onAttention = { [weak self] name, attention in self?.attend(name, attention) }
         startServer()
         // "dojo install" once the bus is up, off the main thread (D39)
         if !smoke {
@@ -181,15 +194,52 @@ final class LinuxModel {
         } else if info?.noComposer == true {
             parts.append("Enter held, message not in a free composer")
         }
-        parts.append(info?.state.rawValue ?? "")
+        parts.append(finishedUnseen(item) ? "finished" : info?.state.rawValue ?? "")
         return parts.filter { !$0.isEmpty }.joined(separator: "  \u{00B7}  ")
     }
 
     private func refreshHeaders() {
         for item in items {
             let info = bus.info(item.name)
-            item.pane.setHeader(name: item.name, detail: detail(item, info), state: info?.state ?? .starting)
+            item.pane.setHeader(name: item.name, detail: detail(item, info), state: info?.state ?? .starting,
+                                unseen: unseen.contains(ObjectIdentifier(item.pane)))
         }
+    }
+
+    // MARK: what needs the owner
+
+    /// The owner is at the window: it is the one in front. A smoke stands in for an owner who is.
+    private var ownerInFront: Bool { smoke || app.map { dojo_app_is_active($0) != 0 } ?? false }
+
+    /// The pane finished a turn the owner has not viewed.
+    private func finishedUnseen(_ item: Item) -> Bool {
+        unseen.contains(ObjectIdentifier(item.pane)) && bus.info(item.name)?.state == .idle
+    }
+
+    /// A pane stopped at a prompt or finished its turn. It is marked unless the owner is looking at it, and
+    /// a notification goes out when the owner cannot see it: the window is away, or another pane's tab shows.
+    private func attend(_ name: String, _ attention: Attention) {
+        guard let item = items.first(where: { $0.name == name }) else { return }
+        let id = ObjectIdentifier(item.pane)
+        let keys = items.first { $0.pane.hasKeys }.map { ObjectIdentifier($0.pane) }
+        if !Seen.viewed(active: ownerInFront, keys: keys, pane: id) {
+            unseen.insert(id)
+            refreshHeaders()
+        }
+        let shown = items.first { $0.pane.isAlone }.map { ObjectIdentifier($0.pane) }
+        guard !smoke, Seen.notifies(active: ownerInFront, shown: shown, pane: id), let app else { return }
+        dojo_app_notify(app, name, attention == .prompt ? "needs you" : "finished")
+    }
+
+    /// The pane with the keys is viewed, once the owner is in front.
+    private func markSeen() {
+        guard ownerInFront, let item = items.first(where: { $0.pane.hasKeys }) else { return }
+        if unseen.remove(ObjectIdentifier(item.pane)) != nil { refreshHeaders() }
+    }
+
+    /// A click on a notification: that pane's tab.
+    private func open(_ name: String) {
+        items.first { $0.name == name }?.pane.showAlone()
     }
 
     // MARK: Runner
@@ -286,6 +336,7 @@ final class LinuxModel {
         let pane = LinuxPane(app: app, name: name, kind: kind)
         pane.onExit = { [weak self, weak pane] _ in if let pane { self?.bus.setState(pane.paneName, .exited) } }
         pane.onClose = { [weak self, weak pane] in if let pane { self?.close(pane.paneName) } }
+        pane.onFocused = { [weak self] in self?.markSeen() }
         // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
         pane.onOwnerInput = { [weak self, weak pane] key in if let pane { self?.bus.noteOwnerInput(pane.paneName, key) } }
         let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, io: pane)
@@ -384,6 +435,7 @@ final class LinuxModel {
         let id = ObjectIdentifier(item.pane)
         item.pane.remove()
         bus.remove(name)
+        unseen.remove(id)
         remotePorts[id] = nil
         runnerForwards[id] = nil
         tokens[name] = nil
@@ -513,8 +565,8 @@ final class LinuxModel {
 
     /// One shell pane waits for a line and answers `ok` and the line. The line is written to it as the bus
     /// writes; its screen must show the answer, as text the bus can read, and the pane must be seen to end.
-    /// With SHOT=file.png a picture of the window is written first. Then the app quits: status 0 when all
-    /// of it held.
+    /// Then a second pane opens and the first one's tab must show it alone. With SHOT=file.png a picture of
+    /// the window is written at that point. Then the app quits: status 0 when all of it held.
     private func runSmoke() {
         if let trouble = addPane(kind: .shell, host: "", name: "smoke") {
             print("DOJO_SMOKE failed: \(trouble)")
@@ -528,11 +580,7 @@ final class LinuxModel {
             let info = bus.info("smoke")
             let shown = items.first?.pane.screenText().contains("ok dojo") == true
             if shown, info?.state == .exited {
-                if let shot = ProcessInfo.processInfo.environment["SHOT"], let app {
-                    print(dojo_app_screenshot(app, shot) == 1 ? "DOJO_SMOKE shot \(shot)" : "DOJO_SMOKE could not write \(shot)")
-                }
-                print("DOJO_SMOKE ok: the pane answered the line and ended, the bus on 127.0.0.1:\(port)")
-                finish(0)
+                proveTabs()
             } else if Date() > deadline {
                 print("DOJO_SMOKE failed: shown=\(shown) state=\(info?.state.rawValue ?? "none") screen=\(items.first?.pane.screenText() ?? "")")
                 finish(1)
@@ -543,7 +591,29 @@ final class LinuxModel {
         check()
     }
 
-    private func finish(_ status: Int32) {
+    /// A second pane, and the first one's tab: it shows alone, and All brings the grid back.
+    private func proveTabs() {
+        if let trouble = addPane(kind: .shell, host: "", name: "partner") {
+            print("DOJO_SMOKE failed: \(trouble)")
+            finish(1)
+        }
+        guard let first = items.first?.pane, let app else { finish(1) }
+        first.showAlone()
+        guard first.isAlone, dojo_app_shows_one(app) != 0 else {
+            print("DOJO_SMOKE failed: the pane's tab did not show it alone")
+            finish(1)
+        }
+        // once the window has laid the tab out
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [self] in
+            if let shot = ProcessInfo.processInfo.environment["SHOT"], !shot.isEmpty {
+                print(dojo_app_screenshot(app, shot) == 1 ? "DOJO_SMOKE shot \(shot)" : "DOJO_SMOKE could not write \(shot)")
+            }
+            print("DOJO_SMOKE ok: the pane answered the line and ended, its tab showed it alone, the bus on 127.0.0.1:\(port)")
+            finish(0)
+        }
+    }
+
+    private func finish(_ status: Int32) -> Never {
         closeAll()
         try? FileManager.default.removeItem(at: state.root)
         exit(status)
