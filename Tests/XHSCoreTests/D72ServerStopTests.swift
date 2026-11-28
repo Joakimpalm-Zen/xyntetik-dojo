@@ -21,18 +21,19 @@ import Testing
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/relay")!)
         request.httpMethod = "POST"
         request.httpBody = Data("{}".utf8)
-        request.timeoutInterval = 5
+        request.timeoutInterval = 60
         let call = Task { try? await URLSession.shared.data(for: request) }
         for _ in 0..<200 where held.reply == nil { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(held.reply != nil, "the request reached the server")
 
         server?.stop()
         server = nil
-        // The client hears the end at once, not at its own timeout.
+        // The client hears the end from the stop, not at its own timeout, which is a minute. No tighter
+        // than half of that: the main queue is every test's, and a hosted runner's can be held for seconds.
         let began = Date()
         let answer = await call.value
         #expect(answer == nil, "no answer: the connection was closed")
-        #expect(Date().timeIntervalSince(began) < 2, "closed by the stop")
+        #expect(Date().timeIntervalSince(began) < 30, "closed by the stop")
         // The program ends later and answers into a server that is gone: nothing happens, nothing crashes.
         held.reply?(200, Data("{}".utf8))
         held.reply = nil

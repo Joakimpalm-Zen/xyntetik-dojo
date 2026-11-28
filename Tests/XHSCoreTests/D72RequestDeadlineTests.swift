@@ -10,7 +10,11 @@ import Testing
 /// D72: a program that connects to the bus and never sends a whole request held its connection for good.
 /// Each one is a descriptor of the app's; enough of them and the bus takes no more connections.
 @Suite struct D72RequestDeadlineTests {
-    /// A connected socket to the loopback port, with a receive timeout so a test cannot hang on it.
+    /// A connected socket to the loopback port, with a receive timeout so a test cannot hang on it. The
+    /// timeout is long, and no test here asks how soon: the server's deadline runs on the main queue, which
+    /// every test in the run shares, and on a hosted Mac runner another test held it for seconds (a test
+    /// whose own waits end after four seconds took 8.6). What is asked is that the server closes the
+    /// connection, where before the fix the client's own timeout did.
     private func connect(_ port: UInt16) throws -> Int32 {
         #if canImport(Darwin)
         let fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -26,7 +30,7 @@ import Testing
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Foundation.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
         try #require(done == 0)
-        var wait = timeval(tv_sec: 4, tv_usec: 0)
+        var wait = timeval(tv_sec: 30, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
         return fd
     }
@@ -60,11 +64,9 @@ import Testing
         defer { server.stop() }
         let fd = try connect(try #require(server.port))
         defer { close(fd) }
-        let began = Date()
         let got = await readToEnd(fd)
         #expect(got.closed, "closed by the server, not left to the client's own timeout")
         #expect(got.text.isEmpty)
-        #expect(Date().timeIntervalSince(began) < 3)
     }
 
     @Test @MainActor func halfARequestIsClosedAfterTheDeadlineToo() async throws {
