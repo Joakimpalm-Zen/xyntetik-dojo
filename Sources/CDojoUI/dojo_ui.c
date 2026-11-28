@@ -73,6 +73,7 @@ struct DojoPane {
     GtkWidget *tab_mark;
     // A strip's own: the phase, the phrase after it, the log's rule and the chevron.
     GtkWidget *phase;
+    GtkWidget *spinner;
     GtkWidget *status;
     GtkWidget *log_rule;
     GtkWidget *chevron;
@@ -885,6 +886,10 @@ void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, c
     gtk_widget_set_visible(pane->reopen, can_reopen != 0);
     gtk_label_set_text(GTK_LABEL(pane->phase), phase);
     set_state_class(pane->phase, "state-", state);
+    // A spinner while it loads: serving must read at a glance.
+    gboolean starting = g_strcmp0(state, "starting") == 0;
+    gtk_widget_set_visible(pane->spinner, starting);
+    gtk_spinner_set_spinning(GTK_SPINNER(pane->spinner), starting);
     gtk_label_set_text(GTK_LABEL(pane->status), status);
     if (g_strcmp0(state, "exited") == 0) gtk_widget_add_css_class(pane->status, "dojo-error");
     else gtk_widget_remove_css_class(pane->status, "dojo-error");
@@ -978,7 +983,10 @@ static void build_strip(DojoPane *pane) {
     gtk_widget_set_focus_on_click(pane->chevron, FALSE);
     g_signal_connect(pane->chevron, "clicked", G_CALLBACK(on_strip_toggled), pane);
     gtk_box_append(GTK_BOX(line), mark_new(14));
+    pane->spinner = gtk_spinner_new();
+    gtk_spinner_set_spinning(GTK_SPINNER(pane->spinner), TRUE);
     gtk_box_append(GTK_BOX(line), name);
+    gtk_box_append(GTK_BOX(line), pane->spinner);
     gtk_box_append(GTK_BOX(line), pane->phase);
     gtk_box_append(GTK_BOX(line), pane->status);
     pane->reopen = quiet_button("Reopen");

@@ -251,7 +251,7 @@ It needs, to build: `git`, `python3`, `pkg-config`, `libgtk-4-dev`, `libvte-2.91
 
 ```sh
 make linux           # the app, as a release build
-make linux-test      # the core's Swift tests, the shim's Python tests and the hygiene check
+make linux-test      # the core's Swift tests, the shim's Python tests, the Runner pick and remote setup tests and the hygiene check
 make linux-smoke     # launch proof, on screen for a moment: a pane answers a typed line, tabs, a rename, a swap, the text size, the Runner strip and the picker hold, the bus answers; exit 0
 make linux-smoke SHOT=window.png PICKER=picker.png   # the same, plus pictures of the window and the picker
 make linux-install   # into ~/.local, with a launcher; no root
@@ -266,13 +266,13 @@ The keys are a Linux terminal's, where the Mac's are Cmd keys:
 | The All tab, then the first eight panes | Alt-1, Alt-2 to Alt-9 | Cmd-1, Cmd-2 to Cmd-9 |
 | The next tab, the one before | Ctrl-PageDown, Ctrl-PageUp | Cmd-Shift-], Cmd-Shift-[ |
 | Bigger text, smaller, the default size | Ctrl-plus, Ctrl-minus, Ctrl-0 | Cmd-plus, Cmd-minus, Cmd-0 |
-| Open a link | Ctrl-click | click |
 
 What differs, because the two systems do:
 
 - The app is one a machine: starting it again brings the open window to the front.
 - A notification is a desktop notification; there is no Dock, so nothing counts there. Tabs carry the mark for a pane with something unseen.
 - Colours: the sixteen terminal colours are darkened once to the least contrast the Mac keeps for each cell (4.5 on the pane's paper). A colour a program names by its 256-colour index or as RGB is not changed, so some text is lighter than on the Mac.
+- Ctrl-click opens a link, one a program marks or a plain web address.
 - The terminal's font is the system's monospace at 10.5 points, where the Mac's is SF Mono. The pointer over a pane is the desktop's own.
 - The window's size is kept in `~/.dojo/window`; the Mac keeps its frame in its preferences.
 - While an agent runs, the machine is kept from going to sleep by itself, through the desktop's own inhibit; the Mac's App Nap has no counterpart to switch off.
@@ -281,7 +281,7 @@ What differs, because the two systems do:
 
 Everything else in [What it does](#what-it-does) is there on Ubuntu as on the Mac: the name's menu with the coordinator and its read grants, the label and the idle flag, the state as a shape, reopening a Runner on a host whose connection dropped, the question before quitting with sessions running, links, the bell, and text a program puts on the clipboard.
 
-Tried on Ubuntu so far: Claude, Codex and Antigravity panes on the machine itself, with messages between them over the bus. Not tried yet: pi, a Runner pane serving a model, panes on a host over ssh, and any machine but the one above. `tools/test_remote_setup.sh` does not pass on Linux yet, so `make linux-test` leaves it and `tools/test_runner_start.sh` out. The launch proof cannot click or drag, so the menus, a rename by double-click and a swap by drag are checked through the calls behind them, not the pointer.
+Tried on Ubuntu so far: Claude, Codex and Antigravity panes on the machine itself, with messages between them over the bus. Not tried yet: pi, a Runner pane serving a model, panes on a host over ssh, and any machine but the one above. `make linux-test` runs what `make test` runs but the pi extension's test, which needs `node --test`; Ubuntu 26.04's own node cannot run that. The launch proof cannot click or drag, so the menus, a rename by double-click and a swap by drag are checked through the calls behind them, not the pointer.
 
 <a id="not-built"></a>
 ## Not built

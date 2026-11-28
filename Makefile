@@ -105,10 +105,13 @@ remote-setup:
 linux:
 	swift build -c release --product xyntetik-dojo $(SWIFT_BUILD_FLAGS)
 
-# The core's tests and the tools' Python tests.
+# The core's tests and the tools' tests, as make test runs them on the Mac. The pi extension's test is left
+# to the Mac: it needs node --test, which Ubuntu 26.04's own node cannot run (a symbol its library lacks).
 linux-test:
 	swift test
 	python3 -m unittest discover -s tools -p 'test_*.py'
+	sh tools/test_runner_start.sh
+	sh tools/test_remote_setup.sh
 	python3 tools/check-hygiene.py --self-test
 	python3 tools/check-hygiene.py --files
 
