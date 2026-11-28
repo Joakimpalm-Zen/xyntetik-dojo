@@ -39,4 +39,4 @@ jobs:
           echo "checking $range"
           python3 tools/check-hygiene.py --range "$range" --text /tmp/pr-title.txt --text /tmp/pr-body.txt
       - name: shellcheck
-        run: shellcheck -S warning tools/*.sh packaging/*.sh
+        run: shellcheck -S warning tools/*.sh packaging/*.sh packaging/linux/*.sh

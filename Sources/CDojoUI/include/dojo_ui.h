@@ -1,0 +1,129 @@
+// The Linux window, in GTK 4 with a VTE terminal in each pane. Swift drives it through these calls and
+// hears back through the callbacks; nothing here knows the bus.
+#ifndef DOJO_UI_H
+#define DOJO_UI_H
+
+#include <stddef.h>
+
+typedef struct DojoApp DojoApp;
+typedef struct DojoPane DojoPane;
+
+// What the picker shows for the agent chosen and the host typed. Every string is malloc'd by the one who
+// fills it and freed by the picker; NULL reads as empty. Lists have one entry a line.
+typedef struct {
+    // What the tickbox does, in plain words, for this agent.
+    char *note;
+    // 0: this agent has no prompts to skip, so the box is ticked and cannot be changed.
+    int can_ask;
+    // The tick this agent was last opened with.
+    int ticked;
+    // Hosts and start folders used before, latest first.
+    char *recent_hosts;
+    char *recent_folders;
+    // The Local model card: one line on Runner and whether it is a warning, the button's words and
+    // whether it can be pressed.
+    char *runner_status;
+    int runner_warns;
+    char *runner_button;
+    int runner_enabled;
+    // The models found to fit, a line each: what to serve, a tab, what the list shows. Then the one
+    // chosen (as what to serve) and a line about it.
+    char *fits;
+    char *chosen;
+    char *fit_note;
+} DojoPickerInfo;
+
+typedef struct {
+    void *ctx;
+    // The window is up.
+    void (*activate)(void *ctx, DojoApp *app);
+    // The picker's Open: kind is a harness's raw name. Returns NULL when the pane opened, or a message
+    // (malloc'd, freed here) that the picker shows.
+    char *(*add)(void *ctx, const char *kind, const char *host, const char *folder, const char *name, int unrestricted);
+    // The saved-panes bar: reopen (1) or dismiss (0).
+    void (*saved)(void *ctx, int reopen);
+    // The window is closing: 1 lets it.
+    int (*closing)(void *ctx);
+    // The window came to the front.
+    void (*active)(void *ctx);
+    // A click on a notification for the pane of that name.
+    void (*open_pane)(void *ctx, const char *name);
+    // The picker asks what to show. `opening` is 1 as it opens: the time to ask Runner what it serves, and
+    // to call dojo_app_refresh_picker once that is known.
+    void (*picker)(void *ctx, const char *kind, const char *host, int opening, DojoPickerInfo *info);
+    // The Local model card's list: serve this model from now on.
+    void (*choose_model)(void *ctx, const char *spelling);
+} DojoAppCallbacks;
+
+typedef struct {
+    void *ctx;
+    // Bytes for the pane's program: the owner's keys and the terminal's own answers.
+    void (*input)(void *ctx, const char *bytes, size_t length);
+    void (*resized)(void *ctx, int columns, int rows);
+    void (*close)(void *ctx);
+    void (*focused)(void *ctx);
+    // Files dropped on the pane: their paths, one per line.
+    void (*dropped)(void *ctx, const char *paths);
+    // The owner typed a new name in the header. Returns NULL when the pane has it now, or a message
+    // (malloc'd, freed here) that the header shows.
+    char *(*rename)(void *ctx, const char *name);
+    // Another pane's header was dropped on this pane: the two swap places. `other` is that pane's ctx.
+    void (*swap_with)(void *ctx, void *other);
+} DojoPaneCallbacks;
+
+// Runs the application until its window closes. Returns its exit status. A unique application is one a
+// machine: starting it again brings the window that is open to the front.
+int dojo_app_run(const char *application_id, int unique, DojoAppCallbacks callbacks);
+void dojo_app_quit(DojoApp *app);
+// A line under the title bar for what the owner should see; empty hides it.
+void dojo_app_set_problem(DojoApp *app, const char *text);
+// The bar that offers the panes of the last run; empty hides it.
+void dojo_app_set_saved(DojoApp *app, const char *text);
+void dojo_app_open_picker(DojoApp *app);
+// The picker, if it is open, asks again what to show.
+void dojo_app_refresh_picker(DojoApp *app);
+void dojo_app_close_picker(DojoApp *app);
+// Writes a picture of the picker while it is open. Returns 1 when it was written.
+int dojo_app_screenshot_picker(DojoApp *app, const char *png_path);
+// Whether the window is the one in front, with the keys.
+int dojo_app_is_active(DojoApp *app);
+// A desktop notification named for a pane; a click on it comes back as `open_pane`.
+void dojo_app_notify(DojoApp *app, const char *pane, const char *body);
+// Writes a picture of the window. Returns 1 when it was written.
+int dojo_app_screenshot(DojoApp *app, const char *png_path);
+
+// A pane: a header and a terminal, in the grid. `kind` is the harness's raw name; "runner" is not in the
+// grid and has no tab: it is a strip along the bottom of the window, one line with its log above it.
+DojoPane *dojo_pane_new(DojoApp *app, const char *kind, DojoPaneCallbacks callbacks);
+// Bytes from the program, to the screen.
+void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
+// The header and the tab: the name; the words beside it and the note before the state, both as Pango
+// markup; the state's raw name, which picks the dot's colour; the word shown for the state; and whether
+// the pane has something the owner has not seen, which marks its tab.
+void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
+                          const char *state, const char *state_word, int unseen);
+// A Runner strip's line: the phase word, the state's raw name, and one phrase after it.
+void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status);
+// A Runner strip's log, open above its line or closed.
+void dojo_pane_set_log_open(DojoPane *pane, int open);
+// The two panes swap places in the grid, and their tabs with them.
+void dojo_pane_swap(DojoPane *a, DojoPane *b);
+// The pane's tab: it fills the window, alone.
+void dojo_pane_show_alone(DojoPane *pane);
+// Whether the pane's tab is the one showing; and whether any pane's is, rather than the grid of all.
+int dojo_pane_is_alone(DojoPane *pane);
+int dojo_app_shows_one(DojoApp *app);
+// The All tab: the grid of every pane.
+void dojo_app_show_all(DojoApp *app);
+// Whether the pane has the keys, in the window in front.
+int dojo_pane_has_keys(DojoPane *pane);
+void dojo_pane_get_size(DojoPane *pane, int *columns, int *rows);
+void dojo_pane_focus(DojoPane *pane);
+void dojo_pane_set_font_size(DojoPane *pane, double points);
+// Takes the pane out of the grid and frees it.
+void dojo_pane_remove(DojoPane *pane);
+
+// Lets GLib's loop run what is put on libdispatch's main queue, which Swift's main actor is.
+void dojo_dispatch_attach(void);
+
+#endif

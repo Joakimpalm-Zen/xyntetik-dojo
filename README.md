@@ -23,17 +23,17 @@
 </p>
 <p align="center"><sub>A roll call: one session asks five others to report over the bus, and they do; Runner serves the pi pane's model in the strip at the bottom.</sub></p>
 
-Claude Code, Codex, Antigravity and local models in one window, on this Mac or over SSH,
-talking to each other on a bus that runs on your Mac. One asks another for a
+Claude Code, Codex, Antigravity and local models in one window, on your Mac or Ubuntu machine or over SSH,
+talking to each other on a bus that runs on that machine. One asks another for a
 review, hears when it is done and reads the answer. Mark one as the coordinator
 and the others become its workers. You see every message land, and no message
 ever answers a prompt for you.
 
-- **Every agent in one window.** Claude Code, Codex, Google's Antigravity CLI and pi side by side in real terminals, on this Mac or on a Linux, Mac or Windows host over SSH. Press plus to add one; each pane also has a tab of its own for a close look.
+- **Every agent in one window.** Claude Code, Codex, Google's Antigravity CLI and pi side by side in real terminals, on this machine or on a Linux, Mac or Windows host over SSH. Press plus to add one; each pane also has a tab of its own for a close look.
 - **They talk, you see it.** `dojo send codex-1 "review the diff"` lands in that terminal as typed input, tagged with who sent it. `dojo watch` tells a pane when another finishes, and `dojo read` shows another pane's screen.
 - **You stay in charge.** A message never answers a permission prompt and never sends the text you have half typed. The sender comes from the pane, never from the text, and what one pane reads of another has the keys and passwords it recognises taken out. These rules guard against a confused agent, not a hostile one: every pane runs as you, and a pane that asks before it acts can send work to one that does not ([the limits](docs/guide.md#safety-rules)).
-- **It tells you when you are needed.** Each pane shows whether it is working, idle or waiting on you. A prompt or a finished turn in a pane you cannot see raises a Mac notification and counts on the Dock.
-- **A local model that fits.** A Runner pane fetches [Xyntetik Runner](https://github.com/Joakimpalm-Zen/xyntetik-runner) and serves the largest model on its roster whose weights fit in half of this Mac's memory (or a share you set), for the pi panes.
+- **It tells you when you are needed.** Each pane shows whether it is working, idle or waiting on you. A prompt or a finished turn in a pane you cannot see raises a notification, and on a Mac counts on the Dock.
+- **A local model that fits.** A Runner pane fetches [Xyntetik Runner](https://github.com/Joakimpalm-Zen/xyntetik-runner) and serves the largest model on its roster whose weights fit in half of this machine's memory (or a share you set), for the pi panes.
 - **Back where you left off.** After a restart, one button reopens your panes, and each harness that reported its session picks up the conversation.
 - **Small on purpose.** SwiftPM, no Xcode, one port on the loopback interface, and a few plain files in `~/.dojo`. Apache 2.0.
 
@@ -47,6 +47,10 @@ ever answers a prompt for you.
 
 <a id="install"></a><a id="build-and-run"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Install
+
+Dojo runs on macOS and on Ubuntu. The steps for [Ubuntu](#install-ubuntu) follow the Mac's.
+
+### macOS
 
 One command with [Homebrew](https://brew.sh), on a Mac with the Command Line Tools (`xcode-select --install` once):
 
@@ -69,7 +73,43 @@ Or let the agent you already have do it. Paste this into Claude Code, Codex, Ant
 
 > Install Xyntetik Dojo on this Mac: clone https://github.com/Joakimpalm-Zen/xyntetik-dojo.git, run `make install` in it (it needs the Command Line Tools and python3; tell me if either is missing), then open /Applications/XyntetikDojo.app and tell me what it asked for on first run.
 
-You need macOS 14 or later, `python3` on every host that runs a harness, and `claude`, `codex`, `agy` and `pi` on your login shell's PATH, each logged in. The first run copies a few small tools to `~/.dojo`, adds Codex's bus entry to `~/.codex/config.toml` once if you have Codex, and installs Dojo's agy plugin (the bus and its state hooks) if you have agy. [What it asks for, and why](docs/guide.md#first-run).
+<a id="install-ubuntu"></a>
+### Ubuntu
+
+Built and tested on Ubuntu 26.04 (GNOME on Wayland, x86_64). There is no package yet: you build it from this source, which takes a few minutes, and it installs into your home folder without root.
+
+1. The libraries the window is built on (GTK 4 and the VTE terminal), and what the Swift toolchain needs:
+
+```sh
+sudo apt install git python3 pkg-config libgtk-4-dev libvte-2.91-gtk4-dev \
+    binutils-gold gnupg2 libcurl4-openssl-dev libxml2-dev libncurses-dev libz3-dev
+```
+
+2. Swift 6, with [swiftly](https://www.swift.org/install/linux/), Swift's own installer. It goes into your home folder and adds itself to your shell's profile:
+
+```sh
+curl -O https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz
+tar zxf swiftly-$(uname -m).tar.gz
+./swiftly init
+```
+
+Open a new terminal after it, so that `swift` is on your PATH.
+
+3. Dojo itself:
+
+```sh
+git clone https://github.com/Joakimpalm-Zen/xyntetik-dojo.git
+cd xyntetik-dojo
+make linux-install
+```
+
+That puts the app in `~/.local/lib/xyntetik-dojo`, an `xyntetik-dojo` command in `~/.local/bin` and Xyntetik Dojo in the applications menu. Run `make linux-install` again after a `git pull` to update it, and `sh packaging/linux/install.sh uninstall` to take it out; `~/.dojo` stays.
+
+The same on Ubuntu as on a Mac: the panes, the tabs, the bus and the `dojo` command, renaming and swapping panes, the Runner strip, notifications and the picker. [What differs on Ubuntu](docs/guide.md#ubuntu), the keys among them, and what is not there yet.
+
+### Both
+
+You need macOS 14 or later, or Ubuntu as above; `python3` on every host that runs a harness; and `claude`, `codex`, `agy` and `pi` on your login shell's PATH, each logged in. The first run copies a few small tools to `~/.dojo`, adds Codex's bus entry to `~/.codex/config.toml` once if you have Codex, and installs Dojo's agy plugin (the bus and its state hooks) if you have agy. [What it asks for, and why](docs/guide.md#first-run).
 
 <a id="adding-a-pane"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Add a pane

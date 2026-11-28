@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(Security)
 import Security
+#endif
 
 /// What the bus needs from a terminal pane.
 @MainActor
@@ -1397,9 +1399,15 @@ public final class Bus {
     }
 
     static func newToken() -> String {
+        #if canImport(Security)
         var bytes = [UInt8](repeating: 0, count: 24)
         let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         precondition(status == errSecSuccess, "no random bytes")
+        #else
+        // Linux: the system generator reads the kernel's (getrandom).
+        var generator = SystemRandomNumberGenerator()
+        let bytes = (0..<24).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+        #endif
         return bytes.map { String(format: "%02x", $0) }.joined()
     }
 }

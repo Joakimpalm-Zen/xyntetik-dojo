@@ -1,0 +1,306 @@
+import CDojoUI
+import Foundation
+import SwiftTerm
+import XHSCore
+
+/// One terminal on Linux: a VTE widget for the eyes, and SwiftTerm's terminal with no view for the bus.
+///
+/// The pane owns the process, as the Mac's does, so every byte from the harness passes `show` on its way
+/// to the screen. The same bytes go to both terminals. The bus reads the screen from SwiftTerm's, the one
+/// its rules for a composer were written against (D35.1), so they hold here as they do on the Mac. VTE
+/// answers the program's queries; SwiftTerm's answers are dropped, or the program would hear each twice.
+@MainActor
+final class LinuxPane: PaneIO {
+    /// The pane's name on the bus; a rename changes it.
+    var paneName: String
+    let kind: HarnessKind
+    /// Called when the process ends, with its exit code.
+    var onExit: ((Int32?) -> Void)?
+    /// Called with what each batch of the owner's keystrokes did to the composer.
+    var onOwnerInput: ((Bus.OwnerKey) -> Void)?
+    /// The header's close button.
+    var onClose: (() -> Void)?
+    var onFocused: (() -> Void)?
+    /// A new name typed in the header: a message when the name is not usable, nil when the pane has it.
+    var onRename: ((String) -> String?)?
+    /// Another pane's header was dropped on this one.
+    var onSwap: ((LinuxPane) -> Void)?
+
+    /// The widget, nil once the pane has left the window.
+    private var ui: OpaquePointer?
+    private let screen: Screen
+    private var process: LocalProcess!
+
+    init(app: OpaquePointer, name: String, kind: HarnessKind) {
+        paneName = name
+        self.kind = kind
+        screen = Screen()
+        screen.pane = self
+        process = LocalProcess(delegate: screen, dispatchQueue: .main)
+        var callbacks = DojoPaneCallbacks()
+        callbacks.ctx = Unmanaged.passUnretained(self).toOpaque()
+        callbacks.input = { ctx, bytes, length in
+            guard let ctx, let bytes, length > 0 else { return }
+            let typed = Array(UnsafeBufferPointer(start: UnsafeRawPointer(bytes).assumingMemoryBound(to: UInt8.self), count: length))
+            MainActor.assumeIsolated { LinuxPane.from(ctx).typed(typed) }
+        }
+        callbacks.resized = { ctx, columns, rows in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).resized(columns: Int(columns), rows: Int(rows)) }
+        }
+        callbacks.close = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).onClose?() }
+        }
+        callbacks.focused = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).onFocused?() }
+        }
+        callbacks.dropped = { ctx, paths in
+            guard let ctx, let paths else { return }
+            let list = String(cString: paths).split(separator: "\n").map(String.init)
+            // Like typed keys: the bus learns the owner has unsent text here.
+            MainActor.assumeIsolated { LinuxPane.from(ctx).typed(Array(Delivery.droppedPaths(list).utf8)) }
+        }
+        callbacks.rename = { ctx, name in
+            guard let ctx, let name else { return nil }
+            let wanted = String(cString: name)
+            let trouble = MainActor.assumeIsolated { LinuxPane.from(ctx).onRename?(wanted) }
+            return trouble.flatMap { strdup($0) }
+        }
+        callbacks.swap_with = { ctx, other in
+            guard let ctx, let other else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).onSwap?(LinuxPane.from(other)) }
+        }
+        ui = dojo_pane_new(app, kind.rawValue, callbacks)
+    }
+
+    private nonisolated static func from(_ ctx: UnsafeMutableRawPointer) -> LinuxPane {
+        Unmanaged<LinuxPane>.fromOpaque(ctx).takeUnretainedValue()
+    }
+
+    /// Out of the window, and its process ended.
+    func remove() {
+        onExit = nil
+        process.terminate()
+        if let ui { dojo_pane_remove(ui) }
+        ui = nil
+    }
+
+    func focus() {
+        if let ui { dojo_pane_focus(ui) }
+    }
+
+    /// The header and the tab. `words` and `note` are Pango markup.
+    func setHeader(name: String, words: String, note: String, state: PaneState, stateWord: String, unseen: Bool) {
+        if let ui { dojo_pane_set_header(ui, name, words, note, state.rawValue, stateWord, unseen ? 1 : 0) }
+    }
+
+    /// A Runner strip's line.
+    func setStrip(phase: String, state: PaneState, status: String) {
+        if let ui { dojo_pane_set_strip(ui, phase, state.rawValue, status) }
+    }
+
+    /// A Runner strip's log, open above its line or closed.
+    func setLogOpen(_ open: Bool) {
+        if let ui { dojo_pane_set_log_open(ui, open ? 1 : 0) }
+    }
+
+    /// The two panes swap places in the grid.
+    static func swap(_ a: LinuxPane, _ b: LinuxPane) {
+        if let first = a.ui, let second = b.ui { dojo_pane_swap(first, second) }
+    }
+
+    /// The pane's tab, which fills the window.
+    func showAlone() {
+        if let ui { dojo_pane_show_alone(ui) }
+    }
+
+    /// Whether the pane's tab is the one showing.
+    var isAlone: Bool { ui.map { dojo_pane_is_alone($0) != 0 } ?? false }
+
+    /// Whether the pane has the keys, in the window in front.
+    var hasKeys: Bool { ui.map { dojo_pane_has_keys($0) != 0 } ?? false }
+
+    func setTextSize(_ points: Double) {
+        if let ui { dojo_pane_set_font_size(ui, points) }
+    }
+
+    // MARK: the process
+
+    func startProcess(executable: String, args: [String], environment: [String]?, currentDirectory: String?) {
+        // The size the widget has by now: the program starts on a terminal of that size.
+        if let ui {
+            var columns: Int32 = 0, rows: Int32 = 0
+            dojo_pane_get_size(ui, &columns, &rows)
+            if columns > 0, rows > 0 { screen.resize(columns: Int(columns), rows: Int(rows)) }
+        }
+        process.startProcess(executable: executable, args: args, environment: environment, execName: nil,
+                             currentDirectory: currentDirectory)
+    }
+
+    fileprivate func windowSize() -> winsize {
+        let size = screen.size
+        return winsize(ws_row: UInt16(size.rows), ws_col: UInt16(size.columns), ws_xpixel: 0, ws_ypixel: 0)
+    }
+
+    private func resized(columns: Int, rows: Int) {
+        guard columns > 0, rows > 0 else { return }
+        screen.resize(columns: columns, rows: rows)
+        var size = windowSize()
+        _ = process.updateWindowSize(&size)
+    }
+
+    /// The owner's keys, and the terminal's own answers to the program's queries.
+    private func typed(_ bytes: [UInt8]) {
+        onOwnerInput?(OwnerInput.key(bytes[...]))
+        process.send(data: bytes[...])
+    }
+
+    fileprivate func ended(_ code: Int32?) {
+        onExit?(code)
+    }
+
+    // MARK: PaneIO
+
+    func write(_ bytes: [UInt8]) {
+        process.send(data: bytes[...])
+    }
+
+    func screenText() -> String { screen.text() }
+
+    func visibleText() -> String { screen.visibleText() }
+
+    var bracketedPasteEnabled: Bool { screen.bracketedPaste }
+
+    var columns: Int { screen.size.columns }
+
+    func usedCells(last: Int) -> [Int]? { screen.usedCells(last: last) }
+
+    func liveScreen() -> PaneScreen { screen.live() }
+
+    // MARK: bytes from the harness
+
+    /// Bytes from the harness that might be the start of a `[from: <name>]` tag, held for the next chunk.
+    private var carry: [UInt8] = []
+    private var flush: DispatchWorkItem?
+
+    /// The Xyntetik green (`Theme.brand` on the Mac) as a terminal colour code.
+    private static let tagColor = Highlight.foreground(red: 0x0B, green: 0x5E, blue: 0x54)
+
+    /// To both terminals.
+    private func present(_ bytes: [UInt8]) {
+        guard !bytes.isEmpty else { return }
+        if let ui {
+            bytes.withUnsafeBufferPointer { buffer in
+                buffer.withMemoryRebound(to: CChar.self) { dojo_pane_feed(ui, $0.baseAddress, $0.count) }
+            }
+        }
+        screen.feed(bytes)
+    }
+
+    /// A line of the app's own in the pane, as when a host cannot be reached.
+    func feed(text: String) {
+        present(Array(text.utf8))
+    }
+
+    /// On the way from the harness to the screen every `[from: <name>]` tag is wrapped in the Xyntetik green.
+    fileprivate func show(_ bytes: [UInt8]) {
+        flush?.cancel()
+        present(Highlight.tagged(bytes, carry: &carry, color: LinuxPane.tagColor))
+        guard !carry.isEmpty else { return }
+        // A chunk ended inside a possible tag; if nothing follows at once, show the bytes as they are.
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let held = self.carry
+            self.carry = []
+            self.present(held)
+        }
+        flush = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: item)
+    }
+}
+
+/// SwiftTerm's terminal with no view, and the pane's end of its process. The delegates' methods are not
+/// the main actor's by their protocols; the process delivers on the main queue, so they are in fact.
+private final class Screen: TerminalDelegate, LocalProcessDelegate, @unchecked Sendable {
+    weak var pane: LinuxPane?
+    private var terminal: Terminal!
+
+    init() {
+        terminal = Terminal(delegate: self, options: TerminalOptions(cols: 80, rows: 24, scrollback: 10000))
+    }
+
+    var size: (columns: Int, rows: Int) { (terminal.cols, terminal.rows) }
+
+    func feed(_ bytes: [UInt8]) {
+        terminal.terminalLock.withLock { terminal.feed(buffer: bytes[...]) }
+    }
+
+    func resize(columns: Int, rows: Int) {
+        guard columns != terminal.cols || rows != terminal.rows else { return }
+        terminal.terminalLock.withLock { terminal.resize(cols: columns, rows: rows) }
+    }
+
+    func text() -> String {
+        let data: Data = terminal.terminalLock.withLock { terminal.getBufferAsData() }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    func visibleText() -> String {
+        terminal.contentSnapshot(region: .history(maximumScrollbackRows: 0)).rows.map(\.text).joined(separator: "\n")
+    }
+
+    var bracketedPaste: Bool { terminal.inputStateSnapshot().bracketedPasteMode }
+
+    /// As the Mac's pane counts them: up to each row's last character that is not a blank.
+    func usedCells(last: Int) -> [Int]? {
+        terminal.contentSnapshot(region: .history(maximumScrollbackRows: max(last, 0))).rows.map { row in
+            row.cells.lastIndex { !$0.text.isEmpty && $0.text != "\u{0}" && $0.text != " " }.map { $0 + max(row.cells[$0].width, 1) } ?? 0
+        }
+    }
+
+    /// The live screen in one step, as the Mac's pane gives it: a row the terminal wrapped is joined to the
+    /// one it continues, with the blanks the copy trimmed off its end put back.
+    func live() -> PaneScreen {
+        let snapshot = terminal.contentSnapshot(region: .history(maximumScrollbackRows: 0))
+        let columns = snapshot.inputState.dimensions.cols
+        var lines: [String] = []
+        var cursorLine: Int?
+        var open = 0
+        for row in snapshot.rows {
+            if row.isWrapped, let line = lines.popLast() {
+                let blanks = open == 1 && row.cells.first?.width == 2 ? 0 : open
+                lines.append(line + String(repeating: " ", count: blanks) + row.text)
+            } else {
+                lines.append(row.text)
+            }
+            let written = row.cells.lastIndex { !$0.text.isEmpty && $0.text != "\u{0}" }.map { $0 + max(row.cells[$0].width, 1) } ?? 0
+            open = written == 0 ? 0 : max(columns - written, 0)
+            if row.absoluteRow == snapshot.cursorRow { cursorLine = lines.count - 1 }
+        }
+        return PaneScreen(lines: lines, cursorLine: cursorLine, alternate: snapshot.inputState.isAlternateBuffer)
+    }
+
+    // MARK: TerminalDelegate
+
+    /// VTE answers the program; this terminal's answers go nowhere.
+    func send(source: Terminal, data: ArraySlice<UInt8>) {}
+    func showCursor(source: Terminal) {}
+    func hideCursor(source: Terminal) {}
+
+    // MARK: LocalProcessDelegate
+
+    func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
+        MainActor.assumeIsolated { pane?.ended(exitCode) }
+    }
+
+    func dataReceived(slice: ArraySlice<UInt8>) {
+        let bytes = Array(slice)
+        MainActor.assumeIsolated { pane?.show(bytes) }
+    }
+
+    func getWindowSize() -> winsize {
+        winsize(ws_row: UInt16(terminal.rows), ws_col: UInt16(terminal.cols), ws_xpixel: 0, ws_ypixel: 0)
+    }
+}

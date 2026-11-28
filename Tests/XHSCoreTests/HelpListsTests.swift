@@ -10,10 +10,10 @@ import Testing
 /// in a session of its own, with no controlling terminal, as a pane's harness does in the pane's own terminal.
 @Suite struct HelpListsTests {
     @Test func theShellItAsksRunsInASessionOfItsOwnWithNoTerminal() async {
-        // ps writes s in the state of a session leader, and ?? for no controlling terminal
+        // ps writes s in the state of a session leader, and ?? for no controlling terminal (? on Linux)
         #expect(await Launcher.helpLists("session-leader", command: #"case $(ps -o stat= -p $$) in *s*) echo session-leader;; esac"#,
                                          loginShell: "/bin/sh"))
-        #expect(await Launcher.helpLists("no-terminal", command: #"case $(ps -o tty= -p $$) in *"??"*) echo no-terminal;; esac"#,
+        #expect(await Launcher.helpLists("no-terminal", command: #"case $(ps -o tty= -p $$) in *"?"*) echo no-terminal;; esac"#,
                                          loginShell: "/bin/sh"))
     }
 
@@ -30,6 +30,7 @@ import Testing
         unsetenv("DOJO_HELPLISTS_TEST")
     }
 
+    #if canImport(Darwin)
     /// The real reason, where it happened: Dojo with a controlling terminal of its own, as when it is started
     /// from a terminal, and the owner's login shell, zsh, interactive. Under Foundation's Process the shell was
     /// in a background group of that terminal, stopped until the time ran out, and the answer was no. The
@@ -51,6 +52,7 @@ import Testing
             exit(answer ? 0 : 1)
         }
     }
+    #endif
 
     /// At the time limit the shell ends, and so does what it started (the second read of #114): SIGTERM to the
     /// shell alone ended neither a shell that ignores it, as an interactive one does, nor a program the shell
@@ -98,6 +100,7 @@ import Testing
         child.stop()
     }
 
+    #if canImport(Darwin)
     /// The re-read of #114: the process table is read in two calls, its size and then its rows, and more
     /// processes than the room left over between the two gave ENOMEM, and no list: the jobs in the session
     /// were not ended. The read is tried again, with the room the table needs by then.
@@ -117,6 +120,12 @@ import Testing
         // and the real table, read the same way, has this process in it
         #expect(Launcher.Detached.processes().contains(getpid()))
     }
+    #else
+    /// Linux reads /proc, in one pass: the real table has this process in it.
+    @Test func theProcessTableHasThisProcessInIt() {
+        #expect(Launcher.Detached.processes().contains(getpid()))
+    }
+    #endif
 
     final class Seen: @unchecked Sendable {
         private let lock = NSLock()
