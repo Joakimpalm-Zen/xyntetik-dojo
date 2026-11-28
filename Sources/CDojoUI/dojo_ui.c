@@ -267,11 +267,34 @@ static void light_panes(DojoApp *app) {
     }
 }
 
+// The All tab's numbers: how many panes there are, and how many wait at a prompt. No pane moves for this.
+static void count_panes(DojoApp *app) {
+    GPtrArray *list = agents(app);
+    guint waiting = 0;
+    for (guint i = 0; i < list->len; i++) {
+        DojoPane *pane = g_ptr_array_index(list, i);
+        if (g_strcmp0(pane->state, "prompt") == 0) waiting++;
+    }
+    char count[16];
+    g_snprintf(count, sizeof count, "%u", list->len);
+    gtk_label_set_text(GTK_LABEL(app->all_count), count);
+    g_snprintf(count, sizeof count, "%u", waiting);
+    gtk_label_set_text(GTK_LABEL(app->all_waiting), count);
+    gtk_widget_set_visible(app->all_waiting, waiting > 0);
+    g_ptr_array_free(list, TRUE);
+}
+
 // Every pane back in its place, in the Mac's arrangement: as many columns as the square root of the count,
 // rounded up, and a row that is not full shares the whole width among its panes. With a pane's tab showing,
 // that pane alone fills the grid. The tabs follow: All, and one for each pane.
+//
+// This takes every pane out of its row and puts it back, so it is for when the panes or their order change
+// (one opens, closes, swaps, or a tab is chosen) and never for a pane's state: a window whose panes were
+// taken apart under the pointer each time an agent started or finished a turn closed a pane the owner had
+// not clicked (2026-11-28).
 static void reflow(DojoApp *app) {
     GPtrArray *list = agents(app);
+    gboolean had_keys = app->key_pane && gtk_widget_has_focus(app->key_pane->term);
     for (guint i = 0; i < list->len; i++) {
         DojoPane *pane = g_ptr_array_index(list, i);
         GtkWidget *parent = gtk_widget_get_parent(pane->box);
@@ -300,22 +323,17 @@ static void reflow(DojoApp *app) {
     gtk_stack_set_visible_child_name(GTK_STACK(app->stack), list->len == 0 ? "empty" : "grid");
     gtk_widget_set_visible(app->tabs, list->len > 0);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->all_tab), app->solo == NULL);
-    guint waiting = 0;
     for (guint i = 0; i < list->len; i++) {
         DojoPane *pane = g_ptr_array_index(list, i);
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(pane->tab), pane == app->solo);
         gtk_box_reorder_child_after(GTK_BOX(app->tabs), pane->tab,
                                     i == 0 ? app->all_tab : ((DojoPane *)g_ptr_array_index(list, i - 1))->tab);
-        if (g_strcmp0(pane->state, "prompt") == 0) waiting++;
     }
-    char count[16];
-    g_snprintf(count, sizeof count, "%u", list->len);
-    gtk_label_set_text(GTK_LABEL(app->all_count), count);
-    g_snprintf(count, sizeof count, "%u", waiting);
-    gtk_label_set_text(GTK_LABEL(app->all_waiting), count);
-    gtk_widget_set_visible(app->all_waiting, waiting > 0);
     g_ptr_array_free(list, TRUE);
+    count_panes(app);
     light_panes(app);
+    // Taking a pane out of its row drops the keys; the pane that had them takes them back.
+    if (had_keys && app->key_pane && gtk_widget_get_parent(app->key_pane->box)) gtk_widget_grab_focus(app->key_pane->term);
 }
 
 // Shows one pane's tab, or the grid of all for NULL, and gives a pane the keys.
@@ -494,7 +512,30 @@ static GType pane_ref_type(void) {
 static GdkContentProvider *on_header_drag(GtkDragSource *source, double x, double y, gpointer data) {
     DojoPane *pane = data;
     if (!pane->live || gtk_widget_get_visible(pane->name_entry)) return NULL;
+    // A press on the close button is a press on the button, never the start of a drag.
+    GtkWidget *under = gtk_widget_pick(pane->header, x, y, GTK_PICK_DEFAULT);
+    if (under && (GTK_IS_BUTTON(under) || gtk_widget_get_ancestor(under, GTK_TYPE_BUTTON))) return NULL;
     return gdk_content_provider_new_typed(pane_ref_type(), pane);
+}
+
+typedef struct {
+    DojoApp *app;
+    DojoPane *onto;
+    DojoPane *dragged;
+} PendingSwap;
+
+// The swap itself, once the drop is over: it takes the panes out of their rows, which must not happen
+// while GTK is still in the middle of the drag that asked for it.
+static gboolean swap_when_idle(gpointer data) {
+    PendingSwap *swap = data;
+    DojoApp *app = swap->app;
+    // Either pane may have closed in between: each counts only while it is in the window.
+    if (g_ptr_array_find(app->panes, swap->onto, NULL) && g_ptr_array_find(app->panes, swap->dragged, NULL)
+        && swap->onto->live && swap->dragged->live && swap->onto->cb.swap_with) {
+        swap->onto->cb.swap_with(swap->onto->cb.ctx, swap->dragged->cb.ctx);
+    }
+    g_free(swap);
+    return G_SOURCE_REMOVE;
 }
 
 static gboolean on_pane_dropped(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data) {
@@ -504,7 +545,11 @@ static gboolean on_pane_dropped(GtkDropTarget *target, const GValue *value, doub
     if (!other || other == pane || !pane->live) return FALSE;
     // The other pane may have closed while it was dragged: it counts only while it is in the window.
     if (!g_ptr_array_find(pane->app->panes, other, NULL) || !other->live) return FALSE;
-    if (pane->cb.swap_with) pane->cb.swap_with(pane->cb.ctx, other->cb.ctx);
+    PendingSwap *swap = g_new0(PendingSwap, 1);
+    swap->app = pane->app;
+    swap->onto = pane;
+    swap->dragged = other;
+    g_idle_add(swap_when_idle, swap);
     return TRUE;
 }
 
@@ -593,6 +638,8 @@ static GtkWidget *close_button(DojoPane *pane, const char *tip) {
     GtkWidget *close = gtk_button_new_from_icon_name("window-close-symbolic");
     gtk_button_set_has_frame(GTK_BUTTON(close), FALSE);
     gtk_widget_set_tooltip_text(close, tip);
+    // The keys stay in the terminals: no button here takes them, so Enter or Space never presses one.
+    gtk_widget_set_focusable(close, FALSE);
     gtk_widget_set_focus_on_click(close, FALSE);
     g_signal_connect(close, "clicked", G_CALLBACK(on_close_clicked), pane);
     return close;
@@ -625,6 +672,7 @@ static void build_strip(DojoPane *pane) {
     gtk_widget_set_hexpand(pane->status, TRUE);
     pane->chevron = gtk_button_new_from_icon_name("pan-up-symbolic");
     gtk_button_set_has_frame(GTK_BUTTON(pane->chevron), FALSE);
+    gtk_widget_set_focusable(pane->chevron, FALSE);
     gtk_widget_set_focus_on_click(pane->chevron, FALSE);
     g_signal_connect(pane->chevron, "clicked", G_CALLBACK(on_strip_toggled), pane);
     gtk_box_append(GTK_BOX(line), mark_new(14));
@@ -719,6 +767,7 @@ static void build_cell(DojoPane *pane) {
     gtk_box_append(GTK_BOX(pane->box), pane->term);
 
     pane->tab = gtk_toggle_button_new();
+    gtk_widget_set_focusable(pane->tab, FALSE);
     gtk_widget_set_focus_on_click(pane->tab, FALSE);
     GtkWidget *tab_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     pane->tab_dot = gtk_label_new("●");
@@ -781,7 +830,7 @@ void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_ma
     else gtk_widget_remove_css_class(pane->box, "prompt");
     if (g_strcmp0(pane->state, state) != 0) {
         g_strlcpy(pane->state, state, sizeof pane->state);
-        reflow(pane->app);
+        count_panes(pane->app);
     }
 }
 
@@ -1093,6 +1142,7 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_header_bar_set_title_widget(GTK_HEADER_BAR(bar), title);
     GtkWidget *add = gtk_button_new_from_icon_name("list-add-symbolic");
     gtk_button_set_has_frame(GTK_BUTTON(add), FALSE);
+    gtk_widget_set_focusable(add, FALSE);
     gtk_widget_add_css_class(add, "dojo-add");
     gtk_widget_set_tooltip_text(add, "Add a terminal (Ctrl+Shift+T)");
     g_signal_connect(add, "clicked", G_CALLBACK(on_add_clicked), app);
@@ -1127,6 +1177,7 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     app->tabs = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     gtk_widget_add_css_class(app->tabs, "dojo-tabs");
     app->all_tab = gtk_toggle_button_new();
+    gtk_widget_set_focusable(app->all_tab, FALSE);
     gtk_widget_set_focus_on_click(app->all_tab, FALSE);
     GtkWidget *all_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     GtkWidget *all_name = gtk_label_new("All");
