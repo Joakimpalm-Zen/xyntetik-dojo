@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(Network)
 import Network
+#else
+import Glibc
+#endif
 
 /// A parsed HTTP/1.1 request. Only what the bus needs.
 public struct HTTPRequest: Equatable, Sendable {
@@ -64,6 +68,7 @@ public struct HTTPRequest: Equatable, Sendable {
     }
 }
 
+#if canImport(Network)
 /// The bus's HTTP server on the loopback interface. One request per connection.
 @MainActor
 public final class BusServer {
@@ -161,3 +166,157 @@ public final class BusServer {
         })
     }
 }
+#else
+/// The bus's HTTP server on the loopback interface. One request per connection.
+///
+/// Linux has no Network framework: a socket bound to 127.0.0.1, read on the main queue as the Mac's
+/// connections are. A reply is written on a queue of its own, so a client that reads slowly holds no pane.
+@MainActor
+public final class BusServer {
+    public typealias Handler = @MainActor (_ path: String, _ token: String?, _ body: Data) -> (status: Int, body: Data)
+
+    private final class Connection {
+        let fd: Int32
+        var source: DispatchSourceRead?
+        var buffer = Data()
+        init(fd: Int32) { self.fd = fd }
+    }
+
+    private let requested: UInt16
+    private let handler: Handler
+    private var fd: Int32 = -1
+    private var source: DispatchSourceRead?
+    private var connections: [Int32: Connection] = [:]
+    public private(set) var port: UInt16?
+    /// Takes a request it will answer later, by returning true; anything else goes to the handler.
+    public var deferred: (@MainActor (_ path: String, _ token: String?, _ body: Data,
+                                      _ reply: @escaping @MainActor (Int, Data) -> Void) -> Bool)?
+
+    /// - Parameter port: 0 picks a free port (tests); read `port` after `start`.
+    public init(port: UInt16, handler: @escaping Handler) throws {
+        requested = port
+        self.handler = handler
+    }
+
+    /// Starts listening; `ready` gets nil once the port is bound, or the error.
+    public func start(ready: @escaping @MainActor (Error?) -> Void) {
+        let failure = listen()
+        DispatchQueue.main.async { MainActor.assumeIsolated { ready(failure) } }
+    }
+
+    public func stop() {
+        source?.cancel()
+        source = nil
+        for connection in connections.values { connection.source?.cancel() }
+        connections = [:]
+    }
+
+    /// Binds 127.0.0.1 and listens. Nil, or the error.
+    private func listen() -> Error? {
+        func failed() -> Error {
+            let error = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            if fd >= 0 { close(fd); fd = -1 }
+            return error
+        }
+        fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue) | Int32(SOCK_NONBLOCK.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0)
+        guard fd >= 0 else { return failed() }
+        var yes: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = requested.bigEndian
+        address.sin_addr = in_addr(s_addr: UInt32(0x7f00_0001).bigEndian)
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, length) }
+        }
+        guard bound == 0, Glibc.listen(fd, 64) == 0 else { return failed() }
+        let named = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
+        }
+        guard named == 0 else { return failed() }
+        port = UInt16(bigEndian: address.sin_port)
+        let listening = fd
+        let source = DispatchSource.makeReadSource(fileDescriptor: listening, queue: .main)
+        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.accept() } }
+        source.setCancelHandler { close(listening) }
+        source.resume()
+        self.source = source
+        return nil
+    }
+
+    private func accept() {
+        while true {
+            let client = Glibc.accept(fd, nil, nil)
+            guard client >= 0 else { return }
+            _ = fcntl(client, F_SETFL, fcntl(client, F_GETFL) | O_NONBLOCK)
+            _ = fcntl(client, F_SETFD, FD_CLOEXEC)
+            let connection = Connection(fd: client)
+            let source = DispatchSource.makeReadSource(fileDescriptor: client, queue: .main)
+            source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.receive(connection) } }
+            source.setCancelHandler { close(client) }
+            connection.source = source
+            connections[client] = connection
+            source.resume()
+        }
+    }
+
+    private func receive(_ connection: Connection) {
+        var chunk = [UInt8](repeating: 0, count: 65536)
+        var ended = false
+        while true {
+            let n = read(connection.fd, &chunk, chunk.count)
+            if n > 0 { connection.buffer.append(contentsOf: chunk[0..<n]); continue }
+            if n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { ended = true }
+            if n < 0 && errno == EINTR { continue }
+            break
+        }
+        switch HTTPRequest.parse(connection.buffer) {
+        case .complete(let request):
+            // one request per connection: nothing more is read from it
+            connection.source?.suspend()
+            // D15 (b): the outside route has a token of its own, in a header of its own.
+            let token = request.path.hasPrefix("/outside") ? request.headers["x-dojo-outside-token"]
+                                                           : request.headers["x-dojo-token"]
+            if deferred?(request.path, token, request.body, { [weak self] status, body in
+                self?.reply(connection, status, body)
+            }) == true { return }
+            let result = handler(request.path, token, request.body)
+            reply(connection, result.status, result.body)
+        case .invalid:
+            connection.source?.suspend()
+            reply(connection, 400, Data(#"{"error":"bad request"}"#.utf8))
+        case .incomplete:
+            if ended { drop(connection, suspended: false) }
+        }
+    }
+
+    /// Writes the answer off the main queue, then closes. The connection's source is suspended here.
+    private func reply(_ connection: Connection, _ status: Int, _ body: Data) {
+        guard connections[connection.fd] === connection else { return }
+        let fd = connection.fd
+        let bytes = [UInt8](HTTPRequest.response(status: status, body: body))
+        DispatchQueue.global().async {
+            var sent = 0
+            var readable = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            while sent < bytes.count {
+                let n = bytes[sent...].withUnsafeBytes { send(fd, $0.baseAddress, $0.count, Int32(MSG_NOSIGNAL)) }
+                if n > 0 { sent += n; continue }
+                guard n < 0, errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR else { break }
+                // a client that takes nothing for five seconds is given up
+                if poll(&readable, 1, 5000) <= 0 { break }
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.drop(connection, suspended: true) } }
+        }
+    }
+
+    /// Closes a connection. A suspended source is resumed first: a source is cancelled only while it runs.
+    private func drop(_ connection: Connection, suspended: Bool) {
+        guard connections[connection.fd] === connection else { return }
+        connections[connection.fd] = nil
+        if suspended { connection.source?.resume() }
+        connection.source?.cancel()
+        connection.source = nil
+    }
+}
+#endif

@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 
 /// D15: the panes as a file any tool on this Mac can read, `~/.dojo/live.json`, readable by the owner

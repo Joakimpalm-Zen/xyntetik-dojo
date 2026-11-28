@@ -105,6 +105,14 @@ import Testing
         let found = path.split(separator: ":").map(String.init).first {
             FileManager.default.isExecutableFile(atPath: $0 + "/python3") && !["/bin", "/usr/bin"].contains($0)
         }
-        return found ?? "/usr/bin"
+        if let found { return found }
+        // python3 is only in a system folder, next to stty (a Linux host): a folder with a link to it alone
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("python-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let python = ["/usr/bin/python3", "/bin/python3"].first { FileManager.default.isExecutableFile(atPath: $0) }
+        guard let python, (try? FileManager.default.createSymbolicLink(atPath: folder.path + "/python3",
+                                                                       withDestinationPath: python)) != nil
+        else { return "/usr/bin" }
+        return folder.path
     }
 }

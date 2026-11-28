@@ -16,24 +16,36 @@ let testSettings: [SwiftSetting] = usingCLT && FileManager.default.fileExists(at
     ? [.unsafeFlags(["-plugin-path", cltTestingPlugins])]
     : []
 
+// The window is AppKit and SwiftUI, so the app and its tests are built on macOS only. On Linux the
+// package is XHSCore and its tests; CryptoKit's SHA-256 comes from swift-crypto there.
+var products: [Product] = []
+var targets: [Target] = [
+    .target(
+        name: "XHSCore",
+        dependencies: [.product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))]
+    ),
+    .testTarget(name: "XHSCoreTests", dependencies: ["XHSCore"], swiftSettings: testSettings),
+]
+#if os(macOS)
+products.append(.executable(name: "XyntetikDojo", targets: ["XHSApp"]))
+targets += [
+    .executableTarget(
+        name: "XHSApp",
+        dependencies: ["XHSCore", .product(name: "SwiftTerm", package: "SwiftTerm")]
+    ),
+    // Fixtures: bytes recorded from real harnesses, which the tests read by path (D38)
+    .testTarget(name: "XHSAppTests", dependencies: ["XHSApp"], exclude: ["Fixtures"], swiftSettings: testSettings),
+]
+#endif
+
 let package = Package(
     name: "XyntetikDojo",
     platforms: [.macOS(.v14)],
-    products: [
-        .executable(name: "XyntetikDojo", targets: ["XHSApp"]),
-    ],
+    products: products,
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.1"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
     ],
-    targets: [
-        .target(name: "XHSCore"),
-        .executableTarget(
-            name: "XHSApp",
-            dependencies: ["XHSCore", .product(name: "SwiftTerm", package: "SwiftTerm")]
-        ),
-        .testTarget(name: "XHSCoreTests", dependencies: ["XHSCore"], swiftSettings: testSettings),
-        // Fixtures: bytes recorded from real harnesses, which the tests read by path (D38)
-        .testTarget(name: "XHSAppTests", dependencies: ["XHSApp"], exclude: ["Fixtures"], swiftSettings: testSettings),
-    ],
+    targets: targets,
     swiftLanguageModes: [.v5]
 )
