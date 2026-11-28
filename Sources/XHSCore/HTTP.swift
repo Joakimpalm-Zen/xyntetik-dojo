@@ -160,10 +160,12 @@ public final class BusServer {
         }
         // A client that never sends its whole request gives the connection back after the deadline.
         waiting.insert(id)
-        DispatchQueue.main.asyncAfter(deadline: .now() + requestDeadline) { [weak self] in
+        // Out of the waiting set here and now, not when the cancel is reported: a receive already on the
+        // main queue behind this timer finds it gone and runs no request on a connection that was given up.
+        DispatchQueue.main.asyncAfter(deadline: .now() + requestDeadline) { [weak self, weak connection] in
             MainActor.assumeIsolated {
-                guard let self, self.waiting.contains(id) else { return }
-                connection.cancel()
+                guard let self, self.waiting.remove(id) != nil else { return }
+                connection?.cancel()
             }
         }
         connection.start(queue: .main)
@@ -173,7 +175,9 @@ public final class BusServer {
     private func receive(_ connection: NWConnection, _ buffer: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             MainActor.assumeIsolated {
-                guard let self, !self.stopped else { return connection.cancel() }
+                // Every receive comes while the whole request is still awaited; one that comes after the
+                // deadline gave the connection up, or after a stop, is dropped.
+                guard let self, !self.stopped, self.waiting.contains(ObjectIdentifier(connection)) else { return connection.cancel() }
                 var buffer = buffer
                 if let data { buffer.append(data) }
                 switch HTTPRequest.parse(buffer) {
@@ -314,9 +318,10 @@ public final class BusServer {
             connections[client] = connection
             source.resume()
             // A client that never sends its whole request gives the descriptor back after the deadline.
-            DispatchQueue.main.asyncAfter(deadline: .now() + requestDeadline) { [weak self] in
+            // Held weakly: a connection that was answered and closed is not kept until the timer.
+            DispatchQueue.main.asyncAfter(deadline: .now() + requestDeadline) { [weak self, weak connection] in
                 MainActor.assumeIsolated {
-                    guard let self, self.connections[client] === connection, !connection.answering else { return }
+                    guard let self, let connection, self.connections[client] === connection, !connection.answering else { return }
                     self.drop(connection)
                 }
             }
@@ -338,6 +343,7 @@ public final class BusServer {
             // one request per connection: nothing more is read from it
             connection.source?.suspend()
             connection.answering = true
+            connection.buffer = Data()   // the request is parsed: its bytes, up to a megabyte, are not kept
             // D15 (b): the outside route has a token of its own, in a header of its own.
             let token = request.path.hasPrefix("/outside") ? request.headers["x-dojo-outside-token"]
                                                            : request.headers["x-dojo-token"]
