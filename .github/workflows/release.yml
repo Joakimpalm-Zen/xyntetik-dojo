@@ -4,10 +4,13 @@ name: release
 # tag and puts it on the tag's release, making the release if there is none. The README's install line
 # fetches that file from the latest release, so its name carries no version. Built on the older Ubuntu
 # the runners have, so the package installs there and on everything newer. Run by hand, it builds the
-# package from the branch and keeps it with the run, to try, and touches no release.
+# package from the branch and keeps it with the run, to try, and touches no release. The same on a pull
+# request that changes how the package is made, so a change there is tried before a tag depends on it.
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths: ["packaging/linux/**", ".github/workflows/release.yml", "Package.swift", "Package.resolved"]
   workflow_dispatch:
 
 permissions:
