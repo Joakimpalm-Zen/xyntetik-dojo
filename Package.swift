@@ -36,6 +36,18 @@ targets += [
     // Fixtures: bytes recorded from real harnesses, which the tests read by path (D38)
     .testTarget(name: "XHSAppTests", dependencies: ["XHSApp"], exclude: ["Fixtures"], swiftSettings: testSettings),
 ]
+#else
+// The Linux window: GTK 4 and VTE through a small C layer (CDojoUI), with XHSCore under it.
+products.append(.executable(name: "xyntetik-dojo", targets: ["XHSLinux"]))
+targets += [
+    .systemLibrary(name: "CVte", pkgConfig: "vte-2.91-gtk4",
+                   providers: [.apt(["libvte-2.91-gtk4-dev", "libgtk-4-dev"])]),
+    .target(name: "CDojoUI", dependencies: ["CVte"]),
+    .executableTarget(
+        name: "XHSLinux",
+        dependencies: ["XHSCore", "CDojoUI", .product(name: "SwiftTerm", package: "SwiftTerm")]
+    ),
+]
 #endif
 
 let package = Package(

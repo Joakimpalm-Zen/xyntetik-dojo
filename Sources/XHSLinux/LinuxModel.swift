@@ -1,0 +1,559 @@
+import CDojoUI
+import Foundation
+import XHSCore
+
+/// The Linux window's state: the panes, the bus and its HTTP server. The Mac's is `AppModel`; what the two
+/// share is in XHSCore, and what is here follows `AppModel` step for step where the platform allows.
+///
+/// Not here yet, and on the Mac: tabs, renaming a pane, swapping two, the coordinator's menu, the Runner
+/// strip and its model choice, notifications, and reopening a remote pane whose connection dropped.
+@MainActor
+final class LinuxModel {
+    struct StatePaths {
+        let root: URL
+        var runnerHome: URL { root.appendingPathComponent("runner") }
+        var hostsFile: URL { root.appendingPathComponent("hosts") }
+        var foldersFile: URL { root.appendingPathComponent("folders") }
+        var panesFile: URL { root.appendingPathComponent("panes.json") }
+        var unrestrictedFile: URL { root.appendingPathComponent("unrestricted") }
+        var relayFile: URL { root.appendingPathComponent("relay") }
+        var auditFolder: URL { root.appendingPathComponent("audit") }
+        var liveFile: URL { root.appendingPathComponent("live.json") }
+        var outsideSwitch: URL { root.appendingPathComponent("outside") }
+        var outsideTokenFile: URL { root.appendingPathComponent("outside-token") }
+    }
+
+    struct Item {
+        var name: String
+        let kind: HarnessKind
+        let unrestricted: Bool
+        let pane: LinuxPane
+        /// The start folder as given, empty for the home folder.
+        let directory: String
+        /// Reopened with no session to resume. The header says so.
+        var startedFresh = false
+    }
+
+    let bus = Bus()
+    let port: Int
+    /// A launch proof with no person at the screen (DOJO_SMOKE=1): a state folder of its own, no tools
+    /// copied, one shell pane, and the app quits by itself.
+    let smoke: Bool
+    let state: StatePaths
+    private let loginShell: String
+    private(set) var items: [Item] = []
+    private var app: OpaquePointer?
+    private var server: BusServer?
+    private var timer: DispatchSourceTimer?
+    private var ticks = 0
+    private var tokens: [String: String] = [:]
+    private var remoteShells: [String: RemoteShell] = [:]
+    /// Each remote pane's end of its own forward to the bus.
+    private var remotePorts: [ObjectIdentifier: Int] = [:]
+    /// D12: the port here where a remote Runner pane's forward brings its host's Runner.
+    private var runnerForwards: [ObjectIdentifier: Int] = [:]
+    private var piFlagCheck: Task<Bool, Never>?
+    /// Saved panes not opened yet, offered until they reopen or the owner dismisses them.
+    private var lastPanes: [SavedPane] = []
+    private var reopenProblem = ""
+    /// Set while quitting: the panes close, and the list of them must outlive that.
+    private var keepingList = false
+    private let live: LiveState
+    private lazy var outside = OutsideRoute(switchFile: state.outsideSwitch, tokenFile: state.outsideTokenFile, port: port)
+    private var problem = "" { didSet { showProblem() } }
+
+    init() {
+        let env = ProcessInfo.processInfo.environment
+        smoke = env["DOJO_SMOKE"] == "1"
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let root = smoke
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("dojo-smoke-\(UUID().uuidString)")
+            : home.appendingPathComponent(".dojo")
+        state = StatePaths(root: root)
+        let wanted = env["DOJO_PORT"].flatMap { Int($0) }
+        port = wanted.flatMap { (1...65535).contains($0) ? $0 : nil } ?? Launcher.defaultPort
+        live = LiveState(url: state.liveFile)
+        loginShell = LinuxModel.userShell()
+        if let wanted, wanted != port { problem = "DOJO_PORT is \(wanted); a port is 1 to 65535. Using \(port)." }
+    }
+
+    /// Runs the window until it closes. Returns the exit status.
+    func run() -> Int32 {
+        var callbacks = DojoAppCallbacks()
+        callbacks.ctx = Unmanaged.passUnretained(self).toOpaque()
+        callbacks.activate = { ctx, app in
+            guard let ctx, let app else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).activated(app) }
+        }
+        callbacks.add = { ctx, kind, host, folder, name, unrestricted in
+            guard let ctx, let kind, let harness = HarnessKind(rawValue: String(cString: kind)) else { return nil }
+            let host = host.map { String(cString: $0) } ?? "", folder = folder.map { String(cString: $0) } ?? ""
+            let name = name.map { String(cString: $0) } ?? ""
+            let trouble = MainActor.assumeIsolated {
+                LinuxModel.from(ctx).picked(kind: harness, host: host, name: name, directory: folder, unrestricted: unrestricted != 0)
+            }
+            return trouble.flatMap { strdup($0) }
+        }
+        callbacks.saved = { ctx, reopen in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { reopen != 0 ? LinuxModel.from(ctx).reopenLast() : LinuxModel.from(ctx).dismissLastPanes() }
+        }
+        callbacks.closing = { ctx in
+            guard let ctx else { return 1 }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).closeAll() }
+            return 1
+        }
+        return dojo_app_run("com.xyntetik.dojo", callbacks)
+    }
+
+    private nonisolated static func from(_ ctx: UnsafeMutableRawPointer) -> LinuxModel {
+        Unmanaged<LinuxModel>.fromOpaque(ctx).takeUnretainedValue()
+    }
+
+    /// The window is up: the tools, the lists, the bus and its server, as `AppModel.init` on the Mac.
+    private func activated(_ app: OpaquePointer) {
+        self.app = app
+        showProblem()
+        // The tools come first, so the recent lists are read from the right folder.
+        if !smoke, let trouble = ToolInstall.copy() { problem = trouble }
+        lastPanes = SavedPanes.load(state.panesFile)
+        // D21.2: one line per bus operation, in the app's own folder (a smoke's is an isolated one).
+        bus.record = BusRecord(directory: state.auditFolder)
+        bus.onChange = { [weak self] in
+            guard let self else { return }
+            self.refreshHeaders()
+            // D15: the panes as a file other tools can read (LiveState), at most once a second.
+            self.live.changed { [weak self] in self?.bus.all ?? [] }
+        }
+        live.write([])
+        bus.onSession = { [weak self] in self?.savePanes() }
+        startServer()
+        // "dojo install" once the bus is up, off the main thread (D39)
+        if !smoke {
+            ToolInstall.install { [weak self] trouble in
+                MainActor.assumeIsolated {
+                    if let trouble { self?.problem = trouble }
+                }
+            }
+        }
+        refreshOutside()
+        showSaved()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.bus.tick()
+                self.ticks += 1
+                if self.ticks % 5 == 0 {
+                    self.fillRunnerHeader()
+                    self.refreshOutside()
+                }
+            }
+        }
+        timer.resume()
+        self.timer = timer
+        if smoke { runSmoke() }
+    }
+
+    private func showProblem() {
+        if let app { dojo_app_set_problem(app, problem) }
+    }
+
+    // MARK: headers
+
+    /// What the Mac's header says beside the name, in one line.
+    private func detail(_ item: Item, _ info: Bus.Info?) -> String {
+        var parts = [item.kind.title]
+        if let host = info?.host, !host.isEmpty { parts.append(host) }
+        if let role = info?.role, !role.isEmpty { parts.append(role) }
+        if Permissions.unrestricted(item.kind, ticked: item.unrestricted) { parts.append("unrestricted") }
+        if item.startedFresh { parts.append("started fresh") }
+        if !item.directory.isEmpty { parts.append((item.directory as NSString).lastPathComponent) }
+        if let model = info?.model, !model.isEmpty { parts.append(model) }
+        if let label = info?.label, !label.isEmpty { parts.append(label) }
+        if let queued = info?.queued, queued > 0 {
+            parts.append(info?.draft == true ? "\(queued) queued, unsent text here"
+                         : info?.needsOwnerEnter == true ? "\(queued) queued, Enter needed (typed before paste, head hidden)"
+                         : info?.noComposer == true ? "\(queued) queued, no composer on screen" : "\(queued) queued")
+        } else if info?.needsOwnerEnter == true {
+            parts.append("Enter needed: typed before paste, composer head hidden")
+        } else if info?.noComposer == true {
+            parts.append("Enter held, message not in a free composer")
+        }
+        parts.append(info?.state.rawValue ?? "")
+        return parts.filter { !$0.isEmpty }.joined(separator: "  \u{00B7}  ")
+    }
+
+    private func refreshHeaders() {
+        for item in items {
+            let info = bus.info(item.name)
+            item.pane.setHeader(name: item.name, detail: detail(item, info), state: info?.state ?? .starting)
+        }
+    }
+
+    // MARK: Runner
+
+    /// The Runner pane starting or serving on `host` ("" for this machine). One a machine (D12).
+    private func runnerPane(host: String) -> Bus.Info? {
+        bus.all.last { $0.kind == .runner && $0.host == host && $0.state != .exited }
+    }
+
+    /// Where this machine reaches a Runner pane's server: its own 8080, or a remote pane's forward (D12).
+    private func runnerURL(of pane: Bus.Info) -> String? {
+        guard !pane.host.isEmpty else { return Launcher.runnerURL }
+        guard let item = items.first(where: { $0.name == pane.name }), let port = runnerForwards[ObjectIdentifier(item.pane)] else { return nil }
+        return Launcher.runnerURL(forward: port)
+    }
+
+    /// A Runner pane shows the model it serves once its server answers, each at its own URL.
+    private func fillRunnerHeader() {
+        let waiting = bus.all.filter { $0.kind == .runner && $0.state == .running && ($0.model.isEmpty || $0.model.hasPrefix("fetching ")) }
+        for pane in waiting {
+            guard let url = runnerURL(of: pane) else { continue }
+            Task {
+                guard let served = await Launcher.fetchServed(at: url) else { return }
+                bus.setModel(pane.name, served.model)
+            }
+        }
+    }
+
+    /// The Runner a pi pane here uses: this machine's own when it answers, else a remote Runner pane that
+    /// serves, through its forward (D12). nil: no Runner answers.
+    private func runnerForLocalPi() async -> (url: String, model: String)? {
+        if let model = await Launcher.fetchRunnerModel() { return (Launcher.runnerURL, model) }
+        for pane in bus.all.reversed() where pane.kind == .runner && !pane.host.isEmpty && pane.state == .running {
+            guard let url = runnerURL(of: pane), let model = await Launcher.fetchRunnerModel(at: url) else { continue }
+            return (url, model)
+        }
+        return nil
+    }
+
+    // MARK: panes
+
+    private func takenPaneNames(excludingLive: Set<String> = [], claiming saved: String? = nil) -> Set<String> {
+        var pending = lastPanes
+        if let saved, let index = pending.firstIndex(where: { $0.name == saved }) { pending.remove(at: index) }
+        return Set(bus.names.filter { !excludingLive.contains($0) } + pending.map(\.name))
+    }
+
+    private func paneNameProblem(_ name: String, excludingLive: Set<String> = [], claiming saved: String? = nil) -> String? {
+        guard PaneNames.isValid(name) else { return PaneNames.rule }
+        guard takenPaneNames(excludingLive: excludingLive, claiming: saved).contains(name) else { return nil }
+        return bus.names.contains(name) && !excludingLive.contains(name) ? "\(name) is already open."
+            : "Reopen or dismiss the saved pane named \(name) first."
+    }
+
+    /// The picker's Open. The tick is remembered for the harness, as on the Mac (D21.1).
+    private func picked(kind: HarnessKind, host: String, name: String, directory: String, unrestricted: Bool) -> String? {
+        let trouble = addPane(kind: kind, host: host, name: name, directory: directory, unrestricted: unrestricted)
+        if trouble == nil, kind.isAgent { _ = Permissions.remember(kind, ticked: unrestricted, in: state.unrestrictedFile) }
+        return trouble
+    }
+
+    /// Adds a pane and starts its harness. Returns a message for the picker when the input is not usable.
+    /// `directory` is the start folder: here it must exist (~ is expanded); on a host it is passed as typed.
+    @discardableResult
+    func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String = "",
+                 unrestricted: Bool = false, session: String? = nil, reopened: Bool = false, claiming saved: String? = nil) -> String? {
+        guard let app else { return "The window is not up yet." }
+        let host = rawHost.trimmingCharacters(in: .whitespaces)
+        if !host.isEmpty, !Hosts.isValid(host) {
+            return "Host is an ssh destination such as box or user@box."
+        }
+        if kind == .runner, let pane = runnerPane(host: host) {
+            return "Runner is already \(pane.state == .running ? "serving" : "starting") in \(pane.name)"
+                + (host.isEmpty ? "." : " on \(host).")
+        }
+        // Plan a stopped Runner's replacement, but validate before closing anything.
+        let replacing = kind == .runner ? items.filter {
+            $0.kind == .runner && bus.info($0.name)?.state == .exited && bus.info($0.name)?.host == host
+        }.map(\.name) : []
+        var directory = rawDirectory.trimmingCharacters(in: .whitespaces)
+        if host.isEmpty, !directory.isEmpty {
+            directory = (directory as NSString).expandingTildeInPath
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDir), isDir.boolValue else {
+                return "No folder at \(directory)."
+            }
+        }
+        var name = rawName.trimmingCharacters(in: .whitespaces).lowercased()
+        if name.isEmpty {
+            name = PaneNames.next(for: kind, taken: takenPaneNames(excludingLive: Set(replacing), claiming: saved))
+        }
+        if let problem = paneNameProblem(name, excludingLive: Set(replacing), claiming: saved) { return problem }
+        for name in replacing { close(name) }
+        let pane = LinuxPane(app: app, name: name, kind: kind)
+        pane.onExit = { [weak self, weak pane] _ in if let pane { self?.bus.setState(pane.paneName, .exited) } }
+        pane.onClose = { [weak self, weak pane] in if let pane { self?.close(pane.paneName) } }
+        // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
+        pane.onOwnerInput = { [weak self, weak pane] key in if let pane { self?.bus.noteOwnerInput(pane.paneName, key) } }
+        let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, io: pane)
+        tokens[name] = token
+        if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }
+        if !directory.isEmpty { _ = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
+        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, pane: pane, directory: directory))
+        if let session { bus.setSession(name, session) }
+        if let saved, let index = lastPanes.firstIndex(where: { $0.name == saved }) { lastPanes.remove(at: index) }
+        savePanes()
+        showSaved()
+        refreshHeaders()
+        // After the window has laid the pane out, so the program starts on a terminal of the pane's own size.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak pane] in
+            guard let self, let pane else { return }
+            Task { await self.launch(pane, kind: kind, host: host, token: token, directory: directory, unrestricted: unrestricted,
+                                     saved: session, reopened: reopened) }
+        }
+        pane.focus()
+        return nil
+    }
+
+    private func launch(_ pane: LinuxPane, kind: HarnessKind, host: String, token: String, directory: String, unrestricted: Bool,
+                        saved: String?, reopened: Bool) async {
+        var session = saved
+        if kind == .pi {
+            // Claude Code and Codex report their session through hooks; a pi that can take one is given it.
+            let listed = host.isEmpty ? await piListsSession() : false
+            guard items.contains(where: { $0.pane === pane }) else { return }
+            session = Launcher.piSession(saved: saved, host: host, listed: listed, newId: UUID().uuidString.lowercased())
+            bus.setSession(pane.paneName, session)
+            savePanes()
+        }
+        if Launcher.startsFresh(kind: kind, reopened: reopened, saved: saved, session: session),
+           let index = items.firstIndex(where: { $0.pane === pane }) {
+            items[index].startedFresh = true
+            refreshHeaders()
+        }
+        var model: String?
+        var piRunnerURL: String?
+        if kind == .pi, host.isEmpty {
+            let runner = await runnerForLocalPi()
+            guard items.contains(where: { $0.pane === pane }) else { return }
+            guard let runner else {
+                bus.setModel(pane.paneName, "Runner offline")
+                start(pane, Launcher.runnerOfflinePlan())
+                return
+            }
+            model = runner.model
+            // this machine's own Runner needs no variable; a remote one is named by its forward
+            if runner.url != Launcher.runnerURL { piRunnerURL = runner.url }
+            bus.setModel(pane.paneName, runner.model)
+        }
+        // A pi pane on a host with a Dojo Runner pane uses that Runner, on Dojo's port there (D12).
+        if kind == .pi, !host.isEmpty, runnerPane(host: host) != nil { piRunnerURL = Launcher.hostRunnerURL }
+        // A remote host is asked which shell it runs commands in: cmd.exe (Windows) or a POSIX shell.
+        var remoteShell = RemoteShell.posix
+        var msysBash: String?
+        var note: String?
+        if !host.isEmpty {
+            (remoteShell, msysBash, note) = await Launcher.probeRemoteShell(host: host)
+            remoteShells[pane.paneName] = remoteShell
+        }
+        guard items.contains(where: { $0.pane === pane }) else { return }
+        var remotePort: Int?
+        if !host.isEmpty {
+            remotePort = Launcher.remotePort(taken: Set(remotePorts.values))
+            remotePorts[ObjectIdentifier(pane)] = remotePort
+        }
+        var runnerForward: Int?
+        if kind == .runner, !host.isEmpty {
+            guard let free = Launcher.runnerForwardPort(taken: Set(runnerForwards.values)) else {
+                pane.feed(text: "No port in \(Launcher.runnerForwardPorts) is free here for this host's Runner.\r\n")
+                return
+            }
+            runnerForward = free
+            runnerForwards[ObjectIdentifier(pane)] = free
+        }
+        if let note { pane.feed(text: note + "\r\n\r\n") }
+        start(pane, Launcher.plan(kind: kind, paneName: pane.paneName, host: host.isEmpty ? nil : host, port: port,
+                                  token: token, runnerModel: model, loginShell: loginShell, remoteShell: remoteShell,
+                                  directory: directory, unrestricted: unrestricted, remotePort: remotePort, session: session,
+                                  runnerForward: runnerForward, runnerURL: piRunnerURL, msysBash: msysBash,
+                                  runnerHome: state.runnerHome.path))
+    }
+
+    private func start(_ pane: LinuxPane, _ plan: LaunchPlan) {
+        let env = Launcher.paneEnvironment(from: ProcessInfo.processInfo.environment, adding: plan.environment)
+        pane.startProcess(executable: plan.executable, args: plan.args,
+                          environment: env.map { "\($0.key)=\($0.value)" }.sorted(),
+                          currentDirectory: plan.directory ?? NSHomeDirectory())
+    }
+
+    func close(_ name: String) {
+        guard let item = items.first(where: { $0.name == name }) else { return }
+        let id = ObjectIdentifier(item.pane)
+        item.pane.remove()
+        bus.remove(name)
+        remotePorts[id] = nil
+        runnerForwards[id] = nil
+        tokens[name] = nil
+        remoteShells[name] = nil
+        items.removeAll { $0.name == name }
+        // The keys go to a pane that is left, or the next key would reach no pane at all.
+        items.last?.pane.focus()
+        savePanes()
+    }
+
+    /// Quitting, and the end of a smoke. The list stays: this is what the next launch offers to reopen.
+    private func closeAll() {
+        timer?.cancel()
+        timer = nil
+        keepingList = true
+        for item in items { close(item.name) }
+        keepingList = false
+        server?.stop()
+        server = nil
+        live.remove()
+        outside.off()
+        bus.outsideToken = nil
+    }
+
+    /// The owner switched the outside route on or off: the token file and the bus follow within seconds.
+    private func refreshOutside() {
+        guard server != nil else { return }
+        outside.refresh()
+        bus.outsideToken = outside.token
+    }
+
+    // MARK: reopening
+
+    /// Whether the local pi knows --session-id, asked once per run.
+    private func piListsSession() async -> Bool {
+        let shell = loginShell
+        let check = piFlagCheck ?? Task { await Launcher.helpLists("--session-id", command: "pi --help", loginShell: shell) }
+        piFlagCheck = check
+        return await check.value
+    }
+
+    private func savePanes() {
+        guard !keepingList, !smoke else { return }
+        let opened = items.map { item in
+            SavedPane(kind: item.kind, host: bus.info(item.name)?.host ?? "", directory: item.directory, name: item.name,
+                      unrestricted: item.unrestricted, session: bus.sessionId(item.name),
+                      coordinator: bus.coordinatorName == item.name, mayRead: (bus.info(item.name)?.reads ?? []).sorted())
+        }
+        SavedPanes.save(opened + lastPanes, to: state.panesFile)
+    }
+
+    private func showSaved() {
+        guard let app else { return }
+        let names = lastPanes.map(\.name).joined(separator: ", ")
+        dojo_app_set_saved(app, lastPanes.isEmpty ? "" : "From last time: \(names)")
+    }
+
+    /// The saved-pane button. Nothing reopens by itself. The coordinator mark and the read grants come back
+    /// once every pane is open, since a grant names another pane.
+    private func reopenLast() {
+        let panes = lastPanes
+        guard !panes.isEmpty else { return }
+        var errors: [String] = []
+        var restored: [SavedPane] = []
+        keepingList = true
+        for pane in panes {
+            if let trouble = addPane(kind: pane.kind, host: pane.host, name: pane.name, directory: pane.directory,
+                                     unrestricted: pane.unrestricted, session: pane.session, reopened: true, claiming: pane.name) {
+                errors.append("\(pane.name): \(trouble)")
+            } else {
+                restored.append(pane)
+            }
+        }
+        for pane in restored {
+            if pane.coordinator, let trouble = bus.setCoordinator(pane.name) { errors.append("\(pane.name): \(trouble)") }
+            for target in pane.mayRead where bus.info(target) != nil {
+                if let trouble = bus.setRead(pane.name, of: target, allowed: true) { errors.append("\(pane.name): \(trouble)") }
+            }
+        }
+        keepingList = false
+        let message = errors.joined(separator: " ")
+        if !message.isEmpty || problem == reopenProblem { problem = message }
+        reopenProblem = message
+        // Preserve saved panes on disk when every pane failed to open.
+        if !items.isEmpty { savePanes() }
+        showSaved()
+    }
+
+    /// Only an explicit dismissal discards saved panes that have not opened.
+    private func dismissLastPanes() {
+        lastPanes = []
+        if problem == reopenProblem { problem = "" }
+        reopenProblem = ""
+        savePanes()
+        showSaved()
+    }
+
+    // MARK: bus server
+
+    /// Listens on the bus port. A copy that was just quit may still hold the port for a moment, so a refused
+    /// port is tried again for five seconds before it is a problem.
+    private func startServer(attempt: Int = 0) {
+        do {
+            let bus = self.bus
+            let server = try BusServer(port: UInt16(port)) { path, token, body in
+                bus.handle(path: path, token: token, body: body)
+            }
+            bus.relayConfig = state.relayFile
+            server.deferred = { path, token, body, reply in bus.relay(path: path, token: token, body: body, reply: reply) }
+            self.server = server
+            let port = self.port
+            server.start { [weak self] error in
+                guard let self, let error else { return }
+                self.server = nil
+                if attempt < 10 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.startServer(attempt: attempt + 1) }
+                } else {
+                    self.problem = "The bus could not listen on 127.0.0.1:\(port) (\(error)). Is another copy running?"
+                }
+            }
+        } catch {
+            problem = "The bus could not start on 127.0.0.1:\(port): \(error)"
+        }
+    }
+
+    // MARK: smoke
+
+    /// One shell pane waits for a line and answers `ok` and the line. The line is written to it as the bus
+    /// writes; its screen must show the answer, as text the bus can read, and the pane must be seen to end.
+    /// With SHOT=file.png a picture of the window is written first. Then the app quits: status 0 when all
+    /// of it held.
+    private func runSmoke() {
+        if let trouble = addPane(kind: .shell, host: "", name: "smoke") {
+            print("DOJO_SMOKE failed: \(trouble)")
+            exit(1)
+        }
+        let deadline = Date().addingTimeInterval(15)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.items.first?.pane.write(Array("dojo\n".utf8))
+        }
+        func check() {
+            let info = bus.info("smoke")
+            let shown = items.first?.pane.screenText().contains("ok dojo") == true
+            if shown, info?.state == .exited {
+                if let shot = ProcessInfo.processInfo.environment["SHOT"], let app {
+                    print(dojo_app_screenshot(app, shot) == 1 ? "DOJO_SMOKE shot \(shot)" : "DOJO_SMOKE could not write \(shot)")
+                }
+                print("DOJO_SMOKE ok: the pane answered the line and ended, the bus on 127.0.0.1:\(port)")
+                finish(0)
+            } else if Date() > deadline {
+                print("DOJO_SMOKE failed: shown=\(shown) state=\(info?.state.rawValue ?? "none") screen=\(items.first?.pane.screenText() ?? "")")
+                finish(1)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { check() }
+            }
+        }
+        check()
+    }
+
+    private func finish(_ status: Int32) {
+        closeAll()
+        try? FileManager.default.removeItem(at: state.root)
+        exit(status)
+    }
+
+    private static func userShell() -> String {
+        if let entry = getpwuid(getuid()), let shell = entry.pointee.pw_shell {
+            let path = String(cString: shell)
+            if FileManager.default.isExecutableFile(atPath: path) { return path }
+        }
+        return "/bin/sh"
+    }
+}
