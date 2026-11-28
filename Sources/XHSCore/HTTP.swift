@@ -74,10 +74,14 @@ public struct HTTPRequest: Equatable, Sendable {
 public final class BusServer {
     public typealias Handler = @MainActor (_ path: String, _ token: String?, _ body: Data) -> (status: Int, body: Data)
 
+    /// How long a connection has to send its whole request before it is closed.
+    public var requestDeadline: TimeInterval = 10
     private let listener: NWListener
     private let handler: Handler
     /// The connections that are open, so that stopping ends them too.
     private var connections: [ObjectIdentifier: NWConnection] = [:]
+    /// Those of them whose whole request has not come yet.
+    private var waiting: Set<ObjectIdentifier> = []
     /// Takes a request it will answer later, by returning true; anything else goes to the handler.
     public var deferred: (@MainActor (_ path: String, _ token: String?, _ body: Data,
                                       _ reply: @escaping @MainActor (Int, Data) -> Void) -> Bool)?
@@ -121,6 +125,7 @@ public final class BusServer {
         // or the client would wait out its own timeout on a server that is gone.
         for connection in connections.values { connection.cancel() }
         connections = [:]
+        waiting = []
     }
 
     private func accept(_ connection: NWConnection) {
@@ -137,9 +142,19 @@ public final class BusServer {
         connection.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated {
                 switch state {
-                case .cancelled, .failed: self?.connections[id] = nil
+                case .cancelled, .failed:
+                    self?.connections[id] = nil
+                    self?.waiting.remove(id)
                 default: break
                 }
+            }
+        }
+        // A client that never sends its whole request gives the connection back after the deadline.
+        waiting.insert(id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + requestDeadline) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.waiting.contains(id) else { return }
+                connection.cancel()
             }
         }
         connection.start(queue: .main)
@@ -154,6 +169,7 @@ public final class BusServer {
                 if let data { buffer.append(data) }
                 switch HTTPRequest.parse(buffer) {
                 case .complete(let request):
+                    self.waiting.remove(ObjectIdentifier(connection))
                     // D15 (b): the outside route has a token of its own, in a header of its own.
                     let token = request.path.hasPrefix("/outside") ? request.headers["x-dojo-outside-token"]
                                                                    : request.headers["x-dojo-token"]
@@ -164,6 +180,7 @@ public final class BusServer {
                     let result = self.handler(request.path, token, request.body)
                     self.reply(connection, result.status, result.body)
                 case .invalid:
+                    self.waiting.remove(ObjectIdentifier(connection))
                     self.reply(connection, 400, Data(#"{"error":"bad request"}"#.utf8))
                 case .incomplete:
                     if isComplete || error != nil {
@@ -202,6 +219,8 @@ public final class BusServer {
         init(fd: Int32) { self.fd = fd }
     }
 
+    /// How long a connection has to send its whole request before it is closed.
+    public var requestDeadline: TimeInterval = 10
     private let requested: UInt16
     private let handler: Handler
     private var fd: Int32 = -1
@@ -283,6 +302,13 @@ public final class BusServer {
             connection.source = source
             connections[client] = connection
             source.resume()
+            // A client that never sends its whole request gives the descriptor back after the deadline.
+            DispatchQueue.main.asyncAfter(deadline: .now() + requestDeadline) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.connections[client] === connection, !connection.answering else { return }
+                    self.drop(connection)
+                }
+            }
         }
     }
 
