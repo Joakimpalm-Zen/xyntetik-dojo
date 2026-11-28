@@ -76,9 +76,18 @@ Or let the agent you already have do it. Paste this into Claude Code, Codex, Ant
 <a id="install-ubuntu"></a>
 ### Ubuntu
 
-Built and tested on Ubuntu 26.04 (GNOME on Wayland, x86_64). There is no package yet: you build it from this source, which takes a few minutes, and it installs into your home folder without root.
+One package, for Ubuntu 24.04 or later on x86_64 (built and tested on 26.04, GNOME on Wayland):
 
-1. The libraries the window is built on (GTK 4 and the VTE terminal), and what the Swift toolchain needs:
+```sh
+curl -LO https://github.com/Joakimpalm-Zen/xyntetik-dojo/releases/latest/download/xyntetik-dojo_amd64.deb
+sudo apt install ./xyntetik-dojo_amd64.deb
+```
+
+`apt` brings the libraries it needs (GTK 4 and the VTE terminal). Xyntetik Dojo is then in the applications menu, and `xyntetik-dojo` opens it from a terminal. The same two lines get a newer version, and `sudo apt remove xyntetik-dojo` takes it out; `~/.dojo` stays.
+
+Or build it yourself, which installs into your home folder without root:
+
+1. The libraries the window is built on, and what the Swift toolchain needs:
 
 ```sh
 sudo apt install git python3 pkg-config libgtk-4-dev libvte-2.91-gtk4-dev \
@@ -103,7 +112,7 @@ cd xyntetik-dojo
 make linux-install
 ```
 
-That puts the app in `~/.local/lib/xyntetik-dojo`, an `xyntetik-dojo` command in `~/.local/bin` and Xyntetik Dojo in the applications menu. Run `make linux-install` again after a `git pull` to update it, and `sh packaging/linux/install.sh uninstall` to take it out; `~/.dojo` stays.
+That puts the app in `~/.local/lib/xyntetik-dojo`, an `xyntetik-dojo` command in `~/.local/bin` and Xyntetik Dojo in the applications menu. It runs with the Swift you built it with, so keep that toolchain. Run `make linux-install` again after a `git pull` to update it, and `sh packaging/linux/install.sh uninstall` to take it out; `~/.dojo` stays.
 
 The same on Ubuntu as on a Mac: the panes, the tabs, the bus and the `dojo` command, renaming and swapping panes, the Runner strip, notifications and the picker. [What differs on Ubuntu](docs/guide.md#ubuntu), the keys among them, and what is not there yet.
 

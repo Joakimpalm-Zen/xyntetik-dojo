@@ -10,7 +10,7 @@ SIGN := $(shell security find-identity -v -p codesigning 2>/dev/null | grep -q '
 # sandbox cannot start inside Homebrew's.
 SWIFT_BUILD_FLAGS ?=
 
-.PHONY: build test icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-install
+.PHONY: build test icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-install linux-deb
 
 hooks:
 	git config core.hooksPath .githooks
@@ -125,6 +125,12 @@ linux-smoke: linux
 # The app in ~/.local, with a launcher for the applications menu. No root.
 linux-install: linux
 	sh packaging/linux/install.sh
+
+# The Ubuntu package, build/xyntetik-dojo_<version>_<arch>.deb, with the Swift runtime inside the program:
+# `sudo apt install ./build/xyntetik-dojo_*.deb` installs it with the libraries it needs. The release
+# workflow builds the one on the releases page with this.
+linux-deb:
+	sh packaging/linux/make-deb.sh
 
 clean:
 	rm -rf build .build
