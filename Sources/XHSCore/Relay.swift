@@ -75,6 +75,12 @@ public enum Relay {
     /// they had not begun when the program ended, and its output was lost with an exit code of 0 (D72).
     public static func run(program: String, words: [String], pane: String, timeout: TimeInterval = Relay.timeout,
                            finish: @escaping @Sendable (Outcome) -> Void) {
+        run(program: program, words: words, pane: pane, timeout: timeout, looked: nil, finish: finish)
+    }
+
+    /// The same, telling a test how many times the run looked at the pipes and the program (`looked`).
+    static func run(program: String, words: [String], pane: String, timeout: TimeInterval,
+                    looked: (@Sendable (Int) -> Void)?, finish: @escaping @Sendable (Outcome) -> Void) {
         DispatchQueue.global().async {
             let process = Process(), outPipe = Pipe(), errPipe = Pipe(), exited = DispatchSemaphore(value: 0)
             process.executableURL = URL(fileURLWithPath: program)
@@ -90,32 +96,56 @@ public enum Relay {
                 finish(Outcome(code: 127, stdout: "", stderr: "\(error)\n", timedOut: false, truncated: false))
                 return
             }
+            // The pipes live as long as this block reads their descriptors.
+            defer { withExtendedLifetime((outPipe, errPipe)) {} }
             var out = Sink(outPipe.fileHandleForReading.fileDescriptor), err = Sink(errPipe.fileHandleForReading.fileDescriptor)
-            let deadline = Date().addingTimeInterval(timeout)
-            var timedOut = false, killAt: Date?
+            var chunk = [UInt8](repeating: 0, count: 65536)
+            let deadline = DispatchTime.now() + timeout
+            var timedOut = false, killAt: DispatchTime?, giveUpAt: DispatchTime?
+            var looks = 0, ended = false
             while true {
-                // Up to a fiftieth of a second for something to read, then a look at the program.
-                var fds = [pollfd(fd: out.fd, events: Int16(POLLIN), revents: 0), pollfd(fd: err.fd, events: Int16(POLLIN), revents: 0)]
-                _ = poll(&fds, 2, 20)
-                let ended = exited.wait(timeout: .now()) == .success
-                out.take()
-                err.take()
+                looks += 1
+                if out.ended && err.ended {
+                    // Both pipes are at their end, which poll would report at once, every time: a program
+                    // that closed its output and works on, and any program in the moment between its end
+                    // and the word of it. Nothing is left to read, so the wait is for the program alone,
+                    // until the next moment something is to be done about it.
+                    ended = exited.wait(timeout: killAt ?? giveUpAt ?? deadline) == .success
+                } else {
+                    // Up to a fiftieth of a second for something to read, then a look at the program. A pipe
+                    // at its end is left out of the poll (a negative descriptor is passed over).
+                    var fds = [pollfd(fd: out.ended ? -1 : out.fd, events: Int16(POLLIN), revents: 0),
+                               pollfd(fd: err.ended ? -1 : err.fd, events: Int16(POLLIN), revents: 0)]
+                    _ = poll(&fds, 2, 20)
+                    ended = exited.wait(timeout: .now()) == .success
+                    out.take(&chunk)
+                    err.take(&chunk)
+                }
                 if ended { break }
-                if !timedOut, Date() >= deadline {
+                if !timedOut, DispatchTime.now() >= deadline {
                     timedOut = true
                     process.terminate()
-                    killAt = Date().addingTimeInterval(1)
-                } else if let at = killAt, Date() >= at {
+                    killAt = .now() + 1
+                } else if let at = killAt, DispatchTime.now() >= at {
                     kill(process.processIdentifier, SIGKILL)
                     killAt = nil
+                    giveUpAt = .now() + 1
+                } else if let at = giveUpAt, DispatchTime.now() >= at {
+                    // Killed a second ago and still no word of its end. On Linux Foundation gives that word
+                    // only once every child the program left behind has ended too (measured: a shell killed
+                    // while its `sleep 5` ran was reported five seconds later). The program itself is gone,
+                    // a kill cannot be refused, so the answer goes back now.
+                    break
                 }
             }
             // The program has ended: all it wrote is in the pipes, and was taken just now or is here. A child
             // it left behind can hold the pipes open and go on writing; that is not the answer, so the last
             // look takes what is there and does not wait for the end of the pipe.
-            out.take()
-            err.take()
-            finish(Outcome(code: process.terminationStatus, stdout: out.text, stderr: err.text, timedOut: timedOut,
+            out.take(&chunk)
+            err.take(&chunk)
+            looked?(looks)
+            // Without the word of its end the status cannot be asked for; the kill's own number stands in.
+            finish(Outcome(code: ended ? process.terminationStatus : SIGKILL, stdout: out.text, stderr: err.text, timedOut: timedOut,
                            truncated: out.dropped || err.dropped))
         }
     }
@@ -126,19 +156,23 @@ public enum Relay {
         let fd: Int32
         private var data = Data()
         private(set) var dropped = false
+        /// The pipe is at its end: every writer has closed it. Known from a read that gave nothing, never
+        /// from poll's word of a hang-up, after which there can still be bytes to take.
+        private(set) var ended = false
 
         init(_ fd: Int32) {
             self.fd = fd
             _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         }
 
-        /// What is in the pipe now. At most a megabyte in one call, so a child that never stops writing
-        /// cannot hold the caller here.
-        mutating func take() {
-            var chunk = [UInt8](repeating: 0, count: 65536)
+        /// What is in the pipe now, read into the caller's buffer. At most a megabyte in one call, so a
+        /// child that never stops writing cannot hold the caller here.
+        mutating func take(_ chunk: inout [UInt8]) {
+            guard !ended else { return }
             for _ in 0..<16 {
                 let n = read(fd, &chunk, chunk.count)
                 if n < 0 && errno == EINTR { continue }
+                if n == 0 { ended = true }
                 guard n > 0 else { return }
                 let room = Relay.maxOutputBytes - data.count
                 if n > room { dropped = true }
