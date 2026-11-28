@@ -47,7 +47,7 @@ struct ContentView: View {
                 // The overview tab is the grid; every pane has a tab of its own that fills the window.
                 TabStrip(agents: agents)
                 if let selected = agents.first(where: { $0.id == model.selectedTab }) {
-                    PaneCell(item: selected).id(selected.id)
+                    PaneCell(item: selected).id(selected.id).padding(Theme.paneGap)
                 } else {
                     PaneGrid(items: agents)
                 }
@@ -246,16 +246,30 @@ struct PaneGrid: View {
     var body: some View {
         let columns = max(1, Int(Double(items.count).squareRoot().rounded(.up)))
         let rows = stride(from: 0, to: items.count, by: columns).map { Array(items[$0..<min($0 + columns, items.count)]) }
-        VStack(spacing: Theme.ruleWidth) {
+        // Each pane is a card with a gap to the next; the window's paper shows between them.
+        VStack(spacing: Theme.paneGap) {
             ForEach(rows.indices, id: \.self) { r in
-                HStack(spacing: Theme.ruleWidth) {
+                HStack(spacing: Theme.paneGap) {
                     ForEach(rows[r]) { item in
                         PaneCell(item: item)
                     }
                 }
             }
         }
-        .background(Color(Theme.rule))
+        .padding(Theme.paneGap)
+    }
+}
+
+/// What lies outside a card's rounded corners, within its square frame: the four corner pieces. A pane's
+/// terminal is an AppKit view, which a SwiftUI clip shape does not cut, so the corners are painted over in
+/// the window's colour instead.
+struct CardCorners: Shape {
+    let radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        path.addPath(Path(roundedRect: rect, cornerRadius: radius, style: .continuous))
+        return path
     }
 }
 
@@ -383,13 +397,19 @@ struct PaneCell: View {
             }
             // Drag a header onto another pane and the two swap places.
             .onDrag { NSItemProvider(object: item.name as NSString) }
-            TerminalHost(view: item.view)
+            InsetTerminalHost(view: item.view)
         }
-        // Coral around the whole pane while it waits for the owner.
+        // The card: its corners are rounded off in the window's colour, and its edge is drawn over them.
+        // Coral around the whole pane while it waits for the owner; teal for the pane with the keys.
         .overlay {
-            if info?.state == .prompt {
-                Rectangle().strokeBorder(Color(Theme.coral), lineWidth: 3).allowsHitTesting(false)
-            }
+            CardCorners(radius: Theme.paneCorner).fill(Color(Theme.bg), style: FillStyle(eoFill: true)).allowsHitTesting(false)
+        }
+        .overlay {
+            let waiting = info?.state == .prompt
+            RoundedRectangle(cornerRadius: Theme.paneCorner, style: .continuous)
+                .strokeBorder(Color(waiting ? Theme.coral : model.focusedPane == item.id ? Theme.teal : Theme.rule),
+                              lineWidth: waiting ? 3 : 1)
+                .allowsHitTesting(false)
         }
         .onDrop(of: [.plainText], isTargeted: nil) { providers in
             guard let provider = providers.first else { return false }
@@ -580,6 +600,49 @@ struct TerminalHost: NSViewRepresentable {
     let view: TerminalPane
     func makeNSView(context: Context) -> TerminalPane { view }
     func updateNSView(_ nsView: TerminalPane, context: Context) {}
+}
+
+/// A pane's terminal set in from its card's edges by `Theme.terminalInset`. The inset is painted in the
+/// terminal's own ground (the paper with the keys, one step down while dimmed) and follows it as it changes.
+struct InsetTerminalHost: NSViewRepresentable {
+    let view: TerminalPane
+    func makeNSView(context: Context) -> TerminalInset { TerminalInset(pane: view) }
+    func updateNSView(_ nsView: TerminalInset, context: Context) {
+        // A view has one superview: take the terminal back if another host had it meanwhile.
+        if view.superview !== nsView { nsView.adopt(view) }
+    }
+}
+
+/// The container behind `InsetTerminalHost`: the terminal as its one subview, framed by the inset.
+final class TerminalInset: NSView {
+    private(set) var pane: TerminalPane
+
+    init(pane: TerminalPane) {
+        self.pane = pane
+        super.init(frame: .zero)
+        wantsLayer = true
+        adopt(pane)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func adopt(_ view: TerminalPane) {
+        pane = view
+        addSubview(view)
+        paint(view.nativeBackgroundColor)
+        view.onGround = { [weak self] ground in self?.paint(ground) }
+        needsLayout = true
+    }
+
+    private func paint(_ ground: NSColor) { layer?.backgroundColor = ground.cgColor }
+
+    override func layout() {
+        super.layout()
+        let inset = Theme.terminalInset
+        pane.frame = NSRect(x: inset.left, y: inset.bottom,
+                            width: max(0, bounds.width - inset.left - inset.right),
+                            height: max(0, bounds.height - inset.top - inset.bottom))
+    }
 }
 
 /// The plus button's picker: Claude, Codex, pi or Antigravity, an optional host and an optional name.

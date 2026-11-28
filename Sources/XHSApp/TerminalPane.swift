@@ -99,9 +99,14 @@ final class TerminalPane: TerminalView, PaneIO {
         didSet {
             guard dimmed != oldValue else { return }
             nativeBackgroundColor = dimmed ? Theme.terminalPaperDimmed : Theme.terminalPaper
+            onGround?(nativeBackgroundColor)
             paintBand()
         }
     }
+
+    /// Told the terminal's new ground when `dimmed` changes it, so the card around the terminal (its inset)
+    /// stays in the same paper as the terminal and never frames it in another.
+    var onGround: ((NSColor) -> Void)?
 
     /// The band is a palette entry, and SwiftTerm sets one only through the stream, so it goes in between
     /// sequences and never inside one: with the parser busy it waits for the end of a later chunk. Colour

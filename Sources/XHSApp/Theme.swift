@@ -21,13 +21,20 @@ enum Theme {
     static let ink = color(0x16232A)
     static let muted = color(0x514D45)
     static let line = color(0xC5BEA5)
-    /// The rule between panes, and under the tabs and over the Runner strip: deeper and wider than a
+    /// The edge of a pane's card, and the rule under the tabs and over the Runner strip: deeper than a
     /// hairline, so two terminals on the same paper read as two, and a pane's foot does not blend into the
     /// status lines above it.
     static let rule = color(0x8F8770)
     static let ruleWidth: CGFloat = 2
     /// The corner of a tab and of the buttons in the picker.
     static let corner: CGFloat = 6
+    /// A pane is a card: the corner of its sheet, and the gap to the next pane and to the window's edge
+    /// (owner, 2026-11-28, from the Linux window, where the panes were cards first).
+    static let paneCorner: CGFloat = 7
+    static let paneGap: CGFloat = 6
+    /// The terminal sits this far in from its card's edges: half the gap at the sides and the foot, one point
+    /// under the header, as the Linux window sets its terminal in from the card.
+    static let terminalInset = NSEdgeInsets(top: 1, left: paneGap / 2, bottom: paneGap / 2, right: paneGap / 2)
     /// The pane's ground, its text and its sixteen colours: Terminal.app's Novel profile, so a pane is not
     /// brighter than a Terminal window beside it (owner, 2026-11-06). The ground is a little darker than
     /// `surface`.
