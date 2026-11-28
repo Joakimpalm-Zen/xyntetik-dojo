@@ -194,27 +194,25 @@ private final class Counter: @unchecked Sendable {
     }
 
     /// Once the answer has gone back, the run's ends of the pipes are closed, also while a child the program
-    /// left behind lives on (on Linux Foundation keeps the process, and with it the pipes, until that child
-    /// ends). The child sees it: what it writes later fails, where before it went into a pipe nobody read.
+    /// left behind lives on. The child sees it: it writes a line every fifth of a second, and the first
+    /// write after the close fails, where on Linux before it went on into a pipe nobody read (Foundation
+    /// there keeps the process, and the pipes with it, until that child has ended).
     ///
-    /// On Linux only, where the descriptors were left open. On GitHub's macOS job the child's late write
-    /// did not fail, twice of twice. Why is not established: the likely reason is that a program started by
-    /// the Mac's Foundation inherits the pipe's reading end too, so the child holds a reader of its own and
-    /// a write there never fails whatever the run closes. The Mac ends the process at the kill and lets the
-    /// pipes go then, so there was nothing left open there to show.
-    #if os(Linux)
+    /// The child ignores the terminate signal as well as the broken pipe's. On the Mac it would not live on
+    /// otherwise: NSTask's terminate goes to the program and its subtasks (Apple's words for it), and a
+    /// probe on a Mac found a child that did not ignore it gone two seconds after its parent was
+    /// terminated. So on the Mac this test says that a child which outlives the program finds the pipe
+    /// closed; it would say so without the run's own close too, since the Mac's Foundation ends the
+    /// process at once and lets the pipes go. On Linux it fails without that close.
     @Test func theRunsEndsOfThePipesAreClosedWithTheAnswer() async throws {
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent("relay-closed-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: marker) }
-        // The child ignores the broken pipe's signal, waits until the answer is long back, writes a line,
-        // and leaves the marker if the write failed.
-        let script = "#!/bin/sh\n(trap '' PIPE; sleep 4; echo late 2>/dev/null || : > \"$1\") &\nwait\n"
-        let out = await run(try Rig(script: script), [marker.path], timeout: 0.5)
+        let child = "trap '' PIPE TERM; i=0; while [ $i -lt 100 ]; do echo line 2>/dev/null || { : > \"$1\"; exit 0; }; sleep 0.2; i=$((i+1)); done"
+        let out = await run(try Rig(script: "#!/bin/sh\n(\(child)) &\nwait\n"), [marker.path], timeout: 0.5)
         #expect(out.timedOut)
-        for _ in 0..<300 where !FileManager.default.fileExists(atPath: marker.path) { try await Task.sleep(nanoseconds: 100_000_000) }
-        #expect(FileManager.default.fileExists(atPath: marker.path), "the child's late write found the pipe closed")
+        for _ in 0..<250 where !FileManager.default.fileExists(atPath: marker.path) { try await Task.sleep(nanoseconds: 100_000_000) }
+        #expect(FileManager.default.fileExists(atPath: marker.path), "the child's write after the answer found the pipe closed")
     }
-    #endif
 
     @Test func stdinIsClosed() async throws {
         let out = await run(try Rig(script: "#!/bin/sh\ncat\necho done\n"), ["x"])
