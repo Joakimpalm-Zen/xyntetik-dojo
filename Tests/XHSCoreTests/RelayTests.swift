@@ -18,7 +18,16 @@ private final class Rig {
 
     init(script: String = "#!/bin/sh\nprintf '%s|' \"$RELAY_PANE\" \"$@\"\n") throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try script.write(to: program, atomically: true, encoding: .utf8)
+        // Written through a descriptor of the rig's own that closes on exec. Foundation's atomic write
+        // opens its file without that, so a process a test beside this one starts in that instant keeps the
+        // file open for writing for as long as it lives, and Linux runs no file that is open for writing
+        // ("Text file busy"): for as long as that process lived, however often the test asked again.
+        let fd = open(program.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o755)
+        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        let bytes = Array(script.utf8)
+        let written = bytes.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        close(fd)
+        guard written == bytes.count else { throw CocoaError(.fileWriteUnknown) }
         chmod(program.path, 0o755)
         try (program.path + "\n").write(to: config, atomically: true, encoding: .utf8)
         chmod(config.path, 0o644)
@@ -92,12 +101,20 @@ private final class Rig {
     }
 }
 
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    func set(_ value: Int) { lock.lock(); n = value; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return n }
+}
+
 @Suite struct RelayRunTests {
     private func run(_ rig: Rig, _ words: [String], pane: String = "p", timeout: TimeInterval = 5) async -> Relay.Outcome {
         // The rig's program was written a moment ago. On Linux a test beside this one that starts a
-        // process then can carry the open file into its child for an instant, and the kernel refuses to
-        // run a file that is open for writing ("Text file busy"). That is the test's own doing, never
-        // the relay's, whose program is a file that was there before: so it asks again.
+        // process then carries the open file into its child, until the child's exec closes it (the rig
+        // opens it to close on exec), and the kernel refuses to run a file that is open for writing
+        // ("Text file busy"). That is the test's own doing, never the relay's, whose program is a file
+        // that was there before: so it asks again, for the instant that lasts.
         for _ in 0..<50 {
             let out = await once(rig, words, pane: pane, timeout: timeout)
             if out.code != 127 || !out.stderr.contains("Text file busy") { return out }
@@ -114,26 +131,92 @@ private final class Rig {
 
     @Test func wordsReachTheProgramAsTheyAre() async throws {
         let out = await run(try Rig(), ["a b", "$(touch /tmp/relay-never)", "; rm -rf x", "`id`", "--flag"], pane: "the-pane")
-        #expect(out.code == 0)
+        #expect(out.code == 0, "code \(out.code), stderr \(out.stderr)")
         #expect(out.stdout == "the-pane|a b|$(touch /tmp/relay-never)|; rm -rf x|`id`|--flag|")
         #expect(!FileManager.default.fileExists(atPath: "/tmp/relay-never"))
     }
 
     @Test func theExitCodeAndStderrComeBack() async throws {
         let out = await run(try Rig(script: "#!/bin/sh\necho nope >&2\nexit 3\n"), ["x"])
-        #expect(out.code == 3 && out.stderr == "nope\n" && !out.timedOut)
+        #expect(out.code == 3 && out.stderr == "nope\n" && !out.timedOut, "code \(out.code), stderr \(out.stderr)")
     }
 
     @Test func theEnvironmentIsMinimal() async throws {
         setenv("RELAY_TEST_SECRET", "leak", 1)
         defer { unsetenv("RELAY_TEST_SECRET") }
         let out = await run(try Rig(script: "#!/bin/sh\necho \"[$RELAY_TEST_SECRET][$DOJO_TOKEN]\"\n"), ["x"])
-        #expect(out.stdout == "[][]\n")
+        #expect(out.stdout == "[][]\n", "code \(out.code), stderr \(out.stderr)")
+    }
+
+    /// D72: the output of a program that ran and ended is its answer, however busy the app is. The reading
+    /// was left to two more blocks on the shared queue, and the run waited half a second for them: with the
+    /// queue's threads all taken (here by the other runs, each waiting for its program), the blocks had not
+    /// begun, and a program that printed and exited with 0 came back with nothing.
+    @Test func manyRunsAtOnceEachGetTheirOutput() async throws {
+        let rig = try Rig(script: "#!/bin/sh\necho \"out $1\"\necho \"err $1\" >&2\n")
+        let count = 400
+        let outcomes = await withTaskGroup(of: (Int, Relay.Outcome).self) { group in
+            for i in 0..<count { group.addTask { (i, await self.run(rig, ["\(i)"], timeout: 60)) } }
+            var all: [(Int, Relay.Outcome)] = []
+            for await one in group { all.append(one) }
+            return all
+        }
+        let lost = outcomes.filter { $0.1.stdout != "out \($0.0)\n" || $0.1.stderr != "err \($0.0)\n" || $0.1.code != 0 }
+        #expect(lost.isEmpty, "\(lost.count) of \(count) lost output; first: \(String(describing: lost.first))")
+    }
+
+    /// The second read of #143: a program that closes its output and goes on working leaves two pipes at
+    /// their end, which poll reports at once, every time. The run must wait for the program, not spin.
+    @Test func aProgramThatClosedItsOutputIsWaitedForNotSpunOn() async throws {
+        let rig = try Rig(script: "#!/bin/sh\necho early\nexec >&- 2>&-\nsleep 1\nexit 4\n")
+        let (out, looks): (Relay.Outcome, Int) = await withCheckedContinuation { c in
+            let count = Counter()
+            Relay.run(program: rig.program.path, words: ["x"], pane: "p", timeout: 10, looked: { count.set($0) }) {
+                c.resume(returning: ($0, count.value))
+            }
+        }
+        #expect(out.code == 4 && out.stdout == "early\n" && !out.timedOut, "code \(out.code), stderr \(out.stderr)")
+        #expect(looks < 200, "looked \(looks) times in a second")
+    }
+
+    /// A program past its time whose own child lives on: the answer comes when the program is killed, not
+    /// when its child ends. On Linux Foundation reports a process's end only once the children it left
+    /// have ended too, and the run waited for that word without limit: here until the sleep was over, and
+    /// for a child that never ends, for good. The bound is wide for a busy machine: with the fix it is two
+    /// and a half seconds, without it the sleep's forty.
+    @Test func aProgramPastItsTimeIsAnsweredThoughItsChildLivesOn() async throws {
+        for script in ["#!/bin/sh\nsleep 40\n", "#!/bin/sh\nexec >&- 2>&-\nsleep 40\n"] {
+            let began = Date()
+            let out = await run(try Rig(script: script), ["x"], timeout: 0.5)
+            #expect(out.timedOut, "\(script)")
+            #expect(Date().timeIntervalSince(began) < 25, "\(script)")
+        }
+    }
+
+    /// Once the answer has gone back, the run's ends of the pipes are closed, also while a child the program
+    /// left behind lives on. The child sees it: it writes a line every fifth of a second, and the first
+    /// write after the close fails, where on Linux before it went on into a pipe nobody read (Foundation
+    /// there keeps the process, and the pipes with it, until that child has ended).
+    ///
+    /// The child ignores the terminate signal as well as the broken pipe's. On the Mac it would not live on
+    /// otherwise: NSTask's terminate goes to the program and its subtasks (Apple's words for it), and a
+    /// probe on a Mac found a child that did not ignore it gone two seconds after its parent was
+    /// terminated. So on the Mac this test says that a child which outlives the program finds the pipe
+    /// closed; it would say so without the run's own close too, since the Mac's Foundation ends the
+    /// process at once and lets the pipes go. On Linux it fails without that close.
+    @Test func theRunsEndsOfThePipesAreClosedWithTheAnswer() async throws {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("relay-closed-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: marker) }
+        let child = "trap '' PIPE TERM; i=0; while [ $i -lt 100 ]; do echo line 2>/dev/null || { : > \"$1\"; exit 0; }; sleep 0.2; i=$((i+1)); done"
+        let out = await run(try Rig(script: "#!/bin/sh\n(\(child)) &\nwait\n"), [marker.path], timeout: 0.5)
+        #expect(out.timedOut)
+        for _ in 0..<250 where !FileManager.default.fileExists(atPath: marker.path) { try await Task.sleep(nanoseconds: 100_000_000) }
+        #expect(FileManager.default.fileExists(atPath: marker.path), "the child's write after the answer found the pipe closed")
     }
 
     @Test func stdinIsClosed() async throws {
         let out = await run(try Rig(script: "#!/bin/sh\ncat\necho done\n"), ["x"])
-        #expect(out.stdout == "done\n")
+        #expect(out.stdout == "done\n", "code \(out.code), stderr \(out.stderr)")
     }
 
     @Test func aProgramThatHangsIsKilled() async throws {
