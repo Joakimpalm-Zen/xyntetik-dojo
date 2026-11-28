@@ -76,6 +76,11 @@ public final class BusServer {
 
     private let listener: NWListener
     private let handler: Handler
+    /// The connections that are open, so that stopping ends them too.
+    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    /// Set by `stop`. A callback that was already on the main queue then still runs, after the cancel: it
+    /// finds this and does nothing but cancel its connection.
+    private var stopped = false
     /// Takes a request it will answer later, by returning true; anything else goes to the handler.
     public var deferred: (@MainActor (_ path: String, _ token: String?, _ body: Data,
                                       _ reply: @escaping @MainActor (Int, Data) -> Void) -> Bool)?
@@ -115,15 +120,35 @@ public final class BusServer {
 
     public func stop() {
         listener.cancel()
+        // Also the ones whose answer is still to come (a relayed program that has not ended): closed here,
+        // or the client would wait out its own timeout on a server that is gone.
+        stopped = true
+        let open = Array(connections.values)
+        connections = [:]
+        for connection in open { connection.cancel() }
     }
 
     private func accept(_ connection: NWConnection) {
+        guard !stopped else { return connection.cancel() }
         // Loopback only, also when the interface restriction is not honoured.
         if case .hostPort(let host, _) = connection.endpoint {
             let h = "\(host)"
             guard h == "127.0.0.1" || h == "::1" || h.hasPrefix("127.") || h == "::ffff:127.0.0.1" else {
                 connection.cancel()
                 return
+            }
+        }
+        let id = ObjectIdentifier(connection)
+        connections[id] = connection
+        // Out of the list only once it is cancelled. One that failed is cancelled here: left in the list
+        // uncancelled it would be dropped from it and `stop` could no longer end it.
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            MainActor.assumeIsolated {
+                switch state {
+                case .cancelled: self?.connections[id] = nil
+                case .failed: connection?.cancel()
+                default: break
+                }
             }
         }
         connection.start(queue: .main)
@@ -133,7 +158,7 @@ public final class BusServer {
     private func receive(_ connection: NWConnection, _ buffer: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             MainActor.assumeIsolated {
-                guard let self else { return connection.cancel() }
+                guard let self, !self.stopped else { return connection.cancel() }
                 var buffer = buffer
                 if let data { buffer.append(data) }
                 switch HTTPRequest.parse(buffer) {
@@ -161,6 +186,8 @@ public final class BusServer {
     }
 
     private func reply(_ connection: NWConnection, _ status: Int, _ body: Data) {
+        // After a stop, or for a connection that has ended meanwhile, there is no one to answer.
+        guard !stopped, connections[ObjectIdentifier(connection)] != nil else { return connection.cancel() }
         connection.send(content: HTTPRequest.response(status: status, body: body), completion: .contentProcessed { _ in
             connection.cancel()
         })
@@ -179,6 +206,10 @@ public final class BusServer {
         let fd: Int32
         var source: DispatchSourceRead?
         var buffer = Data()
+        /// Its request is in and nothing more is read: the source is suspended until the answer is written.
+        var answering = false
+        /// The answer is being written on another queue, which closes the connection when it is done.
+        var writing = false
         init(fd: Int32) { self.fd = fd }
     }
 
@@ -207,8 +238,13 @@ public final class BusServer {
     public func stop() {
         source?.cancel()
         source = nil
-        for connection in connections.values { connection.source?.cancel() }
-        connections = [:]
+        // Also the ones whose answer is still to come (a relayed program that has not ended): closed here,
+        // or the client would wait out its own timeout on a server that is gone.
+        // One whose answer is being written is ended by its writer, which still holds the descriptor: the
+        // socket is shut down so that the write ends now.
+        for connection in Array(connections.values) {
+            if connection.writing { shutdown(connection.fd, Int32(SHUT_RDWR)) } else { drop(connection) }
+        }
     }
 
     /// Binds 127.0.0.1 and listens. Nil, or the error.
@@ -275,6 +311,7 @@ public final class BusServer {
         case .complete(let request):
             // one request per connection: nothing more is read from it
             connection.source?.suspend()
+            connection.answering = true
             // D15 (b): the outside route has a token of its own, in a header of its own.
             let token = request.path.hasPrefix("/outside") ? request.headers["x-dojo-outside-token"]
                                                            : request.headers["x-dojo-token"]
@@ -285,16 +322,19 @@ public final class BusServer {
             reply(connection, result.status, result.body)
         case .invalid:
             connection.source?.suspend()
+            connection.answering = true
             reply(connection, 400, Data(#"{"error":"bad request"}"#.utf8))
         case .incomplete:
-            if ended { drop(connection, suspended: false) }
+            if ended { drop(connection) }
         }
     }
 
     /// Writes the answer off the main queue, then closes. The connection's source is suspended here.
     private func reply(_ connection: Connection, _ status: Int, _ body: Data) {
-        guard connections[connection.fd] === connection else { return }
+        // One answer for a connection: a second would be a second writer on the same descriptor.
+        guard connections[connection.fd] === connection, !connection.writing else { return }
         let fd = connection.fd
+        connection.writing = true
         let bytes = [UInt8](HTTPRequest.response(status: status, body: body))
         DispatchQueue.global().async {
             var sent = 0
@@ -306,15 +346,16 @@ public final class BusServer {
                 // a client that takes nothing for five seconds is given up
                 if poll(&readable, 1, 5000) <= 0 { break }
             }
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.drop(connection, suspended: true) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.drop(connection) } }
         }
     }
 
     /// Closes a connection. A suspended source is resumed first: a source is cancelled only while it runs.
-    private func drop(_ connection: Connection, suspended: Bool) {
+    private func drop(_ connection: Connection) {
         guard connections[connection.fd] === connection else { return }
         connections[connection.fd] = nil
-        if suspended { connection.source?.resume() }
+        if connection.answering { connection.source?.resume() }
+        connection.answering = false
         connection.source?.cancel()
         connection.source = nil
     }
