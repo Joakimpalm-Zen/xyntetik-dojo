@@ -113,6 +113,8 @@ int dojo_app_screenshot_picker(DojoApp *app, const char *png_path);
 int dojo_app_is_active(DojoApp *app);
 // A desktop notification named for a pane; a click on it comes back as `open_pane`.
 void dojo_app_notify(DojoApp *app, const char *pane, const char *body);
+// Text for the clipboard, as a program in a pane asks with OSC 52.
+void dojo_app_set_clipboard(DojoApp *app, const char *text);
 // Writes a picture of the window. Returns 1 when it was written.
 int dojo_app_screenshot(DojoApp *app, const char *png_path);
 
@@ -126,6 +128,10 @@ void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
 // the pane has something the owner has not seen, which marks its tab.
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
                           const char *state, const char *state_word, int unseen);
+// What the pane says it is working on (D15), in a capsule beside its name and, shorter, on its tab; empty
+// for none. `idle` is how long a labelled pane has been idle, said in coral, or empty; `tip` is what the
+// pointer shows.
+void dojo_pane_set_label(DojoPane *pane, const char *label, const char *tab_label, const char *idle, const char *tip);
 // A Runner strip's line: the phase word, the state's raw name, one phrase after it, and whether it can be
 // reopened (a remote one whose connection dropped), which shows its Reopen button.
 void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status, int can_reopen);

@@ -33,6 +33,8 @@ final class LinuxPane: PaneIO {
     var onSetRead: ((String, Bool) -> Void)?
     /// A Runner strip's Reopen.
     var onReopen: (() -> Void)?
+    /// The program in the pane put text on the clipboard (OSC 52).
+    var onClipboard: ((String) -> Void)?
 
     /// The widget, nil once the pane has left the window.
     private var ui: OpaquePointer?
@@ -128,6 +130,11 @@ final class LinuxPane: PaneIO {
         if let ui { dojo_pane_set_header(ui, name, words, note, state.rawValue, stateWord, unseen ? 1 : 0) }
     }
 
+    /// What the pane says it is working on, beside its name and on its tab; `idle` when it has been idle long.
+    func setLabel(_ label: String, tab: String, idle: String, tip: String) {
+        if let ui { dojo_pane_set_label(ui, label, tab, idle, tip) }
+    }
+
     /// A Runner strip's line.
     func setStrip(phase: String, state: PaneState, status: String, canReopen: Bool) {
         if let ui { dojo_pane_set_strip(ui, phase, state.rawValue, status, canReopen ? 1 : 0) }
@@ -191,6 +198,10 @@ final class LinuxPane: PaneIO {
 
     fileprivate func ended(_ code: Int32?) {
         onExit?(code)
+    }
+
+    fileprivate func copied(_ text: String) {
+        onClipboard?(text)
     }
 
     // MARK: PaneIO
@@ -320,6 +331,13 @@ private final class Screen: TerminalDelegate, LocalProcessDelegate, @unchecked S
     func send(source: Terminal, data: ArraySlice<UInt8>) {}
     func showCursor(source: Terminal) {}
     func hideCursor(source: Terminal) {}
+
+    /// A program's text for the clipboard (OSC 52): VTE has no such thing, so this terminal's word is taken.
+    func clipboardCopy(source: Terminal, content: TerminalData) {
+        let text = String(decoding: content, as: UTF8.self)
+        guard !text.isEmpty else { return }
+        MainActor.assumeIsolated { pane?.copied(text) }
+    }
 
     // MARK: LocalProcessDelegate
 

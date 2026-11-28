@@ -224,14 +224,10 @@ final class LinuxModel {
     /// The Mac's tones that read as text: coral ink for what the owner should notice, teal ink for the coordinator.
     private static let coralInk = "#8C3A21", tealInk = "#0B5E54"
 
-    /// The words after the name, as the Mac's header has them: the pane's label, what it is and where, its
-    /// role, whether it acts without asking, its folder and its model.
+    /// The words after the name, as the Mac's header has them: what the pane is and where, its role, whether
+    /// it acts without asking, its folder and its model. Its label is a capsule of its own (`showLabel`).
     private func words(_ item: Item, _ info: Bus.Info?) -> String {
         var parts: [String] = []
-        if let label = info?.label, !label.isEmpty {
-            let idle = info?.idleFlag.map { " idle \(Int($0 / 60))m" } ?? ""
-            parts.append(LinuxModel.toned("[\(label)\(idle)]", info?.idleFlag != nil ? LinuxModel.coralInk : "#16232A"))
-        }
         parts.append(LinuxModel.escaped(item.kind.title))
         parts.append(LinuxModel.escaped(info?.host.isEmpty == false ? info!.host : "local"))
         if info?.role == "coordinator" {
@@ -244,6 +240,29 @@ final class LinuxModel {
         if !item.directory.isEmpty { parts.append(LinuxModel.escaped((item.directory as NSString).lastPathComponent)) }
         if let model = info?.model, !model.isEmpty { parts.append(LinuxModel.escaped(model)) }
         return parts.joined(separator: "   ")
+    }
+
+    /// A long idle time as the label says it.
+    private static func minutes(_ seconds: TimeInterval) -> String {
+        let m = Int(seconds / 60)
+        return m >= 60 ? "\(m / 60)h \(m % 60)m" : "\(m)m"
+    }
+
+    /// A label cut to the room it has, the tab's being shorter (`PaneLabel.shown` on the Mac).
+    private static func shown(_ label: String, compact: Bool) -> String {
+        let room = compact ? 16 : Bus.maxLabelLength
+        return label.count > room ? String(label.prefix(room - 1)) + "\u{2026}" : label
+    }
+
+    /// D15: the pane's own label beside its name and on its tab. Idle with a label for long, it turns coral
+    /// and says for how long, so a pane that stopped while holding work stands out.
+    private func showLabel(_ item: Item, _ info: Bus.Info?) {
+        guard let info, !info.label.isEmpty else { return item.pane.setLabel("", tab: "", idle: "", tip: "") }
+        let idle = info.idleFlag.map { "idle \(LinuxModel.minutes($0))" } ?? ""
+        let tip = info.idleFlag.map { "Idle for \(LinuxModel.minutes($0)) while labelled \(info.label): it may have stopped with work in hand" }
+            ?? "Set by the pane with dojo label: \(info.label)"
+        item.pane.setLabel(LinuxModel.shown(info.label, compact: false), tab: LinuxModel.shown(info.label, compact: true),
+                           idle: idle, tip: tip)
     }
 
     /// What the bus holds for the pane, before the state word.
@@ -298,7 +317,8 @@ final class LinuxModel {
             } else {
                 item.pane.setHeader(name: item.name, words: words(item, info), note: note(info), state: state,
                                     stateWord: finishedUnseen(item) ? "finished" : state.rawValue,
-                                    unseen: unseen.contains(ObjectIdentifier(item.pane)))
+                                    unseen: finishedUnseen(item))
+                showLabel(item, info)
             }
         }
     }
@@ -571,6 +591,9 @@ final class LinuxModel {
             guard let self, let pane, let item = self.items.first(where: { $0.pane === pane }) else { return }
             self.reopen(item)
         }
+        pane.onClipboard = { [weak self] text in
+            if let app = self?.app { dojo_app_set_clipboard(app, text) }
+        }
         if fontSize != LinuxModel.defaultTextSize { pane.setTextSize(fontSize) }
         // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
         pane.onOwnerInput = { [weak self, weak pane] key in if let pane { self?.bus.noteOwnerInput(pane.paneName, key) } }
@@ -771,8 +794,7 @@ final class LinuxModel {
 
     private func showSaved() {
         guard let app else { return }
-        let names = lastPanes.map(\.name).joined(separator: ", ")
-        dojo_app_set_saved(app, lastPanes.isEmpty ? "" : "From last time: \(names)")
+        dojo_app_set_saved(app, lastPanes.isEmpty ? "" : "Saved panes waiting to reopen: \(lastPanes.count)")
     }
 
     /// The saved-pane button. Nothing reopens by itself. The coordinator mark and the read grants come back
