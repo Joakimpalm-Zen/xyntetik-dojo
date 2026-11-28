@@ -82,6 +82,9 @@ public final class BusServer {
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     /// Those of them whose whole request has not come yet.
     private var waiting: Set<ObjectIdentifier> = []
+    /// Set by `stop`. A callback that was already on the main queue then still runs, after the cancel: it
+    /// finds this and does nothing but cancel its connection.
+    private var stopped = false
     /// Takes a request it will answer later, by returning true; anything else goes to the handler.
     public var deferred: (@MainActor (_ path: String, _ token: String?, _ body: Data,
                                       _ reply: @escaping @MainActor (Int, Data) -> Void) -> Bool)?
@@ -123,12 +126,15 @@ public final class BusServer {
         listener.cancel()
         // Also the ones whose answer is still to come (a relayed program that has not ended): closed here,
         // or the client would wait out its own timeout on a server that is gone.
-        for connection in connections.values { connection.cancel() }
+        stopped = true
+        let open = Array(connections.values)
         connections = [:]
         waiting = []
+        for connection in open { connection.cancel() }
     }
 
     private func accept(_ connection: NWConnection) {
+        guard !stopped else { return connection.cancel() }
         // Loopback only, also when the interface restriction is not honoured.
         if case .hostPort(let host, _) = connection.endpoint {
             let h = "\(host)"
@@ -139,12 +145,15 @@ public final class BusServer {
         }
         let id = ObjectIdentifier(connection)
         connections[id] = connection
-        connection.stateUpdateHandler = { [weak self] state in
+        // Out of the list only once it is cancelled. One that failed is cancelled here: left in the list
+        // uncancelled it would be dropped from it and `stop` could no longer end it.
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
             MainActor.assumeIsolated {
                 switch state {
-                case .cancelled, .failed:
+                case .cancelled:
                     self?.connections[id] = nil
                     self?.waiting.remove(id)
+                case .failed: connection?.cancel()
                 default: break
                 }
             }
@@ -164,7 +173,7 @@ public final class BusServer {
     private func receive(_ connection: NWConnection, _ buffer: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             MainActor.assumeIsolated {
-                guard let self else { return connection.cancel() }
+                guard let self, !self.stopped else { return connection.cancel() }
                 var buffer = buffer
                 if let data { buffer.append(data) }
                 switch HTTPRequest.parse(buffer) {
@@ -194,6 +203,8 @@ public final class BusServer {
     }
 
     private func reply(_ connection: NWConnection, _ status: Int, _ body: Data) {
+        // After a stop, or for a connection that has ended meanwhile, there is no one to answer.
+        guard !stopped, connections[ObjectIdentifier(connection)] != nil else { return connection.cancel() }
         connection.send(content: HTTPRequest.response(status: status, body: body), completion: .contentProcessed { _ in
             connection.cancel()
         })
@@ -346,7 +357,8 @@ public final class BusServer {
 
     /// Writes the answer off the main queue, then closes. The connection's source is suspended here.
     private func reply(_ connection: Connection, _ status: Int, _ body: Data) {
-        guard connections[connection.fd] === connection else { return }
+        // One answer for a connection: a second would be a second writer on the same descriptor.
+        guard connections[connection.fd] === connection, !connection.writing else { return }
         let fd = connection.fd
         connection.writing = true
         let bytes = [UInt8](HTTPRequest.response(status: status, body: body))
