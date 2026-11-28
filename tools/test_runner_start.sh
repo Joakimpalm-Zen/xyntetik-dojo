@@ -1,5 +1,6 @@
 #!/bin/sh
-# The model pick against a stub runner, a stub Hub and GitHub, and a stub sysctl for the machine's RAM.
+# The model pick against a stub runner, a stub Hub and GitHub, and a stub sysctl for the machine's RAM
+# (runner-start.sh asks sysctl first, so the stub stands in on Linux too).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
@@ -11,6 +12,12 @@ cat > "$tmp/bin/runner" <<'STUB'
 # model whose row-gathered table is never resident, Granite a dense 8B, Qwen3-4B small.
 case "$*" in
     --version) echo "runner 0.0 (stub)"; exit 0 ;;
+    # STUB_VRAM_BYTES: the machine has a graphics card with that much memory of its own. Without it the
+    # stub is a machine whose GPU shares the RAM, as a Mac is.
+    "--info caps")
+        if [ -n "${STUB_VRAM_BYTES:-}" ]; then printf '{"gpu":{"backend":"cuda","unified_memory":false,"vram_bytes":%s}}\n' "$STUB_VRAM_BYTES"
+        else printf '{"gpu":{"backend":"metal","unified_memory":true}}\n'; fi
+        exit 0 ;;
     # what runner-start.sh executes to serve, said back so a test can read it
     *" --serve "*) echo "SERVE $*"; exit 0 ;;
     *30B*) echo "  weights       16.33 GiB"; echo "  hot set       2.02 GiB  (only the routed experts a token actually uses)"
@@ -21,7 +28,8 @@ case "$*" in
     *granite*" -c 32768") echo "  weights       4.90 GiB"; echo "  verdict       PAGES — 0.9 GiB over even with the smallest cache" ;;
     *granite*" -c 16384") echo "  weights       4.90 GiB"; echo "  verdict       FITS WITH --kv q8 — 0.4 GiB to spare at ctx 16384" ;;
     *merged-Q8_0*) echo "  weights       1.00 GiB"; echo "  verdict       FITS — 4.0 GiB to spare" ;;
-    *) echo "  weights       2.40 GiB"; echo "  verdict       FITS — 3.0 GiB to spare" ;;
+    # STUB_SPLIT: how many of its layers the verdict has on the GPU, as "20 of 36".
+    *) echo "  weights       2.40 GiB"; echo "  verdict       FITS — ${STUB_SPLIT:+$STUB_SPLIT layers on the GPU, }3.0 GiB to spare" ;;
 esac
 echo "  available RAM ${STUB_AVAIL:-6.00} GiB right now"
 STUB
@@ -208,6 +216,29 @@ if STUB_AVAIL=0.85 STUB_PORT_TAKEN=1 STUB_TAKEN_PORT=18080 serve env DOJO_RUNNER
 grep -q "A server already answers on 127.0.0.1:18080" "$tmp/log" || fail "the taken port must be named"
 if serve env DOJO_RUNNER_PORT=80a >/dev/null; then fail "a bad port must stop the start"; fi
 grep -q "DOJO_RUNNER_PORT is '80a'" "$tmp/log" || fail "a bad port must be named"
+
+# A machine with 64 GiB of RAM and a graphics card with 4 GiB of its own: the memory a model runs in is the
+# card's, and three quarters of it, 3 GiB. The dense 8B, well within half of the RAM, is over that and is
+# not served: it would run split between the card and the CPU. Bolt is the largest that fits the card.
+got=$(STUB_TOTAL_BYTES=68719476736 STUB_VRAM_BYTES=4294967296 STUB_AVAIL=40.00 run)
+[ "$got" = "Serving nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB:Nemotron-3.5-Bolt-E4B-Q4_K_M -c 16384 --kv q8 --mlock" ] || fail "card pick: got '$got'"
+grep -q "must fit in 3.00 GiB, 0.75 of this machine's graphics card's memory" "$tmp/log" || fail "the card's share must be named"
+grep -q "granite-8b: 4.90 GiB stay resident, more than 0.75 of this machine's graphics card's memory" "$tmp/log" || fail "the 8B must be left out for the card"
+# A share given is a share of the card's memory there.
+got=$(STUB_TOTAL_BYTES=68719476736 STUB_VRAM_BYTES=4294967296 STUB_AVAIL=40.00 DOJO_RUNNER_RAM_SHARE=0.5 run)
+grep -q "must fit in 2.00 GiB, 0.5 of this machine's graphics card's memory" "$tmp/log" || fail "a given share is of the card's memory"
+# With such a card a context counts only when Runner's verdict has every layer on the GPU: with some on
+# the CPU the model is served at the smallest context instead, and the log says so.
+printf 'bartowski/Qwen_Qwen3-4B-GGUF:Qwen_Qwen3-4B-Q4_K_M\n' > "$tmp/home/model"
+got=$(STUB_TOTAL_BYTES=68719476736 STUB_VRAM_BYTES=4294967296 STUB_AVAIL=40.00 STUB_SPLIT="36 of 36" run)
+[ "$got" = "Serving bartowski/Qwen_Qwen3-4B-GGUF:Qwen_Qwen3-4B-Q4_K_M -c 16384 --mlock" ] || fail "whole on the card: got '$got'"
+got=$(STUB_TOTAL_BYTES=68719476736 STUB_VRAM_BYTES=4294967296 STUB_AVAIL=40.00 STUB_SPLIT="20 of 36" run)
+[ "$got" = "Serving bartowski/Qwen_Qwen3-4B-GGUF:Qwen_Qwen3-4B-Q4_K_M -c 16384 --kv q8 --mlock" ] || fail "split with the CPU: got '$got'"
+grep -q "qwen3-4b: fits, 2.40 GiB resident, wired in; no context has it whole on the GPU right now" "$tmp/log" || fail "a split must be said"
+# A machine whose GPU shares the RAM is as before: the same verdict counts there.
+got=$(STUB_AVAIL=0.85 STUB_SPLIT="20 of 36" run)
+[ "$got" = "Serving bartowski/Qwen_Qwen3-4B-GGUF:Qwen_Qwen3-4B-Q4_K_M -c 16384 --mlock" ] || fail "shared memory: got '$got'"
+rm -f "$tmp/home/model"
 
 # DOJO_RUNNER_MODEL pins one roster id: it is served though a larger one fits, and only its head is fetched.
 mkdir -p "$tmp/pinhome"

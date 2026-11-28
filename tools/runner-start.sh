@@ -6,12 +6,17 @@
 #    models), fetched on every start and kept as a copy for when the network is away.
 # Every roster file no larger than this machine's RAM is asked about with `runner --info fit` on its first
 # 16 MiB. A model fits when the weights that stay resident (the hot set for a Gemma E-series model, whose
-# row-gathered token table is never resident; the whole file otherwise) are within a share of the RAM:
-# half, or DOJO_RUNNER_RAM_SHARE (0.75 for a machine that runs nothing else). All that fit are written to
+# row-gathered token table is never resident; the whole file otherwise) are within a share of the memory
+# the model runs in. That is the RAM: half, or DOJO_RUNNER_RAM_SHARE (0.75 for a machine that runs nothing
+# else). On a machine whose graphics card has memory of its own (an NVIDIA card; not a Mac, whose GPU
+# shares the RAM) it is the card's memory instead: three quarters, or DOJO_RUNNER_RAM_SHARE, so that the
+# model, its cache and the desktop are all on the card. A model over that runs split between the card and
+# the CPU, at the CPU's speed (owner, 2026-11-28: a 29 GiB model on a 16 GiB card). All that fit are written to
 # ~/.dojo/runner/fits, largest resident weights first; the one named in ~/.dojo/runner/model (the picker
 # writes it) or else the first is served, wired into RAM (--mlock): at the largest context of
 # DOJO_RUNNER_CONTEXTS (262144 down to 16384) that the model was trained for and Runner's free-RAM verdict
-# says FITS, with the cache that verdict names; when every context pages, at 16384 with a q8 cache. No
+# says FITS, with the cache that verdict names; when every context pages, at 16384 with a q8 cache. On a
+# machine with such a card a context counts only when that verdict has every layer on the GPU. No
 # context below 16384 is served, and a model trained for less is skipped: pi keeps 4096 tokens of the
 # context for itself and its prompt takes about 2000, so a smaller context leaves a pi pane no room to
 # answer (at 4096 every request asks for one token). `--pick` prints the choice and stops.
@@ -30,7 +35,7 @@ contexts="${DOJO_RUNNER_CONTEXTS:-262144 131072 65536 32768 16384}"
 # The smallest context a pi pane can work in (D22): pi's own reserve of 4096 plus its prompt plus room
 # for an answer.
 floor=16384
-share="${DOJO_RUNNER_RAM_SHARE:-0.5}"
+share="${DOJO_RUNNER_RAM_SHARE:-}"
 port="${DOJO_RUNNER_PORT:-8080}"
 pin="${DOJO_RUNNER_MODEL:-}"
 case $port in
@@ -115,10 +120,28 @@ find_runner() {
     say "$home/$exe"
 }
 
-# This machine's RAM in bytes.
+# This machine's RAM in bytes: sysctl's on a Mac, /proc/meminfo's where sysctl has no such name.
 total_ram_bytes() {
-    if [ -r /proc/meminfo ]; then awk '/^MemTotal:/ { printf "%.0f", $2 * 1024 }' /proc/meminfo
-    else sysctl -n hw.memsize; fi
+    bytes=$(sysctl -n hw.memsize 2>/dev/null || true)
+    case $bytes in
+        ''|*[!0-9]*) awk '/^MemTotal:/ { printf "%.0f", $2 * 1024 }' /proc/meminfo ;;
+        *) say "$bytes" ;;
+    esac
+}
+
+# The memory of this machine's graphics card in bytes, when it has one with memory of its own, as Runner
+# reports the machine (--info caps): a GPU whose memory is not the RAM. Nothing for a Mac, whose GPU shares
+# the RAM, for a machine with no GPU Runner can use, and for a Runner too old to say.
+card_bytes() {
+    "$1" --info caps 2>/dev/null | python3 -c '
+import json, sys
+try:
+    gpu = json.load(sys.stdin).get("gpu") or {}
+    if gpu.get("unified_memory") is False and int(gpu.get("vram_bytes") or 0) > 0:
+        print(int(gpu["vram_bytes"]))
+except Exception:
+    pass
+' 2>/dev/null || true
 }
 
 # Runner's roster, fetched fresh when the network allows and it parses, else the kept copy.
@@ -230,12 +253,17 @@ resident_gib() {
 list_fits() {
     runner=$1
     ram=$(total_ram_bytes)
+    # The memory a model runs in, and the share of it the weights may take when none is given.
+    card=$(card_bytes "$runner")
+    if [ -n "$card" ]; then budget=$card; usual=0.75; within="this machine's graphics card's memory"
+    else budget=$ram; usual=0.5; within="this machine's RAM"; fi
     case $share in
+        '') share=$usual ;;
         0.[1-9]*|1|1.0) ;;
-        *) note "DOJO_RUNNER_RAM_SHARE is '$share'; it is a share of the RAM from 0.1 to 1. Using 0.5."; share=0.5 ;;
+        *) note "DOJO_RUNNER_RAM_SHARE is '$share'; it is a share of the memory from 0.1 to 1. Using $usual."; share=$usual ;;
     esac
-    half=$(awk -v b="$ram" -v s="$share" 'BEGIN { printf "%.2f", b * s / 1073741824 }')
-    note "A model's resident weights must fit in $half GiB, $share of this machine's RAM."
+    half=$(awk -v b="$budget" -v s="$share" 'BEGIN { printf "%.2f", b * s / 1073741824 }')
+    note "A model's resident weights must fit in $half GiB, $share of $within."
     : > "$home/fits.new"
     roster=$(roster_file)
     candidates "$roster" "$ram" > "$home/candidates" || { note "Runner's model roster could not be read."; exit 4; }
@@ -260,7 +288,7 @@ list_fits() {
                 note "  $id: fits, $resident GiB in $parts parts, wired in"
                 printf '%s\t%s\t%s\t%s\n' "$id" "$spelling" "-c 16384 --kv q8 --mlock" "$resident" >> "$home/fits.new"
             else
-                note "  $id: $resident GiB in $parts parts, more than $share of this machine's RAM"
+                note "  $id: $resident GiB in $parts parts, more than $share of $within"
             fi
             continue
         fi
@@ -291,7 +319,7 @@ list_fits() {
             rm -f "$head"; note "  $id: Runner could not read its head (removed), skipped"; continue
         fi
         if ! awk -v r="$resident" -v h="$half" 'BEGIN { exit !(r <= h) }'; then
-            note "  $id: $resident GiB stay resident, more than $share of this machine's RAM"
+            note "  $id: $resident GiB stay resident, more than $share of $within"
             continue
         fi
         [ -n "$trained" ] && note "  $id: trained for a context of $trained; trying $tried"
@@ -299,6 +327,14 @@ list_fits() {
         for ctx in $tried; do
             [ "$ctx" = "$first" ] || report=$("$runner" -m "$head" --info fit -c "$ctx" 2>/dev/null || true)
             verdict=$(printf '%s\n' "$report" | sed -n 's/^ *verdict *//p' | head -1)
+            if [ -n "$card" ]; then
+                # With a card of its own memory, a context counts only with every layer on the GPU.
+                on_gpu=$(printf '%s\n' "$verdict" | sed -n 's/.* \([0-9][0-9]*\) of \([0-9][0-9]*\) layers on the GPU.*/\1 \2/p')
+                case $on_gpu in
+                    '') ;;
+                    *) [ "${on_gpu% *}" = "${on_gpu#* }" ] || continue ;;
+                esac
+            fi
             case $verdict in
                 "FITS WITH --kv "*) kv=${verdict#FITS WITH --kv }; flags="-c $ctx --kv ${kv%% *}"; break ;;
                 FITS*) flags="-c $ctx"; break ;;
@@ -309,7 +345,8 @@ list_fits() {
         else
             ctx=$fallback_ctx
             flags="-c $ctx --kv q8"
-            note "  $id: fits, $resident GiB resident, wired in; Runner's free-RAM verdict said it pages right now"
+            if [ -n "$card" ]; then note "  $id: fits, $resident GiB resident, wired in; no context has it whole on the GPU right now"
+            else note "  $id: fits, $resident GiB resident, wired in; Runner's free-RAM verdict said it pages right now"; fi
         fi
         printf '%s\t%s\t%s\t%s\n' "$id" "$spelling" "$flags --mlock" "$resident" >> "$home/fits.new"
     done < "$home/candidates"
@@ -333,7 +370,7 @@ if [ "$mode" != "--pick" ] && held=$(taken) && [ -n "$held" ]; then
 fi
 runner=$(find_runner)
 list_fits "$runner"
-[ -s "$home/fits" ] || { note "No roster model keeps its resident weights within $share of this machine's RAM."; exit 3; }
+[ -s "$home/fits" ] || { note "No roster model keeps its resident weights within $share of $within."; exit 3; }
 chosen=""
 if [ -z "$pin" ] && [ -s "$home/model" ]; then
     want=$(head -1 "$home/model")
