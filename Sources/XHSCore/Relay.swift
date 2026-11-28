@@ -143,6 +143,11 @@ public enum Relay {
             // look takes what is there and does not wait for the end of the pipe.
             out.take(&chunk)
             err.take(&chunk)
+            // Closed here, not when the pipes are let go: on Linux Foundation keeps the process, and the
+            // pipes with it, until a child the program left behind has ended. Until then these two
+            // descriptors stayed open, and that child wrote into a pipe nobody read.
+            try? outPipe.fileHandleForReading.close()
+            try? errPipe.fileHandleForReading.close()
             looked?(looks)
             // Without the word of its end the status cannot be asked for; the kill's own number stands in.
             finish(Outcome(code: ended ? process.terminationStatus : SIGKILL, stdout: out.text, stderr: err.text, timedOut: timedOut,
