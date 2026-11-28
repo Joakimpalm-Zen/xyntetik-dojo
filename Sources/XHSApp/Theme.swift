@@ -32,6 +32,9 @@ enum Theme {
     /// (owner, 2026-11-28, from the Linux window, where the panes were cards first).
     static let paneCorner: CGFloat = 7
     static let paneGap: CGFloat = 6
+    /// The terminal sits this far in from its card's edges: half the gap at the sides and the foot, one point
+    /// under the header, as the Linux window sets its terminal in from the card.
+    static let terminalInset = NSEdgeInsets(top: 1, left: paneGap / 2, bottom: paneGap / 2, right: paneGap / 2)
     /// The pane's ground, its text and its sixteen colours: Terminal.app's Novel profile, so a pane is not
     /// brighter than a Terminal window beside it (owner, 2026-11-06). The ground is a little darker than
     /// `surface`.

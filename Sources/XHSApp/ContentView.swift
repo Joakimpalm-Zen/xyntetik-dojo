@@ -397,7 +397,7 @@ struct PaneCell: View {
             }
             // Drag a header onto another pane and the two swap places.
             .onDrag { NSItemProvider(object: item.name as NSString) }
-            TerminalHost(view: item.view)
+            InsetTerminalHost(view: item.view)
         }
         // The card: its corners are rounded off in the window's colour, and its edge is drawn over them.
         // Coral around the whole pane while it waits for the owner; teal for the pane with the keys.
@@ -600,6 +600,49 @@ struct TerminalHost: NSViewRepresentable {
     let view: TerminalPane
     func makeNSView(context: Context) -> TerminalPane { view }
     func updateNSView(_ nsView: TerminalPane, context: Context) {}
+}
+
+/// A pane's terminal set in from its card's edges by `Theme.terminalInset`. The inset is painted in the
+/// terminal's own ground (the paper with the keys, one step down while dimmed) and follows it as it changes.
+struct InsetTerminalHost: NSViewRepresentable {
+    let view: TerminalPane
+    func makeNSView(context: Context) -> TerminalInset { TerminalInset(pane: view) }
+    func updateNSView(_ nsView: TerminalInset, context: Context) {
+        // A view has one superview: take the terminal back if another host had it meanwhile.
+        if view.superview !== nsView { nsView.adopt(view) }
+    }
+}
+
+/// The container behind `InsetTerminalHost`: the terminal as its one subview, framed by the inset.
+final class TerminalInset: NSView {
+    private(set) var pane: TerminalPane
+
+    init(pane: TerminalPane) {
+        self.pane = pane
+        super.init(frame: .zero)
+        wantsLayer = true
+        adopt(pane)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func adopt(_ view: TerminalPane) {
+        pane = view
+        addSubview(view)
+        paint(view.nativeBackgroundColor)
+        view.onGround = { [weak self] ground in self?.paint(ground) }
+        needsLayout = true
+    }
+
+    private func paint(_ ground: NSColor) { layer?.backgroundColor = ground.cgColor }
+
+    override func layout() {
+        super.layout()
+        let inset = Theme.terminalInset
+        pane.frame = NSRect(x: inset.left, y: inset.bottom,
+                            width: max(0, bounds.width - inset.left - inset.right),
+                            height: max(0, bounds.height - inset.top - inset.bottom))
+    }
 }
 
 /// The plus button's picker: Claude, Codex, pi or Antigravity, an optional host and an optional name.
