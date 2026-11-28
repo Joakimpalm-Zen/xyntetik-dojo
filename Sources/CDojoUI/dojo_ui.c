@@ -142,6 +142,32 @@ static GdkRGBA rgb(guint32 value) {
     return c;
 }
 
+static double channel(guint32 value) {
+    double v = (value & 0xFF) / 255.0;
+    return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+}
+
+// The contrast of two colours, as WCAG counts it.
+static double contrast(guint32 a, guint32 b) {
+    double la = 0.2126 * channel(a >> 16) + 0.7152 * channel(a >> 8) + 0.0722 * channel(a);
+    double lb = 0.2126 * channel(b >> 16) + 0.7152 * channel(b >> 8) + 0.0722 * channel(b);
+    return (MAX(la, lb) + 0.05) / (MIN(la, lb) + 0.05);
+}
+
+// The least contrast terminal text keeps against the ground (Theme.minimumContrast). Novel's colours were
+// made for a darker ground: on paper its green, yellow and cyan are near 2. The Mac's terminal lifts each
+// cell to the limit; VTE has no such rule, so the sixteen colours themselves are darkened, each by as
+// little as reaches the limit on the darker of the two grounds. The two whites stay: they are for text on
+// a coloured ground, where darker would read worse.
+static guint32 readable(int index, guint32 colour) {
+    if (index == 7 || index == 15) return colour;
+    guint32 out = colour;
+    for (int k = 99; k >= 0 && contrast(out, 0xD6D1B9) < 4.5; k--) {
+        out = ((((colour >> 16) & 0xFF) * k / 100) << 16) | ((((colour >> 8) & 0xFF) * k / 100) << 8) | ((colour & 0xFF) * k / 100);
+    }
+    return out;
+}
+
 // One of the classes `prefix`-<state> on a widget, the others off.
 static void set_state_class(GtkWidget *widget, const char *prefix, const char *state) {
     for (size_t i = 0; i < G_N_ELEMENTS(STATES); i++) {
@@ -541,7 +567,7 @@ static GtkWidget *terminal_new(DojoPane *pane) {
     vte_terminal_set_mouse_autohide(terminal, TRUE);
     vte_terminal_set_audible_bell(terminal, FALSE);
     GdkRGBA paper = rgb(0xDFDBC3), ink = rgb(0x4D2F2D), teal = rgb(0x14A08F), palette[16];
-    for (int i = 0; i < 16; i++) palette[i] = rgb(ANSI[i]);
+    for (int i = 0; i < 16; i++) palette[i] = rgb(readable(i, ANSI[i]));
     vte_terminal_set_colors(terminal, &ink, &paper, palette, 16);
     vte_terminal_set_color_cursor(terminal, &teal);
     apply_font(pane, pane->app->font_points);
