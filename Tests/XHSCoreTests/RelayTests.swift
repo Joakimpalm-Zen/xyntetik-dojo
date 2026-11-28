@@ -141,6 +141,23 @@ private final class Rig {
         #expect(out.stdout == "[][]\n", "code \(out.code), stderr \(out.stderr)")
     }
 
+    /// D72: the output of a program that ran and ended is its answer, however busy the app is. The reading
+    /// was left to two more blocks on the shared queue, and the run waited half a second for them: with the
+    /// queue's threads all taken (here by the other runs, each waiting for its program), the blocks had not
+    /// begun, and a program that printed and exited with 0 came back with nothing.
+    @Test func manyRunsAtOnceEachGetTheirOutput() async throws {
+        let rig = try Rig(script: "#!/bin/sh\necho \"out $1\"\necho \"err $1\" >&2\n")
+        let count = 400
+        let outcomes = await withTaskGroup(of: (Int, Relay.Outcome).self) { group in
+            for i in 0..<count { group.addTask { (i, await self.run(rig, ["\(i)"], timeout: 60)) } }
+            var all: [(Int, Relay.Outcome)] = []
+            for await one in group { all.append(one) }
+            return all
+        }
+        let lost = outcomes.filter { $0.1.stdout != "out \($0.0)\n" || $0.1.stderr != "err \($0.0)\n" || $0.1.code != 0 }
+        #expect(lost.isEmpty, "\(lost.count) of \(count) lost output; first: \(String(describing: lost.first))")
+    }
+
     @Test func stdinIsClosed() async throws {
         let out = await run(try Rig(script: "#!/bin/sh\ncat\necho done\n"), ["x"])
         #expect(out.stdout == "done\n", "code \(out.code), stderr \(out.stderr)")

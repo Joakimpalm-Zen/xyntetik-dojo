@@ -69,16 +69,20 @@ public enum Relay {
     }
 
     /// Runs off the caller's thread and calls `finish` once, on no particular thread.
+    ///
+    /// The program's two pipes are read here, in this one block, until the program has ended and what it
+    /// wrote has been taken. Not by further blocks on the shared queue: with that queue's threads all busy
+    /// they had not begun when the program ended, and its output was lost with an exit code of 0 (D72).
     public static func run(program: String, words: [String], pane: String, timeout: TimeInterval = Relay.timeout,
                            finish: @escaping @Sendable (Outcome) -> Void) {
         DispatchQueue.global().async {
-            let process = Process(), out = Sink(), err = Sink(), exited = DispatchSemaphore(value: 0)
+            let process = Process(), outPipe = Pipe(), errPipe = Pipe(), exited = DispatchSemaphore(value: 0)
             process.executableURL = URL(fileURLWithPath: program)
             process.arguments = words
             process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(), "RELAY_PANE": pane]
             process.standardInput = FileHandle.nullDevice
-            process.standardOutput = out.pipe
-            process.standardError = err.pipe
+            process.standardOutput = outPipe
+            process.standardError = errPipe
             process.terminationHandler = { _ in exited.signal() }
             do {
                 try process.run()
@@ -86,61 +90,62 @@ public enum Relay {
                 finish(Outcome(code: 127, stdout: "", stderr: "\(error)\n", timedOut: false, truncated: false))
                 return
             }
-            out.drain()
-            err.drain()
-            var timedOut = false
-            if exited.wait(timeout: .now() + timeout) == .timedOut {
-                timedOut = true
-                process.terminate()
-                if exited.wait(timeout: .now() + 1) == .timedOut {
+            var out = Sink(outPipe.fileHandleForReading.fileDescriptor), err = Sink(errPipe.fileHandleForReading.fileDescriptor)
+            let deadline = Date().addingTimeInterval(timeout)
+            var timedOut = false, killAt: Date?
+            while true {
+                // Up to a fiftieth of a second for something to read, then a look at the program.
+                var fds = [pollfd(fd: out.fd, events: Int16(POLLIN), revents: 0), pollfd(fd: err.fd, events: Int16(POLLIN), revents: 0)]
+                _ = poll(&fds, 2, 20)
+                let ended = exited.wait(timeout: .now()) == .success
+                out.take()
+                err.take()
+                if ended { break }
+                if !timedOut, Date() >= deadline {
+                    timedOut = true
+                    process.terminate()
+                    killAt = Date().addingTimeInterval(1)
+                } else if let at = killAt, Date() >= at {
                     kill(process.processIdentifier, SIGKILL)
-                    exited.wait()
+                    killAt = nil
                 }
             }
-            // A child the program left behind can hold the pipes open; it does not hold the answer.
-            out.finish()
-            err.finish()
+            // The program has ended: all it wrote is in the pipes, and was taken just now or is here. A child
+            // it left behind can hold the pipes open and go on writing; that is not the answer, so the last
+            // look takes what is there and does not wait for the end of the pipe.
+            out.take()
+            err.take()
             finish(Outcome(code: process.terminationStatus, stdout: out.text, stderr: err.text, timedOut: timedOut,
-                           truncated: out.truncated || err.truncated))
+                           truncated: out.dropped || err.dropped))
         }
     }
 
-    /// Reads a pipe to its end so the program never blocks on it, keeping the first bytes.
-    private final class Sink: @unchecked Sendable {
-        let pipe = Pipe()
-        private let lock = NSLock()
+    /// One end of a pipe, read without waiting: the first bytes are kept and the rest read and dropped, so
+    /// the program never blocks on a full pipe.
+    private struct Sink {
+        let fd: Int32
         private var data = Data()
-        private var dropped = false
-        private let closed = DispatchSemaphore(value: 0)
+        private(set) var dropped = false
 
-        func drain() {
-            let handle = pipe.fileHandleForReading
-            DispatchQueue.global().async { [self] in
-                while true {
-                    let chunk = handle.availableData
-                    if chunk.isEmpty { break }
-                    lock.lock()
-                    let room = Relay.maxOutputBytes - data.count
-                    if chunk.count > room { dropped = true }
-                    if room > 0 { data.append(chunk.prefix(room)) }
-                    lock.unlock()
-                }
-                closed.signal()
+        init(_ fd: Int32) {
+            self.fd = fd
+            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        }
+
+        /// What is in the pipe now. At most a megabyte in one call, so a child that never stops writing
+        /// cannot hold the caller here.
+        mutating func take() {
+            var chunk = [UInt8](repeating: 0, count: 65536)
+            for _ in 0..<16 {
+                let n = read(fd, &chunk, chunk.count)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { return }
+                let room = Relay.maxOutputBytes - data.count
+                if n > room { dropped = true }
+                if room > 0 { data.append(contentsOf: chunk[0..<min(n, room)]) }
             }
         }
 
-        func finish() { _ = closed.wait(timeout: .now() + 0.5) }
-
-        var text: String {
-            lock.lock()
-            defer { lock.unlock() }
-            return String(decoding: data, as: UTF8.self)
-        }
-
-        var truncated: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return dropped
-        }
+        var text: String { String(decoding: data, as: UTF8.self) }
     }
 }
