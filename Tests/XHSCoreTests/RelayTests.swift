@@ -214,6 +214,31 @@ private final class Counter: @unchecked Sendable {
         #expect(FileManager.default.fileExists(atPath: marker.path), "the child's write after the answer found the pipe closed")
     }
 
+    /// The app starts panes at any moment, and a process started while a relayed program runs must not
+    /// carry the relay's pipes with it. It did: the pipes were not marked to close on exec, so a process
+    /// started in that time kept their reading ends for its whole life, and a child the program left
+    /// behind could write on for as long as that process lived (seen as the test above failing on a Mac
+    /// in the whole suite, where the app's tests start panes). Here the other process is started on
+    /// purpose, the plain way, while the program runs.
+    @Test func aProcessStartedMeanwhileDoesNotKeepTheRelaysPipes() async throws {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("relay-kept-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: marker) }
+        let child = "trap '' PIPE TERM; i=0; while [ $i -lt 100 ]; do echo line 2>/dev/null || { : > \"$1\"; exit 0; }; sleep 0.2; i=$((i+1)); done"
+        let rig = try Rig(script: "#!/bin/sh\n(\(child)) &\nwait\n")
+        async let outcome = run(rig, [marker.path], timeout: 1)
+        try await Task.sleep(nanoseconds: 400_000_000)
+        // posix_spawn with no attributes: the child inherits every descriptor that is not close-on-exec.
+        var bystander = pid_t()
+        let arguments: [UnsafeMutablePointer<CChar>?] = [strdup("sleep"), strdup("60"), nil]
+        defer { for a in arguments { free(a) } }
+        try #require(posix_spawn(&bystander, "/bin/sleep", nil, nil, arguments, nil) == 0)
+        defer { kill(bystander, SIGKILL); var status: Int32 = 0; waitpid(bystander, &status, 0) }
+        let out = await outcome
+        #expect(out.timedOut)
+        for _ in 0..<250 where !FileManager.default.fileExists(atPath: marker.path) { try await Task.sleep(nanoseconds: 100_000_000) }
+        #expect(FileManager.default.fileExists(atPath: marker.path), "the bystander kept a reading end of the relay's pipe")
+    }
+
     @Test func stdinIsClosed() async throws {
         let out = await run(try Rig(script: "#!/bin/sh\ncat\necho done\n"), ["x"])
         #expect(out.stdout == "done\n", "code \(out.code), stderr \(out.stderr)")

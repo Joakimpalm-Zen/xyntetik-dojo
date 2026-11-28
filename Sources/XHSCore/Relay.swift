@@ -82,13 +82,17 @@ public enum Relay {
     static func run(program: String, words: [String], pane: String, timeout: TimeInterval,
                     looked: (@Sendable (Int) -> Void)?, finish: @escaping @Sendable (Outcome) -> Void) {
         DispatchQueue.global().async {
-            let process = Process(), outPipe = Pipe(), errPipe = Pipe(), exited = DispatchSemaphore(value: 0)
+            guard let outPipe = closingPipe(), let errPipe = closingPipe() else {
+                finish(Outcome(code: 127, stdout: "", stderr: "no pipe for the relay program: \(String(cString: strerror(errno)))\n", timedOut: false, truncated: false))
+                return
+            }
+            let process = Process(), exited = DispatchSemaphore(value: 0)
             process.executableURL = URL(fileURLWithPath: program)
             process.arguments = words
             process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(), "RELAY_PANE": pane]
             process.standardInput = FileHandle.nullDevice
-            process.standardOutput = outPipe
-            process.standardError = errPipe
+            process.standardOutput = outPipe.write
+            process.standardError = errPipe.write
             process.terminationHandler = { _ in exited.signal() }
             do {
                 try process.run()
@@ -96,9 +100,13 @@ public enum Relay {
                 finish(Outcome(code: 127, stdout: "", stderr: "\(error)\n", timedOut: false, truncated: false))
                 return
             }
-            // The pipes live as long as this block reads their descriptors.
-            defer { withExtendedLifetime((outPipe, errPipe)) {} }
-            var out = Sink(outPipe.fileHandleForReading.fileDescriptor), err = Sink(errPipe.fileHandleForReading.fileDescriptor)
+            // The program has its own copies of the writing ends; with this side's closed, a pipe is at its
+            // end when the program and its children have closed theirs.
+            try? outPipe.write.close()
+            try? errPipe.write.close()
+            // The reading ends live as long as this block reads their descriptors.
+            defer { withExtendedLifetime((outPipe.read, errPipe.read)) {} }
+            var out = Sink(outPipe.read.fileDescriptor), err = Sink(errPipe.read.fileDescriptor)
             var chunk = [UInt8](repeating: 0, count: 65536)
             let deadline = DispatchTime.now() + timeout
             var timedOut = false, killAt: DispatchTime?, giveUpAt: DispatchTime?
@@ -146,13 +154,27 @@ public enum Relay {
             // Closed here, not when the pipes are let go: on Linux Foundation keeps the process, and the
             // pipes with it, until a child the program left behind has ended. Until then these two
             // descriptors stayed open, and that child wrote into a pipe nobody read.
-            try? outPipe.fileHandleForReading.close()
-            try? errPipe.fileHandleForReading.close()
+            try? outPipe.read.close()
+            try? errPipe.read.close()
             looked?(looks)
             // Without the word of its end the status cannot be asked for; the kill's own number stands in.
             finish(Outcome(code: ended ? process.terminationStatus : SIGKILL, stdout: out.text, stderr: err.text, timedOut: timedOut,
                            truncated: out.dropped || err.dropped))
         }
+    }
+
+    /// A pipe whose two descriptors close on exec, so no other process the app starts while the program
+    /// runs carries them along: a pane's shell, say, which would keep them for its whole life. Foundation's
+    /// Pipe leaves them inheritable. The program itself gets the writing end as its output through a copy,
+    /// which is not marked. The mark is set a moment after the pipe is made (the Mac has no call that does
+    /// both at once, and Swift's Glibc does not show Linux's): a process started in that moment, between
+    /// two calls, would still carry the pipe, where before any started while the program ran did.
+    private static func closingPipe() -> (read: FileHandle, write: FileHandle)? {
+        var fds: [Int32] = [-1, -1]
+        guard pipe(&fds) == 0 else { return nil }
+        _ = fcntl(fds[0], F_SETFD, FD_CLOEXEC)
+        _ = fcntl(fds[1], F_SETFD, FD_CLOEXEC)
+        return (FileHandle(fileDescriptor: fds[0], closeOnDealloc: true), FileHandle(fileDescriptor: fds[1], closeOnDealloc: true))
     }
 
     /// One end of a pipe, read without waiting: the first bytes are kept and the rest read and dropped, so
