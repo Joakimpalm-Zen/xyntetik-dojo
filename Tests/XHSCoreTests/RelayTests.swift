@@ -193,6 +193,21 @@ private final class Counter: @unchecked Sendable {
         }
     }
 
+    /// Once the answer has gone back, the run's ends of the pipes are closed, also while a child the program
+    /// left behind lives on (on Linux Foundation keeps the process, and with it the pipes, until that child
+    /// ends). The child sees it: what it writes later fails, where before it went into a pipe nobody read.
+    @Test func theRunsEndsOfThePipesAreClosedWithTheAnswer() async throws {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("relay-closed-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: marker) }
+        // The child ignores the broken pipe's signal, waits until the answer is long back, writes a line,
+        // and leaves the marker if the write failed.
+        let script = "#!/bin/sh\n(trap '' PIPE; sleep 4; echo late 2>/dev/null || : > \"$1\") &\nwait\n"
+        let out = await run(try Rig(script: script), [marker.path], timeout: 0.5)
+        #expect(out.timedOut)
+        for _ in 0..<300 where !FileManager.default.fileExists(atPath: marker.path) { try await Task.sleep(nanoseconds: 100_000_000) }
+        #expect(FileManager.default.fileExists(atPath: marker.path), "the child's late write found the pipe closed")
+    }
+
     @Test func stdinIsClosed() async throws {
         let out = await run(try Rig(script: "#!/bin/sh\ncat\necho done\n"), ["x"])
         #expect(out.stdout == "done\n", "code \(out.code), stderr \(out.stderr)")
