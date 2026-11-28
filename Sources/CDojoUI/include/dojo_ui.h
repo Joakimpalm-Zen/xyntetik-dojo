@@ -8,6 +8,31 @@
 typedef struct DojoApp DojoApp;
 typedef struct DojoPane DojoPane;
 
+// What the picker shows for the agent chosen and the host typed. Every string is malloc'd by the one who
+// fills it and freed by the picker; NULL reads as empty. Lists have one entry a line.
+typedef struct {
+    // What the tickbox does, in plain words, for this agent.
+    char *note;
+    // 0: this agent has no prompts to skip, so the box is ticked and cannot be changed.
+    int can_ask;
+    // The tick this agent was last opened with.
+    int ticked;
+    // Hosts and start folders used before, latest first.
+    char *recent_hosts;
+    char *recent_folders;
+    // The Local model card: one line on Runner and whether it is a warning, the button's words and
+    // whether it can be pressed.
+    char *runner_status;
+    int runner_warns;
+    char *runner_button;
+    int runner_enabled;
+    // The models found to fit, a line each: what to serve, a tab, what the list shows. Then the one
+    // chosen (as what to serve) and a line about it.
+    char *fits;
+    char *chosen;
+    char *fit_note;
+} DojoPickerInfo;
+
 typedef struct {
     void *ctx;
     // The window is up.
@@ -23,6 +48,11 @@ typedef struct {
     void (*active)(void *ctx);
     // A click on a notification for the pane of that name.
     void (*open_pane)(void *ctx, const char *name);
+    // The picker asks what to show. `opening` is 1 as it opens: the time to ask Runner what it serves, and
+    // to call dojo_app_refresh_picker once that is known.
+    void (*picker)(void *ctx, const char *kind, const char *host, int opening, DojoPickerInfo *info);
+    // The Local model card's list: serve this model from now on.
+    void (*choose_model)(void *ctx, const char *spelling);
 } DojoAppCallbacks;
 
 typedef struct {
@@ -50,6 +80,11 @@ void dojo_app_set_problem(DojoApp *app, const char *text);
 // The bar that offers the panes of the last run; empty hides it.
 void dojo_app_set_saved(DojoApp *app, const char *text);
 void dojo_app_open_picker(DojoApp *app);
+// The picker, if it is open, asks again what to show.
+void dojo_app_refresh_picker(DojoApp *app);
+void dojo_app_close_picker(DojoApp *app);
+// Writes a picture of the picker while it is open. Returns 1 when it was written.
+int dojo_app_screenshot_picker(DojoApp *app, const char *png_path);
 // Whether the window is the one in front, with the keys.
 int dojo_app_is_active(DojoApp *app);
 // A desktop notification named for a pane; a click on it comes back as `open_pane`.

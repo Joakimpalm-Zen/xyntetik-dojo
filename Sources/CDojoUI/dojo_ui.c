@@ -15,8 +15,12 @@
 #include <string.h>
 #include <unistd.h>
 
+typedef struct Picker Picker;
+
 struct DojoApp {
     GtkApplication *gtk;
+    // The plus button's sheet while it is open.
+    Picker *picker;
     GtkWidget *window;
     GtkWidget *stack;
     GtkWidget *rows;
@@ -125,6 +129,22 @@ static const char *STYLE =
     ".dojo-strip vte-terminal { padding: 2px 8px 4px 8px; }"
     ".dojo-bar { padding: 6px 10px; background: #FF7A5C; color: #16232A; }"
     ".dojo-saved { padding: 6px 10px; background: #E1DBC5; }"
+    "window.dojo-sheet { background: #E1DBC5; }"
+    "window.dojo entry { background: #FFFFFF; color: #16232A; border-radius: 6px; }"
+    "window.dojo entry:focus-within { outline-color: #14A08F; }"
+    "window.dojo checkbutton { color: #16232A; }"
+    ".dojo-card { background: #E8E3CD; border: 1px solid #C5BEA5; border-radius: 8px; padding: 12px; }"
+    ".dojo-headline { font-weight: bold; font-size: 1.08em; color: #16232A; }"
+    ".dojo-caption { font-size: 0.88em; color: #514D45; }"
+    ".dojo-segments button, button.dojo-quiet, menubutton.dojo-quiet > button {"
+    "  padding: 3px 13px; min-height: 0; border-radius: 7px; border: 1px solid #C5BEA5; background: #E8E3CD;"
+    "  background-image: none; box-shadow: none; color: #16232A; }"
+    ".dojo-segments button:hover, button.dojo-quiet:hover, menubutton.dojo-quiet > button:hover { border-color: #8F8770; }"
+    ".dojo-segments button:checked { background: alpha(#14A08F, 0.18); border-color: #0B5E54; color: #0B5E54; font-weight: 500; }"
+    "button.dojo-quiet:disabled { color: alpha(#16232A, 0.4); }"
+    "button.dojo-primary { padding: 3px 13px; min-height: 0; border-radius: 7px; border: 1px solid #0B5E54;"
+    "  background: #0B5E54; background-image: none; box-shadow: none; color: #FFFFFF; font-weight: 500; }"
+    "button.dojo-primary:hover { background: #0E7C6E; }"
     ".dojo-wordmark { font-weight: 600; font-size: 1.9em; letter-spacing: -1px; }"
     ".dojo-sub { font-weight: 500; font-size: 1.1em; color: #514D45; }"
     ".dojo-muted { color: #514D45; }"
@@ -886,26 +906,178 @@ void dojo_pane_remove(DojoPane *pane) {
 
 // MARK: the picker
 
-typedef struct {
+// The plus button's sheet, as the Mac's PickerSheet: a card for the coding agent and where it runs, with
+// Open and Cancel in it, and a card for the local model server.
+struct Picker {
     DojoApp *app;
     GtkWidget *window;
-    GtkWidget *kind;
+    GtkWidget *segments[4];
     GtkWidget *host;
+    GtkWidget *host_recent;
     GtkWidget *folder;
+    GtkWidget *folder_recent;
+    GtkWidget *choose;
     GtkWidget *name;
     GtkWidget *unrestricted;
+    GtkWidget *note;
     GtkWidget *error;
-} Picker;
+    GtkWidget *runner_status;
+    GtkWidget *runner_button;
+    GtkWidget *serve_label;
+    GtkWidget *serve;
+    GtkWidget *fit_note;
+};
 
-static const char *KIND_TITLES[] = { "Claude", "Codex", "pi", "Antigravity", "Runner", NULL };
-static const char *KIND_NAMES[] = { "claude", "codex", "pi", "agy", "runner" };
+static const char *KIND_TITLES[4] = { "Claude", "Codex", "pi", "Antigravity" };
+static const char *KIND_NAMES[4] = { "claude", "codex", "pi", "agy" };
 
-static void picker_open(GtkWidget *widget, gpointer data) {
-    Picker *picker = data;
-    guint chosen = gtk_drop_down_get_selected(GTK_DROP_DOWN(picker->kind));
-    if (chosen >= G_N_ELEMENTS(KIND_NAMES)) return;
+static const char *picker_kind(Picker *picker) {
+    for (int i = 0; i < 4; i++) {
+        if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(picker->segments[i]))) return KIND_NAMES[i];
+    }
+    return KIND_NAMES[0];
+}
+
+static gboolean picker_remote(Picker *picker) {
+    char *host = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(picker->host))));
+    gboolean remote = *host != 0;
+    g_free(host);
+    return remote;
+}
+
+static void picker_close(Picker *picker) {
+    gtk_window_destroy(GTK_WINDOW(picker->window));
+}
+
+typedef struct {
+    Picker *picker;
+    GtkWidget *entry;
+    GtkWidget *popover;
+    char *value;
+} Recent;
+
+static void recent_free(gpointer data, GClosure *closure) {
+    Recent *recent = data;
+    g_free(recent->value);
+    g_free(recent);
+}
+
+static void on_recent_clicked(GtkButton *button, gpointer data) {
+    Recent *recent = data;
+    gtk_popover_popdown(GTK_POPOVER(recent->popover));
+    gtk_editable_set_text(GTK_EDITABLE(recent->entry), recent->value);
+}
+
+static void on_model_clicked(GtkButton *button, gpointer data) {
+    Recent *recent = data;
+    Picker *picker = recent->picker;
     DojoApp *app = picker->app;
-    char *problem = app->cb.add ? app->cb.add(app->cb.ctx, KIND_NAMES[chosen],
+    gtk_popover_popdown(GTK_POPOVER(recent->popover));
+    char *spelling = g_strdup(recent->value);
+    picker_close(picker);
+    if (app->cb.choose_model) app->cb.choose_model(app->cb.ctx, spelling);
+    g_free(spelling);
+}
+
+// A menu button's list: one flat row for each line. A line is a value, or a value, a tab and what to show.
+// With `short_names` a value is shown as its last path component. Returns how many rows there are.
+static int fill_list(Picker *picker, GtkWidget *menu, GtkWidget *entry, const char *lines, gboolean short_names, GCallback clicked) {
+    GtkWidget *popover = gtk_popover_new();
+    GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    int count = 0;
+    char **each = g_strsplit(lines ? lines : "", "\n", -1);
+    for (char **line = each; *line; line++) {
+        if (!**line) continue;
+        char **fields = g_strsplit(*line, "\t", 2);
+        char *shown = fields[1] ? g_strdup(fields[1]) : short_names ? g_path_get_basename(fields[0]) : g_strdup(fields[0]);
+        GtkWidget *row = gtk_button_new_with_label(shown);
+        gtk_button_set_has_frame(GTK_BUTTON(row), FALSE);
+        gtk_widget_set_halign(gtk_button_get_child(GTK_BUTTON(row)), GTK_ALIGN_START);
+        gtk_widget_set_tooltip_text(row, fields[0]);
+        Recent *recent = g_new0(Recent, 1);
+        recent->picker = picker;
+        recent->entry = entry;
+        recent->popover = popover;
+        recent->value = g_strdup(fields[0]);
+        g_signal_connect_data(row, "clicked", clicked, recent, recent_free, 0);
+        gtk_box_append(GTK_BOX(column), row);
+        g_free(shown);
+        g_strfreev(fields);
+        count++;
+    }
+    g_strfreev(each);
+    gtk_popover_set_child(GTK_POPOVER(popover), column);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
+    return count;
+}
+
+// Asks what to show for the agent chosen and the host typed, and shows it. `tick`: the box takes the tick
+// the agent was last opened with, as when the picker opens or another agent is chosen.
+static void picker_sync(Picker *picker, gboolean opening, gboolean tick) {
+    DojoApp *app = picker->app;
+    DojoPickerInfo info = { 0 };
+    info.can_ask = 1;
+    if (app->cb.picker) {
+        app->cb.picker(app->cb.ctx, picker_kind(picker), gtk_editable_get_text(GTK_EDITABLE(picker->host)), opening, &info);
+    }
+    gboolean remote = picker_remote(picker);
+
+    char *hint = g_strconcat(picker_kind(picker), "-1", NULL);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(picker->name), hint);
+    g_free(hint);
+    // The folder panel and the recent folders are this machine's; on a host, the path is typed as it is there.
+    gtk_entry_set_placeholder_text(GTK_ENTRY(picker->folder), remote ? "Its home folder on that host" : "Your home folder");
+    gtk_widget_set_sensitive(picker->choose, !remote);
+
+    gtk_label_set_text(GTK_LABEL(picker->note), info.note ? info.note : "");
+    gtk_widget_set_visible(picker->note, info.note && *info.note);
+    // An agent with no prompts to skip: the box shows how it runs and cannot be changed.
+    gtk_widget_set_sensitive(picker->unrestricted, info.can_ask);
+    if (!info.can_ask) gtk_check_button_set_active(GTK_CHECK_BUTTON(picker->unrestricted), TRUE);
+    else if (tick) gtk_check_button_set_active(GTK_CHECK_BUTTON(picker->unrestricted), info.ticked);
+
+    int hosts = fill_list(picker, picker->host_recent, picker->host, info.recent_hosts, FALSE, G_CALLBACK(on_recent_clicked));
+    gtk_widget_set_visible(picker->host_recent, hosts > 0);
+    int folders = fill_list(picker, picker->folder_recent, picker->folder, info.recent_folders, TRUE, G_CALLBACK(on_recent_clicked));
+    gtk_widget_set_visible(picker->folder_recent, folders > 0 && !remote);
+
+    gtk_label_set_text(GTK_LABEL(picker->runner_status), info.runner_status ? info.runner_status : "");
+    if (info.runner_warns) gtk_widget_add_css_class(picker->runner_status, "dojo-error");
+    else gtk_widget_remove_css_class(picker->runner_status, "dojo-error");
+    gtk_button_set_label(GTK_BUTTON(picker->runner_button), info.runner_button && *info.runner_button ? info.runner_button : "Start Runner");
+    gtk_widget_set_sensitive(picker->runner_button, info.runner_enabled);
+
+    int fits = fill_list(picker, picker->serve, NULL, info.fits, FALSE, G_CALLBACK(on_model_clicked));
+    gtk_widget_set_visible(picker->serve_label, fits > 0);
+    gtk_widget_set_visible(picker->serve, fits > 0);
+    // The button reads as the model chosen: its line in the list.
+    char *chosen = NULL;
+    char **each = g_strsplit(info.fits ? info.fits : "", "\n", -1);
+    for (char **line = each; *line && !chosen; line++) {
+        char **fields = g_strsplit(*line, "\t", 2);
+        if (fields[0] && fields[1] && g_strcmp0(fields[0], info.chosen) == 0) chosen = g_strdup(fields[1]);
+        g_strfreev(fields);
+    }
+    g_strfreev(each);
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(picker->serve), chosen ? chosen : "Choose a model");
+    g_free(chosen);
+    gtk_label_set_text(GTK_LABEL(picker->fit_note), info.fit_note ? info.fit_note : "");
+    gtk_widget_set_visible(picker->fit_note, info.fit_note && *info.fit_note);
+
+    free(info.note);
+    free(info.recent_hosts);
+    free(info.recent_folders);
+    free(info.runner_status);
+    free(info.runner_button);
+    free(info.fits);
+    free(info.chosen);
+    free(info.fit_note);
+}
+
+// Opens a pane of `kind`, or says in the card why not.
+static void picker_add(Picker *picker, const char *kind) {
+    DojoApp *app = picker->app;
+    char *problem = app->cb.add ? app->cb.add(app->cb.ctx, kind,
                                               gtk_editable_get_text(GTK_EDITABLE(picker->host)),
                                               gtk_editable_get_text(GTK_EDITABLE(picker->folder)),
                                               gtk_editable_get_text(GTK_EDITABLE(picker->name)),
@@ -916,12 +1088,29 @@ static void picker_open(GtkWidget *widget, gpointer data) {
         free(problem);
         return;
     }
-    gtk_window_destroy(GTK_WINDOW(picker->window));
+    picker_close(picker);
+}
+
+static void picker_open(GtkWidget *widget, gpointer data) {
+    Picker *picker = data;
+    picker_add(picker, picker_kind(picker));
+}
+
+static void picker_start_runner(GtkWidget *widget, gpointer data) {
+    picker_add(data, "runner");
 }
 
 static void picker_cancel(GtkWidget *widget, gpointer data) {
-    Picker *picker = data;
-    gtk_window_destroy(GTK_WINDOW(picker->window));
+    picker_close(data);
+}
+
+static void on_segment_toggled(GtkToggleButton *button, gpointer data) {
+    // each agent starts with the tick it was last opened with (D21.1)
+    if (gtk_toggle_button_get_active(button)) picker_sync(data, FALSE, TRUE);
+}
+
+static void on_host_changed(GtkEditable *editable, gpointer data) {
+    picker_sync(data, FALSE, FALSE);
 }
 
 static void folder_chosen(GObject *source, GAsyncResult *result, gpointer data) {
@@ -946,12 +1135,19 @@ static void picker_choose_folder(GtkWidget *widget, gpointer data) {
 
 static gboolean picker_key(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
     if (keyval != GDK_KEY_Escape) return FALSE;
-    picker_cancel(NULL, data);
+    picker_close(data);
     return TRUE;
+}
+
+static void picker_gone(gpointer data) {
+    Picker *picker = data;
+    if (picker->app->picker == picker) picker->app->picker = NULL;
+    g_free(picker);
 }
 
 static GtkWidget *field_label(const char *text) {
     GtkWidget *label = gtk_label_new(text);
+    gtk_widget_add_css_class(label, "dojo-muted");
     gtk_label_set_xalign(GTK_LABEL(label), 1);
     return label;
 }
@@ -964,72 +1160,171 @@ static GtkWidget *field_entry(const char *placeholder) {
     return entry;
 }
 
+// The clock at a field's right: the values used before.
+static GtkWidget *recent_button(void) {
+    GtkWidget *menu = gtk_menu_button_new();
+    gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu), "document-open-recent-symbolic");
+    gtk_menu_button_set_has_frame(GTK_MENU_BUTTON(menu), FALSE);
+    gtk_widget_set_tooltip_text(menu, "Used before");
+    gtk_widget_set_visible(menu, FALSE);
+    return menu;
+}
+
+static GtkWidget *quiet_button(const char *label) {
+    GtkWidget *button = gtk_button_new_with_label(label);
+    gtk_widget_add_css_class(button, "dojo-quiet");
+    return button;
+}
+
+static GtkWidget *card_new(void) {
+    GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_add_css_class(card, "dojo-card");
+    return card;
+}
+
+static GtkWidget *wrapped_label(const char *class) {
+    GtkWidget *label = gtk_label_new("");
+    gtk_widget_add_css_class(label, class);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 60);
+    return label;
+}
+
+void dojo_app_refresh_picker(DojoApp *app) {
+    if (app->picker) picker_sync(app->picker, FALSE, FALSE);
+}
+
 void dojo_app_open_picker(DojoApp *app) {
+    if (app->picker) {
+        gtk_window_present(GTK_WINDOW(app->picker->window));
+        return;
+    }
     Picker *picker = g_new0(Picker, 1);
     picker->app = app;
+    app->picker = picker;
     picker->window = gtk_window_new();
-    gtk_window_set_title(GTK_WINDOW(picker->window), "Add a pane");
+    gtk_widget_add_css_class(picker->window, "dojo");
+    gtk_widget_add_css_class(picker->window, "dojo-sheet");
+    gtk_window_set_title(GTK_WINDOW(picker->window), "New terminal");
     gtk_window_set_transient_for(GTK_WINDOW(picker->window), GTK_WINDOW(app->window));
     gtk_window_set_modal(GTK_WINDOW(picker->window), TRUE);
-    gtk_window_set_default_size(GTK_WINDOW(picker->window), 460, -1);
+    gtk_window_set_default_size(GTK_WINDOW(picker->window), 540, -1);
     gtk_window_set_resizable(GTK_WINDOW(picker->window), FALSE);
-    g_object_set_data_full(G_OBJECT(picker->window), "dojo-picker", picker, g_free);
+    // A sheet: no title bar of its own, its heading is inside it.
+    GtkWidget *no_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_visible(no_bar, FALSE);
+    gtk_window_set_titlebar(GTK_WINDOW(picker->window), no_bar);
+    g_object_set_data_full(G_OBJECT(picker->window), "dojo-picker", picker, picker_gone);
+
+    GtkWidget *sheet = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_set_margin_top(sheet, 20);
+    gtk_widget_set_margin_bottom(sheet, 20);
+    gtk_widget_set_margin_start(sheet, 20);
+    gtk_widget_set_margin_end(sheet, 20);
+
+    GtkWidget *heading = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *title = gtk_label_new("New terminal");
+    gtk_widget_add_css_class(title, "dojo-headline");
+    gtk_box_append(GTK_BOX(heading), mark_new(22));
+    gtk_box_append(GTK_BOX(heading), title);
+    gtk_box_append(GTK_BOX(sheet), heading);
+
+    // The coding agent and where it runs, with Open and Cancel in the same card: they act on this, not on Runner.
+    GtkWidget *agent = card_new();
+    GtkWidget *segments = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_add_css_class(segments, "dojo-segments");
+    for (int i = 0; i < 4; i++) {
+        picker->segments[i] = gtk_toggle_button_new_with_label(KIND_TITLES[i]);
+        if (i > 0) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(picker->segments[i]), GTK_TOGGLE_BUTTON(picker->segments[0]));
+        gtk_box_append(GTK_BOX(segments), picker->segments[i]);
+    }
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(picker->segments[0]), TRUE);
+    gtk_box_append(GTK_BOX(agent), segments);
+
+    picker->host = field_entry("This machine");
+    picker->host_recent = recent_button();
+    picker->folder = field_entry("Your home folder");
+    picker->folder_recent = recent_button();
+    picker->name = field_entry("claude-1");
+    picker->unrestricted = gtk_check_button_new_with_label("Skip permission prompts");
+    picker->choose = quiet_button("Choose");
+    g_signal_connect(picker->choose, "clicked", G_CALLBACK(picker_choose_folder), picker);
+
+    GtkWidget *host_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(host_row), picker->host);
+    gtk_box_append(GTK_BOX(host_row), picker->host_recent);
+    GtkWidget *folder_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(folder_row), picker->folder);
+    gtk_box_append(GTK_BOX(folder_row), picker->folder_recent);
+    gtk_box_append(GTK_BOX(folder_row), picker->choose);
 
     GtkWidget *grid = gtk_grid_new();
     gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
     gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
-    gtk_widget_set_margin_top(grid, 16);
-    gtk_widget_set_margin_bottom(grid, 16);
-    gtk_widget_set_margin_start(grid, 16);
-    gtk_widget_set_margin_end(grid, 16);
+    gtk_grid_attach(GTK_GRID(grid), field_label("Host"), 0, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), host_row, 1, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), field_label("Folder"), 0, 1, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), folder_row, 1, 1, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), field_label("Name"), 0, 2, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), picker->name, 1, 2, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), picker->unrestricted, 1, 3, 1, 1);
+    gtk_box_append(GTK_BOX(agent), grid);
 
-    picker->kind = gtk_drop_down_new_from_strings(KIND_TITLES);
-    picker->host = field_entry("this machine, or an ssh host such as user@box");
-    picker->folder = field_entry("the home folder");
-    picker->name = field_entry("named for you, such as claude-1");
-    picker->unrestricted = gtk_check_button_new_with_label("Skip permission prompts");
-    picker->error = gtk_label_new("");
-    gtk_widget_add_css_class(picker->error, "dojo-error");
-    gtk_label_set_wrap(GTK_LABEL(picker->error), TRUE);
-    gtk_label_set_xalign(GTK_LABEL(picker->error), 0);
+    // what the tickbox does, in plain words
+    picker->note = wrapped_label("dojo-caption");
+    gtk_box_append(GTK_BOX(agent), picker->note);
+    picker->error = wrapped_label("dojo-note");
     gtk_widget_set_visible(picker->error, FALSE);
+    gtk_box_append(GTK_BOX(agent), picker->error);
 
-    GtkWidget *choose = gtk_button_new_with_label("Choose");
-    g_signal_connect(choose, "clicked", G_CALLBACK(picker_choose_folder), picker);
-    GtkWidget *folder_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_box_append(GTK_BOX(folder_row), picker->folder);
-    gtk_box_append(GTK_BOX(folder_row), choose);
-
-    GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+    GtkWidget *cancel = quiet_button("Cancel");
     GtkWidget *open = gtk_button_new_with_label("Open");
-    gtk_widget_add_css_class(open, "suggested-action");
+    gtk_widget_add_css_class(open, "dojo-primary");
     g_signal_connect(cancel, "clicked", G_CALLBACK(picker_cancel), picker);
     g_signal_connect(open, "clicked", G_CALLBACK(picker_open), picker);
     GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(buttons, GTK_ALIGN_END);
     gtk_box_append(GTK_BOX(buttons), cancel);
     gtk_box_append(GTK_BOX(buttons), open);
+    gtk_box_append(GTK_BOX(agent), buttons);
+    gtk_box_append(GTK_BOX(sheet), agent);
 
-    int row = 0;
-    gtk_grid_attach(GTK_GRID(grid), field_label("Agent"), 0, row, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), picker->kind, 1, row++, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), field_label("Host"), 0, row, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), picker->host, 1, row++, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), field_label("Folder"), 0, row, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), folder_row, 1, row++, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), field_label("Name"), 0, row, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), picker->name, 1, row++, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), picker->unrestricted, 1, row++, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), picker->error, 0, row++, 2, 1);
-    gtk_grid_attach(GTK_GRID(grid), buttons, 0, row++, 2, 1);
+    // The local model server: its state, a button to start it, and a list for the model it serves.
+    GtkWidget *local = card_new();
+    GtkWidget *local_title = gtk_label_new("Local model");
+    gtk_widget_add_css_class(local_title, "dojo-headline");
+    gtk_label_set_xalign(GTK_LABEL(local_title), 0);
+    picker->runner_status = wrapped_label("dojo-muted");
+    picker->runner_button = quiet_button("Start Runner");
+    g_signal_connect(picker->runner_button, "clicked", G_CALLBACK(picker_start_runner), picker);
+    picker->serve_label = gtk_label_new("Serve");
+    gtk_widget_add_css_class(picker->serve_label, "dojo-muted");
+    picker->serve = gtk_menu_button_new();
+    gtk_widget_add_css_class(picker->serve, "dojo-quiet");
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(picker->serve), "Choose a model");
+    GtkWidget *runner_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_box_append(GTK_BOX(runner_row), picker->runner_button);
+    gtk_box_append(GTK_BOX(runner_row), picker->serve_label);
+    gtk_box_append(GTK_BOX(runner_row), picker->serve);
+    picker->fit_note = wrapped_label("dojo-caption");
+    gtk_box_append(GTK_BOX(local), local_title);
+    gtk_box_append(GTK_BOX(local), picker->runner_status);
+    gtk_box_append(GTK_BOX(local), runner_row);
+    gtk_box_append(GTK_BOX(local), picker->fit_note);
+    gtk_box_append(GTK_BOX(sheet), local);
 
     GtkEventController *keys = gtk_event_controller_key_new();
     g_signal_connect(keys, "key-pressed", G_CALLBACK(picker_key), picker);
     gtk_widget_add_controller(picker->window, keys);
 
-    gtk_window_set_child(GTK_WINDOW(picker->window), grid);
+    gtk_window_set_child(GTK_WINDOW(picker->window), sheet);
     gtk_window_set_default_widget(GTK_WINDOW(picker->window), open);
+    picker_sync(picker, TRUE, TRUE);
+    for (int i = 0; i < 4; i++) g_signal_connect(picker->segments[i], "toggled", G_CALLBACK(on_segment_toggled), picker);
+    g_signal_connect(picker->host, "changed", G_CALLBACK(on_host_changed), picker);
     gtk_window_present(GTK_WINDOW(picker->window));
+    gtk_widget_grab_focus(picker->host);
 }
 
 // MARK: the window
@@ -1164,8 +1459,9 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_label_set_ellipsize(GTK_LABEL(app->saved_label), PANGO_ELLIPSIZE_END);
     gtk_widget_set_hexpand(app->saved_label, TRUE);
     GtkWidget *reopen = gtk_button_new_with_label("Reopen");
-    gtk_widget_add_css_class(reopen, "suggested-action");
+    gtk_widget_add_css_class(reopen, "dojo-primary");
     GtkWidget *dismiss = gtk_button_new_with_label("Dismiss");
+    gtk_widget_add_css_class(dismiss, "dojo-quiet");
     g_signal_connect(reopen, "clicked", G_CALLBACK(on_reopen_clicked), app);
     g_signal_connect(dismiss, "clicked", G_CALLBACK(on_dismiss_clicked), app);
     gtk_box_append(GTK_BOX(app->saved_bar), app->saved_label);
@@ -1274,11 +1570,11 @@ void dojo_app_notify(DojoApp *app, const char *pane, const char *body) {
     g_object_unref(notification);
 }
 
-int dojo_app_screenshot(DojoApp *app, const char *png_path) {
-    int width = gtk_widget_get_width(app->window), height = gtk_widget_get_height(app->window);
-    GskRenderer *renderer = gtk_native_get_renderer(GTK_NATIVE(app->window));
+static int screenshot(GtkWidget *window, const char *png_path) {
+    int width = gtk_widget_get_width(window), height = gtk_widget_get_height(window);
+    GskRenderer *renderer = gtk_native_get_renderer(GTK_NATIVE(window));
     if (!renderer || width <= 0 || height <= 0) return 0;
-    GdkPaintable *paintable = gtk_widget_paintable_new(app->window);
+    GdkPaintable *paintable = gtk_widget_paintable_new(window);
     GtkSnapshot *snapshot = gtk_snapshot_new();
     gdk_paintable_snapshot(paintable, snapshot, width, height);
     GskRenderNode *node = gtk_snapshot_free_to_node(snapshot);
@@ -1290,6 +1586,18 @@ int dojo_app_screenshot(DojoApp *app, const char *png_path) {
     gboolean written = gdk_texture_save_to_png(texture, png_path);
     g_object_unref(texture);
     return written ? 1 : 0;
+}
+
+int dojo_app_screenshot(DojoApp *app, const char *png_path) {
+    return screenshot(app->window, png_path);
+}
+
+int dojo_app_screenshot_picker(DojoApp *app, const char *png_path) {
+    return app->picker ? screenshot(app->picker->window, png_path) : 0;
+}
+
+void dojo_app_close_picker(DojoApp *app) {
+    if (app->picker) picker_close(app->picker);
 }
 
 // MARK: libdispatch's main queue on GLib's loop

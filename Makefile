@@ -113,10 +113,11 @@ linux-test:
 	python3 tools/check-hygiene.py --files
 
 # Launch proof without a human: one shell pane is sent a line and answers it, the bus serves, the app quits.
-# It needs a display. With SHOT=file.png it writes a picture of the window first. Its state is a folder of
-# its own and its bus is on port 7791, so a Dojo that is open stays untouched.
+# It needs a display. With SHOT=file.png it writes a picture of the window first, and with PICKER=file.png
+# one of the picker. Its state is a folder of its own and its bus is on port 7791, so a Dojo that is open
+# stays untouched.
 linux-smoke: linux
-	DOJO_SMOKE=1 DOJO_PORT=7791 SHOT=$(SHOT) $$(swift build -c release --show-bin-path)/xyntetik-dojo
+	DOJO_SMOKE=1 DOJO_PORT=7791 SHOT=$(SHOT) PICKER=$(PICKER) $$(swift build -c release --show-bin-path)/xyntetik-dojo
 
 # The app in ~/.local, with a launcher for the applications menu. No root.
 linux-install: linux

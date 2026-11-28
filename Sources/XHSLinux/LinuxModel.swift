@@ -5,8 +5,8 @@ import XHSCore
 /// The Linux window's state: the panes, the bus and its HTTP server. The Mac's is `AppModel`; what the two
 /// share is in XHSCore, and what is here follows `AppModel` step for step where the platform allows.
 ///
-/// Not here yet, and on the Mac: the coordinator's menu, the choice of Runner's model in the picker, and
-/// reopening a remote pane whose connection dropped.
+/// Not here yet, and on the Mac: the coordinator's menu, and reopening a remote pane whose connection
+/// dropped.
 @MainActor
 final class LinuxModel {
     struct StatePaths {
@@ -63,6 +63,17 @@ final class LinuxModel {
     private let live: LiveState
     private lazy var outside = OutsideRoute(switchFile: state.outsideSwitch, tokenFile: state.outsideTokenFile, port: port)
     private var problem = "" { didSet { showProblem() } }
+    /// What Runner serves on this machine, empty when it does not answer; asked when the picker opens.
+    private var runnerModel = ""
+    /// Who answers on Runner's port: Runner, or another server of the owner's (llama-server, for one), which
+    /// the pi panes use as it is and a Runner pane steps aside for. Empty when nothing answers.
+    private var servedBy = ""
+    /// Another server than Runner holds Runner's port.
+    private var foreignServer: Bool { !runnerModel.isEmpty && servedBy != "Runner" }
+    /// The models the last Runner pane found to fit this machine (~/.dojo/runner/fits), largest first.
+    private var runnerFits: [RunnerFit] = []
+    /// The model the owner chose for Runner panes (~/.dojo/runner/model), empty for the largest that fits.
+    private var runnerChoice = ""
     /// Panes with a prompt or a finished turn the owner has not viewed. Their tabs are marked.
     private var unseen: Set<ObjectIdentifier> = []
 
@@ -115,6 +126,16 @@ final class LinuxModel {
             guard let ctx, let name else { return }
             let pane = String(cString: name)
             MainActor.assumeIsolated { LinuxModel.from(ctx).open(pane) }
+        }
+        callbacks.picker = { ctx, kind, host, opening, info in
+            guard let ctx, let info, let kind, let harness = HarnessKind(rawValue: String(cString: kind)) else { return }
+            let host = host.map { String(cString: $0) } ?? ""
+            MainActor.assumeIsolated { LinuxModel.from(ctx).fill(&info.pointee, kind: harness, host: host, opening: opening != 0) }
+        }
+        callbacks.choose_model = { ctx, spelling in
+            guard let ctx, let spelling else { return }
+            let model = String(cString: spelling)
+            MainActor.assumeIsolated { LinuxModel.from(ctx).chooseRunnerModel(model) }
         }
         // A launch proof runs beside a Dojo that is open; the app itself is one a machine.
         return dojo_app_run("com.xyntetik.dojo", smoke ? 0 : 1, callbacks)
@@ -326,6 +347,10 @@ final class LinuxModel {
             Task {
                 guard let served = await Launcher.fetchServed(at: url) else { return }
                 bus.setModel(pane.name, served.model)
+                if pane.host.isEmpty {
+                    runnerModel = served.model
+                    servedBy = served.serverName
+                }
             }
         }
     }
@@ -356,11 +381,115 @@ final class LinuxModel {
             : "Reopen or dismiss the saved pane named \(name) first."
     }
 
-    /// The picker's Open. The tick is remembered for the harness, as on the Mac (D21.1).
+    /// The picker's Open, and its Start Runner. The tick is remembered for the agent, as on the Mac (D21.1).
     private func picked(kind: HarnessKind, host: String, name: String, directory: String, unrestricted: Bool) -> String? {
-        let trouble = addPane(kind: kind, host: host, name: name, directory: directory, unrestricted: unrestricted)
-        if trouble == nil, kind.isAgent { _ = Permissions.remember(kind, ticked: unrestricted, in: state.unrestrictedFile) }
+        let ticked = Permissions.canAsk(kind) && unrestricted
+        // Runner takes its own name and the home folder; the fields are the agent's.
+        let trouble = kind == .runner ? addPane(kind: .runner, host: host, name: "")
+                                      : addPane(kind: kind, host: host, name: name, directory: directory, unrestricted: ticked)
+        if trouble == nil, Permissions.canAsk(kind) { _ = Permissions.remember(kind, ticked: ticked, in: state.unrestrictedFile) }
         return trouble
+    }
+
+    // MARK: the picker
+
+    /// What the picker shows for the agent chosen and the host typed (`PickerSheet` on the Mac).
+    private func fill(_ info: inout DojoPickerInfo, kind: HarnessKind, host rawHost: String, opening: Bool) {
+        if opening { refreshRunner() }
+        let host = rawHost.trimmingCharacters(in: .whitespaces)
+        info.note = strdup(LinuxModel.permissionNote(kind))
+        info.can_ask = Permissions.canAsk(kind) ? 1 : 0
+        info.ticked = Permissions.remembered(state.unrestrictedFile).contains(kind) ? 1 : 0
+        info.recent_hosts = strdup(RecentHosts.load(state.hostsFile).joined(separator: "\n"))
+        info.recent_folders = strdup(RecentHosts.load(state.foldersFile, valid: RecentHosts.isFolder).joined(separator: "\n"))
+        let pane = runnerPane(host: "")
+        info.runner_status = strdup(runnerStatus(pane))
+        info.runner_warns = foreignServer || pane?.state == .exited ? 1 : 0
+        // With a host in the form, the button starts Runner there (D12); the card is about this machine.
+        if host.isEmpty {
+            info.runner_button = strdup(pane == nil && runnerModel.isEmpty ? "Start Runner" : "Runner")
+            info.runner_enabled = pane == nil && !foreignServer ? 1 : 0
+        } else {
+            info.runner_button = strdup("Start Runner on \(host)")
+            info.runner_enabled = runnerPane(host: host) == nil ? 1 : 0
+        }
+        info.fits = strdup(runnerFits.map { "\($0.spelling)\t\($0.id)  \($0.resident) GiB" }.joined(separator: "\n"))
+        let chosen = chosenSpelling
+        info.chosen = strdup(chosen)
+        info.fit_note = strdup(runnerFits.first { $0.spelling == chosen }.map { "\($0.resident) GiB resident, \($0.flags)" } ?? "")
+    }
+
+    /// What the tickbox does, in plain words, for the agent chosen.
+    private static func permissionNote(_ kind: HarnessKind) -> String {
+        switch kind {
+        case .claude:
+            return "Unticked, Claude asks before it runs a command or edits a file. Ticked, it acts without asking. "
+                + "Remembered for Claude."
+        case .codex:
+            return "Unticked, Codex keeps its approvals and its sandbox. Ticked, it acts without asking, outside the "
+                + "sandbox. Remembered for Codex."
+        case .pi:
+            return "pi has no permission prompts: it runs its tools without asking, ticked or not."
+        case .agy:
+            return "Unticked, Antigravity keeps its own permission prompts, and in its Auto mode runs shell commands in its "
+                + "sandbox. Ticked, it approves every tool request without asking and runs commands outside the sandbox. "
+                + "Remembered for Antigravity."
+        case .runner, .shell:
+            return ""
+        }
+    }
+
+    /// The list's selection: the model chosen for Runner, else the one serving, else the largest that fits.
+    private var chosenSpelling: String {
+        if runnerFits.contains(where: { $0.spelling == runnerChoice }) { return runnerChoice }
+        if !runnerModel.isEmpty, let serving = runnerFits.first(where: { runnerModel.contains($0.stem) }) { return serving.spelling }
+        return runnerFits.first?.spelling ?? ""
+    }
+
+    /// One line on Runner: starting in a pane, serving (in a pane or started outside), or not running.
+    private func runnerStatus(_ pane: Bus.Info?) -> String {
+        if let pane, pane.state == .exited {
+            return "Runner stopped in \(pane.name); its log says why."
+        }
+        if let pane, pane.state != .running {
+            let what = pane.model.isEmpty ? "picking a model that fits" : pane.model
+            return "Starting in \(pane.name): \(what). pi panes can use it once it listens."
+        }
+        if foreignServer {
+            return "\(servedBy) is serving \(runnerModel) on 127.0.0.1:8080, started outside the app; pi panes use it as it is. Stop it to let Runner serve."
+        }
+        if !runnerModel.isEmpty {
+            let whereFrom = pane.map { " in \($0.name)" } ?? ", started outside the app"
+            return "Serving \(runnerModel)\(whereFrom), for the pi panes."
+        }
+        if let pane { return "Up in \(pane.name), waiting for it to answer." }
+        return "Not running. A Runner pane fetches Runner if needed and serves a model that fits this machine, for the pi panes."
+    }
+
+    /// Asks Runner what it serves and reads what the start script found to fit, for the picker, which is
+    /// told once the answer is in.
+    private func refreshRunner() {
+        runnerFits = RunnerFit.parse((try? String(contentsOf: state.runnerHome.appendingPathComponent("fits"), encoding: .utf8)) ?? "")
+        runnerChoice = ((try? String(contentsOf: state.runnerHome.appendingPathComponent("model"), encoding: .utf8)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // A launch proof asks no server of the owner's.
+        guard !smoke else { return }
+        Task {
+            let served = await Launcher.fetchServed()
+            runnerModel = served?.model ?? ""
+            servedBy = served?.serverName ?? ""
+            if let app { dojo_app_refresh_picker(app) }
+        }
+    }
+
+    /// Serves `spelling` in a Runner pane from now on: remembers it, replaces the Runner pane that is up.
+    private func chooseRunnerModel(_ spelling: String) {
+        guard spelling != chosenSpelling else { return }
+        try? FileManager.default.createDirectory(at: state.runnerHome, withIntermediateDirectories: true)
+        try? (spelling + "\n").write(to: state.runnerHome.appendingPathComponent("model"), atomically: true, encoding: .utf8)
+        runnerChoice = spelling
+        if let pane = runnerPane(host: "") { close(pane.name) }
+        addPane(kind: .runner, host: "", name: "")
     }
 
     /// Adds a pane and starts its harness. Returns a message for the picker when the input is not usable.
@@ -376,6 +505,9 @@ final class LinuxModel {
         if kind == .runner, let pane = runnerPane(host: host) {
             return "Runner is already \(pane.state == .running ? "serving" : "starting") in \(pane.name)"
                 + (host.isEmpty ? "." : " on \(host).")
+        }
+        if kind == .runner, host.isEmpty, foreignServer {
+            return "\(servedBy) is serving \(runnerModel) on 127.0.0.1:8080; the pi panes use it. Stop it to let Runner serve."
         }
         // Plan a stopped Runner's replacement, but validate before closing anything.
         let replacing = kind == .runner ? items.filter {
@@ -712,11 +844,20 @@ final class LinuxModel {
         guard items.last?.kind == .runner else { fail("no Runner strip") }
         // once the window has laid it all out
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
-            if let shot = ProcessInfo.processInfo.environment["SHOT"], !shot.isEmpty {
+            let env = ProcessInfo.processInfo.environment
+            if let shot = env["SHOT"], !shot.isEmpty {
                 print(dojo_app_screenshot(app, shot) == 1 ? "DOJO_SMOKE shot \(shot)" : "DOJO_SMOKE could not write \(shot)")
             }
-            print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap and the Runner strip held, the bus on 127.0.0.1:\(port)")
-            finish(0)
+            // The picker opens and closes; with PICKER=file.png a picture of it is written in between.
+            dojo_app_open_picker(app)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+                if let shot = env["PICKER"], !shot.isEmpty {
+                    print(dojo_app_screenshot_picker(app, shot) == 1 ? "DOJO_SMOKE picker \(shot)" : "DOJO_SMOKE could not write \(shot)")
+                }
+                dojo_app_close_picker(app)
+                print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap, the Runner strip and the picker held, the bus on 127.0.0.1:\(port)")
+                finish(0)
+            }
         }
     }
 
