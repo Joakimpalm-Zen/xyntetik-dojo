@@ -959,6 +959,18 @@ public final class Bus {
         return Composer.sameText(look.composer, prompt)
     }
 
+    /// Whether the composer's one row is what the harness writes there once the text has left it
+    /// (`Composer.rowsOfAComposerTheTextLeft`), in a composer the bus can see and that is free.
+    private func composerSaysTheTextLeft(_ p: Pane, _ io: PaneIO, _ screen: PaneScreen) -> Bool {
+        let rows = Composer.rowsOfAComposerTheTextLeft(for: p.kind)
+        guard !rows.isEmpty else { return false }
+        let cursor = cursorEvidence.contains(p.kind) ? screen.cursorLine : nil
+        let cols = io.columns > 0 ? io.columns : nil
+        guard let free = Composer.look(kind: p.kind, lines: screen.lines, cursorLine: cursor,
+                                       alternate: screen.alternate, columns: cols) else { return false }
+        return rows.contains(free.composer)
+    }
+
     /// Types the whole queue as one input if the pane is idle or running and the owner is not typing
     /// there and has nothing unsent. A running harness keeps the input in its own queue and reads it
     /// when its current step ends, which is sooner than the end of its turn.
@@ -986,7 +998,13 @@ public final class Bus {
             // composer of the harness's, whatever its rows look like (D39).
             let screen = io.liveScreen()
             if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home { return }
-            guard Composer.shownEmpty(kind: p.kind, screen: screen.lines.joined(separator: "\n")) else { return }
+            // Or the harness's own row for a composer its text has left (D71): Claude Code's, once the
+            // owner's prompt waits in its queue behind the turn. Only after the owner's Enter with no key of
+            // theirs since; a key after it (Up, to edit what is queued) puts their words back, and that is a
+            // draft again. Before, this hold lasted until Claude Code took the prompt from its queue, which
+            // can be the rest of a long turn, for words that had been sent.
+            guard Composer.shownEmpty(kind: p.kind, screen: screen.lines.joined(separator: "\n"))
+                    || (!p.typedSinceSubmit && composerSaysTheTextLeft(p, io, screen)) else { return }
             p.hasDraft = false
             p.typedSinceSubmit = false
         }
