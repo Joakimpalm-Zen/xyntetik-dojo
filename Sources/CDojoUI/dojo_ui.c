@@ -40,6 +40,8 @@ struct DojoApp {
     DojoAppCallbacks cb;
     guint size_timer;
     double font_points;
+    // The owner said to quit with sessions running: the window closes without asking again.
+    gboolean quitting;
 };
 
 struct DojoPane {
@@ -65,6 +67,7 @@ struct DojoPane {
     GtkWidget *status;
     GtkWidget *log_rule;
     GtkWidget *chevron;
+    GtkWidget *reopen;
     gboolean log_open;
     char state[12];
     DojoPaneCallbacks cb;
@@ -153,6 +156,8 @@ static const guint32 ANSI[16] = {
     0x000000, 0xCC0000, 0x00A600, 0x999900, 0x0000B2, 0xB200B2, 0x00A6B2, 0xBFBFBF,
     0x666666, 0xE50000, 0x00D900, 0xE5E500, 0x0000FF, 0xE500E5, 0x00E5E5, 0xE5E5E5,
 };
+
+static GtkWidget *quiet_button(const char *label);
 
 static const char *STATES[] = { "starting", "running", "idle", "prompt", "exited" };
 
@@ -516,6 +521,94 @@ static gboolean on_name_key(GtkEventControllerKey *controller, guint keyval, gui
     return TRUE;
 }
 
+// MARK: the menu on a pane's name
+
+static gboolean unparent_when_idle(gpointer popover) {
+    gtk_widget_unparent(popover);
+    g_object_unref(popover);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_menu_closed(GtkPopover *popover, gpointer data) {
+    g_idle_add(unparent_when_idle, g_object_ref(popover));
+}
+
+static void on_menu_rename(GtkButton *button, gpointer data) {
+    DojoPane *pane = data;
+    gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER)));
+    if (pane->live) rename_begin(pane);
+}
+
+static void on_menu_coordinator(GtkButton *button, gpointer data) {
+    DojoPane *pane = data;
+    int make = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "dojo-make"));
+    gtk_popover_popdown(GTK_POPOVER(gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER)));
+    if (pane->live && pane->cb.coordinator) pane->cb.coordinator(pane->cb.ctx, make);
+}
+
+static void on_menu_read_toggled(GtkCheckButton *box, gpointer data) {
+    DojoPane *pane = data;
+    const char *other = g_object_get_data(G_OBJECT(box), "dojo-other");
+    if (pane->live && other && pane->cb.set_read) pane->cb.set_read(pane->cb.ctx, other, gtk_check_button_get_active(box));
+}
+
+static GtkWidget *menu_row(const char *label) {
+    GtkWidget *row = gtk_button_new_with_label(label);
+    gtk_button_set_has_frame(GTK_BUTTON(row), FALSE);
+    gtk_widget_set_halign(gtk_button_get_child(GTK_BUTTON(row)), GTK_ALIGN_START);
+    return row;
+}
+
+// The name's menu, as the Mac's: Rename, and for an agent the roles of D21.2. A worker's May Read lists
+// every other pane with a tick.
+static void on_name_menu(GtkGestureClick *gesture, int presses, double x, double y, gpointer data) {
+    DojoPane *pane = data;
+    if (!pane->live) return;
+    DojoPaneMenu menu = { 0 };
+    if (pane->cb.menu) pane->cb.menu(pane->cb.ctx, &menu);
+
+    GtkWidget *popover = gtk_popover_new();
+    GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *rename = menu_row("Rename");
+    g_signal_connect(rename, "clicked", G_CALLBACK(on_menu_rename), pane);
+    gtk_box_append(GTK_BOX(column), rename);
+    if (menu.agent) {
+        gtk_box_append(GTK_BOX(column), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+        GtkWidget *role = menu_row(menu.coordinator ? "Stop Being the Coordinator" : "Make This the Coordinator");
+        g_object_set_data(G_OBJECT(role), "dojo-make", GINT_TO_POINTER(menu.coordinator ? 0 : 1));
+        g_signal_connect(role, "clicked", G_CALLBACK(on_menu_coordinator), pane);
+        gtk_box_append(GTK_BOX(column), role);
+        if (menu.worker) {
+            GtkWidget *heading = gtk_label_new("May Read");
+            gtk_widget_add_css_class(heading, "dojo-caption");
+            gtk_label_set_xalign(GTK_LABEL(heading), 0);
+            gtk_widget_set_margin_start(heading, 10);
+            gtk_widget_set_margin_top(heading, 6);
+            gtk_box_append(GTK_BOX(column), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+            gtk_box_append(GTK_BOX(column), heading);
+            char **others = g_strsplit(menu.others ? menu.others : "", "\n", -1);
+            char **reads = g_strsplit(menu.reads ? menu.reads : "", "\n", -1);
+            for (char **other = others; *other; other++) {
+                if (!**other) continue;
+                GtkWidget *box = gtk_check_button_new_with_label(*other);
+                gtk_check_button_set_active(GTK_CHECK_BUTTON(box), g_strv_contains((const char *const *)reads, *other));
+                g_object_set_data_full(G_OBJECT(box), "dojo-other", g_strdup(*other), g_free);
+                g_signal_connect(box, "toggled", G_CALLBACK(on_menu_read_toggled), pane);
+                gtk_widget_set_margin_start(box, 6);
+                gtk_box_append(GTK_BOX(column), box);
+            }
+            g_strfreev(others);
+            g_strfreev(reads);
+        }
+    }
+    free(menu.others);
+    free(menu.reads);
+    gtk_popover_set_child(GTK_POPOVER(popover), column);
+    gtk_widget_set_parent(popover, pane->name);
+    g_signal_connect(popover, "closed", G_CALLBACK(on_menu_closed), NULL);
+    gtk_popover_popup(GTK_POPOVER(popover));
+}
+
 // MARK: swapping two panes
 
 static gpointer pane_ref_copy(gpointer pane) { return pane; }
@@ -609,8 +702,14 @@ void dojo_pane_set_log_open(DojoPane *pane, int open) {
     show_log(pane);
 }
 
-void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status) {
+static void on_reopen_pane(GtkButton *button, gpointer data) {
+    DojoPane *pane = data;
+    if (pane->live && pane->cb.reopen) pane->cb.reopen(pane->cb.ctx);
+}
+
+void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status, int can_reopen) {
     if (!pane->live || !pane->strip) return;
+    gtk_widget_set_visible(pane->reopen, can_reopen != 0);
     gtk_label_set_text(GTK_LABEL(pane->phase), phase);
     set_state_class(pane->phase, "state-", state);
     gtk_label_set_text(GTK_LABEL(pane->status), status);
@@ -698,7 +797,13 @@ static void build_strip(DojoPane *pane) {
     gtk_box_append(GTK_BOX(line), name);
     gtk_box_append(GTK_BOX(line), pane->phase);
     gtk_box_append(GTK_BOX(line), pane->status);
+    pane->reopen = quiet_button("Reopen");
+    gtk_widget_set_focusable(pane->reopen, FALSE);
+    gtk_widget_set_tooltip_text(pane->reopen, "Connect again and resume this session");
+    gtk_widget_set_visible(pane->reopen, FALSE);
+    g_signal_connect(pane->reopen, "clicked", G_CALLBACK(on_reopen_pane), pane);
     gtk_box_append(GTK_BOX(line), pane->chevron);
+    gtk_box_append(GTK_BOX(line), pane->reopen);
     gtk_box_append(GTK_BOX(line), close_button(pane, "Stop Runner"));
     GtkGesture *click = gtk_gesture_click_new();
     g_signal_connect(click, "released", G_CALLBACK(on_strip_pressed), pane);
@@ -732,10 +837,14 @@ static void build_cell(DojoPane *pane) {
 
     pane->name = gtk_label_new("");
     gtk_widget_add_css_class(pane->name, "dojo-name");
-    gtk_widget_set_tooltip_text(pane->name, "Double-click to rename");
+    gtk_widget_set_tooltip_text(pane->name, "Double-click to rename; right-click for more");
     GtkGesture *click = gtk_gesture_click_new();
     g_signal_connect(click, "pressed", G_CALLBACK(on_name_pressed), pane);
     gtk_widget_add_controller(pane->name, GTK_EVENT_CONTROLLER(click));
+    GtkGesture *menu_click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(menu_click), GDK_BUTTON_SECONDARY);
+    g_signal_connect(menu_click, "pressed", G_CALLBACK(on_name_menu), pane);
+    gtk_widget_add_controller(pane->name, GTK_EVENT_CONTROLLER(menu_click));
 
     pane->name_entry = gtk_entry_new();
     gtk_widget_add_css_class(pane->name_entry, "dojo-name-entry");
@@ -884,6 +993,10 @@ void dojo_pane_focus(DojoPane *pane) {
 
 void dojo_pane_set_font_size(DojoPane *pane, double points) {
     if (pane->live) apply_font(pane, points);
+}
+
+void dojo_app_set_font_size(DojoApp *app, double points) {
+    app->font_points = points;
 }
 
 void dojo_pane_remove(DojoPane *pane) {
@@ -1342,11 +1455,42 @@ static void on_dismiss_clicked(GtkButton *button, gpointer data) {
     if (app->cb.saved) app->cb.saved(app->cb.ctx, 0);
 }
 
+static void quit_now(DojoApp *app) {
+    app->quitting = TRUE;
+    if (app->cb.closing) app->cb.closing(app->cb.ctx);
+    if (app->size_timer) { g_source_remove(app->size_timer); app->size_timer = 0; }
+}
+
+static void on_quit_answer(GObject *source, GAsyncResult *result, gpointer data) {
+    DojoApp *app = data;
+    int chosen = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result, NULL);
+    if (chosen != 0) return;
+    quit_now(app);
+    gtk_window_destroy(GTK_WINDOW(app->window));
+}
+
+// Closing the window with sessions running ends every one of them, so it asks first.
 static gboolean on_close_request(GtkWindow *window, gpointer data) {
     DojoApp *app = data;
-    if (app->cb.closing && !app->cb.closing(app->cb.ctx)) return TRUE;
-    if (app->size_timer) { g_source_remove(app->size_timer); app->size_timer = 0; }
-    return FALSE;
+    if (app->quitting) return FALSE;
+    int live = app->cb.live ? app->cb.live(app->cb.ctx) : 0;
+    if (live <= 0) {
+        quit_now(app);
+        return FALSE;
+    }
+    GtkAlertDialog *dialog = gtk_alert_dialog_new("Quit Xyntetik Dojo?");
+    char *detail = live == 1 ? g_strdup("One session is still running; quitting ends it.")
+                             : g_strdup_printf("%d sessions are still running; quitting ends them all.", live);
+    gtk_alert_dialog_set_detail(dialog, detail);
+    g_free(detail);
+    const char *buttons[] = { "Quit", "Cancel", NULL };
+    gtk_alert_dialog_set_buttons(dialog, buttons);
+    gtk_alert_dialog_set_default_button(dialog, 0);
+    gtk_alert_dialog_set_cancel_button(dialog, 1);
+    gtk_alert_dialog_set_modal(dialog, TRUE);
+    gtk_alert_dialog_choose(dialog, window, NULL, on_quit_answer, app);
+    g_object_unref(dialog);
+    return TRUE;
 }
 
 // Ctrl-Shift-T adds a pane, as it adds a tab in a terminal. Alt-1 is All and Alt-2 to Alt-9 the first
@@ -1357,6 +1501,18 @@ static gboolean on_window_key(GtkEventControllerKey *controller, guint keyval, g
     if (held == (GDK_CONTROL_MASK | GDK_SHIFT_MASK) && (keyval == GDK_KEY_T || keyval == GDK_KEY_t)) {
         dojo_app_open_picker(app);
         return TRUE;
+    }
+    // Text size for every pane, as in any terminal: Ctrl with plus, minus or 0 (Shift or not, since plus
+    // is a shifted key on many layouts).
+    if ((held & ~GDK_SHIFT_MASK) == GDK_CONTROL_MASK && app->cb.zoom) {
+        int step = keyval == GDK_KEY_plus || keyval == GDK_KEY_equal || keyval == GDK_KEY_KP_Add ? 1
+                 : keyval == GDK_KEY_minus || keyval == GDK_KEY_underscore || keyval == GDK_KEY_KP_Subtract ? -1
+                 : keyval == GDK_KEY_0 || keyval == GDK_KEY_KP_0 ? 0 : 2;
+        // Ctrl-Shift-0 and the like belong to no one here; plain Ctrl-0 only.
+        if (step != 2 && !(step == 0 && (held & GDK_SHIFT_MASK))) {
+            app->cb.zoom(app->cb.ctx, step);
+            return TRUE;
+        }
     }
     gboolean number = held == GDK_ALT_MASK && keyval >= GDK_KEY_1 && keyval <= GDK_KEY_9;
     gboolean step = held == GDK_CONTROL_MASK && (keyval == GDK_KEY_Page_Down || keyval == GDK_KEY_Page_Up);

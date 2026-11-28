@@ -25,6 +25,14 @@ final class LinuxPane: PaneIO {
     var onRename: ((String) -> String?)?
     /// Another pane's header was dropped on this one.
     var onSwap: ((LinuxPane) -> Void)?
+    /// The name's menu asks what to offer: whether the pane is an agent, the coordinator, a worker, and for
+    /// a worker every other pane and those it may read.
+    var onMenu: (() -> (agent: Bool, coordinator: Bool, worker: Bool, others: [String], reads: [String]))?
+    /// The menu's choices: this pane is the coordinator or no pane is; this worker may read another or not.
+    var onCoordinator: ((Bool) -> Void)?
+    var onSetRead: ((String, Bool) -> Void)?
+    /// A Runner strip's Reopen.
+    var onReopen: (() -> Void)?
 
     /// The widget, nil once the pane has left the window.
     private var ui: OpaquePointer?
@@ -72,6 +80,30 @@ final class LinuxPane: PaneIO {
             guard let ctx, let other else { return }
             MainActor.assumeIsolated { LinuxPane.from(ctx).onSwap?(LinuxPane.from(other)) }
         }
+        callbacks.menu = { ctx, menu in
+            guard let ctx, let menu else { return }
+            MainActor.assumeIsolated {
+                guard let offer = LinuxPane.from(ctx).onMenu?() else { return }
+                menu.pointee.agent = offer.agent ? 1 : 0
+                menu.pointee.coordinator = offer.coordinator ? 1 : 0
+                menu.pointee.worker = offer.worker ? 1 : 0
+                menu.pointee.others = strdup(offer.others.joined(separator: "\n"))
+                menu.pointee.reads = strdup(offer.reads.joined(separator: "\n"))
+            }
+        }
+        callbacks.coordinator = { ctx, make in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).onCoordinator?(make != 0) }
+        }
+        callbacks.set_read = { ctx, other, allowed in
+            guard let ctx, let other else { return }
+            let name = String(cString: other)
+            MainActor.assumeIsolated { LinuxPane.from(ctx).onSetRead?(name, allowed != 0) }
+        }
+        callbacks.reopen = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).onReopen?() }
+        }
         ui = dojo_pane_new(app, kind.rawValue, callbacks)
     }
 
@@ -97,8 +129,8 @@ final class LinuxPane: PaneIO {
     }
 
     /// A Runner strip's line.
-    func setStrip(phase: String, state: PaneState, status: String) {
-        if let ui { dojo_pane_set_strip(ui, phase, state.rawValue, status) }
+    func setStrip(phase: String, state: PaneState, status: String, canReopen: Bool) {
+        if let ui { dojo_pane_set_strip(ui, phase, state.rawValue, status, canReopen ? 1 : 0) }
     }
 
     /// A Runner strip's log, open above its line or closed.

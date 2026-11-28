@@ -53,7 +53,24 @@ typedef struct {
     void (*picker)(void *ctx, const char *kind, const char *host, int opening, DojoPickerInfo *info);
     // The Local model card's list: serve this model from now on.
     void (*choose_model)(void *ctx, const char *spelling);
+    // The text size keys: 1 bigger, -1 smaller, 0 the default size.
+    void (*zoom)(void *ctx, int step);
+    // How many sessions are still running, for the question before the window closes.
+    int (*live)(void *ctx);
 } DojoAppCallbacks;
+
+// What the menu on a pane's name offers. Strings are malloc'd by the one who fills it and freed by the
+// window; lists have one name a line.
+typedef struct {
+    // A coding agent, which the coordinator's roles apply to.
+    int agent;
+    // The pane's role: the coordinator, or a worker (another pane is the coordinator), or neither.
+    int coordinator;
+    int worker;
+    // Every other pane, and those of them this worker may read.
+    char *others;
+    char *reads;
+} DojoPaneMenu;
 
 typedef struct {
     void *ctx;
@@ -69,6 +86,13 @@ typedef struct {
     char *(*rename)(void *ctx, const char *name);
     // Another pane's header was dropped on this pane: the two swap places. `other` is that pane's ctx.
     void (*swap_with)(void *ctx, void *other);
+    // The menu on the name asks what to offer, and its choices: this pane is the coordinator from now on
+    // (1) or no pane is (0); this worker may read `other` (1) or no longer (0).
+    void (*menu)(void *ctx, DojoPaneMenu *menu);
+    void (*coordinator)(void *ctx, int make);
+    void (*set_read)(void *ctx, const char *other, int allowed);
+    // A Runner strip's Reopen: connect again and resume the session.
+    void (*reopen)(void *ctx);
 } DojoPaneCallbacks;
 
 // Runs the application until its window closes. Returns its exit status. A unique application is one a
@@ -102,8 +126,9 @@ void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
 // the pane has something the owner has not seen, which marks its tab.
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
                           const char *state, const char *state_word, int unseen);
-// A Runner strip's line: the phase word, the state's raw name, and one phrase after it.
-void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status);
+// A Runner strip's line: the phase word, the state's raw name, one phrase after it, and whether it can be
+// reopened (a remote one whose connection dropped), which shows its Reopen button.
+void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status, int can_reopen);
 // A Runner strip's log, open above its line or closed.
 void dojo_pane_set_log_open(DojoPane *pane, int open);
 // The two panes swap places in the grid, and their tabs with them.
@@ -120,6 +145,8 @@ int dojo_pane_has_keys(DojoPane *pane);
 void dojo_pane_get_size(DojoPane *pane, int *columns, int *rows);
 void dojo_pane_focus(DojoPane *pane);
 void dojo_pane_set_font_size(DojoPane *pane, double points);
+// The text size a pane opens with from now on.
+void dojo_app_set_font_size(DojoApp *app, double points);
 // Takes the pane out of the grid and frees it.
 void dojo_pane_remove(DojoPane *pane);
 
