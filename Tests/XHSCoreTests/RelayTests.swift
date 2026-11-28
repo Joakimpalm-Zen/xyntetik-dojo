@@ -196,6 +196,13 @@ private final class Counter: @unchecked Sendable {
     /// Once the answer has gone back, the run's ends of the pipes are closed, also while a child the program
     /// left behind lives on (on Linux Foundation keeps the process, and with it the pipes, until that child
     /// ends). The child sees it: what it writes later fails, where before it went into a pipe nobody read.
+    ///
+    /// On Linux only, where the descriptors were left open. On GitHub's macOS job the child's late write
+    /// did not fail, twice of twice. Why is not established: the likely reason is that a program started by
+    /// the Mac's Foundation inherits the pipe's reading end too, so the child holds a reader of its own and
+    /// a write there never fails whatever the run closes. The Mac ends the process at the kill and lets the
+    /// pipes go then, so there was nothing left open there to show.
+    #if os(Linux)
     @Test func theRunsEndsOfThePipesAreClosedWithTheAnswer() async throws {
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent("relay-closed-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: marker) }
@@ -207,6 +214,7 @@ private final class Counter: @unchecked Sendable {
         for _ in 0..<300 where !FileManager.default.fileExists(atPath: marker.path) { try await Task.sleep(nanoseconds: 100_000_000) }
         #expect(FileManager.default.fileExists(atPath: marker.path), "the child's late write found the pipe closed")
     }
+    #endif
 
     @Test func stdinIsClosed() async throws {
         let out = await run(try Rig(script: "#!/bin/sh\ncat\necho done\n"), ["x"])
