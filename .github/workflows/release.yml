@@ -1,0 +1,61 @@
+name: release
+
+# The Ubuntu package for a version: when a v* tag is pushed, it builds xyntetik-dojo_amd64.deb from that
+# tag and puts it on the tag's release, making the release if there is none. The README's install line
+# fetches that file from the latest release, so its name carries no version. Built on the older Ubuntu
+# the runners have, so the package installs there and on everything newer. Run by hand, it builds the
+# package from the branch and keeps it with the run, to try, and touches no release. The same on a pull
+# request that changes how the package is made, so a change there is tried before a tag depends on it.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: ["packaging/linux/**", ".github/workflows/release.yml", "Package.swift", "Package.resolved"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgtk-4-dev libvte-2.91-gtk4-dev binutils-gold gnupg2 libcurl4-openssl-dev libxml2-dev libncurses-dev libz3-dev
+      - name: toolchain
+        run: |
+          curl -fsSLO "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz"
+          tar zxf "swiftly-$(uname -m).tar.gz"
+          ./swiftly init --assume-yes --quiet-shell-followup
+          echo "$HOME/.local/share/swiftly/bin" >> "$GITHUB_PATH"
+          rm -f swiftly "swiftly-$(uname -m).tar.gz" LICENSE.txt
+      - name: the package
+        run: |
+          make linux-deb
+          cp build/xyntetik-dojo_*_amd64.deb xyntetik-dojo_amd64.deb
+          dpkg-deb -I xyntetik-dojo_amd64.deb
+      - name: the tag is the version
+        if: github.ref_type == 'tag'
+        run: test "v$(dpkg-deb -f xyntetik-dojo_amd64.deb Version)" = "$GITHUB_REF_NAME"
+      - name: it installs and starts
+        run: |
+          sudo apt-get install -y ./xyntetik-dojo_amd64.deb xvfb
+          DOJO_SMOKE=1 DOJO_PORT=7791 xvfb-run -a xyntetik-dojo
+      - name: on the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          gh release upload "$GITHUB_REF_NAME" xyntetik-dojo_amd64.deb --clobber
+      - name: with the run
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: xyntetik-dojo_amd64.deb
+          path: xyntetik-dojo_amd64.deb

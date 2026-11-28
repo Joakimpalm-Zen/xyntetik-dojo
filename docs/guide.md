@@ -247,6 +247,8 @@ For a manual close check, use a disposable app session with a running pane. Clic
 
 The Linux app is the same bus and the same tools under a window of its own: GTK 4, with a VTE terminal in each pane. What the bus reads of a pane's screen comes from the same terminal model as on the Mac (SwiftTerm, with no view), so the rules for when it types are the same.
 
+The package on the [releases page](https://github.com/Joakimpalm-Zen/xyntetik-dojo/releases) needs nothing built: `sudo apt install ./xyntetik-dojo_amd64.deb` brings GTK 4 and VTE with it, and the program carries its Swift runtime. `make linux-deb` builds that package from this source.
+
 It needs, to build: `git`, `python3`, `pkg-config`, `libgtk-4-dev`, `libvte-2.91-gtk4-dev`, and Swift 6 with the packages its toolchain asks for (`binutils-gold`, `gnupg2`, `libcurl4-openssl-dev`, `libxml2-dev`, `libncurses-dev`, `libz3-dev`). The [README](../README.md#install-ubuntu) has the commands. To run, it needs the harnesses on your login shell's PATH, as on the Mac.
 
 ```sh
@@ -255,6 +257,7 @@ make linux-test      # the core's Swift tests, the shim's Python tests, the Runn
 make linux-smoke     # launch proof, on screen for a moment: a pane answers a typed line, tabs, a rename, a swap, the text size, the Runner strip and the picker hold, the bus answers; exit 0
 make linux-smoke SHOT=window.png PICKER=picker.png   # the same, plus pictures of the window and the picker
 make linux-install   # into ~/.local, with a launcher; no root
+make linux-deb       # the package: build/xyntetik-dojo_<version>_amd64.deb
 ```
 
 The keys are a Linux terminal's, where the Mac's are Cmd keys:
