@@ -7,7 +7,7 @@
 /// in a harness it can accept a completion and leave the text unsent, so there the harness's own
 /// UserPromptSubmit hook is the proof; in a plain shell, which has no hooks, Enter is the submission.
 /// The terminal's own answers to the program's queries (cursor position, colours, device attributes,
-/// window size, mode reports) are not input at all.
+/// window size, mode reports, and the strings it answers in: OSC, DCS, APC) are not input at all.
 public enum OwnerInput {
     public static func key(_ bytes: ArraySlice<UInt8>) -> Bus.OwnerKey {
         guard let first = bytes.first else { return .other }
@@ -24,6 +24,11 @@ public enum OwnerInput {
         // The terminal answering the program: OSC and DCS replies, and CSI replies (cursor position R,
         // device attributes c, status n, focus I and O, the keyboard-protocol flags ?...u).
         if s.hasPrefix("\u{1b}]") || s.hasPrefix("\u{1b}P") { return .reply }
+        // The other strings a terminal answers in: APC (SwiftTerm's answer to the kitty graphics query Claude
+        // Code makes at its start, ESC _ G i=31;OK ESC \), PM and SOS. Only with the terminator at the end:
+        // ESC and one of these characters alone is the owner's Alt chord, which may add text.
+        if s.hasPrefix("\u{1b}_") || s.hasPrefix("\u{1b}^") || s.hasPrefix("\u{1b}X"),
+           bytes.count > 3, s.hasSuffix("\u{1b}\\") || s.hasSuffix("\u{7}") { return .reply }
         if s.hasPrefix("\u{1b}[?"), s.hasSuffix("u") { return .reply }
         if s.hasPrefix("\u{1b}["), let last = s.last, "RcnIO".contains(last) { return .reply }
         if s.hasPrefix("\u{1b}["), s.hasSuffix("$y") { return .reply }                       // a mode report
@@ -42,6 +47,10 @@ public enum OwnerInput {
         }
         // D26: the pointer moving or the wheel turning over a pane whose program tracks the mouse. Not the owner typing.
         if pointer(bytes) { return .pointer }
+        // A press or a release in the legacy form, CSI M and three bytes: the owner acting in the pane, as in
+        // the SGR form below. Its last byte is the row plus 32, an "A" on row 33 and a "B" on row 34, which
+        // the arrows' rule further down would read as Up and Down.
+        if bytes.count == 6, Array(bytes.prefix(3)) == [0x1B, 0x5B, 0x4D] { return .other }
         // Bracketed paste inserts text.
         if s.hasPrefix("\u{1b}[200~") { return .text }
         // Up and Down (CSI or SS3) recall saved prompts into the composer (`.history`); all other CSI/SS3
