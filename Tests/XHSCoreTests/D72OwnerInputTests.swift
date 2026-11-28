@@ -32,6 +32,30 @@ import Testing
         }
     }
 
+    /// The same report's last byte, or its last two, can also be the end of one of the terminal's answers:
+    /// "I" on row 41, "O" on 47, "R" on 50, "c" on 67, "n" on 78, and "$y" in column 4 of row 89. Read as an
+    /// answer, the click was no act of the owner's at all, and the bus did not wait for them.
+    @Test func aLegacyMouseReportIsNeverReadAsAnAnswer() {
+        for (column, row) in [(20, 41), (20, 47), (20, 50), (20, 67), (20, 78), (4, 89)] {
+            let at = [UInt8(32 + column), UInt8(32 + row)]
+            #expect(key([0x1B, 0x5B, 0x4D, 32] + at) == .other, "press on row \(row)")
+            #expect(key([0x1B, 0x5B, 0x4D, 32 + 3] + at) == .other, "release on row \(row)")
+            #expect(key([0x1B, 0x5B, 0x4D, 32 + 32 + 3] + at) == .pointer, "motion on row \(row)")
+            #expect(key([0x1B, 0x5B, 0x4D, 32 + 64] + at) == .pointer, "wheel on row \(row)")
+        }
+    }
+
+    /// A string answer is known by its terminator and by having something in it. The same start with no
+    /// end is whatever it was before: text.
+    @Test func aStringAnswerNeedsItsTerminatorAndAPayload() {
+        for start in ["\u{1b}_", "\u{1b}^", "\u{1b}X"] {
+            #expect(key(start + "Gi=31;OK\u{7}") == .reply, "ended by BEL")
+            #expect(key(start + "Gi=31;OK") == .text, "not ended")
+            #expect(key(start + "\u{1b}\\") == .text, "empty, ended by ST")
+            #expect(key(start + "\u{7}") == .text, "empty, ended by BEL")
+        }
+    }
+
     /// MUST KEEP: what the owner's own keys do.
     @Test func theOwnersKeysReadAsBefore() {
         #expect(key("\u{1b}[A") == .history)
