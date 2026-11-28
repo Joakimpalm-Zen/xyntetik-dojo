@@ -18,7 +18,16 @@ private final class Rig {
 
     init(script: String = "#!/bin/sh\nprintf '%s|' \"$RELAY_PANE\" \"$@\"\n") throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try script.write(to: program, atomically: true, encoding: .utf8)
+        // Written through a descriptor of the rig's own that closes on exec. Foundation's atomic write
+        // opens its file without that, so a process a test beside this one starts in that instant keeps the
+        // file open for writing for as long as it lives, and Linux runs no file that is open for writing
+        // ("Text file busy"): for as long as that process lived, however often the test asked again.
+        let fd = open(program.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o755)
+        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        let bytes = Array(script.utf8)
+        let written = bytes.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        close(fd)
+        guard written == bytes.count else { throw CocoaError(.fileWriteUnknown) }
         chmod(program.path, 0o755)
         try (program.path + "\n").write(to: config, atomically: true, encoding: .utf8)
         chmod(config.path, 0o644)
@@ -95,9 +104,10 @@ private final class Rig {
 @Suite struct RelayRunTests {
     private func run(_ rig: Rig, _ words: [String], pane: String = "p", timeout: TimeInterval = 5) async -> Relay.Outcome {
         // The rig's program was written a moment ago. On Linux a test beside this one that starts a
-        // process then can carry the open file into its child for an instant, and the kernel refuses to
-        // run a file that is open for writing ("Text file busy"). That is the test's own doing, never
-        // the relay's, whose program is a file that was there before: so it asks again.
+        // process then carries the open file into its child, until the child's exec closes it (the rig
+        // opens it to close on exec), and the kernel refuses to run a file that is open for writing
+        // ("Text file busy"). That is the test's own doing, never the relay's, whose program is a file
+        // that was there before: so it asks again, for the instant that lasts.
         for _ in 0..<50 {
             let out = await once(rig, words, pane: pane, timeout: timeout)
             if out.code != 127 || !out.stderr.contains("Text file busy") { return out }
@@ -114,26 +124,26 @@ private final class Rig {
 
     @Test func wordsReachTheProgramAsTheyAre() async throws {
         let out = await run(try Rig(), ["a b", "$(touch /tmp/relay-never)", "; rm -rf x", "`id`", "--flag"], pane: "the-pane")
-        #expect(out.code == 0)
+        #expect(out.code == 0, "code \(out.code), stderr \(out.stderr)")
         #expect(out.stdout == "the-pane|a b|$(touch /tmp/relay-never)|; rm -rf x|`id`|--flag|")
         #expect(!FileManager.default.fileExists(atPath: "/tmp/relay-never"))
     }
 
     @Test func theExitCodeAndStderrComeBack() async throws {
         let out = await run(try Rig(script: "#!/bin/sh\necho nope >&2\nexit 3\n"), ["x"])
-        #expect(out.code == 3 && out.stderr == "nope\n" && !out.timedOut)
+        #expect(out.code == 3 && out.stderr == "nope\n" && !out.timedOut, "code \(out.code), stderr \(out.stderr)")
     }
 
     @Test func theEnvironmentIsMinimal() async throws {
         setenv("RELAY_TEST_SECRET", "leak", 1)
         defer { unsetenv("RELAY_TEST_SECRET") }
         let out = await run(try Rig(script: "#!/bin/sh\necho \"[$RELAY_TEST_SECRET][$DOJO_TOKEN]\"\n"), ["x"])
-        #expect(out.stdout == "[][]\n")
+        #expect(out.stdout == "[][]\n", "code \(out.code), stderr \(out.stderr)")
     }
 
     @Test func stdinIsClosed() async throws {
         let out = await run(try Rig(script: "#!/bin/sh\ncat\necho done\n"), ["x"])
-        #expect(out.stdout == "done\n")
+        #expect(out.stdout == "done\n", "code \(out.code), stderr \(out.stderr)")
     }
 
     @Test func aProgramThatHangsIsKilled() async throws {

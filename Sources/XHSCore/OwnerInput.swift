@@ -7,7 +7,7 @@
 /// in a harness it can accept a completion and leave the text unsent, so there the harness's own
 /// UserPromptSubmit hook is the proof; in a plain shell, which has no hooks, Enter is the submission.
 /// The terminal's own answers to the program's queries (cursor position, colours, device attributes,
-/// window size, mode reports) are not input at all.
+/// window size, mode reports, and the strings it answers in: OSC, DCS, APC) are not input at all.
 public enum OwnerInput {
     public static func key(_ bytes: ArraySlice<UInt8>) -> Bus.OwnerKey {
         guard let first = bytes.first else { return .other }
@@ -20,10 +20,22 @@ public enum OwnerInput {
             }
         }
         guard first == 0x1B else { return .text }     // typed text, an input-method commit
+        // A mouse report in the legacy form, CSI M and three bytes, before anything reads its end: the last
+        // byte is the row plus 32, which is an "A" on row 33 and a "B" on row 34 (Up and Down further down),
+        // and an "I", "O", "R", "c" or "n" on others (the terminal's answers just below). No answer and no
+        // key begins with CSI M. Motion and the wheel are the pointer; a press or a release is the owner
+        // acting in the pane, as in the SGR form.
+        if bytes.count == 6, Array(bytes.prefix(3)) == [0x1B, 0x5B, 0x4D] { return pointer(bytes) ? .pointer : .other }
         let s = String(decoding: bytes, as: UTF8.self)
         // The terminal answering the program: OSC and DCS replies, and CSI replies (cursor position R,
         // device attributes c, status n, focus I and O, the keyboard-protocol flags ?...u).
         if s.hasPrefix("\u{1b}]") || s.hasPrefix("\u{1b}P") { return .reply }
+        // The other strings a terminal answers in: APC (SwiftTerm's answer to the kitty graphics query Claude
+        // Code makes at its start, ESC _ G i=31;OK ESC \), PM and SOS. Only with something in it and the
+        // terminator at the end: ESC and one of these characters alone is the owner's Alt chord, which may
+        // add text.
+        if s.hasPrefix("\u{1b}_") || s.hasPrefix("\u{1b}^") || s.hasPrefix("\u{1b}X"),
+           (bytes.count > 4 && s.hasSuffix("\u{1b}\\")) || (bytes.count > 3 && s.hasSuffix("\u{7}")) { return .reply }
         if s.hasPrefix("\u{1b}[?"), s.hasSuffix("u") { return .reply }
         if s.hasPrefix("\u{1b}["), let last = s.last, "RcnIO".contains(last) { return .reply }
         if s.hasPrefix("\u{1b}["), s.hasSuffix("$y") { return .reply }                       // a mode report
