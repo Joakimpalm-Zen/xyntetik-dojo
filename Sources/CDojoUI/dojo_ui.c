@@ -1,8 +1,9 @@
 // The Linux window: GTK 4, a VTE terminal in each pane. See dojo_ui.h.
 //
-// It is laid out as the Mac's (ContentView.swift): the title bar with the mark and the name, the tabs, the
-// grid of panes on the rule's colour, and a strip for each Runner pane along the bottom. The colours are
-// Theme.swift's.
+// It follows the Mac's (ContentView.swift): the title bar with the mark and the name, the tabs, the grid of
+// panes, and a strip for each Runner pane along the bottom. The colours are Theme.swift's. One thing is
+// the owner's choice for Linux and not the Mac's: each pane is a card with rounded corners and a gap to
+// the next, where the Mac parts its panes with a rule.
 #include "dojo_ui.h"
 
 #include <gtk/gtk.h>
@@ -20,7 +21,6 @@ struct DojoApp {
     GtkWidget *stack;
     GtkWidget *rows;
     GtkWidget *tabs;
-    GtkWidget *tabs_rule;
     GtkWidget *all_tab;
     GtkWidget *all_count;
     GtkWidget *all_waiting;
@@ -91,9 +91,10 @@ static const char *STYLE =
     ".dojo-tab-mark { color: #FF7A5C; font-size: 0.7em; }"
     ".dojo-count { font-weight: bold; }"
     ".dojo-waiting { background: #FF7A5C; color: #16232A; border-radius: 9px; padding: 0 6px; font-size: 0.85em; }"
-    ".dojo-grid { background: #8F8770; }"
-    ".dojo-pane { background: #DFDBC3; }"
-    ".dojo-pane.prompt { outline: 3px solid #FF7A5C; outline-offset: -3px; }"
+    ".dojo-grid { background: #D8D2BA; padding: 6px; }"
+    ".dojo-pane { background: #DFDBC3; border: 1px solid #8F8770; border-radius: 7px; }"
+    ".dojo-pane.focused { border-color: #14A08F; }"
+    ".dojo-pane.prompt { border-color: #FF7A5C; outline: 2px solid #FF7A5C; outline-offset: -3px; }"
     ".dojo-header { padding: 3px 8px 3px 8px; background: #E1DBC5; border-bottom: 1px solid #C5BEA5; }"
     ".dojo-pane.focused .dojo-header { padding-bottom: 2px; background: #E8E3CD; border-bottom: 2px solid #14A08F; }"
     ".dojo-header button { min-height: 0; min-width: 0; padding: 1px 3px; color: #514D45; }"
@@ -240,7 +241,7 @@ static void light_panes(DojoApp *app) {
     }
 }
 
-// Every pane back in its place, as the Mac's grid has them: as many columns as the square root of the count,
+// Every pane back in its place, in the Mac's arrangement: as many columns as the square root of the count,
 // rounded up, and a row that is not full shares the whole width among its panes. With a pane's tab showing,
 // that pane alone fills the grid. The tabs follow: All, and one for each pane.
 static void reflow(DojoApp *app) {
@@ -260,7 +261,7 @@ static void reflow(DojoApp *app) {
         DojoPane *pane = g_ptr_array_index(list, i);
         if (app->solo && pane != app->solo) continue;
         if (!row || in_row == columns) {
-            row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+            row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
             gtk_box_set_homogeneous(GTK_BOX(row), TRUE);
             gtk_widget_set_vexpand(row, TRUE);
             gtk_box_append(GTK_BOX(app->rows), row);
@@ -272,7 +273,6 @@ static void reflow(DojoApp *app) {
 
     gtk_stack_set_visible_child_name(GTK_STACK(app->stack), list->len == 0 ? "empty" : "grid");
     gtk_widget_set_visible(app->tabs, list->len > 0);
-    gtk_widget_set_visible(app->tabs_rule, list->len > 0);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->all_tab), app->solo == NULL);
     guint waiting = 0;
     for (guint i = 0; i < list->len; i++) {
@@ -624,6 +624,8 @@ static void build_cell(DojoPane *pane) {
     DojoApp *app = pane->app;
     pane->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(pane->box, "dojo-pane");
+    // the header and the terminal keep inside the card's rounded corners
+    gtk_widget_set_overflow(pane->box, GTK_OVERFLOW_HIDDEN);
     gtk_widget_set_hexpand(pane->box, TRUE);
     gtk_widget_set_vexpand(pane->box, TRUE);
     // the struct lives as long as its widgets, so a signal on the way out finds it
@@ -1117,11 +1119,9 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     g_signal_connect(app->all_tab, "clicked", G_CALLBACK(on_all_tab_clicked), app);
     gtk_box_append(GTK_BOX(app->tabs), app->all_tab);
     gtk_widget_set_visible(app->tabs, FALSE);
-    app->tabs_rule = rule_new("dojo-rule");
-    gtk_widget_set_visible(app->tabs_rule, FALSE);
 
-    // The grid: rows of panes on the rule's colour, which shows between them.
-    app->rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    // The grid: rows of panes, each a card with a gap to the next.
+    app->rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_widget_add_css_class(app->rows, "dojo-grid");
     gtk_box_set_homogeneous(GTK_BOX(app->rows), TRUE);
 
@@ -1136,7 +1136,6 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_box_append(GTK_BOX(column), app->problem);
     gtk_box_append(GTK_BOX(column), app->saved_bar);
     gtk_box_append(GTK_BOX(column), app->tabs);
-    gtk_box_append(GTK_BOX(column), app->tabs_rule);
     gtk_box_append(GTK_BOX(column), app->stack);
     gtk_box_append(GTK_BOX(column), app->strips);
     gtk_window_set_child(GTK_WINDOW(app->window), column);
