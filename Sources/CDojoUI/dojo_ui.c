@@ -1,9 +1,8 @@
 // The Linux window: GTK 4, a VTE terminal in each pane. See dojo_ui.h.
 //
 // It follows the Mac's (ContentView.swift): the title bar with the mark and the name, the tabs, the grid of
-// panes, and a strip for each Runner pane along the bottom. The colours are Theme.swift's. One thing is
-// the owner's choice for Linux and not the Mac's: each pane is a card with rounded corners and a gap to
-// the next, where the Mac parts its panes with a rule.
+// panes, each a card with rounded corners and a gap to the next, and a strip for each Runner pane along the
+// bottom. The colours are Theme.swift's.
 #include "dojo_ui.h"
 
 #include <gtk/gtk.h>

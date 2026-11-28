@@ -37,3 +37,33 @@ jobs:
         run: make app
       - name: smoke
         run: make smoke
+
+  # The Linux app and the core's tests, on Ubuntu: the window builds against GTK 4 and VTE, and
+  # XHSCore's tests run as they do on the Mac. Swift comes from swiftly, Swift's own installer, as the
+  # README has it, since the app needs a newer Swift than the runner ships. No launch proof here: it
+  # needs a display.
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgtk-4-dev libvte-2.91-gtk4-dev binutils-gold gnupg2 libcurl4-openssl-dev libxml2-dev libncurses-dev libz3-dev
+      - name: toolchain
+        run: |
+          curl -fsSLO "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz"
+          tar zxf "swiftly-$(uname -m).tar.gz"
+          ./swiftly init --assume-yes --quiet-shell-followup
+          echo "$HOME/.local/share/swiftly/bin" >> "$GITHUB_PATH"
+          rm -f swiftly "swiftly-$(uname -m).tar.gz" LICENSE.txt
+      - name: versions
+        run: swift --version && python3 --version && pkg-config --modversion gtk4 vte-2.91-gtk4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .build
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
+      - name: the app
+        run: make linux
+      - name: tests
+        run: make linux-test
