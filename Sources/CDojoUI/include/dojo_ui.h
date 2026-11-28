@@ -34,6 +34,11 @@ typedef struct {
     void (*focused)(void *ctx);
     // Files dropped on the pane: their paths, one per line.
     void (*dropped)(void *ctx, const char *paths);
+    // The owner typed a new name in the header. Returns NULL when the pane has it now, or a message
+    // (malloc'd, freed here) that the header shows.
+    char *(*rename)(void *ctx, const char *name);
+    // Another pane's header was dropped on this pane: the two swap places. `other` is that pane's ctx.
+    void (*swap_with)(void *ctx, void *other);
 } DojoPaneCallbacks;
 
 // Runs the application until its window closes. Returns its exit status. A unique application is one a
@@ -52,18 +57,29 @@ void dojo_app_notify(DojoApp *app, const char *pane, const char *body);
 // Writes a picture of the window. Returns 1 when it was written.
 int dojo_app_screenshot(DojoApp *app, const char *png_path);
 
-// A pane in the grid: a header and a terminal. `kind` is the harness's raw name.
+// A pane: a header and a terminal, in the grid. `kind` is the harness's raw name; "runner" is not in the
+// grid and has no tab: it is a strip along the bottom of the window, one line with its log above it.
 DojoPane *dojo_pane_new(DojoApp *app, const char *kind, DojoPaneCallbacks callbacks);
 // Bytes from the program, to the screen.
 void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
-// The header and the tab: the name, the line beside it, the state's raw name, which picks the dot's colour,
-// and whether the pane has something the owner has not seen, which marks its tab.
-void dojo_pane_set_header(DojoPane *pane, const char *name, const char *detail, const char *state, int unseen);
+// The header and the tab: the name; the words beside it and the note before the state, both as Pango
+// markup; the state's raw name, which picks the dot's colour; the word shown for the state; and whether
+// the pane has something the owner has not seen, which marks its tab.
+void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
+                          const char *state, const char *state_word, int unseen);
+// A Runner strip's line: the phase word, the state's raw name, and one phrase after it.
+void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status);
+// A Runner strip's log, open above its line or closed.
+void dojo_pane_set_log_open(DojoPane *pane, int open);
+// The two panes swap places in the grid, and their tabs with them.
+void dojo_pane_swap(DojoPane *a, DojoPane *b);
 // The pane's tab: it fills the window, alone.
 void dojo_pane_show_alone(DojoPane *pane);
 // Whether the pane's tab is the one showing; and whether any pane's is, rather than the grid of all.
 int dojo_pane_is_alone(DojoPane *pane);
 int dojo_app_shows_one(DojoApp *app);
+// The All tab: the grid of every pane.
+void dojo_app_show_all(DojoApp *app);
 // Whether the pane has the keys, in the window in front.
 int dojo_pane_has_keys(DojoPane *pane);
 void dojo_pane_get_size(DojoPane *pane, int *columns, int *rows);

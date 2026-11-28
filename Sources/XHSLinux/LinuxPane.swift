@@ -21,6 +21,10 @@ final class LinuxPane: PaneIO {
     /// The header's close button.
     var onClose: (() -> Void)?
     var onFocused: (() -> Void)?
+    /// A new name typed in the header: a message when the name is not usable, nil when the pane has it.
+    var onRename: ((String) -> String?)?
+    /// Another pane's header was dropped on this one.
+    var onSwap: ((LinuxPane) -> Void)?
 
     /// The widget, nil once the pane has left the window.
     private var ui: OpaquePointer?
@@ -58,6 +62,16 @@ final class LinuxPane: PaneIO {
             // Like typed keys: the bus learns the owner has unsent text here.
             MainActor.assumeIsolated { LinuxPane.from(ctx).typed(Array(Delivery.droppedPaths(list).utf8)) }
         }
+        callbacks.rename = { ctx, name in
+            guard let ctx, let name else { return nil }
+            let wanted = String(cString: name)
+            let trouble = MainActor.assumeIsolated { LinuxPane.from(ctx).onRename?(wanted) }
+            return trouble.flatMap { strdup($0) }
+        }
+        callbacks.swap_with = { ctx, other in
+            guard let ctx, let other else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).onSwap?(LinuxPane.from(other)) }
+        }
         ui = dojo_pane_new(app, kind.rawValue, callbacks)
     }
 
@@ -77,8 +91,24 @@ final class LinuxPane: PaneIO {
         if let ui { dojo_pane_focus(ui) }
     }
 
-    func setHeader(name: String, detail: String, state: PaneState, unseen: Bool) {
-        if let ui { dojo_pane_set_header(ui, name, detail, state.rawValue, unseen ? 1 : 0) }
+    /// The header and the tab. `words` and `note` are Pango markup.
+    func setHeader(name: String, words: String, note: String, state: PaneState, stateWord: String, unseen: Bool) {
+        if let ui { dojo_pane_set_header(ui, name, words, note, state.rawValue, stateWord, unseen ? 1 : 0) }
+    }
+
+    /// A Runner strip's line.
+    func setStrip(phase: String, state: PaneState, status: String) {
+        if let ui { dojo_pane_set_strip(ui, phase, state.rawValue, status) }
+    }
+
+    /// A Runner strip's log, open above its line or closed.
+    func setLogOpen(_ open: Bool) {
+        if let ui { dojo_pane_set_log_open(ui, open ? 1 : 0) }
+    }
+
+    /// The two panes swap places in the grid.
+    static func swap(_ a: LinuxPane, _ b: LinuxPane) {
+        if let first = a.ui, let second = b.ui { dojo_pane_swap(first, second) }
     }
 
     /// The pane's tab, which fills the window.

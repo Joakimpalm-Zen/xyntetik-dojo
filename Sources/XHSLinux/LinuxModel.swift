@@ -5,8 +5,8 @@ import XHSCore
 /// The Linux window's state: the panes, the bus and its HTTP server. The Mac's is `AppModel`; what the two
 /// share is in XHSCore, and what is here follows `AppModel` step for step where the platform allows.
 ///
-/// Not here yet, and on the Mac: renaming a pane, swapping two, the coordinator's menu, the Runner strip
-/// and its model choice, and reopening a remote pane whose connection dropped.
+/// Not here yet, and on the Mac: the coordinator's menu, the choice of Runner's model in the picker, and
+/// reopening a remote pane whose connection dropped.
 @MainActor
 final class LinuxModel {
     struct StatePaths {
@@ -32,6 +32,8 @@ final class LinuxModel {
         let directory: String
         /// Reopened with no session to resume. The header says so.
         var startedFresh = false
+        /// A Runner strip: the state its log last opened or closed for.
+        var logFor: PaneState?
     }
 
     let bus = Bus()
@@ -175,34 +177,94 @@ final class LinuxModel {
 
     // MARK: headers
 
-    /// What the Mac's header says beside the name, in one line.
-    private func detail(_ item: Item, _ info: Bus.Info?) -> String {
-        var parts = [item.kind.title]
-        if let host = info?.host, !host.isEmpty { parts.append(host) }
-        if let role = info?.role, !role.isEmpty { parts.append(role) }
-        if Permissions.unrestricted(item.kind, ticked: item.unrestricted) { parts.append("unrestricted") }
-        if item.startedFresh { parts.append("started fresh") }
-        if !item.directory.isEmpty { parts.append((item.directory as NSString).lastPathComponent) }
-        if let model = info?.model, !model.isEmpty { parts.append(model) }
-        if let label = info?.label, !label.isEmpty { parts.append(label) }
-        if let queued = info?.queued, queued > 0 {
-            parts.append(info?.draft == true ? "\(queued) queued, unsent text here"
-                         : info?.needsOwnerEnter == true ? "\(queued) queued, Enter needed (typed before paste, head hidden)"
-                         : info?.noComposer == true ? "\(queued) queued, no composer on screen" : "\(queued) queued")
-        } else if info?.needsOwnerEnter == true {
-            parts.append("Enter needed: typed before paste, composer head hidden")
-        } else if info?.noComposer == true {
-            parts.append("Enter held, message not in a free composer")
+    /// Text as Pango markup takes it.
+    private static func escaped(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    private static func toned(_ text: String, _ colour: String) -> String {
+        "<span foreground=\"\(colour)\">\(escaped(text))</span>"
+    }
+
+    /// The Mac's tones that read as text: coral ink for what the owner should notice, teal ink for the coordinator.
+    private static let coralInk = "#8C3A21", tealInk = "#0B5E54"
+
+    /// The words after the name, as the Mac's header has them: the pane's label, what it is and where, its
+    /// role, whether it acts without asking, its folder and its model.
+    private func words(_ item: Item, _ info: Bus.Info?) -> String {
+        var parts: [String] = []
+        if let label = info?.label, !label.isEmpty {
+            let idle = info?.idleFlag.map { " idle \(Int($0 / 60))m" } ?? ""
+            parts.append(LinuxModel.toned("[\(label)\(idle)]", info?.idleFlag != nil ? LinuxModel.coralInk : "#16232A"))
         }
-        parts.append(finishedUnseen(item) ? "finished" : info?.state.rawValue ?? "")
-        return parts.filter { !$0.isEmpty }.joined(separator: "  \u{00B7}  ")
+        parts.append(LinuxModel.escaped(item.kind.title))
+        parts.append(LinuxModel.escaped(info?.host.isEmpty == false ? info!.host : "local"))
+        if info?.role == "coordinator" {
+            parts.append(LinuxModel.toned("coordinator", LinuxModel.tealInk))
+        } else if let reads = info?.reads, !reads.isEmpty {
+            parts.append(LinuxModel.escaped(reads.count == 1 ? "reads \(reads[0])" : "reads \(reads.count) panes"))
+        }
+        if Permissions.unrestricted(item.kind, ticked: item.unrestricted) { parts.append(LinuxModel.toned("unrestricted", LinuxModel.coralInk)) }
+        if item.startedFresh { parts.append(LinuxModel.toned("started fresh", LinuxModel.coralInk)) }
+        if !item.directory.isEmpty { parts.append(LinuxModel.escaped((item.directory as NSString).lastPathComponent)) }
+        if let model = info?.model, !model.isEmpty { parts.append(LinuxModel.escaped(model)) }
+        return parts.joined(separator: "   ")
+    }
+
+    /// What the bus holds for the pane, before the state word.
+    private func note(_ info: Bus.Info?) -> String {
+        if let queued = info?.queued, queued > 0 {
+            return LinuxModel.escaped(info?.draft == true ? "\(queued) queued, unsent text here"
+                : info?.needsOwnerEnter == true ? "\(queued) queued, Enter needed (typed before paste, head hidden)"
+                : info?.noComposer == true ? "\(queued) queued, no composer on screen" : "\(queued) queued")
+        }
+        if info?.needsOwnerEnter == true { return "Enter needed: typed before paste, composer head hidden" }
+        // nothing queued: a message is in the composer and its Enter waits (D35.1)
+        if info?.noComposer == true { return "Enter held, message not in a free composer" }
+        return ""
+    }
+
+    /// A Runner strip's phase word, as the Mac's: serving must read at a glance.
+    private static func phase(_ state: PaneState?) -> String {
+        switch state {
+        case .running: return "SERVING"
+        case .exited: return "STOPPED"
+        default: return "LOADING"
+        }
+    }
+
+    /// One phrase after the phase: what is being picked or fetched, what is served, or where to look.
+    private static func status(_ info: Bus.Info?) -> String {
+        guard let info else { return "" }
+        switch info.state {
+        case .running:
+            let place = info.host.isEmpty ? "127.0.0.1:8080" : info.host
+            return info.model.isEmpty ? "on \(place)" : "\(info.model) on \(place)"
+        case .exited: return "open the log to see why"
+        default: return info.model.isEmpty ? "picking a model that fits \(info.host.isEmpty ? "this machine" : info.host)"
+                                           : info.model.replacingOccurrences(of: "fetching ", with: "fetching and loading ")
+        }
     }
 
     private func refreshHeaders() {
-        for item in items {
+        for index in items.indices {
+            let item = items[index]
             let info = bus.info(item.name)
-            item.pane.setHeader(name: item.name, detail: detail(item, info), state: info?.state ?? .starting,
-                                unseen: unseen.contains(ObjectIdentifier(item.pane)))
+            let state = info?.state ?? .starting
+            if item.kind == .runner {
+                item.pane.setStrip(phase: LinuxModel.phase(info?.state), state: state, status: LinuxModel.status(info))
+                // The log is open while Runner starts and closes once it serves; the owner's own click stands
+                // until the state next changes.
+                if item.logFor != state {
+                    items[index].logFor = state
+                    item.pane.setLogOpen(state != .running)
+                }
+            } else {
+                item.pane.setHeader(name: item.name, words: words(item, info), note: note(info), state: state,
+                                    stateWord: finishedUnseen(item) ? "finished" : state.rawValue,
+                                    unseen: unseen.contains(ObjectIdentifier(item.pane)))
+            }
         }
     }
 
@@ -337,6 +399,14 @@ final class LinuxModel {
         pane.onExit = { [weak self, weak pane] _ in if let pane { self?.bus.setState(pane.paneName, .exited) } }
         pane.onClose = { [weak self, weak pane] in if let pane { self?.close(pane.paneName) } }
         pane.onFocused = { [weak self] in self?.markSeen() }
+        pane.onRename = { [weak self, weak pane] new in
+            guard let self, let pane else { return nil }
+            return self.rename(pane.paneName, to: new)
+        }
+        pane.onSwap = { [weak self, weak pane] other in
+            guard let self, let pane else { return }
+            self.swap(other.paneName, with: pane.paneName)
+        }
         // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
         pane.onOwnerInput = { [weak self, weak pane] key in if let pane { self?.bus.noteOwnerInput(pane.paneName, key) } }
         let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, io: pane)
@@ -375,6 +445,8 @@ final class LinuxModel {
             items[index].startedFresh = true
             refreshHeaders()
         }
+        // A smoke starts no coding agent and no Runner: what it checks of these panes is what the window shows.
+        if smoke, kind != .shell { return }
         var model: String?
         var piRunnerURL: String?
         if kind == .pi, host.isEmpty {
@@ -430,6 +502,30 @@ final class LinuxModel {
                           currentDirectory: plan.directory ?? NSHomeDirectory())
     }
 
+    /// Renames a pane. Returns a message for the header when the name is not usable.
+    private func rename(_ name: String, to rawNew: String) -> String? {
+        let new = rawNew.trimmingCharacters(in: .whitespaces).lowercased()
+        guard let index = items.firstIndex(where: { $0.name == name }) else { return "no pane named '\(name)'" }
+        if new == name { return nil }
+        if let problem = paneNameProblem(new, excludingLive: [name]) { return problem }
+        if let problem = bus.rename(name, to: new) { return problem }
+        tokens[new] = tokens.removeValue(forKey: name)
+        remoteShells[new] = remoteShells.removeValue(forKey: name)
+        items[index].name = new
+        items[index].pane.paneName = new
+        savePanes()
+        refreshHeaders()
+        return nil
+    }
+
+    /// Swaps two panes' places in the grid.
+    private func swap(_ a: String, with b: String) {
+        guard a != b, let i = items.firstIndex(where: { $0.name == a }), let j = items.firstIndex(where: { $0.name == b }) else { return }
+        LinuxPane.swap(items[i].pane, items[j].pane)
+        items.swapAt(i, j)
+        savePanes()
+    }
+
     func close(_ name: String) {
         guard let item = items.first(where: { $0.name == name }) else { return }
         let id = ObjectIdentifier(item.pane)
@@ -442,7 +538,7 @@ final class LinuxModel {
         remoteShells[name] = nil
         items.removeAll { $0.name == name }
         // The keys go to a pane that is left, or the next key would reach no pane at all.
-        items.last?.pane.focus()
+        items.last { $0.kind != .runner }?.pane.focus()
         savePanes()
     }
 
@@ -565,8 +661,9 @@ final class LinuxModel {
 
     /// One shell pane waits for a line and answers `ok` and the line. The line is written to it as the bus
     /// writes; its screen must show the answer, as text the bus can read, and the pane must be seen to end.
-    /// Then a second pane opens and the first one's tab must show it alone. With SHOT=file.png a picture of
-    /// the window is written at that point. Then the app quits: status 0 when all of it held.
+    /// Then more panes open, and tabs, a rename, a swap and a Runner strip must hold (`proveTabs`). With
+    /// SHOT=file.png a picture of the window is written at that point. Then the app quits: status 0 when
+    /// all of it held.
     private func runSmoke() {
         if let trouble = addPane(kind: .shell, host: "", name: "smoke") {
             print("DOJO_SMOKE failed: \(trouble)")
@@ -591,24 +688,34 @@ final class LinuxModel {
         check()
     }
 
-    /// A second pane, and the first one's tab: it shows alone, and All brings the grid back.
+    /// More panes, and what the owner does with them: a tab shows its pane alone and All brings the grid
+    /// back, a pane takes a new name on the bus, two panes swap places, and a Runner pane is a strip.
     private func proveTabs() {
-        if let trouble = addPane(kind: .shell, host: "", name: "partner") {
-            print("DOJO_SMOKE failed: \(trouble)")
+        func fail(_ why: String) -> Never {
+            print("DOJO_SMOKE failed: \(why)")
             finish(1)
         }
-        guard let first = items.first?.pane, let app else { finish(1) }
+        for name in ["partner", "third"] {
+            if let trouble = addPane(kind: .shell, host: "", name: name) { fail(trouble) }
+        }
+        guard let first = items.first?.pane, let app else { fail("no pane") }
         first.showAlone()
-        guard first.isAlone, dojo_app_shows_one(app) != 0 else {
-            print("DOJO_SMOKE failed: the pane's tab did not show it alone")
-            finish(1)
-        }
-        // once the window has laid the tab out
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [self] in
+        guard first.isAlone, dojo_app_shows_one(app) != 0 else { fail("the pane's tab did not show it alone") }
+        dojo_app_show_all(app)
+        guard !first.isAlone, dojo_app_shows_one(app) == 0 else { fail("All did not bring the grid back") }
+        if let trouble = rename("partner", to: "friend") { fail("rename: \(trouble)") }
+        guard bus.names.contains("friend"), !bus.names.contains("partner") else { fail("the bus did not take the new name") }
+        guard rename("third", to: "friend") != nil else { fail("a name in use was taken twice") }
+        swap("smoke", with: "third")
+        guard items.map(\.name) == ["third", "friend", "smoke"] else { fail("the swap left \(items.map(\.name))") }
+        if let trouble = addPane(kind: .runner, host: "", name: "") { fail(trouble) }
+        guard items.last?.kind == .runner else { fail("no Runner strip") }
+        // once the window has laid it all out
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
             if let shot = ProcessInfo.processInfo.environment["SHOT"], !shot.isEmpty {
                 print(dojo_app_screenshot(app, shot) == 1 ? "DOJO_SMOKE shot \(shot)" : "DOJO_SMOKE could not write \(shot)")
             }
-            print("DOJO_SMOKE ok: the pane answered the line and ended, its tab showed it alone, the bus on 127.0.0.1:\(port)")
+            print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap and the Runner strip held, the bus on 127.0.0.1:\(port)")
             finish(0)
         }
     }
