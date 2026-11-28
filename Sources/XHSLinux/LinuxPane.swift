@@ -226,6 +226,8 @@ final class LinuxPane: PaneIO {
 
     /// Bytes from the harness that might be the start of a `[from: <name>]` tag, held for the next chunk.
     private var carry: [UInt8] = []
+    /// A control sequence cut off at the end of a chunk, held for the next.
+    private var sequenceCarry: [UInt8] = []
     private var flush: DispatchWorkItem?
 
     /// The Xyntetik green (`Theme.brand` on the Mac) as a terminal colour code.
@@ -247,15 +249,21 @@ final class LinuxPane: PaneIO {
         present(Array(text.utf8))
     }
 
-    /// On the way from the harness to the screen every `[from: <name>]` tag is wrapped in the Xyntetik green.
+    /// On the way from the harness to the screen, a white background becomes the paper shade and every
+    /// `[from: <name>]` tag is wrapped in the Xyntetik green, as on the Mac. The shade is a slot of the
+    /// terminal's palette (Repaint.bandSlot), which the window sets for a lit pane and a dimmed one.
     fileprivate func show(_ bytes: [UInt8]) {
         flush?.cancel()
-        present(Highlight.tagged(bytes, carry: &carry, color: LinuxPane.tagColor))
-        guard !carry.isEmpty else { return }
-        // A chunk ended inside a possible tag; if nothing follows at once, show the bytes as they are.
+        let repainted = Repaint.apply(bytes, carry: &sequenceCarry)
+        present(Highlight.tagged(repainted, carry: &carry, color: LinuxPane.tagColor))
+        guard !carry.isEmpty || !sequenceCarry.isEmpty else { return }
+        // A chunk ended inside a possible tag or sequence; if nothing follows at once, show the bytes as they are.
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let held = self.carry
+            // Stream order: the tag carry holds the end of the repainted output, the sequence carry the
+            // raw tail after it.
+            let held = self.carry + self.sequenceCarry
+            self.sequenceCarry = []
             self.carry = []
             self.present(held)
         }

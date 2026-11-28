@@ -17,6 +17,8 @@ final class LinuxModel {
         var unrestrictedFile: URL { root.appendingPathComponent("unrestricted") }
         var relayFile: URL { root.appendingPathComponent("relay") }
         var auditFolder: URL { root.appendingPathComponent("audit") }
+        /// The window's size, for the next start: width, height and whether it was maximized.
+        var windowFile: URL { root.appendingPathComponent("window") }
         var liveFile: URL { root.appendingPathComponent("live.json") }
         var outsideSwitch: URL { root.appendingPathComponent("outside") }
         var outsideTokenFile: URL { root.appendingPathComponent("outside-token") }
@@ -151,7 +153,10 @@ final class LinuxModel {
             MainActor.assumeIsolated { LinuxModel.from(ctx).chooseRunnerModel(model) }
         }
         // A launch proof runs beside a Dojo that is open; the app itself is one a machine.
-        return dojo_app_run("com.xyntetik.dojo", smoke ? 0 : 1, callbacks)
+        // The window opens at the size it had: three numbers in ~/.dojo/window, as the Mac keeps its frame.
+        let saved = ((try? String(contentsOf: state.windowFile, encoding: .utf8)) ?? "").split(separator: " ").compactMap { Int32($0) }
+        let size = saved.count == 3 && saved[0] >= 640 && saved[1] >= 400 && !smoke ? saved : [0, 0, 0]
+        return dojo_app_run("com.xyntetik.dojo", smoke ? 0 : 1, size[0], size[1], size[2], callbacks)
     }
 
     private nonisolated static func from(_ ctx: UnsafeMutableRawPointer) -> LinuxModel {
@@ -170,6 +175,7 @@ final class LinuxModel {
         bus.onChange = { [weak self] in
             guard let self else { return }
             self.refreshHeaders()
+            self.syncPowerHold()
             // D15: the panes as a file other tools can read (LiveState), at most once a second.
             self.live.changed { [weak self] in self?.bus.all ?? [] }
         }
@@ -749,6 +755,12 @@ final class LinuxModel {
     private func closeAll() {
         timer?.cancel()
         timer = nil
+        if let app, !smoke {
+            var width: Int32 = 0, height: Int32 = 0, maximized: Int32 = 0
+            dojo_app_get_size(app, &width, &height, &maximized)
+            if width > 0, height > 0 { try? "\(width) \(height) \(maximized)\n".write(to: state.windowFile, atomically: true, encoding: .utf8) }
+            dojo_app_hold_awake(app, 0, "")
+        }
         keepingList = true
         for item in items { close(item.name) }
         keepingList = false
@@ -837,6 +849,14 @@ final class LinuxModel {
         reopenProblem = ""
         savePanes()
         showSaved()
+    }
+
+    /// While an agent runs the machine is kept from going to sleep by itself, as the Mac's PowerHold keeps
+    /// idle sleep off; with none running it may sleep. The display is not held.
+    private func syncPowerHold() {
+        guard let app, !smoke else { return }
+        let scope = PowerScope.scope(for: items.map { bus.info($0.name)?.state ?? .starting })
+        dojo_app_hold_awake(app, scope == .runningPanes ? 1 : 0, scope.reason)
     }
 
     // MARK: roles (D21.2)
@@ -1016,22 +1036,46 @@ final class LinuxModel {
         problem = ""
         if let trouble = addPane(kind: .runner, host: "", name: "") { fail(trouble) }
         guard items.last?.kind == .runner else { fail("no Runner strip") }
-        // once the window has laid it all out
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+        // once the window has laid it all out and the new panes' shells are up
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [self] in
+            // A line with a white background, as a harness paints behind a user's message, and the colours
+            // that read worst on paper: the pane's shell says them back, for the picture.
+            items.first { $0.name == "friend" }?.pane.write(Array("\u{1b}[48;2;255;255;255m a white band \u{1b}[0m and \u{1b}[32mgreen\u{1b}[0m \u{1b}[33myellow\u{1b}[0m \u{1b}[36mcyan\u{1b}[0m\n".utf8))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [self] in
+            guard items.first(where: { $0.name == "friend" })?.pane.screenText().contains("a white band") == true else {
+                fail("the second pane did not answer its line")
+            }
             let env = ProcessInfo.processInfo.environment
-            if let shot = env["SHOT"], !shot.isEmpty {
-                print(dojo_app_screenshot(app, shot) == 1 ? "DOJO_SMOKE shot \(shot)" : "DOJO_SMOKE could not write \(shot)")
-            }
-            // The picker opens and closes; with PICKER=file.png a picture of it is written in between.
-            dojo_app_open_picker(app)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
-                if let shot = env["PICKER"], !shot.isEmpty {
-                    print(dojo_app_screenshot_picker(app, shot) == 1 ? "DOJO_SMOKE picker \(shot)" : "DOJO_SMOKE could not write \(shot)")
+            picture(env["SHOT"], of: "shot") { dojo_app_screenshot(app, $0) == 1 } then: { [self] in
+                // The picker opens and closes; with PICKER=file.png a picture of it is written in between.
+                dojo_app_open_picker(app)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+                    picture(env["PICKER"], of: "picker") { dojo_app_screenshot_picker(app, $0) == 1 } then: { [self] in
+                        dojo_app_close_picker(app)
+                        print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap, the Runner strip and the picker held, the bus on 127.0.0.1:\(port)")
+                        finish(0)
+                    }
                 }
-                dojo_app_close_picker(app)
-                print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap, the Runner strip and the picker held, the bus on 127.0.0.1:\(port)")
-                finish(0)
             }
+        }
+    }
+
+    /// Writes a picture when a path is given, then goes on. A window in the middle of laying itself out has
+    /// nothing to draw from for a moment, so the picture is tried again for two seconds before it is given up.
+    private func picture(_ path: String?, of what: String, tries: Int = 10, _ write: @escaping (String) -> Bool,
+                         then: @escaping () -> Void) {
+        guard let path, !path.isEmpty else { return then() }
+        if write(path) {
+            print("DOJO_SMOKE \(what) \(path)")
+            then()
+        } else if tries > 1 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
+                picture(path, of: what, tries: tries - 1, write, then: then)
+            }
+        } else {
+            print("DOJO_SMOKE could not write \(path)")
+            then()
         }
     }
 

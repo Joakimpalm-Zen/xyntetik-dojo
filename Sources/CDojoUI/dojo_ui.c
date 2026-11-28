@@ -43,6 +43,11 @@ struct DojoApp {
     double font_points;
     // The owner said to quit with sessions running: the window closes without asking again.
     gboolean quitting;
+    // The size the window opens at, 0 for the usual one.
+    int width, height;
+    gboolean maximized;
+    // The mark of the hold on the machine's sleep, 0 for none.
+    guint awake;
 };
 
 struct DojoPane {
@@ -192,6 +197,27 @@ static guint32 readable(int index, guint32 colour) {
     return out;
 }
 
+// The terminal's 256 colours: the sixteen (made readable), xterm's cube and grey ramp, and in the slot the
+// core's Repaint puts near-white backgrounds in (Repaint.bandSlot, 137) the band's shade: the brand at 5
+// percent over the pane's paper, one step down for a pane without the keys (Theme.shade, shadeDimmed). The
+// Mac sets that slot through the stream, since SwiftTerm has no other way; VTE takes a palette.
+static void set_palette(VteTerminal *terminal, gboolean lit) {
+    static const int levels[6] = { 0, 95, 135, 175, 215, 255 };
+    GdkRGBA palette[256];
+    for (int i = 0; i < 16; i++) palette[i] = rgb(readable(i, ANSI[i]));
+    for (int i = 16; i < 232; i++) {
+        int n = i - 16;
+        palette[i] = rgb(((guint32)levels[n / 36] << 16) | ((guint32)levels[(n / 6) % 6] << 8) | (guint32)levels[n % 6]);
+    }
+    for (int i = 232; i < 256; i++) {
+        guint32 grey = (guint32)(8 + 10 * (i - 232));
+        palette[i] = rgb((grey << 16) | (grey << 8) | grey);
+    }
+    palette[137] = rgb(lit ? 0xD5D8C0 : 0xCCCEB6);
+    GdkRGBA ink = rgb(0x4D2F2D), ground = rgb(lit ? 0xDFDBC3 : 0xD6D1B9);
+    vte_terminal_set_colors(terminal, &ink, &ground, palette, 256);
+}
+
 // One of the classes `prefix`-<state> on a widget, the others off.
 static void set_state_class(GtkWidget *widget, const char *prefix, const char *state) {
     for (size_t i = 0; i < G_N_ELEMENTS(STATES); i++) {
@@ -200,6 +226,57 @@ static void set_state_class(GtkWidget *widget, const char *prefix, const char *s
         else gtk_widget_remove_css_class(widget, class);
         g_free(class);
     }
+}
+
+// MARK: the paper
+
+// The fibre flecks of recycled paper, as the Mac's Paper draws them: from the same fixed seed, one fleck to
+// 900 square points at density 1. Here they are a tile, written once a run to the cache folder and laid
+// over the ground's colour by the style sheet. Returns the tile's path, or NULL when it could not be written.
+static char *paper_tile(double density, const char *name) {
+    const int side = 512;
+    char *folder = g_build_filename(g_get_user_cache_dir(), "xyntetik-dojo", NULL);
+    g_mkdir_with_parents(folder, 0700);
+    char *path = g_build_filename(folder, name, NULL);
+    g_free(folder);
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, side, side);
+    cairo_t *cr = cairo_create(surface);
+    guint64 state = G_GUINT64_CONSTANT(0x9E3779B97F4A7C15);
+    #define NEXT() (state = state * G_GUINT64_CONSTANT(6364136223846793005) + G_GUINT64_CONSTANT(1442695040888963407), \
+                    (double)(state >> 33) / (double)(G_GUINT64_CONSTANT(1) << 31))
+    int count = (int)(side * side / 900.0 * density);
+    for (int i = 0; i < count; i++) {
+        double x = NEXT() * side, y = NEXT() * side;
+        double length = 0.8 + NEXT() * 2.2, wide = 0.5 + NEXT() * 0.6;
+        double alpha = 0.05 + NEXT() * 0.09;
+        cairo_save(cr);
+        cairo_translate(cr, x + length / 2, y + wide / 2);
+        cairo_scale(cr, length / 2, wide / 2);
+        cairo_arc(cr, 0, 0, 1, 0, 2 * G_PI);
+        cairo_restore(cr);
+        cairo_set_source_rgba(cr, 0x6B / 255.0, 0x5E / 255.0, 0x48 / 255.0, alpha);
+        cairo_fill(cr);
+    }
+    #undef NEXT
+    cairo_destroy(cr);
+    gboolean written = cairo_surface_write_to_png(surface, path) == CAIRO_STATUS_SUCCESS;
+    cairo_surface_destroy(surface);
+    if (!written) { g_free(path); return NULL; }
+    return path;
+}
+
+// The style sheet's lines that lay the flecks over the window's ground and, thinner, over the headers, the
+// tabs, the Runner strip's line and the picker. Empty when a tile could not be written: paper without flecks.
+static char *paper_style(void) {
+    char *full = paper_tile(1.0, "paper.png"), *thin = paper_tile(0.6, "paper-thin.png");
+    if (!full || !thin) { g_free(full); g_free(thin); return g_strdup(""); }
+    char *style = g_strdup_printf(
+        "window.dojo { background-image: url(\"file://%s\"); background-repeat: repeat; }"
+        ".dojo-tabs, .dojo-header, .dojo-pane.focused .dojo-header, .dojo-strip-line, window.dojo-sheet"
+        " { background-image: url(\"file://%s\"); background-repeat: repeat; }", full, thin);
+    g_free(full);
+    g_free(thin);
+    return style;
 }
 
 // MARK: the mark
@@ -366,8 +443,9 @@ static void light_panes(DojoApp *app) {
         gboolean lit = pane == app->key_pane;
         if (lit) gtk_widget_add_css_class(pane->box, "focused");
         else gtk_widget_remove_css_class(pane->box, "focused");
-        GdkRGBA ground = rgb(lit || !app->key_pane ? 0xDFDBC3 : 0xD6D1B9);
-        vte_terminal_set_color_background(VTE_TERMINAL(pane->term), &ground);
+        set_palette(VTE_TERMINAL(pane->term), lit || !app->key_pane);
+        GdkRGBA teal = rgb(0x14A08F);
+        vte_terminal_set_color_cursor(VTE_TERMINAL(pane->term), &teal);
     }
 }
 
@@ -836,9 +914,8 @@ static GtkWidget *terminal_new(DojoPane *pane) {
     gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(link), GTK_PHASE_CAPTURE);
     g_signal_connect(link, "pressed", G_CALLBACK(on_link_pressed), pane);
     gtk_widget_add_controller(term, GTK_EVENT_CONTROLLER(link));
-    GdkRGBA paper = rgb(0xDFDBC3), ink = rgb(0x4D2F2D), teal = rgb(0x14A08F), palette[16];
-    for (int i = 0; i < 16; i++) palette[i] = rgb(readable(i, ANSI[i]));
-    vte_terminal_set_colors(terminal, &ink, &paper, palette, 16);
+    GdkRGBA teal = rgb(0x14A08F);
+    set_palette(terminal, TRUE);
     vte_terminal_set_color_cursor(terminal, &teal);
     apply_font(pane, pane->app->font_points);
     g_signal_connect(terminal, "commit", G_CALLBACK(on_commit), pane);
@@ -1704,7 +1781,10 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
         return;
     }
     GtkCssProvider *style = gtk_css_provider_new();
-    gtk_css_provider_load_from_string(style, STYLE);
+    char *paper = paper_style(), *sheet = g_strconcat(STYLE, paper, NULL);
+    gtk_css_provider_load_from_string(style, sheet);
+    g_free(paper);
+    g_free(sheet);
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(style),
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     g_object_unref(style);
@@ -1712,7 +1792,8 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     app->window = gtk_application_window_new(gtk);
     gtk_widget_add_css_class(app->window, "dojo");
     gtk_window_set_title(GTK_WINDOW(app->window), "Xyntetik Dojo");
-    gtk_window_set_default_size(GTK_WINDOW(app->window), 1500, 950);
+    gtk_window_set_default_size(GTK_WINDOW(app->window), app->width > 0 ? app->width : 1500, app->height > 0 ? app->height : 950);
+    if (app->maximized) gtk_window_maximize(GTK_WINDOW(app->window));
 
     // The title bar: the mark and the name in the middle, the plus at the end.
     GtkWidget *bar = gtk_header_bar_new();
@@ -1816,9 +1897,12 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     if (app->cb.activate) app->cb.activate(app->cb.ctx, app);
 }
 
-int dojo_app_run(const char *application_id, int unique, DojoAppCallbacks callbacks) {
+int dojo_app_run(const char *application_id, int unique, int width, int height, int maximized, DojoAppCallbacks callbacks) {
     DojoApp *app = g_new0(DojoApp, 1);
     app->cb = callbacks;
+    app->width = width;
+    app->height = height;
+    app->maximized = maximized != 0;
     app->panes = g_ptr_array_new();
     app->font_points = 10.5;
     // Unique, the app is one a machine, and a notification's click finds it. A launch proof is not, so
@@ -1847,6 +1931,26 @@ void dojo_app_set_problem(DojoApp *app, const char *text) {
 void dojo_app_set_saved(DojoApp *app, const char *text) {
     gtk_label_set_text(GTK_LABEL(app->saved_label), text);
     gtk_widget_set_visible(app->saved_bar, text && *text);
+}
+
+void dojo_app_get_size(DojoApp *app, int *width, int *height, int *maximized) {
+    *maximized = app->window && gtk_window_is_maximized(GTK_WINDOW(app->window));
+    // The default size is the size to come back to: GTK keeps it as the window is resized, and a
+    // maximized window keeps the one it had before.
+    *width = 0;
+    *height = 0;
+    if (app->window) gtk_window_get_default_size(GTK_WINDOW(app->window), width, height);
+}
+
+void dojo_app_hold_awake(DojoApp *app, int hold, const char *reason) {
+    if (!hold == !app->awake) return;
+    if (hold) {
+        app->awake = gtk_application_inhibit(app->gtk, app->window ? GTK_WINDOW(app->window) : NULL,
+                                             GTK_APPLICATION_INHIBIT_SUSPEND, reason);
+    } else {
+        gtk_application_uninhibit(app->gtk, app->awake);
+        app->awake = 0;
+    }
 }
 
 void dojo_app_set_clipboard(DojoApp *app, const char *text) {

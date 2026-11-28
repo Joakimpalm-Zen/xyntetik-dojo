@@ -96,8 +96,13 @@ typedef struct {
 } DojoPaneCallbacks;
 
 // Runs the application until its window closes. Returns its exit status. A unique application is one a
-// machine: starting it again brings the window that is open to the front.
-int dojo_app_run(const char *application_id, int unique, DojoAppCallbacks callbacks);
+// machine: starting it again brings the window that is open to the front. The window opens at `width` by
+// `height`, or at its usual size for 0, and maximized if asked.
+int dojo_app_run(const char *application_id, int unique, int width, int height, int maximized, DojoAppCallbacks callbacks);
+// The window's size as it is now, for the next start; a maximized window gives the size it had before.
+void dojo_app_get_size(DojoApp *app, int *width, int *height, int *maximized);
+// Keeps the machine from going to sleep by itself while agents run (1), or lets it again (0).
+void dojo_app_hold_awake(DojoApp *app, int hold, const char *reason);
 void dojo_app_quit(DojoApp *app);
 // A line under the title bar for what the owner should see; empty hides it.
 void dojo_app_set_problem(DojoApp *app, const char *text);
