@@ -101,6 +101,13 @@ private final class Rig {
     }
 }
 
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    func set(_ value: Int) { lock.lock(); n = value; lock.unlock() }
+    var value: Int { lock.lock(); defer { lock.unlock() }; return n }
+}
+
 @Suite struct RelayRunTests {
     private func run(_ rig: Rig, _ words: [String], pane: String = "p", timeout: TimeInterval = 5) async -> Relay.Outcome {
         // The rig's program was written a moment ago. On Linux a test beside this one that starts a
@@ -156,6 +163,34 @@ private final class Rig {
         }
         let lost = outcomes.filter { $0.1.stdout != "out \($0.0)\n" || $0.1.stderr != "err \($0.0)\n" || $0.1.code != 0 }
         #expect(lost.isEmpty, "\(lost.count) of \(count) lost output; first: \(String(describing: lost.first))")
+    }
+
+    /// The second read of #143: a program that closes its output and goes on working leaves two pipes at
+    /// their end, which poll reports at once, every time. The run must wait for the program, not spin.
+    @Test func aProgramThatClosedItsOutputIsWaitedForNotSpunOn() async throws {
+        let rig = try Rig(script: "#!/bin/sh\necho early\nexec >&- 2>&-\nsleep 1\nexit 4\n")
+        let (out, looks): (Relay.Outcome, Int) = await withCheckedContinuation { c in
+            let count = Counter()
+            Relay.run(program: rig.program.path, words: ["x"], pane: "p", timeout: 10, looked: { count.set($0) }) {
+                c.resume(returning: ($0, count.value))
+            }
+        }
+        #expect(out.code == 4 && out.stdout == "early\n" && !out.timedOut, "code \(out.code), stderr \(out.stderr)")
+        #expect(looks < 200, "looked \(looks) times in a second")
+    }
+
+    /// A program past its time whose own child lives on: the answer comes when the program is killed, not
+    /// when its child ends. On Linux Foundation reports a process's end only once the children it left
+    /// have ended too, and the run waited for that word without limit: here until the sleep was over, and
+    /// for a child that never ends, for good. The bound is wide for a busy machine: with the fix it is two
+    /// and a half seconds, without it the sleep's forty.
+    @Test func aProgramPastItsTimeIsAnsweredThoughItsChildLivesOn() async throws {
+        for script in ["#!/bin/sh\nsleep 40\n", "#!/bin/sh\nexec >&- 2>&-\nsleep 40\n"] {
+            let began = Date()
+            let out = await run(try Rig(script: script), ["x"], timeout: 0.5)
+            #expect(out.timedOut, "\(script)")
+            #expect(Date().timeIntervalSince(began) < 25, "\(script)")
+        }
     }
 
     @Test func stdinIsClosed() async throws {
