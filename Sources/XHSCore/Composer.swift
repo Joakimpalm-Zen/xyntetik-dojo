@@ -75,8 +75,9 @@ public enum Composer {
 
     /// What a harness writes in a free composer that holds no typed text, where that is not an empty one by
     /// `shownEmpty`: Claude Code's row once a message is queued behind the turn it is working on, read off a
-    /// pane on 2026-11-15. It is known only where the bus asks what the owner's Enter did with the text it
-    /// pasted; a draft hold ends on an empty composer as before.
+    /// pane on 2026-11-15. It is known where the bus asks what the owner's Enter did with the text it
+    /// pasted, and where a draft hold ends: on an empty composer, or on this row after the owner's Enter
+    /// with no key of theirs since (D71).
     static func rowsOfAComposerTheTextLeft(for kind: HarnessKind) -> [String] {
         kind == .claude ? ["Press up to edit queued messages"] : []
     }

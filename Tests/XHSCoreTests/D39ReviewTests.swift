@@ -252,11 +252,13 @@ import Testing
         rig.bus.noteOwnerInput("worker", .submit)
         rig.send("status?")
         rig.wait(5)
-        #expect(rig.io.written.isEmpty, "held while the queue shows")
+        // D71: the queued row is Claude Code's word that the owner's text has left the composer, so the
+        // message goes in behind it and no longer waits for the queue to be taken. What this test was
+        // written for stands: the hold cannot outlast the queue.
+        #expect(rig.io.typed.contains("[from: fable] status?"), "in behind the owner's queued prompt")
         rig.hook("UserPromptSubmit", ["prompt": "the owner's text"])
         rig.io.screen = Self.claudeTaken
         rig.wait(5)
-        #expect(rig.io.typed.contains("[from: fable] status?"), "the hold ended with the queue")
         #expect(rig.bus.info("worker")?.draft == false)
     }
 
