@@ -53,7 +53,24 @@ typedef struct {
     void (*picker)(void *ctx, const char *kind, const char *host, int opening, DojoPickerInfo *info);
     // The Local model card's list: serve this model from now on.
     void (*choose_model)(void *ctx, const char *spelling);
+    // The text size keys: 1 bigger, -1 smaller, 0 the default size.
+    void (*zoom)(void *ctx, int step);
+    // How many sessions are still running, for the question before the window closes.
+    int (*live)(void *ctx);
 } DojoAppCallbacks;
+
+// What the menu on a pane's name offers. Strings are malloc'd by the one who fills it and freed by the
+// window; lists have one name a line.
+typedef struct {
+    // A coding agent, which the coordinator's roles apply to.
+    int agent;
+    // The pane's role: the coordinator, or a worker (another pane is the coordinator), or neither.
+    int coordinator;
+    int worker;
+    // Every other pane, and those of them this worker may read.
+    char *others;
+    char *reads;
+} DojoPaneMenu;
 
 typedef struct {
     void *ctx;
@@ -69,11 +86,23 @@ typedef struct {
     char *(*rename)(void *ctx, const char *name);
     // Another pane's header was dropped on this pane: the two swap places. `other` is that pane's ctx.
     void (*swap_with)(void *ctx, void *other);
+    // The menu on the name asks what to offer, and its choices: this pane is the coordinator from now on
+    // (1) or no pane is (0); this worker may read `other` (1) or no longer (0).
+    void (*menu)(void *ctx, DojoPaneMenu *menu);
+    void (*coordinator)(void *ctx, int make);
+    void (*set_read)(void *ctx, const char *other, int allowed);
+    // A Runner strip's Reopen: connect again and resume the session.
+    void (*reopen)(void *ctx);
 } DojoPaneCallbacks;
 
 // Runs the application until its window closes. Returns its exit status. A unique application is one a
-// machine: starting it again brings the window that is open to the front.
-int dojo_app_run(const char *application_id, int unique, DojoAppCallbacks callbacks);
+// machine: starting it again brings the window that is open to the front. The window opens at `width` by
+// `height`, or at its usual size for 0, and maximized if asked.
+int dojo_app_run(const char *application_id, int unique, int width, int height, int maximized, DojoAppCallbacks callbacks);
+// The window's size as it is now, for the next start; a maximized window gives the size it had before.
+void dojo_app_get_size(DojoApp *app, int *width, int *height, int *maximized);
+// Keeps the machine from going to sleep by itself while agents run (1), or lets it again (0).
+void dojo_app_hold_awake(DojoApp *app, int hold, const char *reason);
 void dojo_app_quit(DojoApp *app);
 // A line under the title bar for what the owner should see; empty hides it.
 void dojo_app_set_problem(DojoApp *app, const char *text);
@@ -89,6 +118,8 @@ int dojo_app_screenshot_picker(DojoApp *app, const char *png_path);
 int dojo_app_is_active(DojoApp *app);
 // A desktop notification named for a pane; a click on it comes back as `open_pane`.
 void dojo_app_notify(DojoApp *app, const char *pane, const char *body);
+// Text for the clipboard, as a program in a pane asks with OSC 52.
+void dojo_app_set_clipboard(DojoApp *app, const char *text);
 // Writes a picture of the window. Returns 1 when it was written.
 int dojo_app_screenshot(DojoApp *app, const char *png_path);
 
@@ -102,8 +133,13 @@ void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
 // the pane has something the owner has not seen, which marks its tab.
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
                           const char *state, const char *state_word, int unseen);
-// A Runner strip's line: the phase word, the state's raw name, and one phrase after it.
-void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status);
+// What the pane says it is working on (D15), in a capsule beside its name and, shorter, on its tab; empty
+// for none. `idle` is how long a labelled pane has been idle, said in coral, or empty; `tip` is what the
+// pointer shows.
+void dojo_pane_set_label(DojoPane *pane, const char *label, const char *tab_label, const char *idle, const char *tip);
+// A Runner strip's line: the phase word, the state's raw name, one phrase after it, and whether it can be
+// reopened (a remote one whose connection dropped), which shows its Reopen button.
+void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status, int can_reopen);
 // A Runner strip's log, open above its line or closed.
 void dojo_pane_set_log_open(DojoPane *pane, int open);
 // The two panes swap places in the grid, and their tabs with them.
@@ -120,6 +156,8 @@ int dojo_pane_has_keys(DojoPane *pane);
 void dojo_pane_get_size(DojoPane *pane, int *columns, int *rows);
 void dojo_pane_focus(DojoPane *pane);
 void dojo_pane_set_font_size(DojoPane *pane, double points);
+// The text size a pane opens with from now on.
+void dojo_app_set_font_size(DojoApp *app, double points);
 // Takes the pane out of the grid and frees it.
 void dojo_pane_remove(DojoPane *pane);
 

@@ -5,8 +5,7 @@ import XHSCore
 /// The Linux window's state: the panes, the bus and its HTTP server. The Mac's is `AppModel`; what the two
 /// share is in XHSCore, and what is here follows `AppModel` step for step where the platform allows.
 ///
-/// Not here yet, and on the Mac: the coordinator's menu, and reopening a remote pane whose connection
-/// dropped.
+/// What the Mac has that this does not is listed in docs/guide.md, under Ubuntu.
 @MainActor
 final class LinuxModel {
     struct StatePaths {
@@ -18,6 +17,8 @@ final class LinuxModel {
         var unrestrictedFile: URL { root.appendingPathComponent("unrestricted") }
         var relayFile: URL { root.appendingPathComponent("relay") }
         var auditFolder: URL { root.appendingPathComponent("audit") }
+        /// The window's size, for the next start: width, height and whether it was maximized.
+        var windowFile: URL { root.appendingPathComponent("window") }
         var liveFile: URL { root.appendingPathComponent("live.json") }
         var outsideSwitch: URL { root.appendingPathComponent("outside") }
         var outsideTokenFile: URL { root.appendingPathComponent("outside-token") }
@@ -58,8 +59,14 @@ final class LinuxModel {
     /// Saved panes not opened yet, offered until they reopen or the owner dismisses them.
     private var lastPanes: [SavedPane] = []
     private var reopenProblem = ""
+    /// Saved read grants whose owner is open but whose target is still waiting to reopen.
+    private var pendingReads: [String: Set<String>] = [:]
     /// Set while quitting: the panes close, and the list of them must outlive that.
     private var keepingList = false
+    /// The text size every pane starts with: 10.5 points, as on the Mac.
+    static let defaultTextSize = 10.5
+    /// Every pane's text size, changed by the text size keys.
+    private var fontSize = LinuxModel.defaultTextSize
     private let live: LiveState
     private lazy var outside = OutsideRoute(switchFile: state.outsideSwitch, tokenFile: state.outsideTokenFile, port: port)
     private var problem = "" { didSet { showProblem() } }
@@ -118,6 +125,14 @@ final class LinuxModel {
             MainActor.assumeIsolated { LinuxModel.from(ctx).closeAll() }
             return 1
         }
+        callbacks.zoom = { ctx, step in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).zoom(step == 0 ? nil : Double(step)) }
+        }
+        callbacks.live = { ctx in
+            guard let ctx else { return 0 }
+            return MainActor.assumeIsolated { Int32(LinuxModel.from(ctx).livePanes) }
+        }
         callbacks.active = { ctx in
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxModel.from(ctx).markSeen() }
@@ -138,7 +153,10 @@ final class LinuxModel {
             MainActor.assumeIsolated { LinuxModel.from(ctx).chooseRunnerModel(model) }
         }
         // A launch proof runs beside a Dojo that is open; the app itself is one a machine.
-        return dojo_app_run("com.xyntetik.dojo", smoke ? 0 : 1, callbacks)
+        // The window opens at the size it had: three numbers in ~/.dojo/window, as the Mac keeps its frame.
+        let saved = ((try? String(contentsOf: state.windowFile, encoding: .utf8)) ?? "").split(separator: " ").compactMap { Int32($0) }
+        let size = saved.count == 3 && saved[0] >= 640 && saved[1] >= 400 && !smoke ? saved : [0, 0, 0]
+        return dojo_app_run("com.xyntetik.dojo", smoke ? 0 : 1, size[0], size[1], size[2], callbacks)
     }
 
     private nonisolated static func from(_ ctx: UnsafeMutableRawPointer) -> LinuxModel {
@@ -157,6 +175,7 @@ final class LinuxModel {
         bus.onChange = { [weak self] in
             guard let self else { return }
             self.refreshHeaders()
+            self.syncPowerHold()
             // D15: the panes as a file other tools can read (LiveState), at most once a second.
             self.live.changed { [weak self] in self?.bus.all ?? [] }
         }
@@ -211,14 +230,10 @@ final class LinuxModel {
     /// The Mac's tones that read as text: coral ink for what the owner should notice, teal ink for the coordinator.
     private static let coralInk = "#8C3A21", tealInk = "#0B5E54"
 
-    /// The words after the name, as the Mac's header has them: the pane's label, what it is and where, its
-    /// role, whether it acts without asking, its folder and its model.
+    /// The words after the name, as the Mac's header has them: what the pane is and where, its role, whether
+    /// it acts without asking, its folder and its model. Its label is a capsule of its own (`showLabel`).
     private func words(_ item: Item, _ info: Bus.Info?) -> String {
         var parts: [String] = []
-        if let label = info?.label, !label.isEmpty {
-            let idle = info?.idleFlag.map { " idle \(Int($0 / 60))m" } ?? ""
-            parts.append(LinuxModel.toned("[\(label)\(idle)]", info?.idleFlag != nil ? LinuxModel.coralInk : "#16232A"))
-        }
         parts.append(LinuxModel.escaped(item.kind.title))
         parts.append(LinuxModel.escaped(info?.host.isEmpty == false ? info!.host : "local"))
         if info?.role == "coordinator" {
@@ -231,6 +246,29 @@ final class LinuxModel {
         if !item.directory.isEmpty { parts.append(LinuxModel.escaped((item.directory as NSString).lastPathComponent)) }
         if let model = info?.model, !model.isEmpty { parts.append(LinuxModel.escaped(model)) }
         return parts.joined(separator: "   ")
+    }
+
+    /// A long idle time as the label says it.
+    private static func minutes(_ seconds: TimeInterval) -> String {
+        let m = Int(seconds / 60)
+        return m >= 60 ? "\(m / 60)h \(m % 60)m" : "\(m)m"
+    }
+
+    /// A label cut to the room it has, the tab's being shorter (`PaneLabel.shown` on the Mac).
+    private static func shown(_ label: String, compact: Bool) -> String {
+        let room = compact ? 16 : Bus.maxLabelLength
+        return label.count > room ? String(label.prefix(room - 1)) + "\u{2026}" : label
+    }
+
+    /// D15: the pane's own label beside its name and on its tab. Idle with a label for long, it turns coral
+    /// and says for how long, so a pane that stopped while holding work stands out.
+    private func showLabel(_ item: Item, _ info: Bus.Info?) {
+        guard let info, !info.label.isEmpty else { return item.pane.setLabel("", tab: "", idle: "", tip: "") }
+        let idle = info.idleFlag.map { "idle \(LinuxModel.minutes($0))" } ?? ""
+        let tip = info.idleFlag.map { "Idle for \(LinuxModel.minutes($0)) while labelled \(info.label): it may have stopped with work in hand" }
+            ?? "Set by the pane with dojo label: \(info.label)"
+        item.pane.setLabel(LinuxModel.shown(info.label, compact: false), tab: LinuxModel.shown(info.label, compact: true),
+                           idle: idle, tip: tip)
     }
 
     /// What the bus holds for the pane, before the state word.
@@ -274,7 +312,8 @@ final class LinuxModel {
             let info = bus.info(item.name)
             let state = info?.state ?? .starting
             if item.kind == .runner {
-                item.pane.setStrip(phase: LinuxModel.phase(info?.state), state: state, status: LinuxModel.status(info))
+                item.pane.setStrip(phase: LinuxModel.phase(info?.state), state: state, status: LinuxModel.status(info),
+                                   canReopen: canReopen(item))
                 // The log is open while Runner starts and closes once it serves; the owner's own click stands
                 // until the state next changes.
                 if item.logFor != state {
@@ -284,7 +323,8 @@ final class LinuxModel {
             } else {
                 item.pane.setHeader(name: item.name, words: words(item, info), note: note(info), state: state,
                                     stateWord: finishedUnseen(item) ? "finished" : state.rawValue,
-                                    unseen: unseen.contains(ObjectIdentifier(item.pane)))
+                                    unseen: finishedUnseen(item))
+                showLabel(item, info)
             }
         }
     }
@@ -539,6 +579,28 @@ final class LinuxModel {
             guard let self, let pane else { return }
             self.swap(other.paneName, with: pane.paneName)
         }
+        pane.onMenu = { [weak self, weak pane] in
+            guard let self, let pane else { return (false, false, false, [], []) }
+            let info = self.bus.info(pane.paneName)
+            return (pane.kind.isAgent, info?.role == "coordinator", info?.role == "worker",
+                    self.items.map(\.name).filter { $0 != pane.paneName }, info?.reads ?? [])
+        }
+        pane.onCoordinator = { [weak self, weak pane] make in
+            guard let self, let pane else { return }
+            self.markCoordinator(make ? pane.paneName : nil)
+        }
+        pane.onSetRead = { [weak self, weak pane] other, allowed in
+            guard let self, let pane else { return }
+            self.setRead(pane.paneName, of: other, allowed: allowed)
+        }
+        pane.onReopen = { [weak self, weak pane] in
+            guard let self, let pane, let item = self.items.first(where: { $0.pane === pane }) else { return }
+            self.reopen(item)
+        }
+        pane.onClipboard = { [weak self] text in
+            if let app = self?.app { dojo_app_set_clipboard(app, text) }
+        }
+        if fontSize != LinuxModel.defaultTextSize { pane.setTextSize(fontSize) }
         // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
         pane.onOwnerInput = { [weak self, weak pane] key in if let pane { self?.bus.noteOwnerInput(pane.paneName, key) } }
         let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, io: pane)
@@ -645,9 +707,23 @@ final class LinuxModel {
         remoteShells[new] = remoteShells.removeValue(forKey: name)
         items[index].name = new
         items[index].pane.paneName = new
+        pendingReads[new] = pendingReads.removeValue(forKey: name)
+        mapPendingReadTargets { $0 == name ? new : $0 }
         savePanes()
         refreshHeaders()
         return nil
+    }
+
+    /// Changes every pane's text size by `step` points, within 8 and 24; nil resets to the default.
+    private func zoom(_ step: Double?) {
+        fontSize = step.map { min(24, max(8, fontSize + $0)) } ?? LinuxModel.defaultTextSize
+        if let app { dojo_app_set_font_size(app, fontSize) }
+        for item in items { item.pane.setTextSize(fontSize) }
+    }
+
+    /// Panes whose harness is still running, for the quit confirmation. A smoke is never asked.
+    private var livePanes: Int {
+        smoke ? 0 : items.filter { bus.info($0.name)?.state != .exited }.count
     }
 
     /// Swaps two panes' places in the grid.
@@ -658,8 +734,9 @@ final class LinuxModel {
         savePanes()
     }
 
-    func close(_ name: String) {
+    func close(_ name: String, preservingPendingReads: Bool = false) {
         guard let item = items.first(where: { $0.name == name }) else { return }
+        if !preservingPendingReads { discardPendingReads(for: name) }
         let id = ObjectIdentifier(item.pane)
         item.pane.remove()
         bus.remove(name)
@@ -678,6 +755,12 @@ final class LinuxModel {
     private func closeAll() {
         timer?.cancel()
         timer = nil
+        if let app, !smoke {
+            var width: Int32 = 0, height: Int32 = 0, maximized: Int32 = 0
+            dojo_app_get_size(app, &width, &height, &maximized)
+            if width > 0, height > 0 { try? "\(width) \(height) \(maximized)\n".write(to: state.windowFile, atomically: true, encoding: .utf8) }
+            dojo_app_hold_awake(app, 0, "")
+        }
         keepingList = true
         for item in items { close(item.name) }
         keepingList = false
@@ -707,18 +790,23 @@ final class LinuxModel {
 
     private func savePanes() {
         guard !keepingList, !smoke else { return }
+        let live = Set(items.map(\.name)), pending = Set(lastPanes.map(\.name))
+        pendingReads = pendingReads.reduce(into: [:]) { kept, entry in
+            let targets = entry.value.intersection(pending)
+            if live.contains(entry.key), !targets.isEmpty { kept[entry.key] = targets }
+        }
         let opened = items.map { item in
             SavedPane(kind: item.kind, host: bus.info(item.name)?.host ?? "", directory: item.directory, name: item.name,
                       unrestricted: item.unrestricted, session: bus.sessionId(item.name),
-                      coordinator: bus.coordinatorName == item.name, mayRead: (bus.info(item.name)?.reads ?? []).sorted())
+                      coordinator: bus.coordinatorName == item.name,
+                      mayRead: Set(bus.info(item.name)?.reads ?? []).union(pendingReads[item.name] ?? []).sorted())
         }
         SavedPanes.save(opened + lastPanes, to: state.panesFile)
     }
 
     private func showSaved() {
         guard let app else { return }
-        let names = lastPanes.map(\.name).joined(separator: ", ")
-        dojo_app_set_saved(app, lastPanes.isEmpty ? "" : "From last time: \(names)")
+        dojo_app_set_saved(app, lastPanes.isEmpty ? "" : "Saved panes waiting to reopen: \(lastPanes.count)")
     }
 
     /// The saved-pane button. Nothing reopens by itself. The coordinator mark and the read grants come back
@@ -739,10 +827,11 @@ final class LinuxModel {
         }
         for pane in restored {
             if pane.coordinator, let trouble = bus.setCoordinator(pane.name) { errors.append("\(pane.name): \(trouble)") }
-            for target in pane.mayRead where bus.info(target) != nil {
-                if let trouble = bus.setRead(pane.name, of: target, allowed: true) { errors.append("\(pane.name): \(trouble)") }
+            for target in pane.mayRead {
+                if let trouble = changeRead(pane.name, of: target, allowed: true) { errors.append("\(pane.name): \(trouble)") }
             }
         }
+        errors += resolvePendingReads()
         keepingList = false
         let message = errors.joined(separator: " ")
         if !message.isEmpty || problem == reopenProblem { problem = message }
@@ -755,10 +844,106 @@ final class LinuxModel {
     /// Only an explicit dismissal discards saved panes that have not opened.
     private func dismissLastPanes() {
         lastPanes = []
+        pendingReads.removeAll()
         if problem == reopenProblem { problem = "" }
         reopenProblem = ""
         savePanes()
         showSaved()
+    }
+
+    /// While an agent runs the machine is kept from going to sleep by itself, as the Mac's PowerHold keeps
+    /// idle sleep off; with none running it may sleep. The display is not held.
+    private func syncPowerHold() {
+        guard let app, !smoke else { return }
+        let scope = PowerScope.scope(for: items.map { bus.info($0.name)?.state ?? .starting })
+        dojo_app_hold_awake(app, scope == .runningPanes ? 1 : 0, scope.reason)
+    }
+
+    // MARK: roles (D21.2)
+
+    private func mapPendingReadTargets(_ transform: (String) -> String?) {
+        lastPanes = lastPanes.map { pane in
+            SavedPane(kind: pane.kind, host: pane.host, directory: pane.directory, name: pane.name,
+                      unrestricted: pane.unrestricted, session: pane.session, coordinator: pane.coordinator,
+                      mayRead: pane.mayRead.compactMap(transform))
+        }
+    }
+
+    private func discardPendingReads(for name: String) {
+        pendingReads.removeValue(forKey: name)
+        mapPendingReadTargets { $0 == name ? nil : $0 }
+    }
+
+    private func changeRead(_ name: String, of target: String, allowed: Bool) -> String? {
+        if bus.info(name) != nil, bus.info(target) == nil, lastPanes.contains(where: { $0.name == target }) {
+            if allowed { pendingReads[name, default: []].insert(target) }
+            else { pendingReads[name]?.remove(target) }
+            return nil
+        }
+        let trouble = bus.setRead(name, of: target, allowed: allowed)
+        if trouble == nil { pendingReads[name]?.remove(target) }
+        return trouble
+    }
+
+    private func resolvePendingReads() -> [String] {
+        var errors: [String] = []
+        for name in pendingReads.keys.sorted() {
+            for target in (pendingReads[name] ?? []).sorted() where bus.info(target) != nil {
+                if let trouble = changeRead(name, of: target, allowed: true) { errors.append("\(name): \(trouble)") }
+            }
+        }
+        return errors
+    }
+
+    /// Marks `name` as the coordinator, or none with nil; a menu choice of the owner's.
+    private func markCoordinator(_ name: String?) {
+        if let trouble = bus.setCoordinator(name) { problem = trouble }
+        savePanes()
+        refreshHeaders()
+    }
+
+    /// Lets the worker `name` read `target`, or no longer; a menu choice of the owner's.
+    private func setRead(_ name: String, of target: String, allowed: Bool) {
+        if let trouble = changeRead(name, of: target, allowed: allowed) { problem = trouble }
+        savePanes()
+        refreshHeaders()
+    }
+
+    /// A remote pane whose connection dropped can come back, if it has a session to come back to.
+    private func canReopen(_ item: Item) -> Bool {
+        guard let info = bus.info(item.name) else { return false }
+        return info.state == .exited && !info.host.isEmpty && bus.sessionId(item.name) != nil
+    }
+
+    private func reopen(_ item: Item) {
+        guard canReopen(item), let session = bus.sessionId(item.name) else { return }
+        let host = bus.info(item.name)?.host ?? ""
+        // its roles come back with it: its own mark and grants, and the grants others had on it
+        let wasCoordinator = bus.coordinatorName == item.name
+        let reads = bus.info(item.name)?.reads ?? []
+        let readBy = bus.all.filter { $0.reads.contains(item.name) }.map(\.name)
+        let wasKeeping = keepingList
+        keepingList = true
+        close(item.name, preservingPendingReads: true)
+        if let trouble = addPane(kind: item.kind, host: host, name: item.name, directory: item.directory, unrestricted: item.unrestricted,
+                                 session: session, reopened: true) {
+            discardPendingReads(for: item.name)
+            keepingList = wasKeeping
+            problem = "\(item.name): \(trouble)"
+            savePanes()
+            return
+        }
+        var errors: [String] = []
+        if wasCoordinator, let trouble = bus.setCoordinator(item.name) { errors.append(trouble) }
+        for target in reads {
+            if let trouble = bus.setRead(item.name, of: target, allowed: true) { errors.append(trouble) }
+        }
+        for worker in readBy {
+            if let trouble = bus.setRead(worker, of: item.name, allowed: true) { errors.append(trouble) }
+        }
+        keepingList = wasKeeping
+        if !errors.isEmpty { problem = errors.joined(separator: " ") }
+        savePanes()
     }
 
     // MARK: bus server
@@ -840,24 +1025,57 @@ final class LinuxModel {
         guard rename("third", to: "friend") != nil else { fail("a name in use was taken twice") }
         swap("smoke", with: "third")
         guard items.map(\.name) == ["third", "friend", "smoke"] else { fail("the swap left \(items.map(\.name))") }
+        // The text size keys: every pane goes up a point and comes back.
+        zoom(1)
+        guard fontSize == LinuxModel.defaultTextSize + 1 else { fail("the text did not grow") }
+        zoom(nil)
+        guard fontSize == LinuxModel.defaultTextSize else { fail("the text size did not come back") }
+        // A shell is no agent: it cannot be the coordinator, and the bus says so.
+        markCoordinator("friend")
+        guard bus.coordinatorName == nil, !problem.isEmpty else { fail("a shell was made the coordinator") }
+        problem = ""
         if let trouble = addPane(kind: .runner, host: "", name: "") { fail(trouble) }
         guard items.last?.kind == .runner else { fail("no Runner strip") }
-        // once the window has laid it all out
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+        // once the window has laid it all out and the new panes' shells are up
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [self] in
+            // A line with a white background, as a harness paints behind a user's message, and the colours
+            // that read worst on paper: the pane's shell says them back, for the picture.
+            items.first { $0.name == "friend" }?.pane.write(Array("\u{1b}[48;2;255;255;255m a white band \u{1b}[0m and \u{1b}[32mgreen\u{1b}[0m \u{1b}[33myellow\u{1b}[0m \u{1b}[36mcyan\u{1b}[0m\n".utf8))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [self] in
+            guard items.first(where: { $0.name == "friend" })?.pane.screenText().contains("a white band") == true else {
+                fail("the second pane did not answer its line")
+            }
             let env = ProcessInfo.processInfo.environment
-            if let shot = env["SHOT"], !shot.isEmpty {
-                print(dojo_app_screenshot(app, shot) == 1 ? "DOJO_SMOKE shot \(shot)" : "DOJO_SMOKE could not write \(shot)")
-            }
-            // The picker opens and closes; with PICKER=file.png a picture of it is written in between.
-            dojo_app_open_picker(app)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
-                if let shot = env["PICKER"], !shot.isEmpty {
-                    print(dojo_app_screenshot_picker(app, shot) == 1 ? "DOJO_SMOKE picker \(shot)" : "DOJO_SMOKE could not write \(shot)")
+            picture(env["SHOT"], of: "shot") { dojo_app_screenshot(app, $0) == 1 } then: { [self] in
+                // The picker opens and closes; with PICKER=file.png a picture of it is written in between.
+                dojo_app_open_picker(app)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+                    picture(env["PICKER"], of: "picker") { dojo_app_screenshot_picker(app, $0) == 1 } then: { [self] in
+                        dojo_app_close_picker(app)
+                        print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap, the Runner strip and the picker held, the bus on 127.0.0.1:\(port)")
+                        finish(0)
+                    }
                 }
-                dojo_app_close_picker(app)
-                print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap, the Runner strip and the picker held, the bus on 127.0.0.1:\(port)")
-                finish(0)
             }
+        }
+    }
+
+    /// Writes a picture when a path is given, then goes on. A window in the middle of laying itself out has
+    /// nothing to draw from for a moment, so the picture is tried again for two seconds before it is given up.
+    private func picture(_ path: String?, of what: String, tries: Int = 10, _ write: @escaping (String) -> Bool,
+                         then: @escaping () -> Void) {
+        guard let path, !path.isEmpty else { return then() }
+        if write(path) {
+            print("DOJO_SMOKE \(what) \(path)")
+            then()
+        } else if tries > 1 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
+                picture(path, of: what, tries: tries - 1, write, then: then)
+            }
+        } else {
+            print("DOJO_SMOKE could not write \(path)")
+            then()
         }
     }
 

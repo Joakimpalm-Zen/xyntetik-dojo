@@ -25,6 +25,16 @@ final class LinuxPane: PaneIO {
     var onRename: ((String) -> String?)?
     /// Another pane's header was dropped on this one.
     var onSwap: ((LinuxPane) -> Void)?
+    /// The name's menu asks what to offer: whether the pane is an agent, the coordinator, a worker, and for
+    /// a worker every other pane and those it may read.
+    var onMenu: (() -> (agent: Bool, coordinator: Bool, worker: Bool, others: [String], reads: [String]))?
+    /// The menu's choices: this pane is the coordinator or no pane is; this worker may read another or not.
+    var onCoordinator: ((Bool) -> Void)?
+    var onSetRead: ((String, Bool) -> Void)?
+    /// A Runner strip's Reopen.
+    var onReopen: (() -> Void)?
+    /// The program in the pane put text on the clipboard (OSC 52).
+    var onClipboard: ((String) -> Void)?
 
     /// The widget, nil once the pane has left the window.
     private var ui: OpaquePointer?
@@ -72,6 +82,30 @@ final class LinuxPane: PaneIO {
             guard let ctx, let other else { return }
             MainActor.assumeIsolated { LinuxPane.from(ctx).onSwap?(LinuxPane.from(other)) }
         }
+        callbacks.menu = { ctx, menu in
+            guard let ctx, let menu else { return }
+            MainActor.assumeIsolated {
+                guard let offer = LinuxPane.from(ctx).onMenu?() else { return }
+                menu.pointee.agent = offer.agent ? 1 : 0
+                menu.pointee.coordinator = offer.coordinator ? 1 : 0
+                menu.pointee.worker = offer.worker ? 1 : 0
+                menu.pointee.others = strdup(offer.others.joined(separator: "\n"))
+                menu.pointee.reads = strdup(offer.reads.joined(separator: "\n"))
+            }
+        }
+        callbacks.coordinator = { ctx, make in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).onCoordinator?(make != 0) }
+        }
+        callbacks.set_read = { ctx, other, allowed in
+            guard let ctx, let other else { return }
+            let name = String(cString: other)
+            MainActor.assumeIsolated { LinuxPane.from(ctx).onSetRead?(name, allowed != 0) }
+        }
+        callbacks.reopen = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).onReopen?() }
+        }
         ui = dojo_pane_new(app, kind.rawValue, callbacks)
     }
 
@@ -96,9 +130,14 @@ final class LinuxPane: PaneIO {
         if let ui { dojo_pane_set_header(ui, name, words, note, state.rawValue, stateWord, unseen ? 1 : 0) }
     }
 
+    /// What the pane says it is working on, beside its name and on its tab; `idle` when it has been idle long.
+    func setLabel(_ label: String, tab: String, idle: String, tip: String) {
+        if let ui { dojo_pane_set_label(ui, label, tab, idle, tip) }
+    }
+
     /// A Runner strip's line.
-    func setStrip(phase: String, state: PaneState, status: String) {
-        if let ui { dojo_pane_set_strip(ui, phase, state.rawValue, status) }
+    func setStrip(phase: String, state: PaneState, status: String, canReopen: Bool) {
+        if let ui { dojo_pane_set_strip(ui, phase, state.rawValue, status, canReopen ? 1 : 0) }
     }
 
     /// A Runner strip's log, open above its line or closed.
@@ -161,6 +200,10 @@ final class LinuxPane: PaneIO {
         onExit?(code)
     }
 
+    fileprivate func copied(_ text: String) {
+        onClipboard?(text)
+    }
+
     // MARK: PaneIO
 
     func write(_ bytes: [UInt8]) {
@@ -183,6 +226,8 @@ final class LinuxPane: PaneIO {
 
     /// Bytes from the harness that might be the start of a `[from: <name>]` tag, held for the next chunk.
     private var carry: [UInt8] = []
+    /// A control sequence cut off at the end of a chunk, held for the next.
+    private var sequenceCarry: [UInt8] = []
     private var flush: DispatchWorkItem?
 
     /// The Xyntetik green (`Theme.brand` on the Mac) as a terminal colour code.
@@ -204,15 +249,21 @@ final class LinuxPane: PaneIO {
         present(Array(text.utf8))
     }
 
-    /// On the way from the harness to the screen every `[from: <name>]` tag is wrapped in the Xyntetik green.
+    /// On the way from the harness to the screen, a white background becomes the paper shade and every
+    /// `[from: <name>]` tag is wrapped in the Xyntetik green, as on the Mac. The shade is a slot of the
+    /// terminal's palette (Repaint.bandSlot), which the window sets for a lit pane and a dimmed one.
     fileprivate func show(_ bytes: [UInt8]) {
         flush?.cancel()
-        present(Highlight.tagged(bytes, carry: &carry, color: LinuxPane.tagColor))
-        guard !carry.isEmpty else { return }
-        // A chunk ended inside a possible tag; if nothing follows at once, show the bytes as they are.
+        let repainted = Repaint.apply(bytes, carry: &sequenceCarry)
+        present(Highlight.tagged(repainted, carry: &carry, color: LinuxPane.tagColor))
+        guard !carry.isEmpty || !sequenceCarry.isEmpty else { return }
+        // A chunk ended inside a possible tag or sequence; if nothing follows at once, show the bytes as they are.
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let held = self.carry
+            // Stream order: the tag carry holds the end of the repainted output, the sequence carry the
+            // raw tail after it.
+            let held = self.carry + self.sequenceCarry
+            self.sequenceCarry = []
             self.carry = []
             self.present(held)
         }
@@ -288,6 +339,13 @@ private final class Screen: TerminalDelegate, LocalProcessDelegate, @unchecked S
     func send(source: Terminal, data: ArraySlice<UInt8>) {}
     func showCursor(source: Terminal) {}
     func hideCursor(source: Terminal) {}
+
+    /// A program's text for the clipboard (OSC 52): VTE has no such thing, so this terminal's word is taken.
+    func clipboardCopy(source: Terminal, content: TerminalData) {
+        let text = String(decoding: content, as: UTF8.self)
+        guard !text.isEmpty else { return }
+        MainActor.assumeIsolated { pane?.copied(text) }
+    }
 
     // MARK: LocalProcessDelegate
 

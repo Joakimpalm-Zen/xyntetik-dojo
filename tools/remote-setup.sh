@@ -37,4 +37,8 @@ esac
 # runner-start.sh is what a Runner pane on the host runs (D12): the same script as on this Mac.
 # --no-xattrs: macOS's tar would add its provenance attributes as extended headers, which the host's tar
 # warns about (MSYS2's GNU tar does, once per file).
-COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$tools" -cf - dojo-mcp.py dojo-pi.ts runner-start.sh | ssh "$host" "$remote"
+# Those are macOS's tar's flags (bsdtar). GNU tar, on Linux, adds no such headers and does not know
+# --no-mac-metadata, so it is given neither.
+if tar --version 2>/dev/null | grep -q bsdtar; then plain="--no-xattrs --no-mac-metadata"; else plain=""; fi
+# shellcheck disable=SC2086  # $plain is flags, to be split
+COPYFILE_DISABLE=1 tar $plain -C "$tools" -cf - dojo-mcp.py dojo-pi.ts runner-start.sh | ssh "$host" "$remote"
