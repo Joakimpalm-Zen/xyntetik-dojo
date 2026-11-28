@@ -1,4 +1,8 @@
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 
 /// D15 (b): a program outside Dojo sending a line to a pane, off unless the owner sets it up.

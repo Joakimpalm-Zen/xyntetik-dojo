@@ -1,4 +1,10 @@
 import Foundation
+#if canImport(Darwin)
+private let systemWrite = Darwin.write
+#else
+import Glibc
+private let systemWrite = Glibc.write
+#endif
 
 /// The harness a pane runs. `runner` is the local model server the pi panes talk to, not a harness:
 /// messages are never sent to it. `shell` exists only for the launch smoke test.
@@ -167,7 +173,7 @@ public enum SavedPanes {
         let wrote = data.withUnsafeBytes { raw -> Bool in
             var offset = 0
             while offset < raw.count {
-                let n = Darwin.write(fd, raw.baseAddress!.advanced(by: offset), raw.count - offset)
+                let n = systemWrite(fd, raw.baseAddress!.advanced(by: offset), raw.count - offset)
                 if n > 0 {
                     offset += n
                 } else if n < 0 && errno == EINTR {

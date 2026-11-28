@@ -1,5 +1,21 @@
 import Foundation
 
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+#if canImport(Darwin)
+private let streamSocket = SOCK_STREAM
+#else
+private let streamSocket = Int32(SOCK_STREAM.rawValue)
+/// glibc's POSIX_SPAWN_SETSID (spawn.h), which Swift sees only with _GNU_SOURCE.
+private let POSIX_SPAWN_SETSID: Int32 = 0x80
+/// Linux has no QoS classes. These keep the Darwin spelling compiling; the value is not used there.
+typealias qos_class_t = UInt32
+let QOS_CLASS_DEFAULT: qos_class_t = 0x15
+let QOS_CLASS_UTILITY: qos_class_t = 0x11
+#endif
+
 /// A word in a shell command line: quoted, or inserted as written (for $HOME expansions).
 public enum ShellWord: Equatable, Sendable {
     case literal(String)
@@ -532,8 +548,13 @@ public enum Launcher {
             self.onExit = onExit
             var fds: [Int32] = [0, 0]
             guard pipe(&fds) == 0 else { return nil }
+            #if canImport(Darwin)
             var actions: posix_spawn_file_actions_t?
             var attributes: posix_spawnattr_t?
+            #else
+            var actions = posix_spawn_file_actions_t()
+            var attributes = posix_spawnattr_t()
+            #endif
             posix_spawn_file_actions_init(&actions)
             posix_spawnattr_init(&attributes)
             defer {
@@ -543,8 +564,14 @@ public enum Launcher {
             posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
             posix_spawn_file_actions_adddup2(&actions, fds[1], 1)
             posix_spawn_file_actions_addopen(&actions, 2, errors ?? "/dev/null", O_WRONLY | O_CREAT | O_APPEND, 0o644)
+            #if canImport(Darwin)
             posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
             posix_spawnattr_set_qos_class_np(&attributes, qos)
+            #else
+            // Linux has no close-by-default flag and no QoS classes: close every file from 3 up instead.
+            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+            posix_spawn_file_actions_addclosefrom_np(&actions, 3)
+            #endif
             let argv: [UnsafeMutablePointer<CChar>?] = ([executable] + arguments).map { strdup($0) } + [nil]
             // this process's environment, as Process gives its child
             let envp: [UnsafeMutablePointer<CChar>?] = (environment ?? ProcessInfo.processInfo.environment)
@@ -605,6 +632,7 @@ public enum Launcher {
             processes().filter { $0 > 0 && getsid($0) == sid }
         }
 
+        #if canImport(Darwin)
         /// Every process's pid (sysctl KERN_PROC_ALL), in two calls: the table's size, then its rows, with room
         /// for more. A table that grew past that room in between gives ENOMEM, and is read again with the
         /// size it has then (the re-read of #114); a few times at most. `read` is sysctl's, or a test's.
@@ -624,6 +652,12 @@ public enum Launcher {
             }
             return []
         }
+        #else
+        /// Every process's pid: the numbered folders of /proc.
+        static func processes() -> [pid_t] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? []).compactMap { pid_t($0) }
+        }
+        #endif
 
         /// Under the lock: reaps the program once it has ended, and its output has too or it was stopped.
         private func reapWhenDone() {
@@ -711,7 +745,7 @@ public enum Launcher {
 
     /// Whether 127.0.0.1:`port` can be bound right now.
     public static func portIsFree(_ port: Int) -> Bool {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        let fd = socket(AF_INET, streamSocket, 0)
         guard fd >= 0 else { return false }
         defer { close(fd) }
         var addr = sockaddr_in()

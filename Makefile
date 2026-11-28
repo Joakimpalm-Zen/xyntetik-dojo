@@ -10,7 +10,7 @@ SIGN := $(shell security find-identity -v -p codesigning 2>/dev/null | grep -q '
 # sandbox cannot start inside Homebrew's.
 SWIFT_BUILD_FLAGS ?=
 
-.PHONY: build test icon app run smoke stage remote-setup hooks clean cert install
+.PHONY: build test icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-install
 
 hooks:
 	git config core.hooksPath .githooks
@@ -99,6 +99,29 @@ stage: app
 remote-setup:
 	@test -n "$(HOST)" || (echo "usage: make remote-setup HOST=user@box" && exit 2)
 	tools/remote-setup.sh $(HOST)
+
+# Linux (GTK 4 and VTE; see packaging/linux). The targets above are the Mac's.
+# The app, as a release build. It needs Swift, and libgtk-4-dev and libvte-2.91-gtk4-dev.
+linux:
+	swift build -c release --product xyntetik-dojo $(SWIFT_BUILD_FLAGS)
+
+# The core's tests and the tools' Python tests.
+linux-test:
+	swift test
+	python3 -m unittest discover -s tools -p 'test_*.py'
+	python3 tools/check-hygiene.py --self-test
+	python3 tools/check-hygiene.py --files
+
+# Launch proof without a human: one shell pane is sent a line and answers it, the bus serves, the app quits.
+# It needs a display. With SHOT=file.png it writes a picture of the window first, and with PICKER=file.png
+# one of the picker. Its state is a folder of its own and its bus is on port 7791, so a Dojo that is open
+# stays untouched.
+linux-smoke: linux
+	DOJO_SMOKE=1 DOJO_PORT=7791 SHOT=$(SHOT) PICKER=$(PICKER) $$(swift build -c release --show-bin-path)/xyntetik-dojo
+
+# The app in ~/.local, with a launcher for the applications menu. No root.
+linux-install: linux
+	sh packaging/linux/install.sh
 
 clean:
 	rm -rf build .build

@@ -20,6 +20,7 @@ Everything the [README](../README.md) leaves out: what each part of the window d
 ## Requirements
 
 - macOS 14 or later. Built and tested on macOS 27 (Apple Silicon) with the Swift 6.4 Command Line Tools.
+- Or Ubuntu: built and tested on Ubuntu 26.04 (GNOME on Wayland, x86_64) with Swift 6.4, GTK 4.22 and VTE 0.84. See [Ubuntu](#ubuntu) for what it needs and what differs.
 - `python3` on every host that runs a harness (the bus shim uses only the standard library).
 - `claude`, `codex`, `agy` and `pi` on your login shell's PATH, each already logged in.
 - For pi: [Xyntetik Runner](https://github.com/Joakimpalm-Zen/xyntetik-runner) serving a model at `http://127.0.0.1:8080/v1`. A Runner pane sets that up (next section); if you already run Runner, or another server that answers `GET /v1/models` on that port (llama-server, for one), pi uses it as it is. The picker names that server, and a Runner pane steps aside while it holds the port.
@@ -241,6 +242,46 @@ For a manual title bar check, resize the window from its minimum width to a wide
 
 For a manual close check, use a disposable app session with a running pane. Click the red window close button and choose Cancel, then repeat with Cmd-W and Cmd-Q. Each attempt shows one quit prompt; Cancel leaves the same window and pane usable. Repeat Cancel several times, then choose Quit and check that the app and its pane exit with no second prompt. Also check that closing an empty window quits without a prompt, and that resizing, minimizing and restoring the window still work. Do not run this check in a session doing useful work.
 
+<a id="ubuntu"></a>
+## Ubuntu
+
+The Linux app is the same bus and the same tools under a window of its own: GTK 4, with a VTE terminal in each pane. What the bus reads of a pane's screen comes from the same terminal model as on the Mac (SwiftTerm, with no view), so the rules for when it types are the same.
+
+It needs, to build: `git`, `python3`, `pkg-config`, `libgtk-4-dev`, `libvte-2.91-gtk4-dev`, and Swift 6 with the packages its toolchain asks for (`binutils-gold`, `gnupg2`, `libcurl4-openssl-dev`, `libxml2-dev`, `libncurses-dev`, `libz3-dev`). The [README](../README.md#install-ubuntu) has the commands. To run, it needs the harnesses on your login shell's PATH, as on the Mac.
+
+```sh
+make linux           # the app, as a release build
+make linux-test      # the core's Swift tests, the shim's Python tests and the hygiene check
+make linux-smoke     # launch proof, on screen for a moment: a pane answers a typed line, tabs, a rename, a swap, the Runner strip and the picker hold, the bus answers; exit 0
+make linux-smoke SHOT=window.png PICKER=picker.png   # the same, plus pictures of the window and the picker
+make linux-install   # into ~/.local, with a launcher; no root
+```
+
+The keys are a Linux terminal's, where the Mac's are Cmd keys:
+
+| | Ubuntu | Mac |
+|---|---|---|
+| Add a pane | Ctrl-Shift-T | Cmd-T |
+| Copy, paste | Ctrl-Shift-C, Ctrl-Shift-V | Cmd-C, Cmd-V |
+| The All tab, then the first eight panes | Alt-1, Alt-2 to Alt-9 | Cmd-1, Cmd-2 to Cmd-9 |
+| The next tab, the one before | Ctrl-PageDown, Ctrl-PageUp | Cmd-Shift-], Cmd-Shift-[ |
+
+What differs:
+
+- The app is one a machine: starting it again brings the open window to the front.
+- A notification is a desktop notification; there is no Dock, so nothing counts there. Tabs carry the mark for a pane with something unseen.
+- Colours: the sixteen terminal colours are darkened once to the least contrast the Mac keeps for each cell (4.5 on the pane's paper). A colour a program names by its 256-colour index or as RGB is not changed, so some text is lighter than on the Mac.
+- `~/.dojo` is the home folder's as the system has it, whatever `HOME` says.
+
+Not there yet on Ubuntu:
+
+- The name's menu: marking a coordinator and its read grants. They come back from a saved list, and `dojo` shows them, but the window cannot set them.
+- Reopening a remote pane whose connection dropped.
+- Changing the text size.
+- A package: it is built from source.
+
+Tried on Ubuntu so far: Claude, Codex and Antigravity panes on the machine itself, with messages between them over the bus. Not tried yet: pi, a Runner pane serving a model, panes on a host over ssh, and any machine but the one above. `tools/test_runner_start.sh` and `tools/test_remote_setup.sh` do not pass on Linux yet, so `make linux-test` leaves them out.
+
 <a id="not-built"></a>
 ## Not built
 
@@ -255,6 +296,7 @@ For a manual close check, use a disposable app session with a running pane. Clic
 ## Source files
 
 - `Sources/XHSCore/`: the bus, HTTP server, hook mapping, message delivery and launch commands. No UI. Its tests are in `Tests/XHSCoreTests/` and run with `make test`; how much of the code they reach is not measured.
+- `Sources/XHSLinux/` and `Sources/CDojoUI/`: the Linux window. `CDojoUI` is the window itself in C (GTK 4, VTE); `XHSLinux` is the model over it in Swift, `LinuxModel` following `AppModel` step for step. `packaging/linux/` has the install script and the icon. The package builds these on Linux and `XHSApp` on macOS.
 - `Sources/XHSApp/`: the window (SwiftUI and AppKit, SwiftTerm panes). View state uses ObservableObjects because `@State` is a macro whose plugin ships only with Xcode.
 - `tools/dojo-mcp.py`: the shim (MCP server, `dojo` command, `dojo hook`, `dojo hook agy` and `dojo statusline agy`, `dojo install`, `dojo audit`). `Tests/XHSAppTests/Fixtures/`: the bytes agy wrote to a terminal in each state its composer rule is tested on, recorded whole with the account's details replaced. `tools/dojo-pi.ts`: the pi extension.
 - `docs/bus-capabilities.md`: the design note for who may read or send to whom on the bus, what `read` may return, a record of bus traffic, and how an owner-approved action is told from an agent's (D21.2). The record, the redaction in `read` and the roles are built.
