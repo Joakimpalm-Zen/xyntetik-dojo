@@ -1373,7 +1373,10 @@ static void picker_sync(Picker *picker, gboolean opening, gboolean tick) {
     gtk_label_set_text(GTK_LABEL(picker->runner_status), info.runner_status ? info.runner_status : "");
     if (info.runner_warns) gtk_widget_add_css_class(picker->runner_status, "dojo-error");
     else gtk_widget_remove_css_class(picker->runner_status, "dojo-error");
-    gtk_button_set_label(GTK_BUTTON(picker->runner_button), info.runner_button && *info.runner_button ? info.runner_button : "Start Runner");
+    // The label's own text is set, not the button's: a new label would lose its way of shortening.
+    const char *runner_label = info.runner_button && *info.runner_button ? info.runner_button : "Start Runner";
+    gtk_label_set_text(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(picker->runner_button))), runner_label);
+    gtk_widget_set_tooltip_text(picker->runner_button, runner_label);
     gtk_widget_set_sensitive(picker->runner_button, info.runner_enabled);
 
     int fits = fill_list(picker, picker->serve, NULL, info.fits, FALSE, G_CALLBACK(on_model_clicked));
@@ -1626,6 +1629,8 @@ void dojo_app_open_picker(DojoApp *app) {
     gtk_label_set_xalign(GTK_LABEL(local_title), 0);
     picker->runner_status = wrapped_label("dojo-muted");
     picker->runner_button = quiet_button("Start Runner");
+    // Its label can name a host: shortened in the middle when the row has no room for all of it.
+    gtk_label_set_ellipsize(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(picker->runner_button))), PANGO_ELLIPSIZE_MIDDLE);
     g_signal_connect(picker->runner_button, "clicked", G_CALLBACK(picker_start_runner), picker);
     picker->serve_label = gtk_label_new("Serve");
     gtk_widget_add_css_class(picker->serve_label, "dojo-muted");
@@ -1647,7 +1652,16 @@ void dojo_app_open_picker(DojoApp *app) {
     g_signal_connect(keys, "key-pressed", G_CALLBACK(picker_key), picker);
     gtk_widget_add_controller(picker->window, keys);
 
-    gtk_window_set_child(GTK_WINDOW(picker->window), sheet);
+    // The sheet is as wide as the Mac's, whatever its rows hold: a row that would ask for more (the Runner
+    // button names the host as it is typed) is given the sheet's width and shortens its own text. Without
+    // this the window, which follows what it holds, changed its width with every character of a host.
+    GtkWidget *fixed = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(fixed), GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(fixed), FALSE);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(fixed), TRUE);
+    gtk_scrolled_window_set_min_content_width(GTK_SCROLLED_WINDOW(fixed), 540);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(fixed), sheet);
+    gtk_window_set_child(GTK_WINDOW(picker->window), fixed);
     gtk_window_set_default_widget(GTK_WINDOW(picker->window), open);
     picker_sync(picker, TRUE, TRUE);
     for (int i = 0; i < 4; i++) g_signal_connect(picker->segments[i], "toggled", G_CALLBACK(on_segment_toggled), picker);
@@ -2001,6 +2015,16 @@ int dojo_app_screenshot(DojoApp *app, const char *png_path) {
 
 int dojo_app_screenshot_picker(DojoApp *app, const char *png_path) {
     return app->picker ? screenshot(app->picker->window, png_path) : 0;
+}
+
+int dojo_app_picker_size_with_host(DojoApp *app, const char *host, int *width, int *height) {
+    if (!app->picker) return 0;
+    gtk_editable_set_text(GTK_EDITABLE(app->picker->host), host ? host : "");
+    int natural = 0;
+    gtk_widget_measure(app->picker->window, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &natural, NULL, NULL);
+    *width = natural;
+    gtk_widget_measure(app->picker->window, GTK_ORIENTATION_VERTICAL, natural, NULL, height, NULL, NULL);
+    return 1;
 }
 
 void dojo_app_close_picker(DojoApp *app) {

@@ -114,6 +114,9 @@ void dojo_app_refresh_picker(DojoApp *app);
 void dojo_app_close_picker(DojoApp *app);
 // Writes a picture of the picker while it is open. Returns 1 when it was written.
 int dojo_app_screenshot_picker(DojoApp *app, const char *png_path);
+// For the launch proof: types `host` into the open picker's host field and gives the size the picker then
+// asks for. Returns 1 when the picker is open.
+int dojo_app_picker_size_with_host(DojoApp *app, const char *host, int *width, int *height);
 // Whether the window is the one in front, with the keys.
 int dojo_app_is_active(DojoApp *app);
 // A desktop notification named for a pane; a click on it comes back as `open_pane`.
