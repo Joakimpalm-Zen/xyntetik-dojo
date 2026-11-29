@@ -1052,6 +1052,15 @@ final class LinuxModel {
                 dojo_app_open_picker(app)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
                     picture(env["PICKER"], of: "picker") { dojo_app_screenshot_picker(app, $0) == 1 } then: { [self] in
+                        // The picker keeps its size while a host is typed: the Runner button, which names
+                        // the host, once grew with every character and the sheet with it.
+                        var sizes: [[Int32]] = []
+                        for host in ["", "L", "LAB-Blackwell", "someone@a-rather-long-host-name.lab.example.org"] {
+                            var width: Int32 = 0, height: Int32 = 0
+                            guard dojo_app_picker_size_with_host(app, host, &width, &height) == 1 else { fail("the picker was not open") }
+                            sizes.append([width, height])
+                        }
+                        guard Set(sizes).count == 1 else { fail("the picker changed size as a host was typed: \(sizes)") }
                         dojo_app_close_picker(app)
                         print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap, the Runner strip and the picker held, the bus on 127.0.0.1:\(port)")
                         finish(0)
