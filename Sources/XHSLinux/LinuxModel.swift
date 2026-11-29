@@ -1055,7 +1055,7 @@ final class LinuxModel {
                         // The picker keeps its size while a host is typed: the Runner button, which names
                         // the host, once grew with every character and the sheet with it.
                         var sizes: [[Int32]] = []
-                        for host in ["", "L", "LAB-Blackwell", "someone@a-rather-long-host-name.lab.example.org"] {
+                        for host in ["", "b", "box", "user@a-rather-long-host-name.example.org"] {
                             var width: Int32 = 0, height: Int32 = 0
                             guard dojo_app_picker_size_with_host(app, host, &width, &height) == 1 else { fail("the picker was not open") }
                             sizes.append([width, height])
