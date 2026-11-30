@@ -1987,8 +1987,14 @@ void dojo_app_notify(DojoApp *app, const char *pane, const char *body) {
     GNotification *notification = g_notification_new(pane);
     g_notification_set_body(notification, body);
     g_notification_set_default_action_and_target_value(notification, "app.open-pane", g_variant_new_string(pane));
-    g_application_send_notification(G_APPLICATION(app->gtk), NULL, notification);
+    // The pane's name is the id: without one, each notification stayed in the desktop's list after the pane
+    // was viewed, and the dock went on counting it.
+    g_application_send_notification(G_APPLICATION(app->gtk), pane, notification);
     g_object_unref(notification);
+}
+
+void dojo_app_withdraw(DojoApp *app, const char *pane) {
+    g_application_withdraw_notification(G_APPLICATION(app->gtk), pane);
 }
 
 static int screenshot(GtkWidget *window, const char *png_path) {
