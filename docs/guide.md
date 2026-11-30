@@ -273,7 +273,7 @@ The keys are a Linux terminal's, where the Mac's are Cmd keys:
 What differs, because the two systems do:
 
 - The app is one a machine: starting it again brings the open window to the front.
-- A notification is a desktop notification; there is no Dock, so nothing counts there. Tabs carry the mark for a pane with something unseen.
+- A notification is a desktop notification, one a pane at most. The Ubuntu dock counts the ones still on the desktop; viewing the pane, renaming it or closing it takes its notification away. Tabs carry the mark for a pane with something unseen.
 - Colours: the sixteen terminal colours are darkened once to the least contrast the Mac keeps for each cell (4.5 on the pane's paper). A colour a program names by its 256-colour index or as RGB is not changed, so some text is lighter than on the Mac.
 - Ctrl-click opens a link, one a program marks or a plain web address.
 - The terminal's font is the system's monospace at 10.5 points, where the Mac's is SF Mono. The pointer over a pane is the desktop's own.

@@ -83,6 +83,9 @@ final class LinuxModel {
     private var runnerChoice = ""
     /// Panes with a prompt or a finished turn the owner has not viewed. Their tabs are marked.
     private var unseen: Set<ObjectIdentifier> = []
+    /// Panes with a desktop notification out, by name. Viewing, renaming or closing the pane takes it back:
+    /// the dock counts the notifications still on the desktop.
+    private var notified: Set<String> = []
 
     init() {
         let env = ProcessInfo.processInfo.environment
@@ -352,11 +355,19 @@ final class LinuxModel {
         let shown = items.first { $0.pane.isAlone }.map { ObjectIdentifier($0.pane) }
         guard !smoke, Seen.notifies(active: ownerInFront, shown: shown, pane: id), let app else { return }
         dojo_app_notify(app, name, attention == .prompt ? "needs you" : "finished")
+        notified.insert(name)
+    }
+
+    /// The pane's notification taken back, when one is out.
+    private func withdraw(_ name: String) {
+        guard notified.remove(name) != nil, let app else { return }
+        dojo_app_withdraw(app, name)
     }
 
     /// The pane with the keys is viewed, once the owner is in front.
     private func markSeen() {
         guard ownerInFront, let item = items.first(where: { $0.pane.hasKeys }) else { return }
+        withdraw(item.name)
         if unseen.remove(ObjectIdentifier(item.pane)) != nil { refreshHeaders() }
     }
 
@@ -703,6 +714,7 @@ final class LinuxModel {
         if new == name { return nil }
         if let problem = paneNameProblem(new, excludingLive: [name]) { return problem }
         if let problem = bus.rename(name, to: new) { return problem }
+        withdraw(name)
         tokens[new] = tokens.removeValue(forKey: name)
         remoteShells[new] = remoteShells.removeValue(forKey: name)
         items[index].name = new
@@ -741,6 +753,7 @@ final class LinuxModel {
         item.pane.remove()
         bus.remove(name)
         unseen.remove(id)
+        withdraw(name)
         remotePorts[id] = nil
         runnerForwards[id] = nil
         tokens[name] = nil

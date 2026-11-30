@@ -119,8 +119,11 @@ int dojo_app_screenshot_picker(DojoApp *app, const char *png_path);
 int dojo_app_picker_size_with_host(DojoApp *app, const char *host, int *width, int *height);
 // Whether the window is the one in front, with the keys.
 int dojo_app_is_active(DojoApp *app);
-// A desktop notification named for a pane; a click on it comes back as `open_pane`.
+// A desktop notification named for a pane; a click on it comes back as `open_pane`. A pane has one at a
+// time: the next one for it takes the place of the last.
 void dojo_app_notify(DojoApp *app, const char *pane, const char *body);
+// The pane's notification taken off the desktop, so the dock no longer counts it.
+void dojo_app_withdraw(DojoApp *app, const char *pane);
 // Text for the clipboard, as a program in a pane asks with OSC 52.
 void dojo_app_set_clipboard(DojoApp *app, const char *text);
 // Writes a picture of the window. Returns 1 when it was written.
