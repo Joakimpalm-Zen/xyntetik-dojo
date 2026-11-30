@@ -900,10 +900,18 @@ def _reset_hhmm(bucket):
         return None
 
 
+def agy_quota_group(data):
+    """The quota buckets the session's model draws on: Claude and GPT models share agy's 3p buckets, Gemini
+    models the gemini ones (agy 1.5.9, /usage)."""
+    model = " ".join(str(_get(data, "model", key) or "") for key in ("id", "display_name")).lower()
+    return "3p" if "claude" in model or "gpt" in model else "gemini"
+
+
 def agy_status_line(data):
     """One plain line, in the order and words of the Claude Code panes' line: usage, context, model,
     effort. Anything missing reads n/a."""
-    five, week = _get(data, "quota", "gemini-5h"), _get(data, "quota", "gemini-weekly")
+    group = agy_quota_group(data)
+    five, week = _get(data, "quota", group + "-5h"), _get(data, "quota", group + "-weekly")
     five_left = _left(five) if isinstance(five, dict) else None
     week_left = _left(week) if isinstance(week, dict) else None
     reset = (_reset_hhmm(five) if isinstance(five, dict) else None) or "n/a"

@@ -702,6 +702,18 @@ class AgyHookTest(unittest.TestCase):
                                r"Model: Gemini 3.8 Flash \(High\) \| Thinking: HIGH$")
         self.assertNotIn("\x1b", out, "no colours")
 
+    def test_a_claude_or_gpt_model_shows_the_third_party_quota(self):
+        # agy 1.5.9 live, 2026-11-30: Claude and GPT models share the 3p buckets, Gemini models the gemini ones
+        quota = {"3p-5h": {"remaining_fraction": 0.79, "reset_in_seconds": 13858},
+                 "3p-weekly": {"remaining_fraction": 0.86, "reset_in_seconds": 439368},
+                 "gemini-5h": {"remaining_fraction": 1, "reset_in_seconds": 17956},
+                 "gemini-weekly": {"remaining_fraction": 0.067, "reset_in_seconds": 240220}}
+        for name in ("Claude Opus 5.5 (High)", "GPT-OSS 120B (Medium)"):
+            line = self.statusline(self.status(model={"id": name, "display_name": name, "effort": "high"}, quota=quota))
+            self.assertRegex(line, r"^Usage: 5h 79% left, resets at \d\d:\d\d · week 86% left \| ")
+        line = self.statusline(self.status(quota=quota))
+        self.assertRegex(line, r"^Usage: 5h 100% left, resets at \d\d:\d\d · week 7% left \| ")
+
     def test_a_partial_or_broken_payload_still_gives_a_line(self):
         for data in ({}, "not json", "[1]", {"model": None, "quota": {"gemini-5h": {"remaining_fraction": "x"}}}):
             self.assertEqual(self.statusline(data), "Usage: 5h n/a, resets at n/a · week n/a | Ctx: n/a | Model: n/a | Thinking: n/a\n")
