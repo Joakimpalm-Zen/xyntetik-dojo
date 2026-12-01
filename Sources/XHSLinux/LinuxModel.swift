@@ -46,6 +46,8 @@ final class LinuxModel {
     private let loginShell: String
     private(set) var items: [Item] = []
     private var app: OpaquePointer?
+    /// D77: the screen's state, which says whether the window paints.
+    private var screenPower = ScreenPower()
     private var server: BusServer?
     private var timer: DispatchSourceTimer?
     private var ticks = 0
@@ -149,6 +151,10 @@ final class LinuxModel {
             guard let ctx, let info, let kind, let harness = HarnessKind(rawValue: String(cString: kind)) else { return }
             let host = host.map { String(cString: $0) } ?? ""
             MainActor.assumeIsolated { LinuxModel.from(ctx).fill(&info.pointee, kind: harness, host: host, opening: opening != 0) }
+        }
+        callbacks.screen = { ctx, mode, shielded in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).screenChanged(powerSaveMode: mode, shielded: shielded != 0) }
         }
         callbacks.choose_model = { ctx, spelling in
             guard let ctx, let spelling else { return }
@@ -989,6 +995,17 @@ final class LinuxModel {
 
     // MARK: smoke
 
+    /// D77: the window paints only while the screen is on and unshielded. A frame committed while it is off
+    /// is never shown, and the compositor sends back every such frame's feedback at once when the screen comes
+    /// on; past 1 MiB it cut the window off, and every pane with it. The panes run on either way.
+    private func screenChanged(powerSaveMode: Int32, shielded: Bool) {
+        guard let paints = screenPower.update(powerSaveMode: powerSaveMode, shielded: shielded) else { return }
+        if let app { dojo_app_set_painting(app, paints ? 1 : 0) }
+        let line = paints ? "Dojo: the screen is on; the window paints again.\n"
+                          : "Dojo: the screen is off; the window paints again when it is on.\n"
+        try? FileHandle.standardError.write(contentsOf: Data(line.utf8))
+    }
+
     /// One shell pane waits for a line and answers `ok` and the line. The line is written to it as the bus
     /// writes; its screen must show the answer, as text the bus can read, and the pane must be seen to end.
     /// Then more panes open, and tabs, a rename, a swap and a Runner strip must hold (`proveTabs`). With
@@ -1075,8 +1092,50 @@ final class LinuxModel {
                         }
                         guard Set(sizes).count == 1 else { fail("the picker changed size as a host was typed: \(sizes)") }
                         dojo_app_close_picker(app)
-                        print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap, the Runner strip and the picker held, the bus on 127.0.0.1:\(port)")
-                        finish(0)
+                        proveScreenOff { [self] in
+                            print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap, the Runner strip, the picker and the screen going off held, the bus on 127.0.0.1:\(port)")
+                            finish(0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// D77: the screen goes off and comes back, as the session bus says it. While it is off the window paints
+    /// no frame, though a pane's program answers a line meanwhile and keeps its terminal's size; once it is on
+    /// the window paints again.
+    private func proveScreenOff(then done: @escaping () -> Void) {
+        func fail(_ why: String) -> Never {
+            print("DOJO_SMOKE failed: \(why)")
+            finish(1)
+        }
+        if let trouble = addPane(kind: .shell, host: "", name: "screen") { fail(trouble) }
+        guard let app, let pane = items.first(where: { $0.name == "screen" })?.pane else { fail("no pane for the screen") }
+        // once the window has laid it out and the pane's program is up
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [self] in
+            let size = pane.programSize
+            screenChanged(powerSaveMode: 3, shielded: false)
+            // the frame that hides it is painted; from then on, none
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+                let before = dojo_app_frames(app)
+                print("DOJO_SMOKE screen off")
+                fflush(stdout)
+                pane.write(Array("the screen is off\n".utf8))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [self] in
+                    let painted = dojo_app_frames(app) - before
+                    print("DOJO_SMOKE screen on")
+                    fflush(stdout)
+                    guard painted == 0 else { fail("the window painted \(painted) frames while the screen was off") }
+                    guard pane.screenText().contains("ok the screen is off") else {
+                        fail("the pane's answer did not arrive while the screen was off: \(pane.screenText().suffix(200))")
+                    }
+                    guard pane.programSize == size else { fail("a hidden pane's program saw its size change") }
+                    screenChanged(powerSaveMode: 0, shielded: false)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+                        guard dojo_app_frames(app) > before else { fail("the window did not paint again") }
+                        guard pane.programSize == size else { fail("the pane's program saw its size change") }
+                        done()
                     }
                 }
             }
