@@ -413,15 +413,17 @@ public final class Bus {
         let before = p.hasDraft
         switch key {
         case .text:
-            p.hasDraft = true
-            p.typedSinceSubmit = true
             if keyReachesComposer(p) {
+                p.hasDraft = true
+                p.typedSinceSubmit = true
                 p.ownerTypedUnproven = true
                 p.ownerSubmitted = false
             }
         case .history:
-            p.hasDraft = true
-            p.typedSinceSubmit = true
+            if keyReachesComposer(p) {
+                p.hasDraft = true
+                p.typedSinceSubmit = true
+            }
         case .clear:
             p.hasDraft = false
             p.typedSinceSubmit = false
