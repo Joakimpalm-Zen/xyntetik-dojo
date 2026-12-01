@@ -1,3 +1,8 @@
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import Testing
 @testable import XHSCore
@@ -98,6 +103,86 @@ import Testing
         #expect(seen.stillItsOwn == true, "the pid was the program's when the wait saw it end")
         #expect(kill(child.pid, 0) == -1 && errno == ESRCH, "and it is reaped")
         child.stop()
+    }
+
+    /// D75 (F15): a process spawned by another thread between `pipe()` and closing the write end in
+    /// `Detached.init` must not inherit the pipe's write end, or `readDataToEndOfFile()` and `exitCode()`
+    /// wait for that bystander instead of the program. Both stdout and stderr pipes must be close-on-exec.
+    @Test func aProcessStartedDuringDetachedInitDoesNotKeepItsPipe() async throws {
+        func spawnBystander() -> pid_t {
+            var pid: pid_t = 0
+            let arguments: [UnsafeMutablePointer<CChar>?] = [strdup("sleep"), strdup("60"), nil]
+            defer { for a in arguments { free(a) } }
+            return posix_spawn(&pid, "/bin/sleep", nil, nil, arguments, nil) == 0 ? pid : -1
+        }
+
+        func readWithLimit(_ read: @escaping @Sendable () -> (text: String, code: Int32)) async -> (text: String, code: Int32)? {
+            await withCheckedContinuation { continuation in
+                final class Gate: @unchecked Sendable {
+                    private let lock = NSLock()
+                    private var continuation: CheckedContinuation<(text: String, code: Int32)?, Never>?
+                    init(_ continuation: CheckedContinuation<(text: String, code: Int32)?, Never>) { self.continuation = continuation }
+                    func finish(_ value: (text: String, code: Int32)?) {
+                        lock.lock()
+                        let c = continuation
+                        continuation = nil
+                        lock.unlock()
+                        c?.resume(returning: value)
+                    }
+                }
+                let gate = Gate(continuation)
+                DispatchQueue.global().async { gate.finish(read()) }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 2) { gate.finish(nil) }
+            }
+        }
+
+        var bystander: pid_t = -1
+        let child = try #require(Launcher.Detached("/bin/sh", ["-c", "echo hi"], beforeSpawn: {
+            bystander = spawnBystander()
+        }))
+        try #require(bystander > 0)
+        defer {
+            child.stop()
+            kill(bystander, SIGKILL)
+            var status: Int32 = 0
+            waitpid(bystander, &status, 0)
+        }
+        #expect(fcntl(child.output.fileDescriptor, F_GETFD) & FD_CLOEXEC != 0, "Detached output fd must be close-on-exec")
+
+        let got = await readWithLimit {
+            let data = child.output.readDataToEndOfFile()
+            child.outputEnded()
+            return (String(decoding: data, as: UTF8.self), child.exitCode())
+        }
+        #expect(got != nil, "the bystander inherited the pipe write end and kept output open")
+        #expect(got?.text == "hi\n")
+        #expect(got?.code == 0)
+
+        // Same check for the optional stderr pipe used by Relay.
+        var errBystander: pid_t = -1
+        let withErr = try Launcher.Detached(spawning: "/bin/sh", ["-c", "echo err >&2"], captureErrors: true, beforeSpawn: {
+            errBystander = spawnBystander()
+        })
+        try #require(errBystander > 0)
+        defer {
+            withErr.stop()
+            kill(errBystander, SIGKILL)
+            var status: Int32 = 0
+            waitpid(errBystander, &status, 0)
+        }
+        let errHandle = try #require(withErr.errorOutput)
+        #expect(fcntl(withErr.output.fileDescriptor, F_GETFD) & FD_CLOEXEC != 0)
+        #expect(fcntl(errHandle.fileDescriptor, F_GETFD) & FD_CLOEXEC != 0)
+
+        let errGot = await readWithLimit {
+            let data = errHandle.readDataToEndOfFile()
+            _ = withErr.output.readDataToEndOfFile()
+            withErr.outputEnded()
+            return (String(decoding: data, as: UTF8.self), withErr.exitCode())
+        }
+        #expect(errGot != nil, "the bystander inherited the stderr pipe write end and kept it open")
+        #expect(errGot?.text == "err\n")
+        #expect(errGot?.code == 0)
     }
 
     #if canImport(Darwin)
