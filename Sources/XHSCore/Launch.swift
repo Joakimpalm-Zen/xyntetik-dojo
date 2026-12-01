@@ -550,13 +550,15 @@ public enum Launcher {
         private let onExit: (@Sendable (pid_t) -> Void)?
 
         convenience init?(_ executable: String, _ arguments: [String], environment: [String: String]? = nil, errors: String? = nil,
-                          qos: qos_class_t = QOS_CLASS_DEFAULT, onExit: (@Sendable (pid_t) -> Void)? = nil) {
+                          qos: qos_class_t = QOS_CLASS_DEFAULT, beforeSpawn: (() -> Void)? = nil,
+                          onExit: (@Sendable (pid_t) -> Void)? = nil) {
             try? self.init(spawning: executable, arguments, environment: environment, errors: errors,
-                           captureErrors: false, qos: qos, onExit: onExit)
+                           captureErrors: false, qos: qos, beforeSpawn: beforeSpawn, onExit: onExit)
         }
 
         init(spawning executable: String, _ arguments: [String], environment: [String: String]? = nil, errors: String? = nil,
-             captureErrors: Bool = false, qos: qos_class_t = QOS_CLASS_DEFAULT, onExit: (@Sendable (pid_t) -> Void)? = nil) throws {
+             captureErrors: Bool = false, qos: qos_class_t = QOS_CLASS_DEFAULT, beforeSpawn: (() -> Void)? = nil,
+             onExit: (@Sendable (pid_t) -> Void)? = nil) throws {
             self.onExit = onExit
             guard let outFds = Self.closingPipe() else { throw SpawnError(code: errno) }
             let errFds: (read: Int32, write: Int32)?
@@ -571,6 +573,7 @@ public enum Launcher {
             } else {
                 errFds = nil
             }
+            beforeSpawn?()
             #if canImport(Darwin)
             var actions: posix_spawn_file_actions_t?
             var attributes: posix_spawnattr_t?
