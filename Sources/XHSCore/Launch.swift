@@ -534,20 +534,43 @@ public enum Launcher {
     /// number. It is reaped once its output has ended too, or `stop()` was called: while a program it started
     /// still holds the output open, it is kept, so that `stop()` can end that program as well.
     final class Detached: @unchecked Sendable {
+        struct SpawnError: Error {
+            let code: Int32
+        }
+
         let pid: pid_t
         let output: FileHandle
+        let errorOutput: FileHandle?
         private let lock = NSLock()
         private var exited = false, ended = false, stopped = false, reaped = false
         private var code: Int32 = 0
+        private let exitedSignal = DispatchSemaphore(value: 0)
         private let gone = DispatchSemaphore(value: 0)
         /// For a test: called with the pid once the program has ended, before it is reaped.
         private let onExit: (@Sendable (pid_t) -> Void)?
 
-        init?(_ executable: String, _ arguments: [String], environment: [String: String]? = nil, errors: String? = nil,
-              qos: qos_class_t = QOS_CLASS_DEFAULT, onExit: (@Sendable (pid_t) -> Void)? = nil) {
+        convenience init?(_ executable: String, _ arguments: [String], environment: [String: String]? = nil, errors: String? = nil,
+                          qos: qos_class_t = QOS_CLASS_DEFAULT, onExit: (@Sendable (pid_t) -> Void)? = nil) {
+            try? self.init(spawning: executable, arguments, environment: environment, errors: errors,
+                           captureErrors: false, qos: qos, onExit: onExit)
+        }
+
+        init(spawning executable: String, _ arguments: [String], environment: [String: String]? = nil, errors: String? = nil,
+             captureErrors: Bool = false, qos: qos_class_t = QOS_CLASS_DEFAULT, onExit: (@Sendable (pid_t) -> Void)? = nil) throws {
             self.onExit = onExit
-            var fds: [Int32] = [0, 0]
-            guard pipe(&fds) == 0 else { return nil }
+            guard let outFds = Self.closingPipe() else { throw SpawnError(code: errno) }
+            let errFds: (read: Int32, write: Int32)?
+            if captureErrors {
+                guard let pair = Self.closingPipe() else {
+                    let err = errno
+                    close(outFds.read)
+                    close(outFds.write)
+                    throw SpawnError(code: err)
+                }
+                errFds = pair
+            } else {
+                errFds = nil
+            }
             #if canImport(Darwin)
             var actions: posix_spawn_file_actions_t?
             var attributes: posix_spawnattr_t?
@@ -562,14 +585,23 @@ public enum Launcher {
                 posix_spawnattr_destroy(&attributes)
             }
             posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
-            posix_spawn_file_actions_adddup2(&actions, fds[1], 1)
-            posix_spawn_file_actions_addopen(&actions, 2, errors ?? "/dev/null", O_WRONLY | O_CREAT | O_APPEND, 0o644)
+            posix_spawn_file_actions_adddup2(&actions, outFds.write, 1)
+            if let errFds {
+                posix_spawn_file_actions_adddup2(&actions, errFds.write, 2)
+            } else {
+                posix_spawn_file_actions_addopen(&actions, 2, errors ?? "/dev/null", O_WRONLY | O_CREAT | O_APPEND, 0o644)
+            }
+            var emptyMask = sigset_t()
+            #if !canImport(Darwin)
+            sigemptyset(&emptyMask)
+            #endif
+            posix_spawnattr_setsigmask(&attributes, &emptyMask)
             #if canImport(Darwin)
-            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT))
             posix_spawnattr_set_qos_class_np(&attributes, qos)
             #else
             // Linux has no close-by-default flag and no QoS classes: close every file from 3 up instead.
-            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK))
             posix_spawn_file_actions_addclosefrom_np(&actions, 3)
             #endif
             let argv: [UnsafeMutablePointer<CChar>?] = ([executable] + arguments).map { strdup($0) } + [nil]
@@ -579,14 +611,25 @@ public enum Launcher {
             defer { (argv + envp).forEach { free($0) } }
             var pid: pid_t = 0
             let started = posix_spawn(&pid, executable, &actions, &attributes, argv, envp)
-            close(fds[1])
+            close(outFds.write)
+            if let errFds { close(errFds.write) }
             guard started == 0 else {
-                close(fds[0])
-                return nil
+                close(outFds.read)
+                if let errFds { close(errFds.read) }
+                throw SpawnError(code: started)
             }
             self.pid = pid
-            output = FileHandle(fileDescriptor: fds[0], closeOnDealloc: true)
+            output = FileHandle(fileDescriptor: outFds.read, closeOnDealloc: true)
+            errorOutput = errFds.map { FileHandle(fileDescriptor: $0.read, closeOnDealloc: true) }
             Thread.detachNewThread { [self] in watch() }
+        }
+
+        private static func closingPipe() -> (read: Int32, write: Int32)? {
+            var fds: [Int32] = [-1, -1]
+            guard pipe(&fds) == 0 else { return nil }
+            _ = fcntl(fds[0], F_SETFD, FD_CLOEXEC)
+            _ = fcntl(fds[1], F_SETFD, FD_CLOEXEC)
+            return (fds[0], fds[1])
         }
 
         /// Waits for the program to end, leaving it a zombie, whose pid no other program can get.
@@ -596,8 +639,16 @@ public enum Launcher {
             onExit?(pid)
             lock.lock()
             exited = true
+            exitedSignal.signal()
             reapWhenDone()
             lock.unlock()
+        }
+
+        /// Waits until the program has ended (before it is reaped), up to `timeout`.
+        func waitForExit(timeout: DispatchTime) -> Bool {
+            guard exitedSignal.wait(timeout: timeout) == .success else { return false }
+            exitedSignal.signal()
+            return true
         }
 
         /// Its output has ended: no program it started holds it any more.
@@ -606,6 +657,24 @@ public enum Launcher {
             ended = true
             reapWhenDone()
             lock.unlock()
+        }
+
+        /// Sends SIGTERM to the program's group and every process in its session, unless it has been reaped.
+        func terminate() {
+            lock.lock()
+            if !reaped {
+                kill(-pid, SIGTERM)
+                for member in Self.session(pid) where member != pid { kill(member, SIGTERM) }
+            }
+            lock.unlock()
+        }
+
+        /// Whether any process other than the program itself is still in its session.
+        func hasSessionMembers() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !reaped else { return false }
+            return Self.session(pid).contains { $0 != pid }
         }
 
         /// Ends the program and every one in its session with SIGKILL, unless it has been reaped. An
@@ -674,6 +743,15 @@ public enum Launcher {
         /// code.
         func exitCode() -> Int32 {
             gone.wait()
+            gone.signal()
+            lock.lock()
+            defer { lock.unlock() }
+            return code
+        }
+
+        /// Waits up to `timeout` for the program to be reaped and returns its exit code, or nil on timeout.
+        func exitCode(timeout: DispatchTime) -> Int32? {
+            guard gone.wait(timeout: timeout) == .success else { return nil }
             gone.signal()
             lock.lock()
             defer { lock.unlock() }
