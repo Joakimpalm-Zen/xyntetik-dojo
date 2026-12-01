@@ -194,22 +194,14 @@ private final class Counter: @unchecked Sendable {
     }
 
     /// Once the answer has gone back, the run's ends of the pipes are closed, also while a child the program
-    /// left behind lives on. The child sees it: it writes a line every fifth of a second, and the first
-    /// write after the close fails, where on Linux before it went on into a pipe nobody read (Foundation
-    /// there keeps the process, and the pipes with it, until that child has ended).
-    ///
-    /// The child ignores the terminate signal as well as the broken pipe's. On the Mac it would not live on
-    /// otherwise: NSTask's terminate goes to the program and its subtasks (Apple's words for it), and a
-    /// probe on a Mac found a child that did not ignore it gone two seconds after its parent was
-    /// terminated. So on the Mac this test says that a child which outlives the program finds the pipe
-    /// closed; it would say so without the run's own close too, since the Mac's Foundation ends the
-    /// process at once and lets the pipes go. On Linux it fails without that close.
+    /// left behind on a normal exit lives on. The child sees it: it writes a line every fifth of a second,
+    /// and the first write after the close fails.
     @Test func theRunsEndsOfThePipesAreClosedWithTheAnswer() async throws {
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent("relay-closed-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: marker) }
-        let child = "trap '' PIPE TERM; i=0; while [ $i -lt 100 ]; do echo line 2>/dev/null || { : > \"$1\"; exit 0; }; sleep 0.2; i=$((i+1)); done"
-        let out = await run(try Rig(script: "#!/bin/sh\n(\(child)) &\nwait\n"), [marker.path], timeout: 0.5)
-        #expect(out.timedOut)
+        let child = "trap '' PIPE; i=0; while [ $i -lt 100 ]; do echo line 2>/dev/null || { : > \"$1\"; exit 0; }; sleep 0.2; i=$((i+1)); done"
+        let out = await run(try Rig(script: "#!/bin/sh\n(\(child)) &\n"), [marker.path], timeout: 5)
+        #expect(out.code == 0 && !out.timedOut)
         for _ in 0..<250 where !FileManager.default.fileExists(atPath: marker.path) { try await Task.sleep(nanoseconds: 100_000_000) }
         #expect(FileManager.default.fileExists(atPath: marker.path), "the child's write after the answer found the pipe closed")
     }
@@ -219,13 +211,14 @@ private final class Counter: @unchecked Sendable {
     /// started in that time kept their reading ends for its whole life, and a child the program left
     /// behind could write on for as long as that process lived (seen as the test above failing on a Mac
     /// in the whole suite, where the app's tests start panes). Here the other process is started on
-    /// purpose, the plain way, while the program runs.
+    /// purpose, the plain way, while the program runs, and the program then exits normally leaving a child
+    /// writing to the pipe.
     @Test func aProcessStartedMeanwhileDoesNotKeepTheRelaysPipes() async throws {
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent("relay-kept-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: marker) }
-        let child = "trap '' PIPE TERM; i=0; while [ $i -lt 100 ]; do echo line 2>/dev/null || { : > \"$1\"; exit 0; }; sleep 0.2; i=$((i+1)); done"
-        let rig = try Rig(script: "#!/bin/sh\n(\(child)) &\nwait\n")
-        async let outcome = run(rig, [marker.path], timeout: 1)
+        let child = "trap '' PIPE; i=0; while [ $i -lt 100 ]; do echo line 2>/dev/null || { : > \"$1\"; exit 0; }; sleep 0.2; i=$((i+1)); done"
+        let rig = try Rig(script: "#!/bin/sh\n(\(child)) &\nsleep 1\n")
+        async let outcome = run(rig, [marker.path], timeout: 5)
         try await Task.sleep(nanoseconds: 400_000_000)
         // posix_spawn with no attributes: the child inherits every descriptor that is not close-on-exec.
         var bystander = pid_t()
@@ -234,7 +227,7 @@ private final class Counter: @unchecked Sendable {
         try #require(posix_spawn(&bystander, "/bin/sleep", nil, nil, arguments, nil) == 0)
         defer { kill(bystander, SIGKILL); var status: Int32 = 0; waitpid(bystander, &status, 0) }
         let out = await outcome
-        #expect(out.timedOut)
+        #expect(out.code == 0 && !out.timedOut)
         for _ in 0..<250 where !FileManager.default.fileExists(atPath: marker.path) { try await Task.sleep(nanoseconds: 100_000_000) }
         #expect(FileManager.default.fileExists(atPath: marker.path), "the bystander kept a reading end of the relay's pipe")
     }
@@ -256,6 +249,47 @@ private final class Counter: @unchecked Sendable {
         let out = await run(try Rig(script: "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n"), ["x"], timeout: 0.3)
         #expect(out.timedOut)
         #expect(Date().timeIntervalSince(started) < wellBeforeTheProgramWouldEnd)
+    }
+
+    /// D74 (F14): a relayed program past its time limit must end its own children too, whether they take
+    /// SIGTERM or ignore it, and whether the parent exits on SIGTERM or ignores it as well.
+    @Test func aProgramPastItsTimeEndsItsChildren() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("relay-children-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let ways: [(String, TimeInterval, String)] = [
+            ("plain", 0.5, "#!/bin/sh\necho $$ >> \"$1\"\nsleep 40 &\necho $! >> \"$1\"\nwait\n"),
+            ("child-ignores-term", 0.5, "#!/bin/sh\necho $$ >> \"$1\"\n(trap '' TERM; exec sleep 40) &\necho $! >> \"$1\"\nwait\n"),
+            ("both-ignore-term", 0.5, "#!/bin/sh\ntrap '' TERM\necho $$ >> \"$1\"\n(trap '' TERM; exec sleep 40) &\necho $! >> \"$1\"\nwait\n"),
+            ("own-group", 1.5, "#!/bin/sh\necho $$ >> \"$1\"\npython3 -c 'import os, signal, sys, time; os.setpgrp(); signal.signal(signal.SIGTERM, signal.SIG_IGN); open(sys.argv[1], \"a\").write(f\"{os.getpid()}\\n\"); time.sleep(40)' \"$1\" &\nwait\n"),
+        ]
+        func gone(_ pid: pid_t) -> Bool { kill(pid, 0) == -1 && errno == ESRCH }
+        for (way, limit, script) in ways {
+            let pids = folder.appendingPathComponent(way).path
+            let began = Date()
+            let out = await run(try Rig(script: script), [pids], timeout: limit)
+            #expect(out.timedOut, "\(way)")
+            #expect(Date().timeIntervalSince(began) < wellBeforeTheProgramWouldEnd, "\(way)")
+            let written = (try? String(contentsOfFile: pids, encoding: .utf8)) ?? ""
+            let started = written.split(separator: "\n").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
+            #expect(started.count == 2, "\(way): \(written.debugDescription)")
+            defer { for pid in started where !gone(pid) { kill(pid, SIGKILL) } }
+            let until = Date().addingTimeInterval(3)
+            while Date() < until, !started.allSatisfy(gone) { try await Task.sleep(nanoseconds: 50_000_000) }
+            #expect(started.allSatisfy(gone), "\(way): \(started.map { "\($0) \(gone($0) ? "gone" : "still there")" })")
+        }
+    }
+
+    /// MUST KEEP: a program past its time gets SIGTERM first, so a cooperative program can clean up before
+    /// SIGKILL ends the session a second later.
+    @Test func aProgramPastItsTimeGetsTermBeforeKill() async throws {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("relay-term-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: marker) }
+        let script = "#!/bin/sh\ntrap 'echo caught > \"$1\"; exit 0' TERM\nsleep 40 &\nwait\n"
+        let out = await run(try Rig(script: script), [marker.path], timeout: 0.5)
+        #expect(out.timedOut)
+        let text = (try? String(contentsOf: marker, encoding: .utf8)) ?? ""
+        #expect(text == "caught\n", "program did not get SIGTERM before SIGKILL: \(text.debugDescription)")
     }
 
     @Test func outputIsCapped() async throws {

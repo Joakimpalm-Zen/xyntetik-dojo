@@ -82,99 +82,82 @@ public enum Relay {
     static func run(program: String, words: [String], pane: String, timeout: TimeInterval,
                     looked: (@Sendable (Int) -> Void)?, finish: @escaping @Sendable (Outcome) -> Void) {
         DispatchQueue.global().async {
-            guard let outPipe = closingPipe(), let errPipe = closingPipe() else {
-                finish(Outcome(code: 127, stdout: "", stderr: "no pipe for the relay program: \(String(cString: strerror(errno)))\n", timedOut: false, truncated: false))
-                return
-            }
-            let process = Process(), exited = DispatchSemaphore(value: 0)
-            process.executableURL = URL(fileURLWithPath: program)
-            process.arguments = words
-            process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(), "RELAY_PANE": pane]
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = outPipe.write
-            process.standardError = errPipe.write
-            process.terminationHandler = { _ in exited.signal() }
+            let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(), "RELAY_PANE": pane]
+            let child: Launcher.Detached
             do {
-                try process.run()
+                child = try Launcher.Detached(spawning: program, words, environment: environment, captureErrors: true)
+            } catch let error as Launcher.Detached.SpawnError {
+                finish(Outcome(code: 127, stdout: "", stderr: "\(String(cString: strerror(error.code)))\n", timedOut: false, truncated: false))
+                return
             } catch {
                 finish(Outcome(code: 127, stdout: "", stderr: "\(error)\n", timedOut: false, truncated: false))
                 return
             }
-            // The program has its own copies of the writing ends; with this side's closed, a pipe is at its
-            // end when the program and its children have closed theirs.
-            try? outPipe.write.close()
-            try? errPipe.write.close()
+            guard let errHandle = child.errorOutput else {
+                child.stop()
+                finish(Outcome(code: 127, stdout: "", stderr: "no stderr pipe for the relay program\n", timedOut: false, truncated: false))
+                return
+            }
             // The reading ends live as long as this block reads their descriptors.
-            defer { withExtendedLifetime((outPipe.read, errPipe.read)) {} }
-            var out = Sink(outPipe.read.fileDescriptor), err = Sink(errPipe.read.fileDescriptor)
+            defer { withExtendedLifetime((child.output, errHandle)) {} }
+            var out = Sink(child.output.fileDescriptor), err = Sink(errHandle.fileDescriptor)
             var chunk = [UInt8](repeating: 0, count: 65536)
             let deadline = DispatchTime.now() + timeout
-            var timedOut = false, killAt: DispatchTime?, giveUpAt: DispatchTime?
+            var timedOut = false, killAt: DispatchTime?
             var looks = 0, ended = false
             while true {
                 looks += 1
                 if out.ended && err.ended {
-                    // Both pipes are at their end, which poll would report at once, every time: a program
-                    // that closed its output and works on, and any program in the moment between its end
-                    // and the word of it. Nothing is left to read, so the wait is for the program alone,
-                    // until the next moment something is to be done about it.
-                    ended = exited.wait(timeout: killAt ?? giveUpAt ?? deadline) == .success
+                    if ended {
+                        // Past its time and the main program has exited, but a child in its session is still
+                        // running: wait briefly for SIGTERM to end it before killAt sends SIGKILL.
+                        Thread.sleep(forTimeInterval: 0.02)
+                    } else {
+                        // Both pipes are at their end, which poll would report at once, every time: a program
+                        // that closed its output and works on, and any program in the moment between its end
+                        // and the word of it. Nothing is left to read, so the wait is for the program alone,
+                        // until the next moment something is to be done about it.
+                        ended = child.waitForExit(timeout: killAt ?? deadline)
+                    }
                 } else {
                     // Up to a fiftieth of a second for something to read, then a look at the program. A pipe
                     // at its end is left out of the poll (a negative descriptor is passed over).
                     var fds = [pollfd(fd: out.ended ? -1 : out.fd, events: Int16(POLLIN), revents: 0),
                                pollfd(fd: err.ended ? -1 : err.fd, events: Int16(POLLIN), revents: 0)]
                     _ = poll(&fds, 2, 20)
-                    ended = exited.wait(timeout: .now()) == .success
+                    if !ended { ended = child.waitForExit(timeout: .now()) }
                     out.take(&chunk)
                     err.take(&chunk)
                 }
-                if ended { break }
+                if ended && (!timedOut || !child.hasSessionMembers()) { break }
                 if !timedOut, DispatchTime.now() >= deadline {
                     timedOut = true
-                    process.terminate()
+                    child.terminate()
                     killAt = .now() + 1
                 } else if let at = killAt, DispatchTime.now() >= at {
-                    kill(process.processIdentifier, SIGKILL)
-                    killAt = nil
-                    giveUpAt = .now() + 1
-                } else if let at = giveUpAt, DispatchTime.now() >= at {
-                    // Killed a second ago and still no word of its end. On Linux Foundation gives that word
-                    // only once every child the program left behind has ended too (measured: a shell killed
-                    // while its `sleep 5` ran was reported five seconds later). The program itself is gone,
-                    // a kill cannot be refused, so the answer goes back now.
                     break
                 }
             }
+            if timedOut {
+                // End any remaining process in the program's session and reap the program.
+                child.stop()
+            } else {
+                child.outputEnded()
+            }
+            let code = child.exitCode(timeout: .now() + 1) ?? (128 + SIGKILL)
             // The program has ended: all it wrote is in the pipes, and was taken just now or is here. A child
             // it left behind can hold the pipes open and go on writing; that is not the answer, so the last
             // look takes what is there and does not wait for the end of the pipe.
             out.take(&chunk)
             err.take(&chunk)
-            // Closed here, not when the pipes are let go: on Linux Foundation keeps the process, and the
-            // pipes with it, until a child the program left behind has ended. Until then these two
-            // descriptors stayed open, and that child wrote into a pipe nobody read.
-            try? outPipe.read.close()
-            try? errPipe.read.close()
+            // Closed here so any surviving child (from a normal exit, or one that left the session) sees a
+            // closed pipe as soon as the answer goes back.
+            try? child.output.close()
+            try? errHandle.close()
             looked?(looks)
-            // Without the word of its end the status cannot be asked for; the kill's own number stands in.
-            finish(Outcome(code: ended ? process.terminationStatus : SIGKILL, stdout: out.text, stderr: err.text, timedOut: timedOut,
+            finish(Outcome(code: code, stdout: out.text, stderr: err.text, timedOut: timedOut,
                            truncated: out.dropped || err.dropped))
         }
-    }
-
-    /// A pipe whose two descriptors close on exec, so no other process the app starts while the program
-    /// runs carries them along: a pane's shell, say, which would keep them for its whole life. Foundation's
-    /// Pipe leaves them inheritable. The program itself gets the writing end as its output through a copy,
-    /// which is not marked. The mark is set a moment after the pipe is made (the Mac has no call that does
-    /// both at once, and Swift's Glibc does not show Linux's): a process started in that moment, between
-    /// two calls, would still carry the pipe, where before any started while the program ran did.
-    private static func closingPipe() -> (read: FileHandle, write: FileHandle)? {
-        var fds: [Int32] = [-1, -1]
-        guard pipe(&fds) == 0 else { return nil }
-        _ = fcntl(fds[0], F_SETFD, FD_CLOEXEC)
-        _ = fcntl(fds[1], F_SETFD, FD_CLOEXEC)
-        return (FileHandle(fileDescriptor: fds[0], closeOnDealloc: true), FileHandle(fileDescriptor: fds[1], closeOnDealloc: true))
     }
 
     /// One end of a pipe, read without waiting: the first bytes are kept and the rest read and dropped, so
