@@ -240,6 +240,8 @@ public final class BusServer {
     private let handler: Handler
     private var fd: Int32 = -1
     private var source: DispatchSourceRead?
+    private var acceptPaused = false
+    private let acceptBackoff: TimeInterval = 0.1
     private var connections: [Int32: Connection] = [:]
     public private(set) var port: UInt16?
     /// Takes a request it will answer later, by returning true; anything else goes to the handler.
@@ -259,6 +261,10 @@ public final class BusServer {
     }
 
     public func stop() {
+        if acceptPaused {
+            acceptPaused = false
+            source?.resume()
+        }
         source?.cancel()
         source = nil
         // Also the ones whose answer is still to come (a relayed program that has not ended): closed here,
@@ -305,9 +311,15 @@ public final class BusServer {
     }
 
     private func accept() {
+        guard source != nil, !acceptPaused else { return }
         while true {
             let client = Glibc.accept(fd, nil, nil)
-            guard client >= 0 else { return }
+            if client < 0 {
+                let err = errno
+                if err == EINTR || err == ECONNABORTED || err == EPROTO { continue }
+                if err != EAGAIN && err != EWOULDBLOCK { pauseAccept() }
+                return
+            }
             _ = fcntl(client, F_SETFL, fcntl(client, F_GETFL) | O_NONBLOCK)
             _ = fcntl(client, F_SETFD, FD_CLOEXEC)
             let connection = Connection(fd: client)
@@ -324,6 +336,21 @@ public final class BusServer {
                     guard let self, let connection, self.connections[client] === connection, !connection.answering else { return }
                     self.drop(connection)
                 }
+            }
+        }
+    }
+
+    /// Suspends the listening source briefly after an error like EMFILE so a readable listening socket does
+    /// not spin on the main queue while descriptors are exhausted.
+    private func pauseAccept() {
+        guard !acceptPaused, let source else { return }
+        acceptPaused = true
+        source.suspend()
+        DispatchQueue.main.asyncAfter(deadline: .now() + acceptBackoff) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.acceptPaused, let source = self.source else { return }
+                self.acceptPaused = false
+                source.resume()
             }
         }
     }
