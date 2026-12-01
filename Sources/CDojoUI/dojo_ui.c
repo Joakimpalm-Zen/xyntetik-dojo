@@ -48,6 +48,14 @@ struct DojoApp {
     gboolean maximized;
     // The mark of the hold on the machine's sleep, 0 for none.
     guint awake;
+    // D77: everything under the title bar, which hides while the screen is off; the session bus the screen's
+    // state comes from, the two subscriptions on it, and that state as last heard.
+    GtkWidget *content;
+    GDBusConnection *bus;
+    guint power_watch, shield_watch;
+    int power_save, shielded;
+    // The frames rendered since the window opened (the launch proof reads it).
+    unsigned long frames;
 };
 
 struct DojoPane {
@@ -1796,6 +1804,114 @@ static GtkWidget *empty_new(void) {
     return column;
 }
 
+// MARK: the screen (D77)
+
+// While the screen is off, a frame the window commits is never shown, and mutter keeps its presentation
+// feedback until the screen is on again; then it sends every one at once, 20 bytes a frame, and past 1 MiB
+// queued for one client it cuts the client off, every pane with it. So the window learns the screen's state
+// from the session bus and stops painting while it is off or shielded (the decision is ScreenPower's).
+
+static void screen_report(DojoApp *app) {
+    if (app->cb.screen) app->cb.screen(app->cb.ctx, app->power_save, app->shielded);
+}
+
+static void on_power_changed(GDBusConnection *bus, const char *sender, const char *path, const char *interface,
+                             const char *signal, GVariant *parameters, gpointer data) {
+    DojoApp *app = data;
+    const char *changed_interface = NULL;
+    GVariant *changed = NULL;
+    if (!g_variant_is_of_type(parameters, G_VARIANT_TYPE("(sa{sv}as)"))) return;
+    g_variant_get(parameters, "(&s@a{sv}@as)", &changed_interface, &changed, NULL);
+    int mode;
+    if (g_strcmp0(changed_interface, "org.gnome.Mutter.DisplayConfig") == 0 &&
+        g_variant_lookup(changed, "PowerSaveMode", "i", &mode)) {
+        app->power_save = mode;
+        screen_report(app);
+    }
+    g_variant_unref(changed);
+}
+
+static void on_shield_changed(GDBusConnection *bus, const char *sender, const char *path, const char *interface,
+                              const char *signal, GVariant *parameters, gpointer data) {
+    DojoApp *app = data;
+    gboolean active;
+    if (!g_variant_is_of_type(parameters, G_VARIANT_TYPE("(b)"))) return;
+    g_variant_get(parameters, "(b)", &active);
+    app->shielded = active ? 1 : 0;
+    screen_report(app);
+}
+
+// The state at start; an answer that does not come (no mutter, no screen saver) leaves the screen on.
+static void on_power_read(GObject *source, GAsyncResult *result, gpointer data) {
+    DojoApp *app = data;
+    GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, NULL);
+    if (!reply) return;
+    GVariant *value = NULL;
+    g_variant_get(reply, "(v)", &value);
+    if (value && g_variant_is_of_type(value, G_VARIANT_TYPE_INT32)) {
+        app->power_save = g_variant_get_int32(value);
+        screen_report(app);
+    }
+    if (value) g_variant_unref(value);
+    g_variant_unref(reply);
+}
+
+static void on_shield_read(GObject *source, GAsyncResult *result, gpointer data) {
+    DojoApp *app = data;
+    GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, NULL);
+    if (!reply) return;
+    gboolean active = FALSE;
+    if (g_variant_is_of_type(reply, G_VARIANT_TYPE("(b)"))) g_variant_get(reply, "(b)", &active);
+    app->shielded = active ? 1 : 0;
+    screen_report(app);
+    g_variant_unref(reply);
+}
+
+static void screen_watch_start(DojoApp *app) {
+    app->bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+    if (!app->bus) return;
+    app->power_watch = g_dbus_connection_signal_subscribe(app->bus, "org.gnome.Mutter.DisplayConfig",
+        "org.freedesktop.DBus.Properties", "PropertiesChanged", "/org/gnome/Mutter/DisplayConfig",
+        "org.gnome.Mutter.DisplayConfig", G_DBUS_SIGNAL_FLAGS_NONE, on_power_changed, app, NULL);
+    app->shield_watch = g_dbus_connection_signal_subscribe(app->bus, "org.gnome.ScreenSaver",
+        "org.gnome.ScreenSaver", "ActiveChanged", "/org/gnome/ScreenSaver", NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+        on_shield_changed, app, NULL);
+    g_dbus_connection_call(app->bus, "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+        "org.freedesktop.DBus.Properties", "Get", g_variant_new("(ss)", "org.gnome.Mutter.DisplayConfig", "PowerSaveMode"),
+        G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 5000, NULL, on_power_read, app);
+    g_dbus_connection_call(app->bus, "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver",
+        "GetActive", NULL, G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 5000, NULL, on_shield_read, app);
+}
+
+// The window is going: no more answers reach a content that is gone.
+static void screen_watch_stop(DojoApp *app) {
+    if (app->bus) {
+        if (app->power_watch) g_dbus_connection_signal_unsubscribe(app->bus, app->power_watch);
+        if (app->shield_watch) g_dbus_connection_signal_unsubscribe(app->bus, app->shield_watch);
+        app->power_watch = app->shield_watch = 0;
+    }
+    app->content = NULL;
+}
+
+static void on_window_destroy(GtkWidget *window, gpointer data) {
+    screen_watch_stop(data);
+}
+
+// A surface renders only when something on it is drawn (a frame clock's cycle can pass with nothing to draw),
+// and each render is a frame the compositor is given. An emission hook sees every one, before any handler.
+static gboolean count_render(GSignalInvocationHint *hint, guint n_values, const GValue *values, gpointer data) {
+    ((DojoApp *)data)->frames++;
+    return TRUE;
+}
+
+void dojo_app_set_painting(DojoApp *app, int paints) {
+    if (app->content) gtk_widget_set_visible(app->content, paints != 0);
+}
+
+unsigned long dojo_app_frames(DojoApp *app) {
+    return app->frames;
+}
+
 static void on_activate(GtkApplication *gtk, gpointer data) {
     DojoApp *app = data;
     if (app->window) {
@@ -1906,6 +2022,7 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_box_append(GTK_BOX(column), app->stack);
     gtk_box_append(GTK_BOX(column), app->strips);
     gtk_window_set_child(GTK_WINDOW(app->window), column);
+    app->content = column;
 
     GtkEventController *keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
@@ -1915,8 +2032,13 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     g_signal_connect(app->window, "close-request", G_CALLBACK(on_close_request), app);
     g_signal_connect(app->window, "notify::is-active", G_CALLBACK(on_active_changed), app);
     app->size_timer = g_timeout_add(100, watch_sizes, app);
+    // the class's signals exist once the class does
+    g_type_class_ref(GDK_TYPE_SURFACE);
+    g_signal_add_emission_hook(g_signal_lookup("render", GDK_TYPE_SURFACE), 0, count_render, app, NULL);
+    g_signal_connect(app->window, "destroy", G_CALLBACK(on_window_destroy), app);
     gtk_window_present(GTK_WINDOW(app->window));
     if (app->cb.activate) app->cb.activate(app->cb.ctx, app);
+    screen_watch_start(app);
 }
 
 int dojo_app_run(const char *application_id, int unique, int width, int height, int maximized, DojoAppCallbacks callbacks) {

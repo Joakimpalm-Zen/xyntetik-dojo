@@ -211,6 +211,8 @@ final class LinuxPane: PaneIO {
     }
 
     func screenText() -> String { screen.text() }
+    /// The size the program's terminal has (the launch proof checks a hidden pane keeps it).
+    var programSize: (columns: Int, rows: Int) { screen.size }
 
     func visibleText() -> String { screen.visibleText() }
 

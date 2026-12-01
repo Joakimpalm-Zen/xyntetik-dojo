@@ -57,6 +57,10 @@ typedef struct {
     void (*zoom)(void *ctx, int step);
     // How many sessions are still running, for the question before the window closes.
     int (*live)(void *ctx);
+    // D77: the screen's state changed, as the session bus says it: mutter's PowerSaveMode (-1 unsupported,
+    // 0 on, 1 standby, 2 suspend, 3 off) and whether the screen shield is up. Called as each is first known,
+    // then on each change; dojo_app_set_painting is the answer.
+    void (*screen)(void *ctx, int power_save_mode, int shielded);
 } DojoAppCallbacks;
 
 // What the menu on a pane's name offers. Strings are malloc'd by the one who fills it and freed by the
@@ -104,6 +108,11 @@ void dojo_app_get_size(DojoApp *app, int *width, int *height, int *maximized);
 // Keeps the machine from going to sleep by itself while agents run (1), or lets it again (0).
 void dojo_app_hold_awake(DojoApp *app, int hold, const char *reason);
 void dojo_app_quit(DojoApp *app);
+// D77: the window's content shows and paints (1), or is hidden so that the window commits no frames (0).
+// The panes' programs and terminals run on; a hidden pane keeps its size.
+void dojo_app_set_painting(DojoApp *app, int paints);
+// The frames the window has rendered since it opened (its popovers' too), for the launch proof.
+unsigned long dojo_app_frames(DojoApp *app);
 // A line under the title bar for what the owner should see; empty hides it.
 void dojo_app_set_problem(DojoApp *app, const char *text);
 // The bar that offers the panes of the last run; empty hides it.
