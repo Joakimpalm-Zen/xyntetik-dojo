@@ -257,22 +257,37 @@ private final class Counter: @unchecked Sendable {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("relay-children-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        let ownGroup = """
+            #!/bin/bash
+            set -m
+            echo $$ >> "$1"
+            (trap '' TERM; exec sleep 40) &
+            c=$!
+            pgid=$(ps -o pgid= -p "$c" | tr -d ' ')
+            if [ "$pgid" != "$c" ]; then
+                echo "child pgid=$pgid expected $c" >&2
+                kill -9 "$c" 2>/dev/null
+                exit 2
+            fi
+            echo "$c" >> "$1"
+            wait
+            """
         let ways: [(String, TimeInterval, String)] = [
             ("plain", 0.5, "#!/bin/sh\necho $$ >> \"$1\"\nsleep 40 &\necho $! >> \"$1\"\nwait\n"),
             ("child-ignores-term", 0.5, "#!/bin/sh\necho $$ >> \"$1\"\n(trap '' TERM; exec sleep 40) &\necho $! >> \"$1\"\nwait\n"),
             ("both-ignore-term", 0.5, "#!/bin/sh\ntrap '' TERM\necho $$ >> \"$1\"\n(trap '' TERM; exec sleep 40) &\necho $! >> \"$1\"\nwait\n"),
-            ("own-group", 1.5, "#!/bin/sh\necho $$ >> \"$1\"\npython3 -c 'import os, signal, sys, time; os.setpgrp(); signal.signal(signal.SIGTERM, signal.SIG_IGN); open(sys.argv[1], \"a\").write(f\"{os.getpid()}\\n\"); time.sleep(40)' \"$1\" &\nwait\n"),
+            ("own-group", 1.0, ownGroup + "\n"),
         ]
         func gone(_ pid: pid_t) -> Bool { kill(pid, 0) == -1 && errno == ESRCH }
         for (way, limit, script) in ways {
             let pids = folder.appendingPathComponent(way).path
             let began = Date()
             let out = await run(try Rig(script: script), [pids], timeout: limit)
-            #expect(out.timedOut, "\(way)")
+            #expect(out.timedOut, "\(way): code=\(out.code) stderr=\(out.stderr.debugDescription)")
             #expect(Date().timeIntervalSince(began) < wellBeforeTheProgramWouldEnd, "\(way)")
             let written = (try? String(contentsOfFile: pids, encoding: .utf8)) ?? ""
             let started = written.split(separator: "\n").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
-            #expect(started.count == 2, "\(way): \(written.debugDescription)")
+            #expect(started.count == 2, "\(way): \(written.debugDescription) stderr=\(out.stderr.debugDescription)")
             defer { for pid in started where !gone(pid) { kill(pid, SIGKILL) } }
             let until = Date().addingTimeInterval(3)
             while Date() < until, !started.allSatisfy(gone) { try await Task.sleep(nanoseconds: 50_000_000) }
