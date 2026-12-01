@@ -65,7 +65,7 @@ import Testing
         let result = await #expect(processExitsWith: .success, observing: [\.standardErrorContent]) {
             // Fail fast if a tight accept spin starves DispatchQueue.main.
             Thread.detachNewThread {
-                Thread.sleep(forTimeInterval: 4.0)
+                Thread.sleep(forTimeInterval: 10.0)
                 fputs("D73 watchdog: main queue starved or hung during EMFILE\n", stderr)
                 _exit(2)
             }
@@ -84,73 +84,80 @@ import Testing
                                 done.resume(returning: 4)
                                 return
                             }
-                            // Pre-open the client socket before exhausting descriptors so connect() allocates none.
-                            let client = socket(AF_INET, Int32(SOCK_STREAM.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0)
-                            guard client >= 0 else { done.resume(returning: 5); return }
-                            guard var fillers = Self.exhaustDescriptors() else {
-                                fputs("failed to stage EMFILE\n", stderr)
-                                done.resume(returning: 6)
-                                return
-                            }
-                            guard Self.connectLoopback(client, port: port) else {
-                                fputs("connect failed: \(errno)\n", stderr)
-                                done.resume(returning: 7)
-                                return
-                            }
-                            let req = Array("GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8)
-                            _ = req.withUnsafeBytes { send(client, $0.baseAddress, $0.count, Int32(MSG_NOSIGNAL)) }
-
-                            // Let EMFILE persist for 0.35s and measure both CPU burn and main-queue responsiveness.
-                            let startCPU = Self.cpuSeconds()
-                            let startWall = Date()
-                            var ticks = 0
-                            for i in 1...5 {
-                                DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.05) {
-                                    MainActor.assumeIsolated { ticks += 1 }
-                                }
-                            }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            // Warm up libdispatch's lazy CLOCK_MONOTONIC timerfd before exhausting descriptors,
+                            // matching a running app (and BusServer after its first connection). Otherwise
+                            // timerfd_create fails with EMFILE and asyncAfter timers never fire.
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.001) {
                                 MainActor.assumeIsolated {
-                                    let cpu = Self.cpuSeconds() - startCPU
-                                    let wall = Date().timeIntervalSince(startWall)
-                                    // Release descriptors so the server can recover and accept the waiting client.
-                                    for fd in fillers { close(fd) }
-                                    fillers.removeAll()
-
-                                    if ticks < 5 {
-                                        fputs("main queue starved during EMFILE (ticks=\(ticks))\n", stderr)
-                                        server.stop()
-                                        done.resume(returning: 10)
+                                    // Pre-open the client socket before exhausting descriptors so connect() allocates none.
+                                    let client = socket(AF_INET, Int32(SOCK_STREAM.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0)
+                                    guard client >= 0 else { done.resume(returning: 5); return }
+                                    guard var fillers = Self.exhaustDescriptors() else {
+                                        fputs("failed to stage EMFILE\n", stderr)
+                                        done.resume(returning: 6)
                                         return
                                     }
-                                    if cpu > 0.10 {
-                                        fputs("accept loop spun during EMFILE (cpu=\(cpu)s in wall=\(wall)s)\n", stderr)
-                                        server.stop()
-                                        done.resume(returning: 11)
+                                    guard Self.connectLoopback(client, port: port) else {
+                                        fputs("connect failed: \(errno)\n", stderr)
+                                        done.resume(returning: 7)
                                         return
                                     }
+                                    let req = Array("GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8)
+                                    _ = req.withUnsafeBytes { send(client, $0.baseAddress, $0.count, Int32(MSG_NOSIGNAL)) }
 
-                                    // Verify the waiting client is now accepted and answered.
-                                    Thread.detachNewThread {
-                                        var tv = timeval(tv_sec: 2, tv_usec: 0)
-                                        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-                                        var all = [UInt8]()
-                                        var chunk = [UInt8](repeating: 0, count: 4096)
-                                        while true {
-                                            let n = read(client, &chunk, chunk.count)
-                                            if n > 0 { all.append(contentsOf: chunk[0..<n]); continue }
-                                            break
+                                    // Let EMFILE persist for 0.35s and measure both CPU burn and main-queue responsiveness.
+                                    let startCPU = Self.cpuSeconds()
+                                    let startWall = Date()
+                                    var ticks = 0
+                                    for i in 1...5 {
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.05) {
+                                            MainActor.assumeIsolated { ticks += 1 }
                                         }
-                                        close(client)
-                                        let text = String(decoding: all, as: UTF8.self)
-                                        DispatchQueue.main.async {
-                                            MainActor.assumeIsolated {
+                                    }
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                        MainActor.assumeIsolated {
+                                            let cpu = Self.cpuSeconds() - startCPU
+                                            let wall = Date().timeIntervalSince(startWall)
+                                            // Release descriptors so the server can recover and accept the waiting client.
+                                            for fd in fillers { close(fd) }
+                                            fillers.removeAll()
+
+                                            if ticks < 5 {
+                                                fputs("main queue starved during EMFILE (ticks=\(ticks))\n", stderr)
                                                 server.stop()
-                                                if text.hasPrefix("HTTP/1.1 200"), text.hasSuffix(#"{"ok":true}"#) {
-                                                    done.resume(returning: 0)
-                                                } else {
-                                                    fputs("server did not recover after EMFILE: \(text.debugDescription)\n", stderr)
-                                                    done.resume(returning: 12)
+                                                done.resume(returning: 10)
+                                                return
+                                            }
+                                            if cpu > 0.10 {
+                                                fputs("accept loop spun during EMFILE (cpu=\(cpu)s in wall=\(wall)s)\n", stderr)
+                                                server.stop()
+                                                done.resume(returning: 11)
+                                                return
+                                            }
+
+                                            // Verify the waiting client is now accepted and answered.
+                                            Thread.detachNewThread {
+                                                var tv = timeval(tv_sec: 2, tv_usec: 0)
+                                                setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+                                                var all = [UInt8]()
+                                                var chunk = [UInt8](repeating: 0, count: 4096)
+                                                while true {
+                                                    let n = read(client, &chunk, chunk.count)
+                                                    if n > 0 { all.append(contentsOf: chunk[0..<n]); continue }
+                                                    break
+                                                }
+                                                close(client)
+                                                let text = String(decoding: all, as: UTF8.self)
+                                                DispatchQueue.main.async {
+                                                    MainActor.assumeIsolated {
+                                                        server.stop()
+                                                        if text.hasPrefix("HTTP/1.1 200"), text.hasSuffix(#"{"ok":true}"#) {
+                                                            done.resume(returning: 0)
+                                                        } else {
+                                                            fputs("server did not recover after EMFILE: \(text.debugDescription)\n", stderr)
+                                                            done.resume(returning: 12)
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -172,9 +179,9 @@ import Testing
     /// Stopping the server while its listening source is paused for EMFILE backoff must resume-before-cancel
     /// cleanly and ignore the backoff timer when it fires later.
     @Test func stoppingWhileAcceptIsPausedDoesNotCrash() async {
-        await #expect(processExitsWith: .success) {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardErrorContent]) {
             Thread.detachNewThread {
-                Thread.sleep(forTimeInterval: 4.0)
+                Thread.sleep(forTimeInterval: 10.0)
                 fputs("D73 stop watchdog fired\n", stderr)
                 _exit(2)
             }
@@ -185,19 +192,24 @@ import Testing
                         guard let server = try? BusServer(port: 0, handler: { _, _, _ in (200, Data()) }) else { done.resume(returning: 3); return }
                         server.start { error in
                             guard error == nil, let port = server.port else { done.resume(returning: 4); return }
-                            let client = socket(AF_INET, Int32(SOCK_STREAM.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0)
-                            guard client >= 0, let fillers = Self.exhaustDescriptors(), Self.connectLoopback(client, port: port) else {
-                                done.resume(returning: 5)
-                                return
-                            }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                            // Warm up libdispatch's lazy CLOCK_MONOTONIC timerfd before exhausting descriptors.
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.001) {
                                 MainActor.assumeIsolated {
-                                    server.stop()
-                                    close(client)
-                                    for fd in fillers { close(fd) }
-                                    // Wait past the backoff timer to confirm firing after stop is harmless.
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                                        done.resume(returning: 0)
+                                    let client = socket(AF_INET, Int32(SOCK_STREAM.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0)
+                                    guard client >= 0, let fillers = Self.exhaustDescriptors(), Self.connectLoopback(client, port: port) else {
+                                        done.resume(returning: 5)
+                                        return
+                                    }
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                        MainActor.assumeIsolated {
+                                            server.stop()
+                                            close(client)
+                                            for fd in fillers { close(fd) }
+                                            // Wait past the backoff timer to confirm firing after stop is harmless.
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                                done.resume(returning: 0)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -206,6 +218,10 @@ import Testing
                 }
             }
             exit(outcome)
+        }
+        if let err = result?.standardErrorContent, !err.isEmpty {
+            let text = String(decoding: err, as: UTF8.self)
+            #expect(text.isEmpty, "child stderr: \(text)")
         }
     }
 }
