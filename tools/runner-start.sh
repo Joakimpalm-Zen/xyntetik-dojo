@@ -373,12 +373,15 @@ if [ "$mode" != "--pick" ] && held=$(taken) && [ -n "$held" ]; then
 fi
 runner=$(find_runner)
 # The local override, when there is one: ~/.dojo/runner/local, one key=value a line:
-#   file=/path/to/model.gguf        the file to serve; it must exist
+#   file=/path/to/model.gguf        the file to serve: an absolute path, and it must exist
 #   args=-c 32768 --kv q8           Runner's serve arguments, split on whitespace and passed as words
 #   env=NAME=VALUE NAME2=VALUE2     Runner's environment, NAME=VALUE tokens only
 # Empty lines and lines starting with # are skipped. Nothing in it is evaluated by the shell: no expansion, no
 # globbing, no command substitution. A key it does not know, a malformed line, an env token that is not NAME=VALUE,
-# an argument the script sets itself, or a file that is not there stops the start with the reason (exit 6).
+# an argument the script sets itself, a file that is not there, or a relative path stops the start with the reason
+# (exit 6). A roster choice beside it is never passed over silently: DOJO_RUNNER_MODEL set for this start conflicts
+# with the override and stops the start (exit 6); a remembered choice (~/.dojo/runner/model) is not used while the
+# override is in place, and a note says so.
 local_conf="$home/local"
 refuse_local() { note "$local_conf: $1; nothing is served (fix it, or remove the file to serve from the roster)."; exit 6; }
 serve_local() {
@@ -396,7 +399,19 @@ serve_local() {
         esac
     done < "$local_conf"
     [ -n "$file" ] || refuse_local "it names no file (a line file=/path/to/model.gguf)"
+    if [ -n "$pin" ]; then
+        note "DOJO_RUNNER_MODEL names the roster model $pin and the local override in $local_conf names $file: two models"
+        note "asked for at once; nothing is served. Unset DOJO_RUNNER_MODEL to serve the file, or remove $local_conf to serve $pin."
+        exit 6
+    fi
+    case $file in
+        /*) ;;
+        *) refuse_local "file= must be an absolute path (starting with /), and '$file' is not" ;;
+    esac
     [ -f "$file" ] || refuse_local "it names $file, which is not there"
+    if [ -s "$home/model" ]; then
+        note "The remembered roster choice ($(head -1 "$home/model")) is not used while the local override in $local_conf is in place."
+    fi
     set -f   # the words below are split on whitespace and never expanded
     for word in $args; do
         case $word in
