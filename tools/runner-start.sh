@@ -20,6 +20,9 @@
 # context below 16384 is served, and a model trained for less is skipped: pi keeps 4096 tokens of the
 # context for itself and its prompt takes about 2000, so a smaller context leaves a pi pane no room to
 # answer (at 4096 every request asks for one token). `--pick` prints the choice and stops.
+# A local override: ~/.dojo/runner/local, written by hand on this machine and kept in no repository, names one GGUF
+# file to serve instead of the roster (file=, args= and env= lines; see serve_local below). With it the roster is not
+# read; when it names a file that is not there, nothing is served (exit 6), never another model in its place.
 # A Runner pane on another host (D12) sets three more: DOJO_RUNNER_PORT, the port to serve on (8080 when
 # unset; a host's own 8080 may be someone else's); DOJO_RUNNER_MODEL, one roster id to serve instead of the
 # largest that fits; and DOJO_RUNNER_TRAY=off. A Runner started over ssh never raises a tray: the pane owns
@@ -369,6 +372,53 @@ if [ "$mode" != "--pick" ] && held=$(taken) && [ -n "$held" ]; then
     exit 5
 fi
 runner=$(find_runner)
+# The local override, when there is one: ~/.dojo/runner/local, one key=value a line:
+#   file=/path/to/model.gguf        the file to serve; it must exist
+#   args=-c 32768 --kv q8           Runner's serve arguments, split on whitespace and passed as words
+#   env=NAME=VALUE NAME2=VALUE2     Runner's environment, NAME=VALUE tokens only
+# Empty lines and lines starting with # are skipped. Nothing in it is evaluated by the shell: no expansion, no
+# globbing, no command substitution. A key it does not know, a malformed line, an env token that is not NAME=VALUE,
+# an argument the script sets itself, or a file that is not there stops the start with the reason (exit 6).
+local_conf="$home/local"
+refuse_local() { note "$local_conf: $1; nothing is served (fix it, or remove the file to serve from the roster)."; exit 6; }
+serve_local() {
+    file="" args="" envs=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in ''|'#'*) continue ;; esac
+        key=${line%%=*}
+        [ "$key" != "$line" ] || refuse_local "'$line' is not key=value"
+        value=${line#*=}
+        case $key in
+            file) file=$value ;;
+            args) args=$value ;;
+            env) envs=$value ;;
+            *) refuse_local "unknown key '$key' (file, args and env are known)" ;;
+        esac
+    done < "$local_conf"
+    [ -n "$file" ] || refuse_local "it names no file (a line file=/path/to/model.gguf)"
+    [ -f "$file" ] || refuse_local "it names $file, which is not there"
+    set -f   # the words below are split on whitespace and never expanded
+    for word in $args; do
+        case $word in
+            -m|--model|-hf|--hf|--serve|--port|--tray) refuse_local "args may not set $word; this script sets it" ;;
+        esac
+    done
+    for pair in $envs; do
+        name=${pair%%=*}
+        case $name in
+            ''|[0-9]*|*[!A-Za-z0-9_]*) refuse_local "env '$pair' is not NAME=VALUE" ;;
+        esac
+        [ "$name" != "$pair" ] || refuse_local "env '$pair' is not NAME=VALUE"
+    done
+    serve="--serve --port $port${tray:+ $tray}"
+    say "Serving $file${args:+ $args} (the local override in $local_conf)"
+    [ -z "$envs" ] || note "Runner's environment from $local_conf: $envs"
+    note "Runner's serve arguments: $serve${args:+ $args}"
+    if [ "$mode" = "--pick" ]; then exit 0; fi
+    # shellcheck disable=SC2086
+    exec env $envs "$runner" -m "$file" $serve $args
+}
+if [ -e "$local_conf" ]; then serve_local; fi
 list_fits "$runner"
 [ -s "$home/fits" ] || { note "No roster model keeps its resident weights within $share of $within."; exit 3; }
 chosen=""
