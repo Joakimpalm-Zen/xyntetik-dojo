@@ -19,7 +19,7 @@ case "$*" in
         else printf '{"gpu":{"backend":"metal","unified_memory":true}}\n'; fi
         exit 0 ;;
     # what runner-start.sh executes to serve, said back so a test can read it
-    *" --serve "*) echo "SERVE $*"; exit 0 ;;
+    *" --serve "*) echo "SERVE $*"; [ -z "${LOCAL_A:-}${LOCAL_B:-}" ] || echo "ENV LOCAL_A=${LOCAL_A:-} LOCAL_B=${LOCAL_B:-}"; exit 0 ;;
     *30B*) echo "  weights       16.33 GiB"; echo "  hot set       2.02 GiB  (only the routed experts a token actually uses)"
            echo "  verdict       FITS WITH --kv fp4 — a q8 cache is 0.12 GiB over; fp4 halves it again" ;;
     *Bolt*) echo "  weights       5.76 GiB"; echo "  hot set       2.97 GiB  (weights streamed per token)"
@@ -247,4 +247,59 @@ got=$(SERVE_HOME="$tmp/pinhome" STUB_AVAIL=0.85 serve env DOJO_RUNNER_MODEL=qwen
 [ "$(ls "$tmp/pinhome/heads")" = "bartowski-Qwen_Qwen3-4B-GGUF-Qwen_Qwen3-4B-Q4_K_M.gguf" ] || fail "only the pinned head may be fetched: $(ls "$tmp/pinhome/heads")"
 if SERVE_HOME="$tmp/pinhome" STUB_AVAIL=0.85 serve env DOJO_RUNNER_MODEL=no-such-model >/dev/null; then fail "an unknown pin must stop the start"; fi
 grep -q "DOJO_RUNNER_MODEL is 'no-such-model', which is not a roster text model" "$tmp/log" || fail "an unknown pin must be named"
+# The local override: ~/.dojo/runner/local names one file, its arguments and its environment; the roster is not read.
+mkdir -p "$tmp/lochome" "$tmp/models"
+printf 'GGUF' > "$tmp/models/placeholder-model.gguf"
+loc() { printf '%s\n' "$@" > "$tmp/lochome/local"; }
+lserve() { env -u SSH_CONNECTION -u DOJO_RUNNER_TRAY LC_ALL=C DOJO_RUNNER_HOME="$tmp/lochome" PATH="$tmp/bin:$PATH" "$@" sh "$here/runner-start.sh" 2>"$tmp/log"; }
+loc "# a comment and an empty line are skipped" "" "file=$tmp/models/placeholder-model.gguf" "args=-c 8192 --kv q8" "env=LOCAL_A=1 LOCAL_B=x=y"
+got=$(STUB_AVAIL=0.85 lserve env | grep -E '^(SERVE|ENV) ')
+want="SERVE -m $tmp/models/placeholder-model.gguf --serve --port 8080 -c 8192 --kv q8
+ENV LOCAL_A=1 LOCAL_B=x=y"
+[ "$got" = "$want" ] || fail "local override serve: got '$got'"
+[ ! -e "$tmp/lochome/model-tiers.json" ] && [ ! -e "$tmp/lochome/fits" ] || fail "the local override must not read the roster"
+grep -q "Runner's environment from $tmp/lochome/local: LOCAL_A=1 LOCAL_B=x=y" "$tmp/log" || fail "the override's environment must be said"
+got=$(STUB_AVAIL=0.85 lserve env DOJO_RUNNER_TRAY=off sh "$here/runner-start.sh" --pick)
+[ "$got" = "Serving $tmp/models/placeholder-model.gguf -c 8192 --kv q8 (the local override in $tmp/lochome/local)" ] || fail "local override --pick: got '$got'"
+# Nothing is evaluated: a glob and a command substitution reach Runner as the words they are.
+loc "file=$tmp/models/placeholder-model.gguf" 'args=-c 8192 * $(touch '"$tmp"'/ran)'
+got=$(STUB_AVAIL=0.85 lserve env | grep -E '^(SERVE|ENV) ')
+[ "$got" = "SERVE -m $tmp/models/placeholder-model.gguf --serve --port 8080 -c 8192 * \$(touch $tmp/ran)" ] || fail "args must pass as words: got '$got'"
+[ ! -e "$tmp/ran" ] || fail "args must never be run as a command"
+# Each refusal stops the start with its reason, and nothing is served in its place.
+refused() {   # $1: the reason wanted in the log; the local file is already written
+    if out=$(STUB_AVAIL=0.85 lserve env); then fail "refusal '$1': the start went on ($out)"; fi
+    [ -z "$out" ] || fail "refusal '$1': something was served ($out)"
+    grep -q "$1" "$tmp/log" || fail "refusal '$1': the reason is missing"
+}
+loc "file=$tmp/models/not-here.gguf"; refused "it names $tmp/models/not-here.gguf, which is not there"
+loc "args=-c 8192"; refused "it names no file"
+loc "file=$tmp/models/placeholder-model.gguf" "model=x"; refused "unknown key 'model'"
+loc "file=$tmp/models/placeholder-model.gguf" "just words"; refused "'just words' is not key=value"
+loc "file=$tmp/models/placeholder-model.gguf" "args=-c 8192 --port 9000"; refused "args may not set --port"
+loc "file=$tmp/models/placeholder-model.gguf" "args=-hf x/y:z"; refused "args may not set -hf"
+loc "file=$tmp/models/placeholder-model.gguf" "env=1BAD=x"; refused "env '1BAD=x' is not NAME=VALUE"
+loc "file=$tmp/models/placeholder-model.gguf" "env=A-B=1"; refused "env 'A-B=1' is not NAME=VALUE"
+loc "file=$tmp/models/placeholder-model.gguf" "env=NOVALUE"; refused "env 'NOVALUE' is not NAME=VALUE"
+loc "file=$tmp/models/placeholder-model.gguf" 'env=$(touch '"$tmp"'/ran2)=1'; refused "is not NAME=VALUE"
+[ ! -e "$tmp/ran2" ] || fail "env must never be run as a command"
+loc "file=models/placeholder-model.gguf"; refused "file= must be an absolute path (starting with /), and 'models/placeholder-model.gguf' is not"
+# A roster choice beside the override is never passed over silently. DOJO_RUNNER_MODEL for this start conflicts with
+# it: nothing is served, in a start or a pick, and both are named.
+loc "file=$tmp/models/placeholder-model.gguf"
+if out=$(STUB_AVAIL=0.85 lserve env DOJO_RUNNER_MODEL=qwen3-4b); then fail "DOJO_RUNNER_MODEL beside the override must stop the start ($out)"; fi
+[ -z "$out" ] || fail "DOJO_RUNNER_MODEL beside the override: something was served ($out)"
+grep -q "DOJO_RUNNER_MODEL names the roster model qwen3-4b and the local override in $tmp/lochome/local names $tmp/models/placeholder-model.gguf" "$tmp/log" || fail "the conflict must name both"
+grep -q "Unset DOJO_RUNNER_MODEL to serve the file, or remove $tmp/lochome/local to serve qwen3-4b" "$tmp/log" || fail "the conflict must say which to remove"
+if STUB_AVAIL=0.85 lserve env DOJO_RUNNER_MODEL=qwen3-4b sh "$here/runner-start.sh" --pick >/dev/null; then fail "--pick must refuse the conflict too"; fi
+grep -q "two models" "$tmp/log" || fail "--pick must say the conflict"
+# A remembered choice is not used while the override is in place, and a note says so, in a start and a pick.
+printf 'bartowski/Qwen_Qwen3-4B-GGUF:Qwen_Qwen3-4B-Q4_K_M\n' > "$tmp/lochome/model"
+got=$(STUB_AVAIL=0.85 lserve env | grep -E '^(SERVE|ENV) ')
+[ "$got" = "SERVE -m $tmp/models/placeholder-model.gguf --serve --port 8080" ] || fail "the override with a remembered choice: got '$got'"
+grep -q "The remembered roster choice (bartowski/Qwen_Qwen3-4B-GGUF:Qwen_Qwen3-4B-Q4_K_M) is not used while the local override in $tmp/lochome/local is in place." "$tmp/log" || fail "the unused remembered choice must be noted"
+got=$(STUB_AVAIL=0.85 lserve env sh "$here/runner-start.sh" --pick)
+[ "$got" = "Serving $tmp/models/placeholder-model.gguf (the local override in $tmp/lochome/local)" ] || fail "--pick with a remembered choice: got '$got'"
+grep -q "The remembered roster choice" "$tmp/log" || fail "--pick must note the unused remembered choice"
+rm -f "$tmp/lochome/local" "$tmp/lochome/model"
 echo "runner-start ok"
