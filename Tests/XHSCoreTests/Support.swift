@@ -56,7 +56,7 @@ final class MockIO: PaneIO {
         case .codex: return "\n› Ask Codex to do anything\n\n  status · line\n"
         // agy 1.5.9 (D38): its composer between two ruled lines, its status line in the first column under it
         case .agy: return MockIO.agyRule + "\n>\n" + MockIO.agyRule + "\nUsage: 5h 90% left, resets at 13:00 · week 90% left\n"
-        case .pi, .runner, .shell: return ""
+        case .pi, .harness, .runner, .shell: return ""
         }
     }
 
@@ -76,7 +76,7 @@ final class MockIO: PaneIO {
             // later rows set in by two spaces, a long paste as its stand-in, which counts every row
             let shown = rows.count > 4 ? ["[Pasted text #1 +\(rows.count) lines]"] : [rows[0]] + rows.dropFirst().map { "  " + $0 }
             return agyRule + "\n> " + shown.joined(separator: "\n") + "\n" + agyRule + "\nUsage: 5h 90% left, resets at 13:00 · week 90% left\n"
-        case .pi, .runner, .shell:
+        case .pi, .harness, .runner, .shell:
             return ""
         }
     }

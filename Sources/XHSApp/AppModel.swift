@@ -454,6 +454,10 @@ final class AppModel: NSObject, ObservableObject {
             session = Launcher.piSession(saved: saved, host: host, listed: listed, newId: UUID().uuidString.lowercased())
             bus.setSession(view.paneName, session)
             savePanes()
+        } else if kind == .harness {
+            session = saved ?? UUID().uuidString.lowercased()
+            bus.setSession(view.paneName, session)
+            savePanes()
         }
         if Launcher.startsFresh(kind: kind, reopened: reopened, saved: saved, session: session),
            let index = items.firstIndex(where: { $0.view === view }) {
@@ -463,7 +467,7 @@ final class AppModel: NSObject, ObservableObject {
         if smoke, HarnessKind.pickable.contains(kind) { return }
         var model: String?
         var piRunnerURL: String?
-        if kind == .pi, host.isEmpty {
+        if kind.usesRunner, host.isEmpty {
             let runner = await runnerForLocalPi()
             guard items.contains(where: { $0.view === view }) else { return }
             guard let runner else {
@@ -476,9 +480,9 @@ final class AppModel: NSObject, ObservableObject {
             if runner.url != Launcher.runnerURL { piRunnerURL = runner.url }
             bus.setModel(view.paneName, runner.model)
         }
-        // A pi pane on a host with a Dojo Runner pane uses that Runner, on Dojo's port there (D12); without
+        // A local-runner pane on a host with a Dojo Runner pane uses that Runner, on Dojo's port there (D12); without
         // one it uses the host's own 8080, as before.
-        if kind == .pi, !host.isEmpty, runnerPane(host: host) != nil { piRunnerURL = Launcher.hostRunnerURL }
+        if kind.usesRunner, !host.isEmpty, runnerPane(host: host) != nil { piRunnerURL = Launcher.hostRunnerURL }
         // A remote host is asked which shell it runs commands in: cmd.exe (Windows) or a POSIX shell.
         var remoteShell = RemoteShell.posix
         var msysBash: String?

@@ -346,7 +346,7 @@ import Testing
     }
 
     @Test func agyIsInThePickerWithItsOwnPrompts() {
-        #expect(HarnessKind.pickable == [.claude, .codex, .pi, .agy])
+        #expect(HarnessKind.pickable == [.claude, .codex, .pi, .agy, .harness])
         #expect(HarnessKind.agy.title == "Antigravity" && HarnessKind.agy.isAgent)
         #expect(PaneNames.next(for: .agy, taken: ["agy-1"]) == "agy-2")
         #expect(Permissions.canAsk(.agy))

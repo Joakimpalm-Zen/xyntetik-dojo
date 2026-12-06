@@ -9,13 +9,16 @@ private let systemWrite = Glibc.write
 /// The harness a pane runs. `runner` is the local model server the pi panes talk to, not a harness:
 /// messages are never sent to it. `shell` exists only for the launch smoke test.
 public enum HarnessKind: String, Codable, CaseIterable, Sendable {
-    case claude, codex, pi, agy, runner, shell
+    case claude, codex, pi, agy, harness, runner, shell
 
     /// The coding agents the picker offers in its first row; Runner has a row of its own.
-    public static let pickable: [HarnessKind] = [.claude, .codex, .pi, .agy]
+    public static let pickable: [HarnessKind] = [.claude, .codex, .pi, .agy, .harness]
 
     /// A coding agent, which a coordinator's roles apply to (D21.2); Runner and the shell are not.
     public var isAgent: Bool { HarnessKind.pickable.contains(self) }
+
+    /// A local-model harness backed by Xyntetik Runner.
+    public var usesRunner: Bool { self == .pi || self == .harness }
 
     public var title: String {
         switch self {
@@ -23,6 +26,7 @@ public enum HarnessKind: String, Codable, CaseIterable, Sendable {
         case .codex: return "Codex"
         case .pi: return "pi"
         case .agy: return "Antigravity"
+        case .harness: return "Harness"
         case .runner: return "Runner"
         case .shell: return "Shell"
         }
@@ -56,12 +60,14 @@ public enum SessionId {
 /// shell are not agents.
 public enum Permissions {
     /// The harness has permission prompts the tick can switch off.
-    public static func canAsk(_ kind: HarnessKind) -> Bool { kind == .claude || kind == .codex || kind == .agy }
+    public static func canAsk(_ kind: HarnessKind) -> Bool {
+        kind == .claude || kind == .codex || kind == .agy || kind == .harness
+    }
 
     /// The pane acts without the harness asking first; its header says so.
     public static func unrestricted(_ kind: HarnessKind, ticked: Bool) -> Bool {
         switch kind {
-        case .claude, .codex, .agy: return ticked
+        case .claude, .codex, .agy, .harness: return ticked
         case .pi: return true
         case .runner, .shell: return false
         }
