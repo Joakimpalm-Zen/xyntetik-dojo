@@ -948,11 +948,28 @@ public final class Bus {
     }
 
     private func applyHook(_ pane: Pane, _ event: [String: Any]) {
+        let hookName = event["hook_event_name"] as? String
+        let incomingSessionId: String? = (event["session_id"] as? String).flatMap { SessionId.isValid($0) ? $0 : nil }
+        let incomingSeq: Int64? = Bus.jsonInt64(event["seq"]).flatMap { $0 >= 0 ? $0 : nil }
+        // DH8.1.1: reject any stale sequenced hook before mutating model, resume sessionId,
+        // task progress, or pane lifecycle state.
+        if let seq = incomingSeq, let prev = pane.progressSeq, seq <= prev {
+            return
+        }
+        if hookName == "TaskProgress" {
+            if pane.state != .exited {
+                applyTaskProgress(pane, event, sessionId: incomingSessionId, seq: incomingSeq)
+            }
+            return
+        }
+        if let seq = incomingSeq {
+            pane.progressSeq = seq
+        }
         // SessionStart may carry `model`; Claude Code's PostModelSwitch carries the new one as `to_model`.
         var named = (event["to_model"] ?? event["model"]) as? String
         // D29: a resumed Claude Code session's SessionStart names no model, and its transcript does. Only on this
         // Mac: a pane on a host has its transcript there.
-        if named?.isEmpty ?? true, event["hook_event_name"] as? String == "SessionStart", pane.kind == .claude,
+        if named?.isEmpty ?? true, hookName == "SessionStart", pane.kind == .claude,
            pane.host.isEmpty, let path = event["transcript_path"] as? String {
             named = Transcript.lastModel(at: path)
         }
@@ -961,56 +978,37 @@ public final class Bus {
             onChange?()
         }
         pane.quietSince = nil
-        let hookName = event["hook_event_name"] as? String
-        let incomingSessionId: String? = (event["session_id"] as? String).flatMap { SessionId.isValid($0) ? $0 : nil }
-        let incomingSeq: Int64? = Bus.jsonInt64(event["seq"]).flatMap { $0 >= 0 ? $0 : nil }
         // Not SessionStart/TaskProgress: a session with no turn yet has nothing to resume, and resuming it fails.
-        if hookName != "SessionStart", hookName != "TaskProgress", let id = incomingSessionId, id != pane.sessionId {
+        if hookName != "SessionStart", let id = incomingSessionId, id != pane.sessionId {
             pane.sessionId = id
             onSession?()
         }
-        // DH8.1.1: keep Deshi checklist progress tied to the originating pane and active session,
-        // respecting optional monotonic `seq` ordering metadata so out-of-order hooks never
-        // restore a cleared checklist or clobber a newer session's progress.
-        let isStaleSeq: Bool = {
-            guard let seq = incomingSeq, let prev = pane.progressSeq else { return false }
-            return seq <= prev
-        }()
+        // Keep Deshi checklist progress tied to the originating pane and active session.
         if hookName == "SessionStart" {
-            if !isStaleSeq {
-                if let seq = incomingSeq { pane.progressSeq = seq }
-                if let id = incomingSessionId {
-                    if pane.progressSessionId != id {
-                        pane.progressSessionId = id
-                        if incomingSeq == nil { pane.progressSeq = nil }
-                        if pane.taskProgress != nil && pane.taskProgress?.sessionId != id {
-                            pane.taskProgress = nil
-                            onChange?()
-                        }
-                    }
-                } else {
-                    pane.progressSessionId = nil
+            if let id = incomingSessionId {
+                if pane.progressSessionId != id {
+                    pane.progressSessionId = id
                     if incomingSeq == nil { pane.progressSeq = nil }
-                    if pane.taskProgress != nil {
+                    if pane.taskProgress != nil && pane.taskProgress?.sessionId != id {
                         pane.taskProgress = nil
                         onChange?()
                     }
                 }
-            }
-        } else if hookName != "TaskProgress", let id = incomingSessionId, !isStaleSeq {
-            if let seq = incomingSeq { pane.progressSeq = seq }
-            if pane.progressSessionId != id {
-                pane.progressSessionId = id
+            } else {
+                pane.progressSessionId = nil
                 if incomingSeq == nil { pane.progressSeq = nil }
-                if pane.taskProgress != nil && pane.taskProgress?.sessionId != id {
+                if pane.taskProgress != nil {
                     pane.taskProgress = nil
                     onChange?()
                 }
             }
-        }
-        if hookName == "TaskProgress", pane.state != .exited {
-            applyTaskProgress(pane, event, sessionId: incomingSessionId, seq: incomingSeq)
-            return
+        } else if let id = incomingSessionId, pane.progressSessionId != id {
+            pane.progressSessionId = id
+            if incomingSeq == nil { pane.progressSeq = nil }
+            if pane.taskProgress != nil && pane.taskProgress?.sessionId != id {
+                pane.taskProgress = nil
+                onChange?()
+            }
         }
         // The harness took the composer (as a prompt, or as a local command or shell line that pi reports
         // as UserInputSubmitted): it is empty now, unless keys came after the Enter that sent it, in which

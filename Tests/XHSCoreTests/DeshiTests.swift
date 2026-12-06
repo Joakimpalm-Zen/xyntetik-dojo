@@ -260,5 +260,16 @@ import Testing
         // A genuinely newer SessionStart for s3 (seq 6) clears s2's progress.
         #expect(sendHook(["hook_event_name": "SessionStart", "session_id": "s3", "seq": 6]) == 200)
         #expect(bus.info("bee")?.progress == nil)
+
+        // Delayed Stop from an earlier session (seq 7) arriving after session s4 has started
+        // and entered running (seq 8, 9) must NOT overwrite s4's resume sessionId or flip state to idle.
+        #expect(sendHook(["hook_event_name": "SessionStart", "session_id": "s4", "seq": 8]) == 200)
+        #expect(sendHook(["hook_event_name": "UserPromptSubmit", "session_id": "s4", "seq": 9, "prompt": "work"]) == 200)
+        #expect(bus.sessionId("bee") == "s4")
+        #expect(bus.info("bee")?.state == .running)
+
+        #expect(sendHook(["hook_event_name": "Stop", "session_id": "s3", "seq": 7]) == 200)
+        #expect(bus.sessionId("bee") == "s4", "delayed Stop must not restore older resume session")
+        #expect(bus.info("bee")?.state == .running, "delayed Stop must not mark active session idle")
     }
 }
