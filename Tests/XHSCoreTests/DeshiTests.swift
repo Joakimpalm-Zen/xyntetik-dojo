@@ -104,4 +104,124 @@ import Testing
         let restored = try #require(RunnerLocalOverride.load(in: dir))
         #expect(restored.active)
     }
+
+    @MainActor
+    @Test func taskProgressDeliveryClearingAndSessionSwitch() throws {
+        let bus = Bus()
+        bus.submitDelay = 0
+        var changes = 0
+        bus.onChange = { changes += 1 }
+        let beeToken = bus.add(name: "bee", kind: .deshi, io: MockIO())
+        let owlToken = bus.add(name: "owl", kind: .deshi, io: MockIO())
+
+        func sendHook(_ token: String, _ payload: [String: Any]) -> Int {
+            let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+            return bus.handle(path: "/hook", token: token, body: data).status
+        }
+
+        // SessionStart binds bee to session s1 without setting resume sessionId yet.
+        #expect(sendHook(beeToken, ["hook_event_name": "SessionStart", "model": "kvist-14b", "session_id": "sess-1"]) == 200)
+        #expect(bus.info("bee")?.state == .idle)
+        #expect(bus.sessionId("bee") == nil)
+
+        // Delivery: TaskProgress updates counts + active task on bee only (and does not change state or resume sessionId).
+        changes = 0
+        #expect(sendHook(beeToken, [
+            "hook_event_name": "TaskProgress",
+            "session_id": "sess-1",
+            "done": 1,
+            "total": 3,
+            "active": "Wire Bus.swift\nwith control\u{001B}[31m",
+            "tasks": [["id": "t1", "content": "Wire Bus.swift", "status": "in_progress"]],
+        ]) == 200)
+        #expect(changes == 1)
+        let info1 = try #require(bus.info("bee"))
+        #expect(info1.state == .idle)
+        #expect(bus.sessionId("bee") == nil)
+        #expect(info1.progress == Bus.TaskProgress(sessionId: "sess-1", done: 1, total: 3, active: "Wire Bus.swiftwith control[31m"))
+        #expect(info1.progress?.summary() == "1/3 \u{00B7} Wire Bus.swiftwith control[31m")
+        #expect(bus.info("owl")?.progress == nil)
+
+        // Another pane cannot spoof bee's progress by naming "pane": "bee" in the body.
+        #expect(sendHook(owlToken, [
+            "hook_event_name": "TaskProgress",
+            "pane": "bee",
+            "session_id": "owl-1",
+            "done": 2,
+            "total": 2,
+            "active": "Owl work",
+        ]) == 200)
+        #expect(bus.info("bee")?.progress?.done == 1)
+        #expect(bus.info("owl")?.progress?.done == 2)
+
+        // LiveState publishes progress to live.json for Bocka without leaking session_id.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-progress-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let live = LiveState(url: dir.appendingPathComponent("live.json"))
+        live.write(bus.all)
+        let rawLive = try String(contentsOf: live.url, encoding: .utf8)
+        #expect(!rawLive.contains("sess-1"))
+        #expect(!rawLive.contains("owl-1"))
+        let livePanes = try #require(LiveState.read(live.url))
+        let beeLive = try #require(livePanes.first { $0["name"] as? String == "bee" })
+        let beeProg = try #require(beeLive["progress"] as? [String: Any])
+        #expect((beeProg["done"] as? NSNumber)?.intValue == 1)
+        #expect((beeProg["total"] as? NSNumber)?.intValue == 3)
+        #expect(beeProg["active"] as? String == "Wire Bus.swiftwith control[31m")
+
+        // Clearing: total == 0 clears progress and drops "progress" from live.json.
+        #expect(sendHook(beeToken, [
+            "hook_event_name": "TaskProgress",
+            "session_id": "sess-1",
+            "done": 0,
+            "total": 0,
+            "tasks": [],
+        ]) == 200)
+        #expect(bus.info("bee")?.progress == nil)
+        live.write(bus.all)
+        let clearedLive = try #require(LiveState.read(live.url))
+        let beeCleared = try #require(clearedLive.first { $0["name"] as? String == "bee" })
+        #expect(beeCleared["progress"] == nil)
+
+        // Restore progress in sess-1, then switch to sess-2 via SessionStart -> stale progress clears.
+        #expect(sendHook(beeToken, [
+            "hook_event_name": "TaskProgress",
+            "session_id": "sess-1",
+            "done": 2,
+            "total": 4,
+            "active": "Old session step",
+        ]) == 200)
+        #expect(bus.info("bee")?.progress?.done == 2)
+
+        #expect(sendHook(beeToken, [
+            "hook_event_name": "SessionStart",
+            "model": "kvist-14b",
+            "session_id": "sess-2",
+        ]) == 200)
+        #expect(bus.info("bee")?.progress == nil)
+
+        // A late/stale TaskProgress from sess-1 is ignored after switching to sess-2.
+        #expect(sendHook(beeToken, [
+            "hook_event_name": "TaskProgress",
+            "session_id": "sess-1",
+            "done": 3,
+            "total": 4,
+            "active": "Stale update",
+        ]) == 200)
+        #expect(bus.info("bee")?.progress == nil)
+
+        // TaskProgress for the new session sess-2 is accepted cleanly.
+        #expect(sendHook(beeToken, [
+            "hook_event_name": "TaskProgress",
+            "session_id": "sess-2",
+            "done": 1,
+            "total": 2,
+            "active": "New session step",
+        ]) == 200)
+        #expect(bus.info("bee")?.progress == Bus.TaskProgress(sessionId: "sess-2", done: 1, total: 2, active: "New session step"))
+
+        // Pane exit clears progress cleanly.
+        bus.setState("bee", .exited)
+        #expect(bus.info("bee")?.progress == nil)
+    }
 }

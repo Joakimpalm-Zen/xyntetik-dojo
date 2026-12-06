@@ -45,8 +45,12 @@ public final class LiveState {
     public func contents(_ panes: [Bus.Info]) -> Data {
         let format = ISO8601DateFormatter()
         let list: [[String: Any]] = panes.map { p in
-            ["name": p.name, "kind": p.kind.rawValue, "host": p.host, "state": p.state.rawValue,
-             "since": format.string(from: p.since), "label": p.label]
+            var entry: [String: Any] = [
+                "name": p.name, "kind": p.kind.rawValue, "host": p.host, "state": p.state.rawValue,
+                "since": format.string(from: p.since), "label": p.label
+            ]
+            if let progress = p.progress { entry["progress"] = progress.liveJSON }
+            return entry
         }
         let object: [String: Any] = ["pid": Int(pid), "started": format.string(from: started), "panes": list]
         var data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data()
