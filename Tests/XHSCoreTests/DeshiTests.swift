@@ -224,4 +224,41 @@ import Testing
         bus.setState("bee", .exited)
         #expect(bus.info("bee")?.progress == nil)
     }
+
+    @MainActor
+    @Test func taskProgressSeqPreventsReorderedClearAndSessionSwitchRaces() throws {
+        let bus = Bus()
+        bus.submitDelay = 0
+        let beeToken = bus.add(name: "bee", kind: .deshi, io: MockIO())
+
+        func sendHook(_ payload: [String: Any]) -> Int {
+            let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+            return bus.handle(path: "/hook", token: beeToken, body: data).status
+        }
+
+        // Session 1 starts (seq 1).
+        #expect(sendHook(["hook_event_name": "SessionStart", "session_id": "s1", "seq": 1]) == 200)
+
+        // Reordered clear: clear (seq 3) arrives BEFORE the preceding nonempty snapshot (seq 2).
+        #expect(sendHook(["hook_event_name": "TaskProgress", "session_id": "s1", "seq": 3, "done": 0, "total": 0]) == 200)
+        #expect(bus.info("bee")?.progress == nil)
+        #expect(sendHook(["hook_event_name": "TaskProgress", "session_id": "s1", "seq": 2, "done": 1, "total": 3, "active": "Stale work"]) == 200)
+        #expect(bus.info("bee")?.progress == nil, "delayed older snapshot must not resurrect cleared progress")
+
+        // Reordered session switch: s2's first TaskProgress (seq 5) arrives BEFORE s2's SessionStart (seq 4).
+        #expect(sendHook(["hook_event_name": "TaskProgress", "session_id": "s2", "seq": 5, "done": 1, "total": 2, "active": "New s2 task"]) == 200)
+        #expect(bus.info("bee")?.progress == Bus.TaskProgress(sessionId: "s2", done: 1, total: 2, active: "New s2 task"))
+
+        // Late SessionStart for s2 (seq 4) must NOT clobber s2's newer TaskProgress (seq 5).
+        #expect(sendHook(["hook_event_name": "SessionStart", "session_id": "s2", "seq": 4]) == 200)
+        #expect(bus.info("bee")?.progress == Bus.TaskProgress(sessionId: "s2", done: 1, total: 2, active: "New s2 task"))
+
+        // Late stale TaskProgress from s1 (seq 3) must remain ignored.
+        #expect(sendHook(["hook_event_name": "TaskProgress", "session_id": "s1", "seq": 3, "done": 2, "total": 2, "active": "Old s1"]) == 200)
+        #expect(bus.info("bee")?.progress == Bus.TaskProgress(sessionId: "s2", done: 1, total: 2, active: "New s2 task"))
+
+        // A genuinely newer SessionStart for s3 (seq 6) clears s2's progress.
+        #expect(sendHook(["hook_event_name": "SessionStart", "session_id": "s3", "seq": 6]) == 200)
+        #expect(bus.info("bee")?.progress == nil)
+    }
 }

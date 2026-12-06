@@ -181,9 +181,10 @@ public final class Bus {
         var stateSince = Date()
         /// D15: set by the pane itself, one line.
         var label = ""
-        /// DH8.1.1: active Deshi checklist progress and the session ID currently bound to this pane.
+        /// DH8.1.1: active Deshi checklist progress, bound session ID, and monotonic hook sequence.
         var taskProgress: TaskProgress?
         var progressSessionId: String?
+        var progressSeq: Int64?
         /// The idle flag's minutes as the header last showed them, so the header redraws once a minute.
         var flaggedMinutes: Int?
         /// The harness skips its own permission prompts (D21.1, ticked); the record says so beside each delivery.
@@ -391,6 +392,7 @@ public final class Bus {
         if state == .exited {
             p.taskProgress = nil
             p.progressSessionId = nil
+            p.progressSeq = nil
         }
         note(line)
         p.state = state
@@ -432,6 +434,7 @@ public final class Bus {
         p.sessionId = id
         if p.progressSessionId != id {
             p.progressSessionId = id
+            p.progressSeq = nil
             if p.taskProgress != nil && p.taskProgress?.sessionId != id {
                 p.taskProgress = nil
                 onChange?()
@@ -960,37 +963,53 @@ public final class Bus {
         pane.quietSince = nil
         let hookName = event["hook_event_name"] as? String
         let incomingSessionId: String? = (event["session_id"] as? String).flatMap { SessionId.isValid($0) ? $0 : nil }
+        let incomingSeq: Int64? = Bus.jsonInt64(event["seq"]).flatMap { $0 >= 0 ? $0 : nil }
         // Not SessionStart/TaskProgress: a session with no turn yet has nothing to resume, and resuming it fails.
         if hookName != "SessionStart", hookName != "TaskProgress", let id = incomingSessionId, id != pane.sessionId {
             pane.sessionId = id
             onSession?()
         }
-        // DH8.1.1: keep Deshi checklist progress strictly tied to the originating pane and active session.
+        // DH8.1.1: keep Deshi checklist progress tied to the originating pane and active session,
+        // respecting optional monotonic `seq` ordering metadata so out-of-order hooks never
+        // restore a cleared checklist or clobber a newer session's progress.
+        let isStaleSeq: Bool = {
+            guard let seq = incomingSeq, let prev = pane.progressSeq else { return false }
+            return seq <= prev
+        }()
         if hookName == "SessionStart" {
-            if let id = incomingSessionId {
-                if pane.progressSessionId != id {
-                    pane.progressSessionId = id
-                    if pane.taskProgress != nil && pane.taskProgress?.sessionId != id {
+            if !isStaleSeq {
+                if let seq = incomingSeq { pane.progressSeq = seq }
+                if let id = incomingSessionId {
+                    if pane.progressSessionId != id {
+                        pane.progressSessionId = id
+                        if incomingSeq == nil { pane.progressSeq = nil }
+                        if pane.taskProgress != nil && pane.taskProgress?.sessionId != id {
+                            pane.taskProgress = nil
+                            onChange?()
+                        }
+                    }
+                } else {
+                    pane.progressSessionId = nil
+                    if incomingSeq == nil { pane.progressSeq = nil }
+                    if pane.taskProgress != nil {
                         pane.taskProgress = nil
                         onChange?()
                     }
                 }
-            } else {
-                pane.progressSessionId = nil
-                if pane.taskProgress != nil {
+            }
+        } else if hookName != "TaskProgress", let id = incomingSessionId, !isStaleSeq {
+            if let seq = incomingSeq { pane.progressSeq = seq }
+            if pane.progressSessionId != id {
+                pane.progressSessionId = id
+                if incomingSeq == nil { pane.progressSeq = nil }
+                if pane.taskProgress != nil && pane.taskProgress?.sessionId != id {
                     pane.taskProgress = nil
                     onChange?()
                 }
             }
-        } else if hookName != "TaskProgress", let id = incomingSessionId, pane.progressSessionId != id {
-            pane.progressSessionId = id
-            if pane.taskProgress != nil && pane.taskProgress?.sessionId != id {
-                pane.taskProgress = nil
-                onChange?()
-            }
         }
         if hookName == "TaskProgress", pane.state != .exited {
-            applyTaskProgress(pane, event, sessionId: incomingSessionId)
+            applyTaskProgress(pane, event, sessionId: incomingSessionId, seq: incomingSeq)
             return
         }
         // The harness took the composer (as a prompt, or as a local command or shell line that pi reports
@@ -1498,15 +1517,38 @@ public final class Bus {
         return raw as? Int
     }
 
-    private func applyTaskProgress(_ pane: Pane, _ event: [String: Any], sessionId: String?) {
+    private static func jsonInt64(_ raw: Any?) -> Int64? {
+        guard let raw, type(of: raw) != Bool.self else { return nil }
+        if let n = raw as? NSNumber {
+            #if canImport(Darwin)
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            #endif
+            return n.int64Value
+        }
+        if let n = raw as? Int64 { return n }
+        if let n = raw as? Int { return Int64(n) }
+        return nil
+    }
+
+    private func applyTaskProgress(_ pane: Pane, _ event: [String: Any], sessionId: String?, seq: Int64?) {
         guard let sessionId else { return }
         guard let total = Bus.jsonInt(event["total"]),
               let done = Bus.jsonInt(event["done"]),
               total >= 0 else { return }
-        if let bound = pane.progressSessionId, bound != sessionId {
+        if let seq {
+            // Sequenced hook: reject any out-of-order snapshot (seq <= last applied seq),
+            // and allow a strictly newer seq to advance session binding even if TaskProgress
+            // arrives ahead of its SessionStart.
+            if let prev = pane.progressSeq, seq <= prev {
+                return
+            }
+            pane.progressSeq = seq
+            pane.progressSessionId = sessionId
+        } else if let bound = pane.progressSessionId, bound != sessionId {
             return
+        } else {
+            pane.progressSessionId = sessionId
         }
-        pane.progressSessionId = sessionId
         let next: TaskProgress? = total == 0
             ? nil
             : TaskProgress(sessionId: sessionId, done: done, total: total, active: event["active"] as? String)
