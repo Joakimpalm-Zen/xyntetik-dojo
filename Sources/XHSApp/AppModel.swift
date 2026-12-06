@@ -454,7 +454,7 @@ final class AppModel: NSObject, ObservableObject {
             session = Launcher.piSession(saved: saved, host: host, listed: listed, newId: UUID().uuidString.lowercased())
             bus.setSession(view.paneName, session)
             savePanes()
-        } else if kind == .harness {
+        } else if kind == .deshi {
             session = saved ?? UUID().uuidString.lowercased()
             bus.setSession(view.paneName, session)
             savePanes()

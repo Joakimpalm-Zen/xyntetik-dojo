@@ -1265,8 +1265,8 @@ struct Picker {
     GtkWidget *fit_note;
 };
 
-static const char *KIND_TITLES[5] = { "Claude", "Codex", "pi", "Antigravity", "Harness" };
-static const char *KIND_NAMES[5] = { "claude", "codex", "pi", "agy", "harness" };
+static const char *KIND_TITLES[5] = { "Claude", "Codex", "pi", "Antigravity", "Deshi" };
+static const char *KIND_NAMES[5] = { "claude", "codex", "pi", "agy", "deshi" };
 
 static const char *picker_kind(Picker *picker) {
     for (int i = 0; i < 5; i++) {
