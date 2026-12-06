@@ -1248,7 +1248,7 @@ void dojo_pane_remove(DojoPane *pane) {
 struct Picker {
     DojoApp *app;
     GtkWidget *window;
-    GtkWidget *segments[4];
+    GtkWidget *segments[5];
     GtkWidget *host;
     GtkWidget *host_recent;
     GtkWidget *folder;
@@ -1265,11 +1265,11 @@ struct Picker {
     GtkWidget *fit_note;
 };
 
-static const char *KIND_TITLES[4] = { "Claude", "Codex", "pi", "Antigravity" };
-static const char *KIND_NAMES[4] = { "claude", "codex", "pi", "agy" };
+static const char *KIND_TITLES[5] = { "Claude", "Codex", "pi", "Antigravity", "Harness" };
+static const char *KIND_NAMES[5] = { "claude", "codex", "pi", "agy", "harness" };
 
 static const char *picker_kind(Picker *picker) {
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(picker->segments[i]))) return KIND_NAMES[i];
     }
     return KIND_NAMES[0];
@@ -1574,7 +1574,7 @@ void dojo_app_open_picker(DojoApp *app) {
     GtkWidget *agent = card_new();
     GtkWidget *segments = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_add_css_class(segments, "dojo-segments");
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         picker->segments[i] = gtk_toggle_button_new_with_label(KIND_TITLES[i]);
         if (i > 0) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(picker->segments[i]), GTK_TOGGLE_BUTTON(picker->segments[0]));
         gtk_box_append(GTK_BOX(segments), picker->segments[i]);
@@ -1672,7 +1672,7 @@ void dojo_app_open_picker(DojoApp *app) {
     gtk_window_set_child(GTK_WINDOW(picker->window), fixed);
     gtk_window_set_default_widget(GTK_WINDOW(picker->window), open);
     picker_sync(picker, TRUE, TRUE);
-    for (int i = 0; i < 4; i++) g_signal_connect(picker->segments[i], "toggled", G_CALLBACK(on_segment_toggled), picker);
+    for (int i = 0; i < 5; i++) g_signal_connect(picker->segments[i], "toggled", G_CALLBACK(on_segment_toggled), picker);
     g_signal_connect(picker->host, "changed", G_CALLBACK(on_host_changed), picker);
     gtk_window_present(GTK_WINDOW(picker->window));
     gtk_widget_grab_focus(picker->host);

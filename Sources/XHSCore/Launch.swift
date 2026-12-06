@@ -293,6 +293,14 @@ public enum Launcher {
                    (session.map { [.literal("--conversation"), .literal($0)] } ?? []) +
                    (unrestricted ? [.literal("--dangerously-skip-permissions")] : []) +
                    [.literal("--settings"), .literal(json(agySettings()))]
+        case .harness:
+            // Dojo-native Rust harness for local models via Xyntetik Runner (Xyntetik-Dojo-Harness).
+            // Uses DOJO_RUNNER_URL, DOJO_TOKEN, and DOJO_PORT natively for hooks and peer bus tools.
+            var words: [ShellWord] = [.literal("dojo-harness")]
+            if let runnerModel { words += [.literal("--model"), .literal(runnerModel)] }
+            if let session { words += [.literal("--session-id"), .literal(session)] }
+            if unrestricted { words += [.literal("--dangerously-skip-permissions")] }
+            return words + [.literal("--append-system-prompt"), .literal(prompt)]
         case .runner:
             // Finds or fetches Runner, picks a model that fits this machine and serves it (tools/runner-start.sh).
             return [.literal("/bin/sh"), .raw(#""$HOME/.dojo/runner-start.sh""#)]
@@ -416,7 +424,7 @@ public enum Launcher {
             + #"while :; do cells=${cells#"${cells%%[! ]*}"}; case $cells in "") break;; esac; word=${cells%%" "*}; n=$((n+1)); "#
             + #"case $n in 2) name=$word;; 3) kind=$word;; esac; case $cells in *" "*) cells=${cells#*" "};; *) break;; esac; done; "#
             + #"case $n in 5) case $word in starting|running|idle|prompt|exited) "#
-            + #"case $kind in claude|codex|pi|agy|runner|shell) "#
+            + #"case $kind in claude|codex|pi|agy|harness|runner|shell) "#
             + #"case $name in None) ;; *) known=yes;; esac;; esac;; esac;; esac;; "#
             // the shim's own words, for the reason the pane gives
             + #""dojo: "*) case $said in "") said=$line;; esac;; esac; "#
