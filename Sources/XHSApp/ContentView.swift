@@ -884,9 +884,9 @@ struct PickerSheet: View {
             return "Unticked, Antigravity keeps its own permission prompts, and in its Auto mode runs shell commands in its "
                 + "sandbox. Ticked, it approves every tool request without asking and runs commands outside the sandbox. "
                 + "Remembered for Antigravity."
-        case .harness:
-            return "Unticked, dojo-harness asks before it runs a command or edits a file (showing diffs first). "
-                + "Ticked, it acts without asking except for Runner-synthesized truncated tool calls. Remembered for Harness."
+        case .deshi:
+            return "Unticked, Deshi asks before it runs a command or edits a file (showing diffs first). "
+                + "Ticked, it acts without asking except for Runner-synthesized truncated tool calls. Remembered for Deshi."
         case .runner, .shell:
             return ""
         }

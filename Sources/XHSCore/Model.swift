@@ -9,16 +9,31 @@ private let systemWrite = Glibc.write
 /// The harness a pane runs. `runner` is the local model server the pi panes talk to, not a harness:
 /// messages are never sent to it. `shell` exists only for the launch smoke test.
 public enum HarnessKind: String, Codable, CaseIterable, Sendable {
-    case claude, codex, pi, agy, harness, runner, shell
+    case claude, codex, pi, agy, deshi, runner, shell
+
+    /// Accepts legacy `"harness"` saved in pane/preference files as `.deshi`.
+    public static func fromSaved(_ raw: String) -> HarnessKind? {
+        if raw == "harness" { return .deshi }
+        return HarnessKind(rawValue: raw)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        guard let kind = HarnessKind.fromSaved(raw) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "Unknown HarnessKind: \(raw)"))
+        }
+        self = kind
+    }
 
     /// The coding agents the picker offers in its first row; Runner has a row of its own.
-    public static let pickable: [HarnessKind] = [.claude, .codex, .pi, .agy, .harness]
+    public static let pickable: [HarnessKind] = [.claude, .codex, .pi, .agy, .deshi]
 
     /// A coding agent, which a coordinator's roles apply to (D21.2); Runner and the shell are not.
     public var isAgent: Bool { HarnessKind.pickable.contains(self) }
 
     /// A local-model harness backed by Xyntetik Runner.
-    public var usesRunner: Bool { self == .pi || self == .harness }
+    public var usesRunner: Bool { self == .pi || self == .deshi }
 
     public var title: String {
         switch self {
@@ -26,7 +41,7 @@ public enum HarnessKind: String, Codable, CaseIterable, Sendable {
         case .codex: return "Codex"
         case .pi: return "pi"
         case .agy: return "Antigravity"
-        case .harness: return "Harness"
+        case .deshi: return "Deshi"
         case .runner: return "Runner"
         case .shell: return "Shell"
         }
@@ -61,13 +76,13 @@ public enum SessionId {
 public enum Permissions {
     /// The harness has permission prompts the tick can switch off.
     public static func canAsk(_ kind: HarnessKind) -> Bool {
-        kind == .claude || kind == .codex || kind == .agy || kind == .harness
+        kind == .claude || kind == .codex || kind == .agy || kind == .deshi
     }
 
     /// The pane acts without the harness asking first; its header says so.
     public static func unrestricted(_ kind: HarnessKind, ticked: Bool) -> Bool {
         switch kind {
-        case .claude, .codex, .agy, .harness: return ticked
+        case .claude, .codex, .agy, .deshi: return ticked
         case .pi: return true
         case .runner, .shell: return false
         }
@@ -77,7 +92,7 @@ public enum Permissions {
     /// so the picker starts each the way it was last chosen. None on a fresh install.
     public static func remembered(_ file: URL) -> Set<HarnessKind> {
         guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
-        return Set(text.split(separator: "\n").compactMap { HarnessKind(rawValue: String($0)) }.filter(canAsk))
+        return Set(text.split(separator: "\n").compactMap { HarnessKind.fromSaved(String($0)) }.filter(canAsk))
     }
 
     /// Records the tick a pane of `kind` was opened with, and returns the harnesses now remembered.

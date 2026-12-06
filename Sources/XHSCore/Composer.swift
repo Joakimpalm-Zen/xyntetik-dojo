@@ -32,7 +32,7 @@ public enum Composer {
                                  hintAfterPlaceholder: true)
         case .claude: return Rule(marks: ["❯", ">"], placeholders: [])
         case .agy: return Rule(marks: [">"], placeholders: agyModes)
-        case .pi, .harness, .runner, .shell: return nil
+        case .pi, .deshi, .runner, .shell: return nil
         }
     }
 
@@ -69,7 +69,7 @@ public enum Composer {
         switch kind {
         case .claude: return ["paste again to expand"]
         case .codex: return ["tab to queue message"]
-        case .pi, .agy, .harness, .runner, .shell: return []
+        case .pi, .agy, .deshi, .runner, .shell: return []
         }
     }
 
@@ -331,7 +331,7 @@ public enum Composer {
                     end = at + 1
                 }
                 block = end
-            case .pi, .harness, .runner, .shell:
+            case .pi, .deshi, .runner, .shell:
                 return nil
             }
         }
@@ -601,7 +601,7 @@ public enum Composer {
             let under = foot[(at + 1)...].map(\.text)
             guard let first = under.firstIndex(where: { !$0.isEmpty }) else { return true }
             return !under[first...].contains(where: \.isEmpty)
-        case .pi, .harness, .runner, .shell:
+        case .pi, .deshi, .runner, .shell:
             return false
         }
     }
