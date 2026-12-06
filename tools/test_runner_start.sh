@@ -303,12 +303,14 @@ got=$(STUB_AVAIL=0.85 lserve env sh "$here/runner-start.sh" --pick)
 grep -q "The remembered roster choice" "$tmp/log" || fail "--pick must note the unused remembered choice"
 rm -f "$tmp/lochome/local" "$tmp/lochome/model"
 # Context override (~/.dojo/runner/context): overrides -c for both roster models and local overrides.
+# Unset SERVE_HOME explicitly because POSIX bash 3.2 (macOS /bin/sh) persists function-prefix assignments.
+unset SERVE_HOME
 printf '65536\n' > "$tmp/home/context"
-got=$(STUB_AVAIL=0.85 serve env)
+got=$(SERVE_HOME="$tmp/home" STUB_AVAIL=0.85 serve env)
 [ "$got" = "SERVE -hf $spell --serve --port 8080 -c 65536 --kv q8 --mlock" ] || fail "roster context override: got '$got'"
 # Below-floor or invalid values in context are ignored cleanly.
 printf '4096\n' > "$tmp/home/context"
-got=$(STUB_AVAIL=0.85 serve env)
+got=$(SERVE_HOME="$tmp/home" STUB_AVAIL=0.85 serve env)
 [ "$got" = "SERVE -hf $spell --serve --port 8080 -c 16384 --kv q8 --mlock" ] || fail "below-floor context must be ignored: got '$got'"
 rm -f "$tmp/home/context"
 # Context override also applies to ~/.dojo/runner/local args.
