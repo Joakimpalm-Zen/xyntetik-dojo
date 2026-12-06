@@ -672,7 +672,7 @@ final class LinuxModel {
             guard items.contains(where: { $0.pane === pane }) else { return }
             guard let runner else {
                 bus.setModel(pane.paneName, "Runner offline")
-                start(pane, Launcher.runnerOfflinePlan())
+                start(pane, Launcher.runnerOfflinePlan(kind: kind))
                 return
             }
             model = runner.model

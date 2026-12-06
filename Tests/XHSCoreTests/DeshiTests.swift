@@ -22,6 +22,22 @@ import Testing
         #expect(decoded == .deshi)
     }
 
+    @Test func deshiBusRequiresTheIdleComposer() {
+        let idle = ["earlier output", "──────────────────", "❯ ", "──────────────────", "Deshi · local · ctx 1k/8k"]
+        #expect(Composer.shown(kind: .deshi, lines: idle, cursorLine: nil) == true)
+        #expect(Composer.shownEmpty(kind: .deshi, screen: idle.joined(separator: "\n")))
+        #expect(Composer.shown(kind: .deshi, lines: Array(idle.dropLast()), cursorLine: nil) == false)
+        var busy = idle
+        busy[2] = "● working…"
+        #expect(Composer.shown(kind: .deshi, lines: busy, cursorLine: nil) == false)
+    }
+
+    @Test func deshiOfflineMessageNamesDeshi() {
+        let message = Launcher.runnerOfflinePlan(kind: .deshi).args.last ?? ""
+        #expect(message.contains("add Deshi again"))
+        #expect(!message.contains("add pi again"))
+    }
+
     @Test func deshiLaunchWords() {
         let words = Launcher.harnessWords(
             kind: .deshi,

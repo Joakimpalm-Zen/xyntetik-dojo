@@ -118,7 +118,7 @@ The same on Ubuntu as on a Mac: the panes, the tabs, the bus and the `dojo` comm
 
 ### Both
 
-You need macOS 14 or later, or Ubuntu as above; `python3` on every host that runs a harness; and `claude`, `codex`, `agy` and `pi` on your login shell's PATH, each logged in. The first run copies a few small tools to `~/.dojo`, adds Codex's bus entry to `~/.codex/config.toml` once if you have Codex, and installs Dojo's agy plugin (the bus and its state hooks) if you have agy. [What it asks for, and why](docs/guide.md#first-run).
+You need macOS 14 or later, or Ubuntu as above; `python3` on every host that runs a harness; and the harness commands you use on your login shell's PATH. Install [Deshi](https://github.com/Joakimpalm-Zen/xyntetik-deshi) for local coding with Runner. Claude, Codex, and Antigravity need their own sign-ins. The first run copies a few small tools to `~/.dojo`, adds Codex's bus entry to `~/.codex/config.toml` once if you have Codex, and installs Dojo's agy plugin (the bus and its state hooks) if you have agy. [What it asks for, and why](docs/guide.md#first-run).
 
 <a id="adding-a-pane"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Add a pane
@@ -127,7 +127,7 @@ You need macOS 14 or later, or Ubuntu as above; `python3` on every host that run
   <img src="packaging/readme/picker.png" alt="The picker: Claude, Codex, pi and Antigravity with host, folder and name and an Open button, the Skip permission prompts box with what it does; under them the local model card with Runner's state and a Start Runner button" width="540">
 </p>
 
-Press plus, pick Claude, Codex, pi or Antigravity, and press Open. Fill in a host to run it on another machine, a folder to start in, or a name if `claude-1` is not it. A pane keeps its harness's own permission prompts unless you tick **Skip permission prompts**, and the picker remembers that per agent. The Runner card below starts the local model the pi panes use.
+Press plus, pick Claude, Codex, pi, Antigravity or Deshi, and press Open. Fill in a host to run it on another machine, a folder to start in, or a name if `claude-1` is not it. A pane keeps its harness's own permission prompts unless you tick **Skip permission prompts**, and the picker remembers that per agent. The Runner card below starts the local model Pi and Deshi panes use.
 
 <a id="how-harnesses-talk"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> How they talk

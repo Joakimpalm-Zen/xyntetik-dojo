@@ -32,7 +32,8 @@ public enum Composer {
                                  hintAfterPlaceholder: true)
         case .claude: return Rule(marks: ["❯", ">"], placeholders: [])
         case .agy: return Rule(marks: [">"], placeholders: agyModes)
-        case .pi, .deshi, .runner, .shell: return nil
+        case .deshi: return Rule(marks: ["❯"], placeholders: [])
+        case .pi, .runner, .shell: return nil
         }
     }
 
@@ -46,7 +47,7 @@ public enum Composer {
     /// Whether the rows under a harness's composer are set in. agy draws its status line from the first
     /// column (the pane's own line, `dojo statusline agy`, and any line of the owner's); Claude Code and
     /// Codex set theirs in.
-    static func footerSetIn(_ kind: HarnessKind) -> Bool { kind != .agy }
+    static func footerSetIn(_ kind: HarnessKind) -> Bool { kind != .agy && kind != .deshi }
 
     /// The composer sits at the foot of the screen, under the transcript.
     static let footRows = 12
@@ -331,7 +332,16 @@ public enum Composer {
                     end = at + 1
                 }
                 block = end
-            case .pi, .deshi, .runner, .shell:
+            case .deshi:
+                guard at > 0, at + 3 == foot.count,
+                      isRuledLine(foot[at - 1].text), isRuledLine(foot[at + 1].text),
+                      foot[at + 2].text.hasPrefix("Deshi ·") || foot[at + 2].text.contains(" · ctx ")
+                else { return nil }
+                if afterPaste, let pasted {
+                    guard sameText(first.replacingOccurrences(of: "↵", with: "\n"), pasted) else { return nil }
+                }
+                (end, block) = (at + 2, at + 1)
+            case .pi, .runner, .shell:
                 return nil
             }
         }
@@ -601,7 +611,9 @@ public enum Composer {
             let under = foot[(at + 1)...].map(\.text)
             guard let first = under.firstIndex(where: { !$0.isEmpty }) else { return true }
             return !under[first...].contains(where: \.isEmpty)
-        case .pi, .deshi, .runner, .shell:
+        case .deshi:
+            return look(kind: kind, lines: lines, cursorLine: nil)?.composer.isEmpty == true
+        case .pi, .runner, .shell:
             return false
         }
     }
