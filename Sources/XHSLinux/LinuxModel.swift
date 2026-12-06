@@ -81,8 +81,12 @@ final class LinuxModel {
     private var foreignServer: Bool { !runnerModel.isEmpty && servedBy != "Runner" }
     /// The models the last Runner pane found to fit this machine (~/.dojo/runner/fits), largest first.
     private var runnerFits: [RunnerFit] = []
+    /// Optional local GGUF override (~/.dojo/runner/local or ~/.dojo/runner/local.saved).
+    private var runnerLocal: RunnerLocalOverride?
     /// The model the owner chose for Runner panes (~/.dojo/runner/model), empty for the largest that fits.
     private var runnerChoice = ""
+    /// Optional context override (~/.dojo/runner/context), empty for Auto.
+    private var runnerContext = ""
     /// Panes with a prompt or a finished turn the owner has not viewed. Their tabs are marked.
     private var unseen: Set<ObjectIdentifier> = []
     /// Panes with a desktop notification out, by name. Viewing, renaming or closing the pane takes it back:
@@ -160,6 +164,11 @@ final class LinuxModel {
             guard let ctx, let spelling else { return }
             let model = String(cString: spelling)
             MainActor.assumeIsolated { LinuxModel.from(ctx).chooseRunnerModel(model) }
+        }
+        callbacks.choose_context = { ctx, value in
+            guard let ctx, let value else { return }
+            let context = String(cString: value)
+            MainActor.assumeIsolated { LinuxModel.from(ctx).chooseRunnerContext(context) }
         }
         // A launch proof runs beside a Dojo that is open; the app itself is one a machine.
         // The window opens at the size it had: three numbers in ~/.dojo/window, as the Mac keeps its frame.
@@ -438,9 +447,12 @@ final class LinuxModel {
             : "Reopen or dismiss the saved pane named \(name) first."
     }
 
-    /// The picker's Open, and its Start Runner. The tick is remembered for the agent, as on the Mac (D21.1).
+    /// The picker's Open, and its Start/Restart Runner. The tick is remembered for the agent, as on the Mac (D21.1).
     private func picked(kind: HarnessKind, host: String, name: String, directory: String, unrestricted: Bool) -> String? {
         let ticked = Permissions.canAsk(kind) && unrestricted
+        if kind == .runner, host.trimmingCharacters(in: .whitespaces).isEmpty, let existing = runnerPane(host: "") {
+            close(existing.name)
+        }
         // Runner takes its own name and the home folder; the fields are the agent's.
         let trouble = kind == .runner ? addPane(kind: .runner, host: host, name: "")
                                       : addPane(kind: kind, host: host, name: name, directory: directory, unrestricted: ticked)
@@ -449,6 +461,11 @@ final class LinuxModel {
     }
 
     // MARK: the picker
+
+    private var allRunnerModels: [RunnerFit] {
+        if let local = runnerLocal { return [local.asFit] + runnerFits }
+        return runnerFits
+    }
 
     /// What the picker shows for the agent chosen and the host typed (`PickerSheet` on the Mac).
     private func fill(_ info: inout DojoPickerInfo, kind: HarnessKind, host rawHost: String, opening: Bool) {
@@ -464,16 +481,28 @@ final class LinuxModel {
         info.runner_warns = foreignServer || pane?.state == .exited ? 1 : 0
         // With a host in the form, the button starts Runner there (D12); the card is about this machine.
         if host.isEmpty {
-            info.runner_button = strdup(pane == nil && runnerModel.isEmpty ? "Start Runner" : "Runner")
-            info.runner_enabled = pane == nil && !foreignServer ? 1 : 0
+            info.runner_button = strdup(pane == nil ? "Start Runner" : "Restart Runner")
+            info.runner_enabled = !foreignServer ? 1 : 0
         } else {
             info.runner_button = strdup("Start Runner on \(host)")
             info.runner_enabled = runnerPane(host: host) == nil ? 1 : 0
         }
-        info.fits = strdup(runnerFits.map { "\($0.spelling)\t\($0.id)  \($0.resident) GiB" }.joined(separator: "\n"))
+        let models = allRunnerModels
+        info.fits = strdup(models.map { fit in
+            let suffix = fit.spelling == RunnerLocalOverride.spelling ? "  \(fit.resident) GiB (local)" : "  \(fit.resident) GiB"
+            return "\(fit.spelling)\t\(fit.id)\(suffix)"
+        }.joined(separator: "\n"))
         let chosen = chosenSpelling
         info.chosen = strdup(chosen)
-        info.fit_note = strdup(runnerFits.first { $0.spelling == chosen }.map { "\($0.resident) GiB resident, \($0.flags)" } ?? "")
+        let selectedFit = models.first { $0.spelling == chosen }
+        let autoFlags = selectedFit?.flags ?? ""
+        info.contexts = strdup(RunnerContext.presets.map { preset in
+            "\(preset.value)\t\(RunnerContext.displayLabel(for: preset.value, autoFlags: autoFlags))"
+        }.joined(separator: "\n"))
+        info.context_label = strdup(RunnerContext.displayLabel(for: runnerContext, autoFlags: autoFlags))
+        info.fit_note = strdup(selectedFit.map {
+            "\($0.resident) GiB resident, \(RunnerContext.effectiveFlags($0.flags, context: runnerContext))"
+        } ?? "")
     }
 
     /// What the tickbox does, in plain words, for the agent chosen.
@@ -499,11 +528,12 @@ final class LinuxModel {
         }
     }
 
-    /// The list's selection: the model chosen for Runner, else the one serving, else the largest that fits.
+    /// The list's selection: active local override, else chosen roster model, else serving, else largest that fits.
     private var chosenSpelling: String {
+        if runnerLocal?.active == true { return RunnerLocalOverride.spelling }
         if runnerFits.contains(where: { $0.spelling == runnerChoice }) { return runnerChoice }
         if !runnerModel.isEmpty, let serving = runnerFits.first(where: { runnerModel.contains($0.stem) }) { return serving.spelling }
-        return runnerFits.first?.spelling ?? ""
+        return allRunnerModels.first?.spelling ?? ""
     }
 
     /// One line on Runner: starting in a pane, serving (in a pane or started outside), or not running.
@@ -513,25 +543,27 @@ final class LinuxModel {
         }
         if let pane, pane.state != .running {
             let what = pane.model.isEmpty ? "picking a model that fits" : pane.model
-            return "Starting in \(pane.name): \(what). pi panes can use it once it listens."
+            return "Starting in \(pane.name): \(what). Deshi and pi panes can use it once it listens."
         }
         if foreignServer {
-            return "\(servedBy) is serving \(runnerModel) on 127.0.0.1:8080, started outside the app; pi panes use it as it is. Stop it to let Runner serve."
+            return "\(servedBy) is serving \(runnerModel) on 127.0.0.1:8080, started outside the app; Deshi and pi panes use it as it is. Stop it to let Runner serve."
         }
         if !runnerModel.isEmpty {
             let whereFrom = pane.map { " in \($0.name)" } ?? ", started outside the app"
-            return "Serving \(runnerModel)\(whereFrom), for the pi panes."
+            return "Serving \(runnerModel)\(whereFrom), for Deshi and pi panes."
         }
         if let pane { return "Up in \(pane.name), waiting for it to answer." }
-        return "Not running. A Runner pane fetches Runner if needed and serves a model that fits this machine, for the pi panes."
+        return "Not running. A Runner pane fetches Runner if needed and serves a model that fits this machine, for Deshi and pi panes."
     }
 
     /// Asks Runner what it serves and reads what the start script found to fit, for the picker, which is
     /// told once the answer is in.
     private func refreshRunner() {
         runnerFits = RunnerFit.parse((try? String(contentsOf: state.runnerHome.appendingPathComponent("fits"), encoding: .utf8)) ?? "")
+        runnerLocal = RunnerLocalOverride.load(in: state.runnerHome)
         runnerChoice = ((try? String(contentsOf: state.runnerHome.appendingPathComponent("model"), encoding: .utf8)) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        runnerContext = RunnerContext.load(state.runnerHome.appendingPathComponent("context"))
         // A launch proof asks no server of the owner's.
         guard !smoke else { return }
         Task {
@@ -542,14 +574,23 @@ final class LinuxModel {
         }
     }
 
-    /// Serves `spelling` in a Runner pane from now on: remembers it, replaces the Runner pane that is up.
+    /// Selects `spelling` in the picker (remembers it for Start/Restart Runner; parks or restores local override).
     private func chooseRunnerModel(_ spelling: String) {
-        guard spelling != chosenSpelling else { return }
         try? FileManager.default.createDirectory(at: state.runnerHome, withIntermediateDirectories: true)
-        try? (spelling + "\n").write(to: state.runnerHome.appendingPathComponent("model"), atomically: true, encoding: .utf8)
-        runnerChoice = spelling
-        if let pane = runnerPane(host: "") { close(pane.name) }
-        addPane(kind: .runner, host: "", name: "")
+        if spelling == RunnerLocalOverride.spelling {
+            RunnerLocalOverride.setActive(true, in: state.runnerHome)
+        } else {
+            RunnerLocalOverride.setActive(false, in: state.runnerHome)
+            try? (spelling + "\n").write(to: state.runnerHome.appendingPathComponent("model"), atomically: true, encoding: .utf8)
+            runnerChoice = spelling
+        }
+        runnerLocal = RunnerLocalOverride.load(in: state.runnerHome)
+    }
+
+    /// Selects a Runner context override (empty string restores Auto).
+    private func chooseRunnerContext(_ context: String) {
+        RunnerContext.save(context, to: state.runnerHome.appendingPathComponent("context"))
+        runnerContext = RunnerContext.load(state.runnerHome.appendingPathComponent("context"))
     }
 
     /// Adds a pane and starts its harness. Returns a message for the picker when the input is not usable.

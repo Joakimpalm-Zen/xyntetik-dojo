@@ -760,55 +760,95 @@ struct PickerSheet: View {
                         .keyboardShortcut(.defaultAction)
                 }
             }
-            // The local model server: its state, a button to start it, and a popup for the model it serves.
+            // The local model server: its state, model and context selectors, and a button to start or restart it.
             let runnerPane = model.runnerPane
+            let models = model.allRunnerModels
+            let selectedFit = models.first { $0.spelling == chosenSpelling }
+            let autoFlags = selectedFit?.flags ?? ""
             Card {
                 Text("Local model").font(.headline).foregroundStyle(Color(Theme.ink))
                 Text(runnerStatus(runnerPane))
                     .font(.callout)
                     .foregroundStyle(Color(model.foreignServer || runnerPane?.state == .exited ? Theme.coralInk : Theme.muted))
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
-                    // With a host in the form, the button starts Runner there (D12); the card is about this Mac.
-                    let host = form.host.trimmingCharacters(in: .whitespaces)
-                    if host.isEmpty {
-                        Button(runnerPane == nil && model.runnerModel.isEmpty ? "Start Runner" : "Runner") { add(.runner) }
-                            .buttonStyle(.quiet)
-                            .disabled(runnerPane != nil || model.foreignServer)
-                    } else {
-                        Button("Start Runner on \(host)") { add(.runner) }
-                            .buttonStyle(.quiet)
-                            .disabled(model.runnerPane(host: host) != nil)
-                    }
-                    if !model.runnerFits.isEmpty {
-                        Text("Serve").foregroundStyle(Color(Theme.muted))
-                        // Picking another model replaces the Runner pane with one serving it.
-                        // A quiet flat button that opens the list, in place of the stock popup's bezel.
-                        Menu {
-                            ForEach(model.runnerFits, id: \.spelling) { fit in
-                                // the model already chosen does nothing, as the popup's own selection did: no restart
-                                Button("\(fit.id)  \(fit.resident) GiB") {
-                                    guard fit.spelling != chosenSpelling else { return }
-                                    model.chooseRunnerModel(fit.spelling); model.picking = false
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                    if !models.isEmpty {
+                        GridRow {
+                            label("Model")
+                            Menu {
+                                ForEach(models, id: \.spelling) { fit in
+                                    let suffix = fit.spelling == RunnerLocalOverride.spelling
+                                        ? "  \(fit.resident) GiB (local)" : "  \(fit.resident) GiB"
+                                    Button("\(fit.id)\(suffix)") {
+                                        model.chooseRunnerModel(fit.spelling)
+                                    }
                                 }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(selectedFit.map {
+                                        let suffix = $0.spelling == RunnerLocalOverride.spelling
+                                            ? "  \($0.resident) GiB (local)" : "  \($0.resident) GiB"
+                                        return "\($0.id)\(suffix)"
+                                    } ?? "Choose a model")
+                                        .lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(model.runnerFits.first { $0.spelling == chosenSpelling }.map { "\($0.id)  \($0.resident) GiB" } ?? "Choose a model")
-                                    .lineLimit(1).truncationMode(.middle)
-                                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+                            .menuStyle(.button)
+                            .buttonStyle(.quiet)
+                            .menuIndicator(.hidden)
+                            .accessibilityLabel("Model")
+                        }
+                    }
+                    GridRow {
+                        if !models.isEmpty {
+                            label("Context")
+                        } else {
+                            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                        }
+                        HStack(spacing: 10) {
+                            if !models.isEmpty {
+                                Menu {
+                                    ForEach(RunnerContext.presets, id: \.value) { preset in
+                                        Button(RunnerContext.displayLabel(for: preset.value, autoFlags: autoFlags)) {
+                                            model.chooseRunnerContext(preset.value)
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text(RunnerContext.displayLabel(for: model.runnerContext, autoFlags: autoFlags))
+                                            .lineLimit(1)
+                                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+                                    }
+                                }
+                                .menuStyle(.button)
+                                .buttonStyle(.quiet)
+                                .menuIndicator(.hidden)
+                                .fixedSize()
+                                .accessibilityLabel("Context")
+                            }
+                            Spacer(minLength: 8)
+                            // With a host in the form, the button starts Runner there (D12); the card is about this Mac.
+                            let host = form.host.trimmingCharacters(in: .whitespaces)
+                            if host.isEmpty {
+                                Button(runnerPane == nil ? "Start Runner" : "Restart Runner") {
+                                    if let problem = model.startOrRestartLocalRunner() { form.error = problem }
+                                    else { model.picking = false }
+                                }
+                                .buttonStyle(.quiet)
+                                .disabled(model.foreignServer)
+                            } else {
+                                Button("Start Runner on \(host)") { add(.runner) }
+                                    .buttonStyle(.quiet)
+                                    .disabled(model.runnerPane(host: host) != nil)
                             }
                         }
-                        .menuStyle(.button)
-                        .buttonStyle(.quiet)
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .frame(maxWidth: 320, alignment: .leading)
-                        .accessibilityLabel("Serve")
                     }
                 }
-                if let fit = model.runnerFits.first(where: { $0.spelling == chosenSpelling }) {
-                    Text("\(fit.resident) GiB resident, \(fit.flags)")
+                if let fit = selectedFit {
+                    Text("\(fit.resident) GiB resident, \(RunnerContext.effectiveFlags(fit.flags, context: model.runnerContext))")
                         .font(.caption)
                         .foregroundStyle(Color(Theme.muted))
                         .fixedSize(horizontal: false, vertical: true)
@@ -831,12 +871,13 @@ struct PickerSheet: View {
         Text(text).foregroundStyle(Color(Theme.muted)).gridColumnAlignment(.trailing)
     }
 
-    /// The popup's selection: the model chosen for Runner, else the one serving, else the largest that fits.
+    /// The popup's selection: active local override, else chosen roster model, else serving, else largest that fits.
     private var chosenSpelling: String {
+        if model.runnerLocal?.active == true { return RunnerLocalOverride.spelling }
         let fits = model.runnerFits
         if fits.contains(where: { $0.spelling == model.runnerChoice }) { return model.runnerChoice }
         if !model.runnerModel.isEmpty, let serving = fits.first(where: { model.runnerModel.contains($0.stem) }) { return serving.spelling }
-        return fits.first?.spelling ?? ""
+        return model.allRunnerModels.first?.spelling ?? ""
     }
 
     /// One line on Runner: starting in a pane, serving (in a pane or started outside), or not running.
@@ -846,17 +887,17 @@ struct PickerSheet: View {
         }
         if let pane, pane.state != .running {
             let what = pane.model.isEmpty ? "picking a model that fits" : pane.model
-            return "Starting in \(pane.name): \(what). pi panes can use it once it listens."
+            return "Starting in \(pane.name): \(what). Deshi and pi panes can use it once it listens."
         }
         if model.foreignServer {
-            return "\(model.servedBy) is serving \(model.runnerModel) on 127.0.0.1:8080, started outside the app; pi panes use it as it is. Stop it to let Runner serve."
+            return "\(model.servedBy) is serving \(model.runnerModel) on 127.0.0.1:8080, started outside the app; Deshi and pi panes use it as it is. Stop it to let Runner serve."
         }
         if !model.runnerModel.isEmpty {
             let whereFrom = pane.map { " in \($0.name)" } ?? ", started outside the app"
-            return "Serving \(model.runnerModel)\(whereFrom), for the pi panes."
+            return "Serving \(model.runnerModel)\(whereFrom), for Deshi and pi panes."
         }
         if let pane { return "Up in \(pane.name), waiting for it to answer." }
-        return "Not running. A Runner pane fetches Runner if needed and serves a model that fits this Mac, for the pi panes."
+        return "Not running. A Runner pane fetches Runner if needed and serves a model that fits this Mac, for Deshi and pi panes."
     }
 
     private func add(_ kind: HarnessKind) {

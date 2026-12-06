@@ -325,6 +325,171 @@ public struct RunnerFit: Equatable, Sendable {
     public var stem: String { String(spelling.split(separator: ":").last ?? "") }
 }
 
+/// Optional Runner context-length choice stored in ~/.dojo/runner/context (empty means Auto).
+public enum RunnerContext {
+    public static let minimum = 16384
+    public static let presets: [(value: String, label: String)] = [
+        ("", "Auto"),
+        ("16384", "16k"),
+        ("32768", "32k"),
+        ("65536", "64k"),
+        ("131072", "128k"),
+        ("167936", "164k"),
+        ("262144", "256k"),
+    ]
+
+    /// Loads a saved context choice; returns "" (Auto) when absent, invalid, or below minimum.
+    public static func load(_ file: URL) -> String {
+        guard let raw = try? String(contentsOf: file, encoding: .utf8) else { return "" }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let n = Int(trimmed), n >= minimum else { return "" }
+        return String(n)
+    }
+
+    /// Saves a context choice, or removes the file when empty (Auto).
+    public static func save(_ value: String, to file: URL) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let n = Int(trimmed), n >= minimum {
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? (String(n) + "\n").write(to: file, atomically: true, encoding: .utf8)
+        } else {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    /// Extracts the `-c <n>` value from serve flags, if present.
+    public static func flagContext(in flags: String) -> Int? {
+        let words = flags.split(whereSeparator: \.isWhitespace).map(String.init)
+        for i in 0..<words.count {
+            if (words[i] == "-c" || words[i] == "--ctx-size"), i + 1 < words.count, let n = Int(words[i + 1]) {
+                return n
+            }
+        }
+        return nil
+    }
+
+    /// Short human label for a token count (e.g. 131072 -> "128k", 167936 -> "164k").
+    public static func shortLabel(_ tokens: Int) -> String {
+        if tokens % 1024 == 0 { return "\(tokens / 1024)k" }
+        return "\(tokens)"
+    }
+
+    /// Label shown on the Context button: "Auto (128k)" when empty and autoFlags has -c, else the preset/short label.
+    public static func displayLabel(for value: String, autoFlags: String = "") -> String {
+        if value.isEmpty {
+            if let auto = flagContext(in: autoFlags) { return "Auto (\(shortLabel(auto)))" }
+            return "Auto"
+        }
+        if let match = presets.first(where: { $0.value == value }) { return match.label }
+        if let n = Int(value) { return shortLabel(n) }
+        return "Auto"
+    }
+
+    /// Returns `flags` with `-c <n>` replaced by `-c <context>` when a manual context is selected.
+    public static func effectiveFlags(_ flags: String, context: String) -> String {
+        guard let n = Int(context), n >= minimum else { return flags }
+        let words = flags.split(whereSeparator: \.isWhitespace).map(String.init)
+        var out: [String] = []
+        var replaced = false
+        var i = 0
+        while i < words.count {
+            if words[i] == "-c" || words[i] == "--ctx-size" {
+                out.append("-c")
+                out.append(String(n))
+                replaced = true
+                i += 2
+                continue
+            }
+            if words[i].hasPrefix("-c=") || words[i].hasPrefix("--ctx-size=") {
+                out.append("-c")
+                out.append(String(n))
+                replaced = true
+                i += 1
+                continue
+            }
+            out.append(words[i])
+            i += 1
+        }
+        if !replaced {
+            out.append("-c")
+            out.append(String(n))
+        }
+        return out.joined(separator: " ")
+    }
+}
+
+/// Parses an optional local Runner override (~/.dojo/runner/local or ~/.dojo/runner/local.saved)
+/// so the picker displays it as a selectable model alongside the roster.
+public struct RunnerLocalOverride: Equatable, Sendable {
+    public static let spelling = "local"
+    public let file: String
+    public let args: String
+    public let active: Bool
+
+    public var id: String {
+        let base = (file as NSString).lastPathComponent
+        return base.hasSuffix(".gguf") ? String(base.dropLast(5)) : base
+    }
+
+    public var resident: String {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: file),
+              let bytes = attrs[.size] as? NSNumber else { return "local" }
+        return String(format: "%.2f", bytes.doubleValue / 1073741824.0)
+    }
+
+    public var asFit: RunnerFit {
+        RunnerFit(id: id, spelling: Self.spelling, flags: args.isEmpty ? "local override" : args, resident: resident)
+    }
+
+    public static func parse(_ text: String, active: Bool) -> RunnerLocalOverride? {
+        var file = ""
+        var args = ""
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let key = String(line[..<eq])
+            let val = String(line[line.index(after: eq)...])
+            if key == "file" { file = val }
+            else if key == "args" { args = val }
+        }
+        guard !file.isEmpty else { return nil }
+        return RunnerLocalOverride(file: file, args: args, active: active)
+    }
+
+    /// Loads active `local` if present, otherwise `local.saved` (previously parked by the picker).
+    public static func load(in runnerHome: URL) -> RunnerLocalOverride? {
+        let activeURL = runnerHome.appendingPathComponent("local")
+        if let text = try? String(contentsOf: activeURL, encoding: .utf8),
+           let parsed = parse(text, active: true) {
+            return parsed
+        }
+        let savedURL = runnerHome.appendingPathComponent("local.saved")
+        if let text = try? String(contentsOf: savedURL, encoding: .utf8),
+           let parsed = parse(text, active: false) {
+            return parsed
+        }
+        return nil
+    }
+
+    /// Activates or parks `~/.dojo/runner/local` when switching between local and roster models.
+    public static func setActive(_ active: Bool, in runnerHome: URL) {
+        let activeURL = runnerHome.appendingPathComponent("local")
+        let savedURL = runnerHome.appendingPathComponent("local.saved")
+        let fm = FileManager.default
+        if active {
+            if !fm.fileExists(atPath: activeURL.path), fm.fileExists(atPath: savedURL.path) {
+                try? fm.moveItem(at: savedURL, to: activeURL)
+            }
+        } else {
+            if fm.fileExists(atPath: activeURL.path) {
+                try? fm.removeItem(at: savedURL)
+                try? fm.moveItem(at: activeURL, to: savedURL)
+            }
+        }
+    }
+}
+
 /// The window's tabs: the overview (nil, every pane in the grid) and one tab per pane, in pane order.
 public enum TabOrder {
     /// The tab after `current`: the overview leads to the first pane, the last pane back to the overview.
