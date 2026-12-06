@@ -31,6 +31,9 @@ typedef struct {
     char *fits;
     char *chosen;
     char *fit_note;
+    // Context choices (value, tab, label, one per line) and the label shown on the Context button.
+    char *contexts;
+    char *context_label;
 } DojoPickerInfo;
 
 typedef struct {
@@ -51,8 +54,10 @@ typedef struct {
     // The picker asks what to show. `opening` is 1 as it opens: the time to ask Runner what it serves, and
     // to call dojo_app_refresh_picker once that is known.
     void (*picker)(void *ctx, const char *kind, const char *host, int opening, DojoPickerInfo *info);
-    // The Local model card's list: serve this model from now on.
+    // The Local model card's list: select this model (or "local" for the local override).
     void (*choose_model)(void *ctx, const char *spelling);
+    // The Local model card's Context list: select this context length (empty means Auto).
+    void (*choose_context)(void *ctx, const char *context);
     // The text size keys: 1 bigger, -1 smaller, 0 the default size.
     void (*zoom)(void *ctx, int step);
     // How many sessions are still running, for the question before the window closes.

@@ -382,6 +382,55 @@ runner=$(find_runner)
 # (exit 6). A roster choice beside it is never passed over silently: DOJO_RUNNER_MODEL set for this start conflicts
 # with the override and stops the start (exit 6); a remembered choice (~/.dojo/runner/model) is not used while the
 # override is in place, and a note says so.
+# Optional context length chosen in Dojo's picker (~/.dojo/runner/context).
+# Absent or empty keeps the automatic context chosen for the model.
+chosen_ctx=""
+if [ -s "$home/context" ]; then
+    raw_ctx=$(head -1 "$home/context" | tr -d '[:space:]')
+    case $raw_ctx in
+        ''|*[!0-9]*) note "Ignoring invalid context '$raw_ctx' in $home/context." ;;
+        *)
+            if [ "$raw_ctx" -ge "$floor" ]; then
+                chosen_ctx=$raw_ctx
+            else
+                note "Ignoring context $raw_ctx in $home/context (below minimum $floor)."
+            fi
+            ;;
+    esac
+fi
+
+# Replaces -c/--ctx-size <n> in $1 with -c $2, or appends -c $2 when neither is present.
+# Uses set -f so words are split on whitespace without globbing or shell evaluation.
+apply_context_override() {
+    [ -n "$2" ] || { printf '%s\n' "$1"; return; }
+    set -f
+    out=""
+    replaced=0
+    skip=0
+    for w in $1; do
+        if [ "$skip" -eq 1 ]; then
+            skip=0
+            continue
+        fi
+        case $w in
+            -c|--ctx-size)
+                out="${out:+$out }-c $2"
+                replaced=1
+                skip=1
+                ;;
+            -c=*|--ctx-size=*)
+                out="${out:+$out }-c $2"
+                replaced=1
+                ;;
+            *)
+                out="${out:+$out }$w"
+                ;;
+        esac
+    done
+    [ "$replaced" -eq 1 ] || out="${out:+$out }-c $2"
+    printf '%s\n' "$out"
+}
+
 local_conf="$home/local"
 refuse_local() { note "$local_conf: $1; nothing is served (fix it, or remove the file to serve from the roster)."; exit 6; }
 serve_local() {
@@ -425,6 +474,7 @@ serve_local() {
         esac
         [ "$name" != "$pair" ] || refuse_local "env '$pair' is not NAME=VALUE"
     done
+    [ -z "$chosen_ctx" ] || args=$(apply_context_override "$args" "$chosen_ctx")
     serve="--serve --port $port${tray:+ $tray}"
     say "Serving $file${args:+ $args} (the local override in $local_conf)"
     [ -z "$envs" ] || note "Runner's environment from $local_conf: $envs"
@@ -445,6 +495,7 @@ fi
 [ -n "$chosen" ] || chosen=$(head -1 "$home/fits")
 spelling=$(printf '%s\n' "$chosen" | cut -f 2)
 flags=$(printf '%s\n' "$chosen" | cut -f 3)
+[ -z "$chosen_ctx" ] || flags=$(apply_context_override "$flags" "$chosen_ctx")
 say "Serving $spelling $flags"
 serve="--serve --port $port${tray:+ $tray}"
 note "Runner's serve arguments: $serve $flags"
