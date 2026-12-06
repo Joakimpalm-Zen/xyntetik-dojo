@@ -886,9 +886,9 @@ public enum Launcher {
         return env
     }
 
-    /// What a local pi pane shows when Runner does not answer.
-    public static func runnerOfflinePlan() -> LaunchPlan {
-        let message = "Runner is not answering at \(runnerURL).\\nAdd a Runner pane (the + button): it fetches Runner if needed, picks a model that fits this Mac and serves it.\\nThen close this pane and add pi again.\\n"
+    /// What a local coding pane shows when Runner does not answer.
+    public static func runnerOfflinePlan(kind: HarnessKind) -> LaunchPlan {
+        let message = "Runner is not answering at \(runnerURL).\\nAdd a Runner pane (the + button): it fetches Runner if needed, picks a model that fits this machine and serves it.\\nThen close this pane and add \(kind.title) again.\\n"
         return LaunchPlan(executable: "/bin/sh", args: ["-c", "printf '\(message)'"], environment: [:])
     }
 

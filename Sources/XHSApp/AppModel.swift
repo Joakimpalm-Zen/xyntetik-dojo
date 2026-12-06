@@ -499,7 +499,7 @@ final class AppModel: NSObject, ObservableObject {
             guard items.contains(where: { $0.view === view }) else { return }
             guard let runner else {
                 bus.setModel(view.paneName, "Runner offline")
-                start(view, Launcher.runnerOfflinePlan())
+                start(view, Launcher.runnerOfflinePlan(kind: kind))
                 return
             }
             model = runner.model
