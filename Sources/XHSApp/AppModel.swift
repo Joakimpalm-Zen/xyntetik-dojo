@@ -92,8 +92,12 @@ final class AppModel: NSObject, ObservableObject {
     var foreignServer: Bool { !runnerModel.isEmpty && servedBy != "Runner" }
     /// The models the last Runner pane found to fit this Mac (~/.dojo/runner/fits), largest first.
     @Published private(set) var runnerFits: [RunnerFit] = []
+    /// Optional local GGUF override (~/.dojo/runner/local or ~/.dojo/runner/local.saved).
+    @Published private(set) var runnerLocal: RunnerLocalOverride?
     /// The model the owner chose for Runner panes (~/.dojo/runner/model), empty for the largest that fits.
     @Published private(set) var runnerChoice = ""
+    /// Optional context override (~/.dojo/runner/context), empty for Auto.
+    @Published private(set) var runnerContext = ""
 
     /// Panes with a prompt or a finished turn the owner has not viewed. The Dock badge counts them.
     @Published private(set) var unseen: Set<ObjectIdentifier> = [] {
@@ -343,11 +347,18 @@ final class AppModel: NSObject, ObservableObject {
         return nil
     }
 
+    var allRunnerModels: [RunnerFit] {
+        if let local = runnerLocal { return [local.asFit] + runnerFits }
+        return runnerFits
+    }
+
     /// Asks Runner what it serves and reads what the start script found to fit, for the picker.
     func refreshRunner() {
         runnerFits = RunnerFit.parse((try? String(contentsOf: state.runnerHome.appendingPathComponent("fits"), encoding: .utf8)) ?? "")
+        runnerLocal = RunnerLocalOverride.load(in: state.runnerHome)
         runnerChoice = ((try? String(contentsOf: state.runnerHome.appendingPathComponent("model"), encoding: .utf8)) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        runnerContext = RunnerContext.load(state.runnerHome.appendingPathComponent("context"))
         Task {
             let served = await Launcher.fetchServed()
             runnerModel = served?.model ?? ""
@@ -355,13 +366,29 @@ final class AppModel: NSObject, ObservableObject {
         }
     }
 
-    /// Serves `spelling` in a Runner pane from now on: remembers it, replaces the Runner pane that is up.
+    /// Selects `spelling` in the picker (remembers it for Start/Restart Runner; parks or restores local override).
     func chooseRunnerModel(_ spelling: String) {
         try? FileManager.default.createDirectory(at: state.runnerHome, withIntermediateDirectories: true)
-        try? (spelling + "\n").write(to: state.runnerHome.appendingPathComponent("model"), atomically: true, encoding: .utf8)
-        runnerChoice = spelling
+        if spelling == RunnerLocalOverride.spelling {
+            RunnerLocalOverride.setActive(true, in: state.runnerHome)
+        } else {
+            RunnerLocalOverride.setActive(false, in: state.runnerHome)
+            try? (spelling + "\n").write(to: state.runnerHome.appendingPathComponent("model"), atomically: true, encoding: .utf8)
+            runnerChoice = spelling
+        }
+        runnerLocal = RunnerLocalOverride.load(in: state.runnerHome)
+    }
+
+    /// Selects a Runner context override (empty string restores Auto).
+    func chooseRunnerContext(_ context: String) {
+        RunnerContext.save(context, to: state.runnerHome.appendingPathComponent("context"))
+        runnerContext = RunnerContext.load(state.runnerHome.appendingPathComponent("context"))
+    }
+
+    /// Starts Runner, or replaces the local Runner pane already up with a fresh one.
+    func startOrRestartLocalRunner() -> String? {
         if let pane = runnerPane { close(pane.name) }
-        addPane(kind: .runner, host: "", name: "")
+        return addPane(kind: .runner, host: "", name: "")
     }
 
     // MARK: panes

@@ -1262,7 +1262,13 @@ struct Picker {
     GtkWidget *runner_button;
     GtkWidget *serve_label;
     GtkWidget *serve;
+    GtkWidget *serve_text;
+    GtkWidget *context_label;
+    GtkWidget *context;
+    GtkWidget *context_text;
     GtkWidget *fit_note;
+    char *fits_key;
+    char *contexts_key;
 };
 
 static const char *KIND_TITLES[5] = { "Claude", "Codex", "pi", "Antigravity", "Deshi" };
@@ -1305,24 +1311,56 @@ static void on_recent_clicked(GtkButton *button, gpointer data) {
     gtk_editable_set_text(GTK_EDITABLE(recent->entry), recent->value);
 }
 
+static void picker_sync(Picker *picker, gboolean opening, gboolean tick);
+
 static void on_model_clicked(GtkButton *button, gpointer data) {
     Recent *recent = data;
     Picker *picker = recent->picker;
     DojoApp *app = picker->app;
     gtk_popover_popdown(GTK_POPOVER(recent->popover));
     char *spelling = g_strdup(recent->value);
-    picker_close(picker);
     if (app->cb.choose_model) app->cb.choose_model(app->cb.ctx, spelling);
     g_free(spelling);
+    picker_sync(picker, FALSE, FALSE);
 }
 
-// A menu button's list: one flat row for each line. A line is a value, or a value, a tab and what to show.
-// With `short_names` a value is shown as its last path component. Returns how many rows there are.
-static int fill_list(Picker *picker, GtkWidget *menu, GtkWidget *entry, const char *lines, gboolean short_names, GCallback clicked) {
+static void on_context_clicked(GtkButton *button, gpointer data) {
+    Recent *recent = data;
+    Picker *picker = recent->picker;
+    DojoApp *app = picker->app;
+    gtk_popover_popdown(GTK_POPOVER(recent->popover));
+    char *ctx_val = g_strdup(recent->value);
+    if (app->cb.choose_context) app->cb.choose_context(app->cb.ctx, ctx_val);
+    g_free(ctx_val);
+    picker_sync(picker, FALSE, FALSE);
+}
+
+// A menu button's list: one flat row for each line inside a bounded scrolled window so long model lists
+// stay within the display on Wayland and remain clickable. Returns how many rows there are.
+static int fill_list(Picker *picker, GtkWidget *menu, GtkWidget *entry, const char *lines, gboolean short_names,
+                     GCallback clicked, char **cache_key) {
+    const char *safe = lines ? lines : "";
+    int count = 0;
+    char **each = g_strsplit(safe, "\n", -1);
+    for (char **line = each; *line; line++) {
+        if (**line) count++;
+    }
+    if (cache_key && *cache_key && g_strcmp0(*cache_key, safe) == 0) {
+        g_strfreev(each);
+        return count;
+    }
+    GtkPopover *existing = gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu));
+    if (existing && gtk_widget_get_visible(GTK_WIDGET(existing))) {
+        g_strfreev(each);
+        return count;
+    }
+    if (cache_key) {
+        g_free(*cache_key);
+        *cache_key = g_strdup(safe);
+    }
+
     GtkWidget *popover = gtk_popover_new();
     GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    int count = 0;
-    char **each = g_strsplit(lines ? lines : "", "\n", -1);
     for (char **line = each; *line; line++) {
         if (!**line) continue;
         char **fields = g_strsplit(*line, "\t", 2);
@@ -1330,20 +1368,26 @@ static int fill_list(Picker *picker, GtkWidget *menu, GtkWidget *entry, const ch
         GtkWidget *row = gtk_button_new_with_label(shown);
         gtk_button_set_has_frame(GTK_BUTTON(row), FALSE);
         gtk_widget_set_halign(gtk_button_get_child(GTK_BUTTON(row)), GTK_ALIGN_START);
-        gtk_widget_set_tooltip_text(row, fields[0]);
+        if (fields[0] && *fields[0]) gtk_widget_set_tooltip_text(row, fields[0]);
         Recent *recent = g_new0(Recent, 1);
         recent->picker = picker;
         recent->entry = entry;
         recent->popover = popover;
-        recent->value = g_strdup(fields[0]);
+        recent->value = g_strdup(fields[0] ? fields[0] : "");
         g_signal_connect_data(row, "clicked", clicked, recent, recent_free, 0);
         gtk_box_append(GTK_BOX(column), row);
         g_free(shown);
         g_strfreev(fields);
-        count++;
     }
     g_strfreev(each);
-    gtk_popover_set_child(GTK_POPOVER(popover), column);
+
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(scroll), TRUE);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroll), TRUE);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroll), 320);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), column);
+    gtk_popover_set_child(GTK_POPOVER(popover), scroll);
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
     return count;
 }
@@ -1373,9 +1417,9 @@ static void picker_sync(Picker *picker, gboolean opening, gboolean tick) {
     if (!info.can_ask) gtk_check_button_set_active(GTK_CHECK_BUTTON(picker->unrestricted), TRUE);
     else if (tick) gtk_check_button_set_active(GTK_CHECK_BUTTON(picker->unrestricted), info.ticked);
 
-    int hosts = fill_list(picker, picker->host_recent, picker->host, info.recent_hosts, FALSE, G_CALLBACK(on_recent_clicked));
+    int hosts = fill_list(picker, picker->host_recent, picker->host, info.recent_hosts, FALSE, G_CALLBACK(on_recent_clicked), NULL);
     gtk_widget_set_visible(picker->host_recent, hosts > 0);
-    int folders = fill_list(picker, picker->folder_recent, picker->folder, info.recent_folders, TRUE, G_CALLBACK(on_recent_clicked));
+    int folders = fill_list(picker, picker->folder_recent, picker->folder, info.recent_folders, TRUE, G_CALLBACK(on_recent_clicked), NULL);
     gtk_widget_set_visible(picker->folder_recent, folders > 0 && !remote);
 
     gtk_label_set_text(GTK_LABEL(picker->runner_status), info.runner_status ? info.runner_status : "");
@@ -1387,7 +1431,7 @@ static void picker_sync(Picker *picker, gboolean opening, gboolean tick) {
     gtk_widget_set_tooltip_text(picker->runner_button, runner_label);
     gtk_widget_set_sensitive(picker->runner_button, info.runner_enabled);
 
-    int fits = fill_list(picker, picker->serve, NULL, info.fits, FALSE, G_CALLBACK(on_model_clicked));
+    int fits = fill_list(picker, picker->serve, NULL, info.fits, FALSE, G_CALLBACK(on_model_clicked), &picker->fits_key);
     gtk_widget_set_visible(picker->serve_label, fits > 0);
     gtk_widget_set_visible(picker->serve, fits > 0);
     // The button reads as the model chosen: its line in the list.
@@ -1399,8 +1443,15 @@ static void picker_sync(Picker *picker, gboolean opening, gboolean tick) {
         g_strfreev(fields);
     }
     g_strfreev(each);
-    gtk_menu_button_set_label(GTK_MENU_BUTTON(picker->serve), chosen ? chosen : "Choose a model");
+    gtk_label_set_text(GTK_LABEL(picker->serve_text), chosen ? chosen : "Choose a model");
+    gtk_widget_set_tooltip_text(picker->serve, chosen ? chosen : "Choose a model");
     g_free(chosen);
+
+    int ctxs = fill_list(picker, picker->context, NULL, info.contexts, FALSE, G_CALLBACK(on_context_clicked), &picker->contexts_key);
+    gtk_widget_set_visible(picker->context_label, fits > 0 && ctxs > 0);
+    gtk_widget_set_visible(picker->context, fits > 0 && ctxs > 0);
+    gtk_label_set_text(GTK_LABEL(picker->context_text), info.context_label && *info.context_label ? info.context_label : "Auto");
+
     gtk_label_set_text(GTK_LABEL(picker->fit_note), info.fit_note ? info.fit_note : "");
     gtk_widget_set_visible(picker->fit_note, info.fit_note && *info.fit_note);
 
@@ -1412,6 +1463,8 @@ static void picker_sync(Picker *picker, gboolean opening, gboolean tick) {
     free(info.fits);
     free(info.chosen);
     free(info.fit_note);
+    free(info.contexts);
+    free(info.context_label);
 }
 
 // Opens a pane of `kind`, or says in the card why not.
@@ -1482,7 +1535,26 @@ static gboolean picker_key(GtkEventControllerKey *controller, guint keyval, guin
 static void picker_gone(gpointer data) {
     Picker *picker = data;
     if (picker->app->picker == picker) picker->app->picker = NULL;
+    g_free(picker->fits_key);
+    g_free(picker->contexts_key);
     g_free(picker);
+}
+
+static GtkWidget *dropdown_button(const char *placeholder, GtkWidget **label_out, gboolean expand) {
+    GtkWidget *menu = gtk_menu_button_new();
+    gtk_widget_add_css_class(menu, "dojo-quiet");
+    if (expand) gtk_widget_set_hexpand(menu, TRUE);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *label = gtk_label_new(placeholder);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
+    if (expand) gtk_widget_set_hexpand(label, TRUE);
+    GtkWidget *arrow = gtk_image_new_from_icon_name("pan-down-symbolic");
+    gtk_box_append(GTK_BOX(box), label);
+    gtk_box_append(GTK_BOX(box), arrow);
+    gtk_menu_button_set_child(GTK_MENU_BUTTON(menu), box);
+    if (label_out) *label_out = label;
+    return menu;
 }
 
 static GtkWidget *field_label(const char *text) {
@@ -1630,29 +1702,44 @@ void dojo_app_open_picker(DojoApp *app) {
     gtk_box_append(GTK_BOX(agent), buttons);
     gtk_box_append(GTK_BOX(sheet), agent);
 
-    // The local model server: its state, a button to start it, and a list for the model it serves.
+    // The local model server: its state, model and context selectors, and a button to start or restart it.
     GtkWidget *local = card_new();
     GtkWidget *local_title = gtk_label_new("Local model");
     gtk_widget_add_css_class(local_title, "dojo-headline");
     gtk_label_set_xalign(GTK_LABEL(local_title), 0);
     picker->runner_status = wrapped_label("dojo-muted");
     picker->runner_button = quiet_button("Start Runner");
-    // Its label can name a host: shortened in the middle when the row has no room for all of it.
-    gtk_label_set_ellipsize(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(picker->runner_button))), PANGO_ELLIPSIZE_MIDDLE);
+    // Its label can name a remote host: shorten in the middle only when longer than 28 chars.
+    GtkWidget *runner_lbl = gtk_button_get_child(GTK_BUTTON(picker->runner_button));
+    gtk_label_set_ellipsize(GTK_LABEL(runner_lbl), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_max_width_chars(GTK_LABEL(runner_lbl), 28);
     g_signal_connect(picker->runner_button, "clicked", G_CALLBACK(picker_start_runner), picker);
-    picker->serve_label = gtk_label_new("Serve");
-    gtk_widget_add_css_class(picker->serve_label, "dojo-muted");
-    picker->serve = gtk_menu_button_new();
-    gtk_widget_add_css_class(picker->serve, "dojo-quiet");
-    gtk_menu_button_set_label(GTK_MENU_BUTTON(picker->serve), "Choose a model");
-    GtkWidget *runner_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-    gtk_box_append(GTK_BOX(runner_row), picker->runner_button);
-    gtk_box_append(GTK_BOX(runner_row), picker->serve_label);
-    gtk_box_append(GTK_BOX(runner_row), picker->serve);
+
+    picker->serve_label = field_label("Model");
+    picker->serve = dropdown_button("Choose a model", &picker->serve_text, TRUE);
+    picker->context_label = field_label("Context");
+    picker->context = dropdown_button("Auto", &picker->context_text, FALSE);
+
+    GtkWidget *ctx_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_set_hexpand(ctx_row, TRUE);
+    gtk_box_append(GTK_BOX(ctx_row), picker->context);
+    GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_hexpand(spacer, TRUE);
+    gtk_box_append(GTK_BOX(ctx_row), spacer);
+    gtk_box_append(GTK_BOX(ctx_row), picker->runner_button);
+
+    GtkWidget *local_grid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(local_grid), 8);
+    gtk_grid_set_column_spacing(GTK_GRID(local_grid), 10);
+    gtk_grid_attach(GTK_GRID(local_grid), picker->serve_label, 0, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(local_grid), picker->serve, 1, 0, 1, 1);
+    gtk_grid_attach(GTK_GRID(local_grid), picker->context_label, 0, 1, 1, 1);
+    gtk_grid_attach(GTK_GRID(local_grid), ctx_row, 1, 1, 1, 1);
+
     picker->fit_note = wrapped_label("dojo-caption");
     gtk_box_append(GTK_BOX(local), local_title);
     gtk_box_append(GTK_BOX(local), picker->runner_status);
-    gtk_box_append(GTK_BOX(local), runner_row);
+    gtk_box_append(GTK_BOX(local), local_grid);
     gtk_box_append(GTK_BOX(local), picker->fit_note);
     gtk_box_append(GTK_BOX(sheet), local);
 
