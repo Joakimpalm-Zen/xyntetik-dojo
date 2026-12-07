@@ -263,6 +263,9 @@ final class LinuxModel {
         if item.startedFresh { parts.append(LinuxModel.toned("started fresh", LinuxModel.coralInk)) }
         if !item.directory.isEmpty { parts.append(LinuxModel.escaped((item.directory as NSString).lastPathComponent)) }
         if let model = info?.model, !model.isEmpty { parts.append(LinuxModel.escaped(model)) }
+        if let progress = info?.progress {
+            parts.append(LinuxModel.toned(progress.summary(maxActive: 40), LinuxModel.tealInk))
+        }
         return parts.joined(separator: "   ")
     }
 

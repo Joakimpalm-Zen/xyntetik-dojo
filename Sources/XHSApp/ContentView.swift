@@ -365,6 +365,14 @@ struct PaneCell: View {
                 if let m = info?.model, !m.isEmpty {
                     Text(m).foregroundStyle(Color(Theme.muted)).lineLimit(1).truncationMode(.middle)
                 }
+                if let progress = info?.progress {
+                    Text(progress.summary(maxActive: 40))
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(Color(Theme.tealInk))
+                        .lineLimit(1).truncationMode(.tail)
+                        .help(progress.active.map { "Tasks \(progress.done)/\(progress.total): \($0)" }
+                              ?? "Tasks \(progress.done)/\(progress.total)")
+                }
                 Spacer(minLength: 4)
                 if let q = info?.queued, q > 0 {
                     Text(info?.draft == true ? "\(q) queued, unsent text here"

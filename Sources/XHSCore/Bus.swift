@@ -68,6 +68,48 @@ public final class Bus {
     /// When the outside lines of the last minute were sent.
     private var outsideSent: [Date] = []
 
+    /// Checklist progress reported by a Deshi pane via its `TaskProgress` hook (DH8.1.1).
+    /// Tied to the originating pane and session; cleared on `total == 0`, session switch, or pane exit.
+    public struct TaskProgress: Equatable, Sendable {
+        public static let maxActiveLength = 120
+
+        public let sessionId: String
+        public let done: Int
+        public let total: Int
+        public let active: String?
+
+        public init(sessionId: String, done: Int, total: Int, active: String? = nil) {
+            let safeTotal = max(0, total)
+            self.sessionId = sessionId
+            self.done = min(max(0, done), safeTotal)
+            self.total = safeTotal
+            self.active = TaskProgress.sanitizeActive(active)
+        }
+
+        /// One-line active task label with control characters stripped, or nil when empty.
+        public static func sanitizeActive(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            let clean = String(raw.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return nil }
+            return clean.count > maxActiveLength ? String(clean.prefix(maxActiveLength)) : clean
+        }
+
+        /// Compact display text for pane headers: `2/4 · Wire Bus.swift` or `2/4`.
+        public func summary(maxActive: Int = 48) -> String {
+            guard let active, !active.isEmpty, maxActive > 1 else { return "\(done)/\(total)" }
+            let shown = active.count > maxActive ? String(active.prefix(maxActive - 1)) + "\u{2026}" : active
+            return "\(done)/\(total) \u{00B7} \(shown)"
+        }
+
+        /// Public progress dictionary for `/panes`, `/state`, and `live.json` (never includes `session_id`).
+        public var liveJSON: [String: Any] {
+            var dict: [String: Any] = ["done": done, "total": total]
+            if let active { dict["active"] = active }
+            return dict
+        }
+    }
+
     public struct Info: Equatable, Sendable {
         public let name: String
         public let kind: HarnessKind
@@ -94,11 +136,37 @@ public final class Bus {
         public let since: Date
         /// D15: how long a labelled pane has been idle, once that is `idleFlagAfter` or more; nil otherwise.
         public let idleFlag: TimeInterval?
+        /// DH8.1.1: active Deshi checklist progress tied to this pane's current session, or nil when empty.
+        public let progress: TaskProgress?
+
+        public init(name: String, kind: HarnessKind, host: String, state: PaneState, queued: Int, model: String,
+                    draft: Bool, noComposer: Bool, needsOwnerEnter: Bool, role: String, reads: [String],
+                    label: String, since: Date, idleFlag: TimeInterval?, progress: TaskProgress? = nil) {
+            self.name = name
+            self.kind = kind
+            self.host = host
+            self.state = state
+            self.queued = queued
+            self.model = model
+            self.draft = draft
+            self.noComposer = noComposer
+            self.needsOwnerEnter = needsOwnerEnter
+            self.role = role
+            self.reads = reads
+            self.label = label
+            self.since = since
+            self.idleFlag = idleFlag
+            self.progress = progress
+        }
 
         var json: [String: Any] {
-            ["name": name, "kind": kind.rawValue, "host": host, "state": state.rawValue, "queued": queued, "model": model,
-             "draft": draft, "no_composer": noComposer, "needs_owner_enter": needsOwnerEnter,
-             "role": role, "reads": reads, "label": label]
+            var out: [String: Any] = [
+                "name": name, "kind": kind.rawValue, "host": host, "state": state.rawValue, "queued": queued, "model": model,
+                "draft": draft, "no_composer": noComposer, "needs_owner_enter": needsOwnerEnter,
+                "role": role, "reads": reads, "label": label
+            ]
+            if let progress { out["progress"] = progress.liveJSON }
+            return out
         }
     }
 
@@ -113,6 +181,10 @@ public final class Bus {
         var stateSince = Date()
         /// D15: set by the pane itself, one line.
         var label = ""
+        /// DH8.1.1: active Deshi checklist progress, bound session ID, and monotonic hook sequence.
+        var taskProgress: TaskProgress?
+        var progressSessionId: String?
+        var progressSeq: Int64?
         /// The idle flag's minutes as the header last showed them, so the header redraws once a minute.
         var flaggedMinutes: Int?
         /// The harness skips its own permission prompts (D21.1, ticked); the record says so beside each delivery.
@@ -317,6 +389,11 @@ public final class Bus {
             line["owner_keys"] = p.lastOwnerInput.map { $0 >= (p.promptSince ?? .distantPast) } ?? false
         }
         if state == .prompt { p.promptSince = now() }
+        if state == .exited {
+            p.taskProgress = nil
+            p.progressSessionId = nil
+            p.progressSeq = nil
+        }
         note(line)
         p.state = state
         p.stateSince = now()
@@ -352,7 +429,18 @@ public final class Bus {
     public func sessionId(_ name: String) -> String? { pane(named: name)?.sessionId }
 
     /// For a pane whose session the app chose or already knows.
-    public func setSession(_ name: String, _ id: String?) { pane(named: name)?.sessionId = id }
+    public func setSession(_ name: String, _ id: String?) {
+        guard let p = pane(named: name) else { return }
+        p.sessionId = id
+        if p.progressSessionId != id {
+            p.progressSessionId = id
+            p.progressSeq = nil
+            if p.taskProgress != nil && p.taskProgress?.sessionId != id {
+                p.taskProgress = nil
+                onChange?()
+            }
+        }
+    }
 
     public func setModel(_ name: String, _ model: String) {
         guard let p = pane(named: name), p.model != model else { return }
@@ -860,11 +948,28 @@ public final class Bus {
     }
 
     private func applyHook(_ pane: Pane, _ event: [String: Any]) {
+        let hookName = event["hook_event_name"] as? String
+        let incomingSessionId: String? = (event["session_id"] as? String).flatMap { SessionId.isValid($0) ? $0 : nil }
+        let incomingSeq: Int64? = Bus.jsonInt64(event["seq"]).flatMap { $0 >= 0 ? $0 : nil }
+        // DH8.1.1: reject any stale sequenced hook before mutating model, resume sessionId,
+        // task progress, or pane lifecycle state.
+        if let seq = incomingSeq, let prev = pane.progressSeq, seq <= prev {
+            return
+        }
+        if hookName == "TaskProgress" {
+            if pane.state != .exited {
+                applyTaskProgress(pane, event, sessionId: incomingSessionId, seq: incomingSeq)
+            }
+            return
+        }
+        if let seq = incomingSeq {
+            pane.progressSeq = seq
+        }
         // SessionStart may carry `model`; Claude Code's PostModelSwitch carries the new one as `to_model`.
         var named = (event["to_model"] ?? event["model"]) as? String
         // D29: a resumed Claude Code session's SessionStart names no model, and its transcript does. Only on this
         // Mac: a pane on a host has its transcript there.
-        if named?.isEmpty ?? true, event["hook_event_name"] as? String == "SessionStart", pane.kind == .claude,
+        if named?.isEmpty ?? true, hookName == "SessionStart", pane.kind == .claude,
            pane.host.isEmpty, let path = event["transcript_path"] as? String {
             named = Transcript.lastModel(at: path)
         }
@@ -873,11 +978,37 @@ public final class Bus {
             onChange?()
         }
         pane.quietSince = nil
-        // Not SessionStart: a session with no turn yet has nothing to resume, and resuming it fails.
-        if event["hook_event_name"] as? String != "SessionStart", let id = event["session_id"] as? String,
-           SessionId.isValid(id), id != pane.sessionId {
+        // Not SessionStart/TaskProgress: a session with no turn yet has nothing to resume, and resuming it fails.
+        if hookName != "SessionStart", let id = incomingSessionId, id != pane.sessionId {
             pane.sessionId = id
             onSession?()
+        }
+        // Keep Deshi checklist progress tied to the originating pane and active session.
+        if hookName == "SessionStart" {
+            if let id = incomingSessionId {
+                if pane.progressSessionId != id {
+                    pane.progressSessionId = id
+                    if incomingSeq == nil { pane.progressSeq = nil }
+                    if pane.taskProgress != nil && pane.taskProgress?.sessionId != id {
+                        pane.taskProgress = nil
+                        onChange?()
+                    }
+                }
+            } else {
+                pane.progressSessionId = nil
+                if incomingSeq == nil { pane.progressSeq = nil }
+                if pane.taskProgress != nil {
+                    pane.taskProgress = nil
+                    onChange?()
+                }
+            }
+        } else if let id = incomingSessionId, pane.progressSessionId != id {
+            pane.progressSessionId = id
+            if incomingSeq == nil { pane.progressSeq = nil }
+            if pane.taskProgress != nil && pane.taskProgress?.sessionId != id {
+                pane.taskProgress = nil
+                onChange?()
+            }
         }
         // The harness took the composer (as a prompt, or as a local command or shell line that pi reports
         // as UserInputSubmitted): it is empty now, unless keys came after the Enter that sent it, in which
@@ -1370,7 +1501,59 @@ public final class Bus {
         Info(name: p.name, kind: p.kind, host: p.host, state: p.state, queued: p.queue.count, model: p.model, draft: p.hasDraft,
              noComposer: p.noComposer, needsOwnerEnter: p.needsOwnerEnter, role: role(of: p)?.rawValue ?? "",
              reads: panes.filter { p.mayRead.contains(ObjectIdentifier($0)) }.map(\.name),
-             label: p.label, since: p.stateSince, idleFlag: idleFlag(of: p))
+             label: p.label, since: p.stateSince, idleFlag: idleFlag(of: p), progress: p.taskProgress)
+    }
+
+    private static func jsonInt(_ raw: Any?) -> Int? {
+        guard let raw, type(of: raw) != Bool.self else { return nil }
+        if let n = raw as? NSNumber {
+            #if canImport(Darwin)
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            #endif
+            return n.intValue
+        }
+        return raw as? Int
+    }
+
+    private static func jsonInt64(_ raw: Any?) -> Int64? {
+        guard let raw, type(of: raw) != Bool.self else { return nil }
+        if let n = raw as? NSNumber {
+            #if canImport(Darwin)
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            #endif
+            return n.int64Value
+        }
+        if let n = raw as? Int64 { return n }
+        if let n = raw as? Int { return Int64(n) }
+        return nil
+    }
+
+    private func applyTaskProgress(_ pane: Pane, _ event: [String: Any], sessionId: String?, seq: Int64?) {
+        guard let sessionId else { return }
+        guard let total = Bus.jsonInt(event["total"]),
+              let done = Bus.jsonInt(event["done"]),
+              total >= 0 else { return }
+        if let seq {
+            // Sequenced hook: reject any out-of-order snapshot (seq <= last applied seq),
+            // and allow a strictly newer seq to advance session binding even if TaskProgress
+            // arrives ahead of its SessionStart.
+            if let prev = pane.progressSeq, seq <= prev {
+                return
+            }
+            pane.progressSeq = seq
+            pane.progressSessionId = sessionId
+        } else if let bound = pane.progressSessionId, bound != sessionId {
+            return
+        } else {
+            pane.progressSessionId = sessionId
+        }
+        let next: TaskProgress? = total == 0
+            ? nil
+            : TaskProgress(sessionId: sessionId, done: done, total: total, active: event["active"] as? String)
+        if pane.taskProgress != next {
+            pane.taskProgress = next
+            onChange?()
+        }
     }
 
     private func noPane(_ args: [String: Any]) -> (status: Int, body: Data) {
