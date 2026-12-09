@@ -12,6 +12,10 @@ cat > "$tmp/bin/runner" <<'STUB'
 # model whose row-gathered table is never resident, Granite a dense 8B, Qwen3-4B small.
 case "$*" in
     --version) echo "runner 0.0 (stub)"; exit 0 ;;
+    # STUB_NO_TRAY: a Runner from after the tray was removed, whose help has no --tray.
+    --help) echo "  --serve           serve the OpenAI-compatible API"
+            [ -n "${STUB_NO_TRAY:-}" ] || echo "  --tray [off|auto]  bare: BE the desktop tray/menu-bar controller"
+            exit 0 ;;
     # STUB_VRAM_BYTES: the machine has a graphics card with that much memory of its own. Without it the
     # stub is a machine whose GPU shares the RAM, as a Mac is.
     "--info caps")
@@ -209,6 +213,11 @@ got=$(STUB_AVAIL=0.85 serve env DOJO_RUNNER_PORT=18080 SSH_CONNECTION="203.0.113
 grep -q "Runner's serve arguments: --serve --port 18080 --tray off" "$tmp/log" || fail "the serve arguments must be said"
 got=$(STUB_AVAIL=0.85 serve env DOJO_RUNNER_TRAY=off)
 [ "$got" = "SERVE -hf $spell --serve --port 8080 --tray off -c 16384 --kv q8 --mlock" ] || fail "DOJO_RUNNER_TRAY=off: got '$got'"
+# A Runner without a tray has no --tray flag: it is not passed, over ssh or with DOJO_RUNNER_TRAY=off.
+got=$(STUB_AVAIL=0.85 STUB_NO_TRAY=1 serve env DOJO_RUNNER_PORT=18080 SSH_CONNECTION="203.0.113.2 50000 203.0.113.1 22")
+[ "$got" = "SERVE -hf $spell --serve --port 18080 -c 16384 --kv q8 --mlock" ] || fail "over ssh, no tray in Runner: got '$got'"
+got=$(STUB_AVAIL=0.85 STUB_NO_TRAY=1 serve env DOJO_RUNNER_TRAY=off)
+[ "$got" = "SERVE -hf $spell --serve --port 8080 -c 16384 --kv q8 --mlock" ] || fail "DOJO_RUNNER_TRAY=off, no tray in Runner: got '$got'"
 # a server already on 8080 does not stop a Runner pane on 18080; one on 18080 does, and is named
 got=$(STUB_AVAIL=0.85 STUB_PORT_TAKEN=1 serve env DOJO_RUNNER_PORT=18080)
 [ "$got" = "SERVE -hf $spell --serve --port 18080 -c 16384 --kv q8 --mlock" ] || fail "8080 taken, serving on 18080: got '$got'"

@@ -26,7 +26,8 @@
 # A Runner pane on another host (D12) sets three more: DOJO_RUNNER_PORT, the port to serve on (8080 when
 # unset; a host's own 8080 may be someone else's); DOJO_RUNNER_MODEL, one roster id to serve instead of the
 # largest that fits; and DOJO_RUNNER_TRAY=off. A Runner started over ssh never raises a tray: the pane owns
-# the server, and closing it must leave nothing behind.
+# the server, and closing it must leave nothing behind. A Runner without a tray (its help has no --tray) is
+# started without the flag.
 set -eu
 # Numbers are compared and sorted as numbers whatever the owner's locale writes decimals with.
 export LC_ALL=C
@@ -372,6 +373,8 @@ if [ "$mode" != "--pick" ] && held=$(taken) && [ -n "$held" ]; then
     exit 5
 fi
 runner=$(find_runner)
+# Runner no longer has a tray after 1.24: a binary whose help does not list --tray is not given one.
+if [ -n "$tray" ] && ! "$runner" --help 2>/dev/null | grep -qE '^[[:space:]]+--tray[[:space:]]'; then tray=""; fi
 # The local override, when there is one: ~/.dojo/runner/local, one key=value a line:
 #   file=/path/to/model.gguf        the file to serve: an absolute path, and it must exist
 #   args=-c 32768 --kv q8           Runner's serve arguments, split on whitespace and passed as words
