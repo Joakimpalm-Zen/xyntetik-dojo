@@ -28,6 +28,7 @@ final class LinuxModel {
         var name: String
         let kind: HarnessKind
         let unrestricted: Bool
+        let unattended: Bool
         let pane: LinuxPane
         /// The start folder as given, empty for the home folder.
         let directory: String
@@ -116,12 +117,12 @@ final class LinuxModel {
             guard let ctx, let app else { return }
             MainActor.assumeIsolated { LinuxModel.from(ctx).activated(app) }
         }
-        callbacks.add = { ctx, kind, host, folder, name, unrestricted in
+        callbacks.add = { ctx, kind, host, folder, name, unrestricted, unattended in
             guard let ctx, let kind, let harness = HarnessKind(rawValue: String(cString: kind)) else { return nil }
             let host = host.map { String(cString: $0) } ?? "", folder = folder.map { String(cString: $0) } ?? ""
             let name = name.map { String(cString: $0) } ?? ""
             let trouble = MainActor.assumeIsolated {
-                LinuxModel.from(ctx).picked(kind: harness, host: host, name: name, directory: folder, unrestricted: unrestricted != 0)
+                LinuxModel.from(ctx).picked(kind: harness, host: host, name: name, directory: folder, unrestricted: unrestricted != 0, unattended: unattended != 0)
             }
             return trouble.flatMap { strdup($0) }
         }
@@ -259,7 +260,8 @@ final class LinuxModel {
         } else if let reads = info?.reads, !reads.isEmpty {
             parts.append(LinuxModel.escaped(reads.count == 1 ? "reads \(reads[0])" : "reads \(reads.count) panes"))
         }
-        if Permissions.unrestricted(item.kind, ticked: item.unrestricted) { parts.append(LinuxModel.toned("unrestricted", LinuxModel.coralInk)) }
+        if item.unattended { parts.append("unattended") }
+        else if Permissions.unrestricted(item.kind, ticked: item.unrestricted) { parts.append(LinuxModel.toned("unrestricted", LinuxModel.coralInk)) }
         if item.startedFresh { parts.append(LinuxModel.toned("started fresh", LinuxModel.coralInk)) }
         if !item.directory.isEmpty { parts.append(LinuxModel.escaped((item.directory as NSString).lastPathComponent)) }
         if let model = info?.model, !model.isEmpty { parts.append(LinuxModel.escaped(model)) }
@@ -451,14 +453,14 @@ final class LinuxModel {
     }
 
     /// The picker's Open, and its Start/Restart Runner. The tick is remembered for the agent, as on the Mac (D21.1).
-    private func picked(kind: HarnessKind, host: String, name: String, directory: String, unrestricted: Bool) -> String? {
+    private func picked(kind: HarnessKind, host: String, name: String, directory: String, unrestricted: Bool, unattended: Bool) -> String? {
         let ticked = Permissions.canAsk(kind) && unrestricted
         if kind == .runner, host.trimmingCharacters(in: .whitespaces).isEmpty, let existing = runnerPane(host: "") {
             close(existing.name)
         }
         // Runner takes its own name and the home folder; the fields are the agent's.
         let trouble = kind == .runner ? addPane(kind: .runner, host: host, name: "")
-                                      : addPane(kind: kind, host: host, name: name, directory: directory, unrestricted: ticked)
+                                      : addPane(kind: kind, host: host, name: name, directory: directory, unrestricted: ticked, unattended: kind == .deshi && unattended)
         if trouble == nil, Permissions.canAsk(kind) { _ = Permissions.remember(kind, ticked: ticked, in: state.unrestrictedFile) }
         return trouble
     }
@@ -600,7 +602,7 @@ final class LinuxModel {
     /// `directory` is the start folder: here it must exist (~ is expanded); on a host it is passed as typed.
     @discardableResult
     func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String = "",
-                 unrestricted: Bool = false, session: String? = nil, reopened: Bool = false, claiming saved: String? = nil) -> String? {
+                 unrestricted: Bool = false, unattended: Bool = false, session: String? = nil, reopened: Bool = false, claiming saved: String? = nil) -> String? {
         guard let app else { return "The window is not up yet." }
         let host = rawHost.trimmingCharacters(in: .whitespaces)
         if !host.isEmpty, !Hosts.isValid(host) {
@@ -671,7 +673,7 @@ final class LinuxModel {
         tokens[name] = token
         if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { _ = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, pane: pane, directory: directory))
+        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, pane: pane, directory: directory))
         if let session { bus.setSession(name, session) }
         if let saved, let index = lastPanes.firstIndex(where: { $0.name == saved }) { lastPanes.remove(at: index) }
         savePanes()
@@ -680,14 +682,14 @@ final class LinuxModel {
         // After the window has laid the pane out, so the program starts on a terminal of the pane's own size.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak pane] in
             guard let self, let pane else { return }
-            Task { await self.launch(pane, kind: kind, host: host, token: token, directory: directory, unrestricted: unrestricted,
+            Task { await self.launch(pane, kind: kind, host: host, token: token, directory: directory, unrestricted: unrestricted, unattended: unattended,
                                      saved: session, reopened: reopened) }
         }
         pane.focus()
         return nil
     }
 
-    private func launch(_ pane: LinuxPane, kind: HarnessKind, host: String, token: String, directory: String, unrestricted: Bool,
+    private func launch(_ pane: LinuxPane, kind: HarnessKind, host: String, token: String, directory: String, unrestricted: Bool, unattended: Bool,
                         saved: String?, reopened: Bool) async {
         var session = saved
         if kind == .pi {
@@ -752,7 +754,7 @@ final class LinuxModel {
         if let note { pane.feed(text: note + "\r\n\r\n") }
         start(pane, Launcher.plan(kind: kind, paneName: pane.paneName, host: host.isEmpty ? nil : host, port: port,
                                   token: token, runnerModel: model, loginShell: loginShell, remoteShell: remoteShell,
-                                  directory: directory, unrestricted: unrestricted, remotePort: remotePort, session: session,
+                                  directory: directory, unrestricted: unrestricted, unattended: unattended, remotePort: remotePort, session: session,
                                   runnerForward: runnerForward, runnerURL: piRunnerURL, msysBash: msysBash,
                                   runnerHome: state.runnerHome.path))
     }
@@ -995,7 +997,7 @@ final class LinuxModel {
         let wasKeeping = keepingList
         keepingList = true
         close(item.name, preservingPendingReads: true)
-        if let trouble = addPane(kind: item.kind, host: host, name: item.name, directory: item.directory, unrestricted: item.unrestricted,
+        if let trouble = addPane(kind: item.kind, host: host, name: item.name, directory: item.directory, unrestricted: item.unrestricted, unattended: item.unattended,
                                  session: session, reopened: true) {
             discardPendingReads(for: item.name)
             keepingList = wasKeeping

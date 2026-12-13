@@ -1157,7 +1157,8 @@ def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
             return res.get("code", 1)
         if cmd == "state" and len(rest) == 1:
             res = bus_call("state", {"pane": rest[0]})
-            out.write("%s %s queued=%s\n" % (rest[0], res.get("state"), res.get("queued", 0)))
+            suffix = " reason={reason} count={count} limit={limit}".format(**res) if res.get("reason") else ""
+            out.write("%s %s queued=%s%s\n" % (rest[0], res.get("state"), res.get("queued", 0), suffix))
             return 0
         if cmd == "watch" and len(rest) == 1:
             res = bus_call("watch", {"pane": rest[0]})

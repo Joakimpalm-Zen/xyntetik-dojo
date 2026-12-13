@@ -110,6 +110,12 @@ public final class Bus {
         }
     }
 
+    public struct WorkerStop: Equatable, Sendable {
+        public let reason: String
+        public let count: Int
+        public let limit: Int
+    }
+
     public struct Info: Equatable, Sendable {
         public let name: String
         public let kind: HarnessKind
@@ -138,10 +144,11 @@ public final class Bus {
         public let idleFlag: TimeInterval?
         /// DH8.1.1: active Deshi checklist progress tied to this pane's current session, or nil when empty.
         public let progress: TaskProgress?
+        public let stop: WorkerStop?
 
         public init(name: String, kind: HarnessKind, host: String, state: PaneState, queued: Int, model: String,
                     draft: Bool, noComposer: Bool, needsOwnerEnter: Bool, role: String, reads: [String],
-                    label: String, since: Date, idleFlag: TimeInterval?, progress: TaskProgress? = nil) {
+                    label: String, since: Date, idleFlag: TimeInterval?, progress: TaskProgress? = nil, stop: WorkerStop? = nil) {
             self.name = name
             self.kind = kind
             self.host = host
@@ -157,6 +164,7 @@ public final class Bus {
             self.since = since
             self.idleFlag = idleFlag
             self.progress = progress
+            self.stop = stop
         }
 
         var json: [String: Any] {
@@ -165,6 +173,11 @@ public final class Bus {
                 "draft": draft, "no_composer": noComposer, "needs_owner_enter": needsOwnerEnter,
                 "role": role, "reads": reads, "label": label
             ]
+            if let stop {
+                out["reason"] = stop.reason
+                out["count"] = stop.count
+                out["limit"] = stop.limit
+            }
             if let progress { out["progress"] = progress.liveJSON }
             return out
         }
@@ -182,6 +195,7 @@ public final class Bus {
         /// D15: set by the pane itself, one line.
         var label = ""
         /// DH8.1.1: active Deshi checklist progress, bound session ID, and monotonic hook sequence.
+        var stop: WorkerStop?
         var taskProgress: TaskProgress?
         var progressSessionId: String?
         var progressSeq: Int64?
@@ -965,6 +979,16 @@ public final class Bus {
         if let seq = incomingSeq {
             pane.progressSeq = seq
         }
+        if pane.kind == .deshi {
+            if hookName == "UserPromptSubmit" || hookName == "SessionStart" {
+                pane.stop = nil
+            } else if hookName == "Stop", let reason = event["reason"] as? String,
+                      !reason.isEmpty, reason.count <= 64,
+                      reason.allSatisfy({ $0.isLetter || $0 == "_" || $0 == " " }),
+                      let count = event["count"] as? Int, let limit = event["limit"] as? Int {
+                pane.stop = WorkerStop(reason: reason, count: count, limit: limit)
+            }
+        }
         // SessionStart may carry `model`; Claude Code's PostModelSwitch carries the new one as `to_model`.
         var named = (event["to_model"] ?? event["model"]) as? String
         // D29: a resumed Claude Code session's SessionStart names no model, and its transcript does. Only on this
@@ -1501,7 +1525,7 @@ public final class Bus {
         Info(name: p.name, kind: p.kind, host: p.host, state: p.state, queued: p.queue.count, model: p.model, draft: p.hasDraft,
              noComposer: p.noComposer, needsOwnerEnter: p.needsOwnerEnter, role: role(of: p)?.rawValue ?? "",
              reads: panes.filter { p.mayRead.contains(ObjectIdentifier($0)) }.map(\.name),
-             label: p.label, since: p.stateSince, idleFlag: idleFlag(of: p), progress: p.taskProgress)
+             label: p.label, since: p.stateSince, idleFlag: idleFlag(of: p), progress: p.taskProgress, stop: p.stop)
     }
 
     private static func jsonInt(_ raw: Any?) -> Int? {

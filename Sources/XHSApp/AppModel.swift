@@ -56,6 +56,7 @@ final class AppModel: NSObject, ObservableObject {
         /// Opened with "Skip permission prompts" ticked (D21.1). `Permissions.unrestricted` says whether
         /// the pane runs without prompts, which pi always does.
         let unrestricted: Bool
+        let unattended: Bool
         let view: TerminalPane
         /// The start folder as given, empty for the home folder.
         let directory: String
@@ -410,14 +411,14 @@ final class AppModel: NSObject, ObservableObject {
     /// Adds a pane and starts its harness. Returns a message for the picker when the input is not usable.
     /// `directory` is the start folder: on this Mac it must exist (~ is expanded); on a host it is passed as typed.
     @discardableResult
-    func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String = "", unrestricted: Bool = false,
+    func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String = "", unrestricted: Bool = false, unattended: Bool = false,
                  session: String? = nil, reopened: Bool = false) -> String? {
-        addPane(kind: kind, host: rawHost, name: rawName, directory: rawDirectory, unrestricted: unrestricted,
+        addPane(kind: kind, host: rawHost, name: rawName, directory: rawDirectory, unrestricted: unrestricted, unattended: unattended,
                 session: session, reopened: reopened, claiming: nil)
     }
 
     private func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String,
-                         unrestricted: Bool, session: String?, reopened: Bool, claiming saved: String?) -> String? {
+                         unrestricted: Bool, unattended: Bool = false, session: String?, reopened: Bool, claiming saved: String?) -> String? {
         let host = rawHost.trimmingCharacters(in: .whitespaces)
         if !host.isEmpty, !Hosts.isValid(host) {
             return "Host is an ssh destination such as box or user@box."
@@ -461,17 +462,17 @@ final class AppModel: NSObject, ObservableObject {
         tokens[name] = token
         if !host.isEmpty { recentHosts = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { recentFolders = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, view: view, directory: directory))
+        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, view: view, directory: directory))
         syncPowerHold()
         if let session { bus.setSession(name, session) }
         if let saved, let index = lastPanes.firstIndex(where: { $0.name == saved }) { lastPanes.remove(at: index) }
         savePanes()
-        Task { await launch(view, kind: kind, host: host, token: token, directory: directory, unrestricted: unrestricted, saved: session, reopened: reopened) }
+        Task { await launch(view, kind: kind, host: host, token: token, directory: directory, unrestricted: unrestricted, unattended: unattended, saved: session, reopened: reopened) }
         give(keys: view)
         return nil
     }
 
-    private func launch(_ view: TerminalPane, kind: HarnessKind, host: String, token: String, directory: String, unrestricted: Bool,
+    private func launch(_ view: TerminalPane, kind: HarnessKind, host: String, token: String, directory: String, unrestricted: Bool, unattended: Bool,
                         saved: String?, reopened: Bool) async {
         var session = saved
         if kind == .pi {
@@ -536,7 +537,7 @@ final class AppModel: NSObject, ObservableObject {
         if let note { view.feed(text: note + "\r\n\r\n") }
         start(view, Launcher.plan(kind: kind, paneName: view.paneName, host: host.isEmpty ? nil : host, port: port,
                                   token: token, runnerModel: model, loginShell: loginShell, remoteShell: remoteShell,
-                                  directory: directory, unrestricted: unrestricted, remotePort: remotePort, session: session,
+                                  directory: directory, unrestricted: unrestricted, unattended: unattended, remotePort: remotePort, session: session,
                                   runnerForward: runnerForward, runnerURL: piRunnerURL, msysBash: msysBash,
                                   runnerHome: state.runnerHome.path, runnerTray: policy != .stage))
     }
@@ -775,7 +776,7 @@ final class AppModel: NSObject, ObservableObject {
         let wasKeeping = keepingList
         keepingList = true
         close(item.name, preservingPendingReads: true)
-        if let trouble = addPane(kind: item.kind, host: host, name: item.name, directory: item.directory, unrestricted: item.unrestricted,
+        if let trouble = addPane(kind: item.kind, host: host, name: item.name, directory: item.directory, unrestricted: item.unrestricted, unattended: item.unattended,
                                  session: session, reopened: true) {
             discardPendingReads(for: item.name)
             keepingList = wasKeeping

@@ -38,6 +38,36 @@ import Testing
         #expect(!message.contains("add pi again"))
     }
 
+    @Test func workerLaunch() {
+        let model = "Inkling-2-Mini-selective-q6_k-expiq3_xxs-mix.gguf"
+        let base = Launcher.harnessWords(kind: .deshi, paneName: "worker", port: 7788, runnerModel: model)
+        #expect(base.contains(.literal("--profile")))
+        #expect(base.contains(.literal("inkling-2-mini")))
+        #expect(!base.contains(.literal("--unattended")))
+        let authorized = Launcher.harnessWords(kind: .deshi, paneName: "worker", port: 7788,
+                                               runnerModel: model, unattended: true)
+        #expect(authorized.contains(.literal("--unattended")))
+        #expect(!authorized.contains(.literal("--dangerously-skip-permissions")))
+        let other = Launcher.harnessWords(kind: .deshi, paneName: "worker", port: 7788, runnerModel: "other")
+        #expect(!other.contains(.literal("--profile")))
+    }
+
+    @MainActor
+    @Test func workerStopReason() throws {
+        let bus = Bus()
+        let token = bus.add(name: "worker", kind: .deshi, io: MockIO())
+        func hook(_ event: [String: Any]) throws {
+            let data = try JSONSerialization.data(withJSONObject: event)
+            #expect(bus.handle(path: "/hook", token: token, body: data).status == 200)
+        }
+        try hook(["hook_event_name": "Stop", "reason": "step_limit", "limit": 4, "count": 4])
+        #expect(bus.info("worker")?.state == .idle)
+        #expect(bus.info("worker")?.json["reason"] as? String == "step_limit")
+        #expect(bus.info("worker")?.json["count"] as? Int == 4)
+        try hook(["hook_event_name": "UserPromptSubmit"])
+        #expect(bus.info("worker")?.json["reason"] == nil)
+    }
+
     @Test func deshiLaunchWords() {
         let words = Launcher.harnessWords(
             kind: .deshi,

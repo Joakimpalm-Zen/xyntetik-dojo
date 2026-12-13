@@ -1256,6 +1256,7 @@ struct Picker {
     GtkWidget *choose;
     GtkWidget *name;
     GtkWidget *unrestricted;
+    GtkWidget *unattended;
     GtkWidget *note;
     GtkWidget *error;
     GtkWidget *runner_status;
@@ -1413,7 +1414,10 @@ static void picker_sync(Picker *picker, gboolean opening, gboolean tick) {
     gtk_label_set_text(GTK_LABEL(picker->note), info.note ? info.note : "");
     gtk_widget_set_visible(picker->note, info.note && *info.note);
     // An agent with no prompts to skip: the box shows how it runs and cannot be changed.
-    gtk_widget_set_sensitive(picker->unrestricted, info.can_ask);
+    gboolean deshi = g_str_equal(picker_kind(picker), "deshi");
+    gtk_widget_set_visible(picker->unattended, deshi);
+    if (!deshi) gtk_check_button_set_active(GTK_CHECK_BUTTON(picker->unattended), FALSE);
+    gtk_widget_set_sensitive(picker->unrestricted, info.can_ask && !gtk_check_button_get_active(GTK_CHECK_BUTTON(picker->unattended)));
     if (!info.can_ask) gtk_check_button_set_active(GTK_CHECK_BUTTON(picker->unrestricted), TRUE);
     else if (tick) gtk_check_button_set_active(GTK_CHECK_BUTTON(picker->unrestricted), info.ticked);
 
@@ -1474,7 +1478,8 @@ static void picker_add(Picker *picker, const char *kind) {
                                               gtk_editable_get_text(GTK_EDITABLE(picker->host)),
                                               gtk_editable_get_text(GTK_EDITABLE(picker->folder)),
                                               gtk_editable_get_text(GTK_EDITABLE(picker->name)),
-                                              gtk_check_button_get_active(GTK_CHECK_BUTTON(picker->unrestricted))) : NULL;
+                                              gtk_check_button_get_active(GTK_CHECK_BUTTON(picker->unrestricted)),
+                                              gtk_check_button_get_active(GTK_CHECK_BUTTON(picker->unattended))) : NULL;
     if (problem) {
         gtk_label_set_text(GTK_LABEL(picker->error), problem);
         gtk_widget_set_visible(picker->error, TRUE);
@@ -1660,6 +1665,8 @@ void dojo_app_open_picker(DojoApp *app) {
     picker->folder_recent = recent_button();
     picker->name = field_entry("claude-1");
     picker->unrestricted = gtk_check_button_new_with_label("Skip permission prompts");
+    picker->unattended = gtk_check_button_new_with_label("Unattended worker (auto tools, refuse prompts)");
+    g_object_bind_property(picker->unattended, "active", picker->unrestricted, "sensitive", G_BINDING_INVERT_BOOLEAN);
     picker->choose = quiet_button("Choose");
     g_signal_connect(picker->choose, "clicked", G_CALLBACK(picker_choose_folder), picker);
 
@@ -1681,6 +1688,7 @@ void dojo_app_open_picker(DojoApp *app) {
     gtk_grid_attach(GTK_GRID(grid), field_label("Name"), 0, 2, 1, 1);
     gtk_grid_attach(GTK_GRID(grid), picker->name, 1, 2, 1, 1);
     gtk_grid_attach(GTK_GRID(grid), picker->unrestricted, 1, 3, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), picker->unattended, 1, 4, 1, 1);
     gtk_box_append(GTK_BOX(agent), grid);
 
     // what the tickbox does, in plain words

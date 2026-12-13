@@ -348,7 +348,9 @@ struct PaneCell: View {
                         .fixedSize()
                         .help("A worker that may read \(reads.joined(separator: ", ")), by your grant. Right-click the name to change it.")
                 }
-                if Permissions.unrestricted(item.kind, ticked: item.unrestricted) {
+                if item.unattended {
+                    Text("unattended").foregroundStyle(Color(Theme.coralInk))
+                } else if Permissions.unrestricted(item.kind, ticked: item.unrestricted) {
                     // D21.1: a pane that acts without the harness asking first says so
                     Text("unrestricted").foregroundStyle(Color(Theme.coralInk)).fixedSize()
                         .help(item.kind == .pi ? "pi has no permission prompts: it runs its tools without asking"
@@ -660,6 +662,7 @@ final class PickerForm: ObservableObject {
     /// "Skip permission prompts" (D21.1): the agent acts without asking. Unticked on a fresh install; the
     /// picker starts each harness with the tick the owner last opened it with.
     @Published var unrestricted = false
+    @Published var unattended = false
     @Published var host = ""
     @Published var name = ""
     @Published var folder = ""
@@ -749,7 +752,14 @@ struct PickerSheet: View {
                         Toggle("Skip permission prompts",
                                isOn: Permissions.canAsk(form.kind) ? $form.unrestricted : .constant(true))
                             .toggleStyle(.checkbox)
-                            .disabled(!Permissions.canAsk(form.kind))
+                            .disabled(!Permissions.canAsk(form.kind) || form.unattended)
+                    }
+                    if form.kind == .deshi {
+                        GridRow {
+                            Color.clear.frame(width: 1, height: 1)
+                            Toggle("Unattended worker (auto tools, refuse prompts)", isOn: $form.unattended)
+                                .toggleStyle(.checkbox)
+                        }
                     }
                 }
                 // what the tickbox does, in plain words; below the grid, where wrapped text measures right
@@ -872,7 +882,7 @@ struct PickerSheet: View {
             form.unrestricted = model.unrestrictedKinds.contains(form.kind)
         }
         // each agent starts with the tick it was last opened with (D21.1)
-        .onChange(of: form.kind) { _, kind in form.unrestricted = model.unrestrictedKinds.contains(kind) }
+        .onChange(of: form.kind) { _, kind in form.unattended = false; form.unrestricted = model.unrestrictedKinds.contains(kind) }
     }
 
     private func label(_ text: String) -> some View {
@@ -910,7 +920,7 @@ struct PickerSheet: View {
 
     private func add(_ kind: HarnessKind) {
         let ticked = Permissions.canAsk(kind) && form.unrestricted
-        if let problem = model.addPane(kind: kind, host: form.host, name: form.name, directory: form.folder, unrestricted: ticked) {
+        if let problem = model.addPane(kind: kind, host: form.host, name: form.name, directory: form.folder, unrestricted: ticked, unattended: kind == .deshi && form.unattended) {
             form.error = problem
         } else {
             if Permissions.canAsk(kind) { model.rememberTick(kind, ticked) }
