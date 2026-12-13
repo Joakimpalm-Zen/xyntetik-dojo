@@ -38,6 +38,34 @@ import Testing
         #expect(!message.contains("add pi again"))
     }
 
+    @MainActor
+    @Test func workerBoundaryIsSingleUseAndScopedToRecipient() throws {
+        let bus = Bus()
+        bus.submitDelay = 0
+        let io = MockIO(kind: .deshi)
+        io.screen = "──────────────────\n❯ \n──────────────────\nDeshi · local · ctx 1k/8k"
+        let worker = bus.add(name: "worker", kind: .deshi, io: io)
+        let lead = bus.add(name: "lead", kind: .codex, io: MockIO())
+        bus.setState("worker", .running)
+        let data = try JSONSerialization.data(withJSONObject: ["pane": "worker", "text": "next work"])
+        #expect(bus.handle(path: "/new-task", token: lead, body: data).status == 200)
+        #expect(io.typed.isEmpty)
+        bus.setState("worker", .idle)
+        let line = try #require(io.typed.split(separator: "\r").first)
+        #expect(line.hasPrefix("[from: lead] [deshi-task:"))
+        let take = try JSONSerialization.data(withJSONObject: ["line": String(line)])
+        #expect(bus.handle(path: "/take-task", token: lead, body: take).status == 409)
+        let got = bus.handle(path: "/take-task", token: worker, body: take)
+        #expect(got.status == 200)
+        #expect(String(decoding: got.body, as: UTF8.self).contains("[from: lead] next work"))
+        #expect(bus.handle(path: "/take-task", token: worker, body: take).status == 409)
+        let id = UUID().uuidString.lowercased()
+        let hook = try JSONSerialization.data(withJSONObject: ["hook_event_name": "UserPromptSubmit", "session_id": id])
+        _ = bus.handle(path: "/hook", token: worker, body: hook)
+        #expect(bus.sessionId("worker") == id)
+        #expect(bus.info("worker")?.json["session_id"] as? String == id)
+    }
+
     @Test func workerLaunch() {
         let model = "Inkling-2-Mini-selective-q6_k-expiq3_xxs-mix.gguf"
         let base = Launcher.harnessWords(kind: .deshi, paneName: "worker", port: 7788, runnerModel: model)

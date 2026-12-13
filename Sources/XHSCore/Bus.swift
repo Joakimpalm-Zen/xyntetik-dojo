@@ -145,10 +145,11 @@ public final class Bus {
         /// DH8.1.1: active Deshi checklist progress tied to this pane's current session, or nil when empty.
         public let progress: TaskProgress?
         public let stop: WorkerStop?
+        public let deshiSession: String?
 
         public init(name: String, kind: HarnessKind, host: String, state: PaneState, queued: Int, model: String,
                     draft: Bool, noComposer: Bool, needsOwnerEnter: Bool, role: String, reads: [String],
-                    label: String, since: Date, idleFlag: TimeInterval?, progress: TaskProgress? = nil, stop: WorkerStop? = nil) {
+                    label: String, since: Date, idleFlag: TimeInterval?, progress: TaskProgress? = nil, stop: WorkerStop? = nil, deshiSession: String? = nil) {
             self.name = name
             self.kind = kind
             self.host = host
@@ -165,6 +166,7 @@ public final class Bus {
             self.idleFlag = idleFlag
             self.progress = progress
             self.stop = stop
+            self.deshiSession = deshiSession
         }
 
         var json: [String: Any] {
@@ -173,6 +175,7 @@ public final class Bus {
                 "draft": draft, "no_composer": noComposer, "needs_owner_enter": needsOwnerEnter,
                 "role": role, "reads": reads, "label": label
             ]
+            if let deshiSession { out["session_id"] = deshiSession }
             if let stop {
                 out["reason"] = stop.reason
                 out["count"] = stop.count
@@ -195,6 +198,9 @@ public final class Bus {
         /// D15: set by the pane itself, one line.
         var label = ""
         /// DH8.1.1: active Deshi checklist progress, bound session ID, and monotonic hook sequence.
+        // Only a ticket minted for this pane can switch its session. Text
+        // typed or quoted in a terminal cannot manufacture a new assignment.
+        var tasks: [String: String] = [:]
         var stop: WorkerStop?
         var taskProgress: TaskProgress?
         var progressSessionId: String?
@@ -766,6 +772,19 @@ public final class Bus {
         switch op {
         case "panes":
             result = ok(["you": sender.name, "panes": panes.map { info($0).json }])
+        case "take-task":
+            guard let ticket = args["line"] as? String,
+                  let task = sender.tasks.removeValue(forKey: ticket) else {
+                return error(409, "Unknown or consumed assignment")
+            }
+            return ok(["task": task])
+        case "new-task":
+            guard sender.kind.isAgent, sender !== target(args),
+                  coordinatorName == nil || sender.coordinator,
+                  target(args)?.kind == .deshi else {
+                return error(403, "Use a supervising pane and a separate Deshi worker")
+            }
+            result = send(from: sender, args, &line, newTask: true)
         case "send":
             result = send(from: sender, args, &line)
         case "read":
@@ -888,7 +907,7 @@ public final class Bus {
         return ok(["pane": target.name, "state": target.state.rawValue])
     }
 
-    private func send(from sender: Pane, _ args: [String: Any], _ line: inout [String: Any]) -> (status: Int, body: Data) {
+    private func send(from sender: Pane, _ args: [String: Any], _ line: inout [String: Any], newTask: Bool = false) -> (status: Int, body: Data) {
         guard let target = target(args) else { return noPane(args) }
         guard target.state != .exited else { return error(409, "\(target.name) has exited") }
         guard target.kind != .runner else { return error(409, "\(target.name) is the model server, not a harness") }
@@ -919,7 +938,13 @@ public final class Bus {
         line["text"] = Redact.apply(text, tokens: secretTokens).text
         line["chars"] = text.count
         let before = target.queue.count
-        target.queue.append((sender: sender, text: text))
+        if newTask {
+            let ticket = "[deshi-task:\(UUID().uuidString.lowercased())]"
+            target.tasks[Delivery.line(from: sender.name, text: ticket)] = Delivery.line(from: sender.name, text: text)
+            target.queue.append((sender: sender, text: ticket))
+        } else {
+            target.queue.append((sender: sender, text: text))
+        }
         flush(target)
         let delivered = target.queue.count <= before
         line["outcome"] = delivered ? "delivered" : "queued"
@@ -1169,13 +1194,18 @@ public final class Bus {
         // a hook can be lost; any dialog takes the composer off the screen, hook or no hook. Unseen, the queue
         // waits and the next tick looks again.
         guard composerShown(p, io) else { return }
-        let message = p.queue.map { Delivery.line(from: $0.sender.name, text: $0.text) }.joined(separator: "\n")
+        // A task ticket must arrive alone, after the current turn. Keep FIFO
+        // order for follow-ups on either side of the assignment.
+        let batch = p.queue.prefix(p.tasks.isEmpty ? p.queue.count : 1)
+        if let first = batch.first, p.state == .running,
+           p.tasks[Delivery.line(from: first.sender.name, text: first.text)] != nil { return }
+        let message = batch.map { Delivery.line(from: $0.sender.name, text: $0.text) }.joined(separator: "\n")
         var senders: [String] = []
-        for entry in p.queue where !senders.contains(entry.sender.name) { senders.append(entry.sender.name) }
+        for entry in batch where !senders.contains(entry.sender.name) { senders.append(entry.sender.name) }
         // The target's posture at the time: in a pane that skips its prompts, what follows is the agent's.
-        note(["op": "deliver", "pane": p.name, "senders": senders, "messages": p.queue.count, "chars": message.count,
+        note(["op": "deliver", "pane": p.name, "senders": senders, "messages": batch.count, "chars": message.count,
               "posture": p.posture as Any])
-        p.queue.removeAll()
+        p.queue.removeFirst(batch.count)
         p.pasted = message
         io.write(Delivery.bytes(message, bracketedPaste: io.bracketedPasteEnabled))
         if submitDelay > 0 {
@@ -1525,7 +1555,7 @@ public final class Bus {
         Info(name: p.name, kind: p.kind, host: p.host, state: p.state, queued: p.queue.count, model: p.model, draft: p.hasDraft,
              noComposer: p.noComposer, needsOwnerEnter: p.needsOwnerEnter, role: role(of: p)?.rawValue ?? "",
              reads: panes.filter { p.mayRead.contains(ObjectIdentifier($0)) }.map(\.name),
-             label: p.label, since: p.stateSince, idleFlag: idleFlag(of: p), progress: p.taskProgress, stop: p.stop)
+             label: p.label, since: p.stateSince, idleFlag: idleFlag(of: p), progress: p.taskProgress, stop: p.stop, deshiSession: p.kind == .deshi ? p.sessionId : nil)
     }
 
     private static func jsonInt(_ raw: Any?) -> Int? {
