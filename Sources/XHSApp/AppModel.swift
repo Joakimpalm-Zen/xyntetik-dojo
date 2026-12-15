@@ -56,6 +56,7 @@ final class AppModel: NSObject, ObservableObject {
         /// Opened with "Skip permission prompts" ticked (D21.1). `Permissions.unrestricted` says whether
         /// the pane runs without prompts, which pi always does.
         let unrestricted: Bool
+        let unattended: Bool
         let view: TerminalPane
         /// The start folder as given, empty for the home folder.
         let directory: String
@@ -410,14 +411,15 @@ final class AppModel: NSObject, ObservableObject {
     /// Adds a pane and starts its harness. Returns a message for the picker when the input is not usable.
     /// `directory` is the start folder: on this Mac it must exist (~ is expanded); on a host it is passed as typed.
     @discardableResult
-    func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String = "", unrestricted: Bool = false,
+    func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String = "", unrestricted: Bool = false, unattended: Bool = false,
                  session: String? = nil, reopened: Bool = false) -> String? {
-        addPane(kind: kind, host: rawHost, name: rawName, directory: rawDirectory, unrestricted: unrestricted,
+        addPane(kind: kind, host: rawHost, name: rawName, directory: rawDirectory, unrestricted: unrestricted, unattended: unattended,
                 session: session, reopened: reopened, claiming: nil)
     }
 
     private func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String,
-                         unrestricted: Bool, session: String?, reopened: Bool, claiming saved: String?) -> String? {
+                         unrestricted: Bool, unattended: Bool = false, session: String?, reopened: Bool, claiming saved: String?) -> String? {
+        let (unrestricted, unattended) = Permissions.launchModes(kind, unrestricted: unrestricted, unattended: unattended)
         let host = rawHost.trimmingCharacters(in: .whitespaces)
         if !host.isEmpty, !Hosts.isValid(host) {
             return "Host is an ssh destination such as box or user@box."
@@ -461,17 +463,17 @@ final class AppModel: NSObject, ObservableObject {
         tokens[name] = token
         if !host.isEmpty { recentHosts = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { recentFolders = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, view: view, directory: directory))
+        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, view: view, directory: directory))
         syncPowerHold()
         if let session { bus.setSession(name, session) }
         if let saved, let index = lastPanes.firstIndex(where: { $0.name == saved }) { lastPanes.remove(at: index) }
         savePanes()
-        Task { await launch(view, kind: kind, host: host, token: token, directory: directory, unrestricted: unrestricted, saved: session, reopened: reopened) }
+        Task { await launch(view, kind: kind, host: host, token: token, directory: directory, unrestricted: unrestricted, unattended: unattended, saved: session, reopened: reopened) }
         give(keys: view)
         return nil
     }
 
-    private func launch(_ view: TerminalPane, kind: HarnessKind, host: String, token: String, directory: String, unrestricted: Bool,
+    private func launch(_ view: TerminalPane, kind: HarnessKind, host: String, token: String, directory: String, unrestricted: Bool, unattended: Bool,
                         saved: String?, reopened: Bool) async {
         var session = saved
         if kind == .pi {
@@ -536,7 +538,7 @@ final class AppModel: NSObject, ObservableObject {
         if let note { view.feed(text: note + "\r\n\r\n") }
         start(view, Launcher.plan(kind: kind, paneName: view.paneName, host: host.isEmpty ? nil : host, port: port,
                                   token: token, runnerModel: model, loginShell: loginShell, remoteShell: remoteShell,
-                                  directory: directory, unrestricted: unrestricted, remotePort: remotePort, session: session,
+                                  directory: directory, unrestricted: unrestricted, unattended: unattended, remotePort: remotePort, session: session,
                                   runnerForward: runnerForward, runnerURL: piRunnerURL, msysBash: msysBash,
                                   runnerHome: state.runnerHome.path, runnerTray: policy != .stage))
     }
@@ -659,7 +661,7 @@ final class AppModel: NSObject, ObservableObject {
         }
         let opened = items.map { item in
             SavedPane(kind: item.kind, host: bus.info(item.name)?.host ?? "", directory: item.directory, name: item.name,
-                      unrestricted: item.unrestricted, session: bus.sessionId(item.name),
+                      unrestricted: item.unrestricted, unattended: item.unattended, session: bus.sessionId(item.name),
                       coordinator: bus.coordinatorName == item.name,
                       mayRead: Set(bus.info(item.name)?.reads ?? []).union(pendingReads[item.name] ?? []).sorted())
         }
@@ -677,7 +679,7 @@ final class AppModel: NSObject, ObservableObject {
         keepingList = true
         for pane in panes {
             if let trouble = addPane(kind: pane.kind, host: pane.host, name: pane.name, directory: pane.directory,
-                                     unrestricted: pane.unrestricted, session: pane.session, reopened: true, claiming: pane.name) {
+                                     unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, reopened: true, claiming: pane.name) {
                 errors.append("\(pane.name): \(trouble)")
             } else {
                 restored.append(pane)
@@ -716,7 +718,7 @@ final class AppModel: NSObject, ObservableObject {
     private func mapPendingReadTargets(_ transform: (String) -> String?) {
         lastPanes = lastPanes.map { pane in
             SavedPane(kind: pane.kind, host: pane.host, directory: pane.directory, name: pane.name,
-                      unrestricted: pane.unrestricted, session: pane.session, coordinator: pane.coordinator,
+                      unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, coordinator: pane.coordinator,
                       mayRead: pane.mayRead.compactMap(transform))
         }
     }
@@ -775,7 +777,7 @@ final class AppModel: NSObject, ObservableObject {
         let wasKeeping = keepingList
         keepingList = true
         close(item.name, preservingPendingReads: true)
-        if let trouble = addPane(kind: item.kind, host: host, name: item.name, directory: item.directory, unrestricted: item.unrestricted,
+        if let trouble = addPane(kind: item.kind, host: host, name: item.name, directory: item.directory, unrestricted: item.unrestricted, unattended: item.unattended,
                                  session: session, reopened: true) {
             discardPendingReads(for: item.name)
             keepingList = wasKeeping
@@ -1297,7 +1299,7 @@ final class AppModel: NSObject, ObservableObject {
             lastPanes = SavedPanes.load(state.panesFile).map { pane in
                 SavedPane(kind: pane.kind, host: pane.host,
                           directory: pane.name == "fresh" ? missing : pane.directory,
-                          name: pane.name, unrestricted: pane.unrestricted, session: pane.session,
+                          name: pane.name, unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session,
                           coordinator: pane.coordinator, mayRead: pane.mayRead)
             }
             reopenLast()
@@ -1364,8 +1366,8 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     /// The picker opened a pane of `kind` with the tick as given: the next one starts the same way.
-    func rememberTick(_ kind: HarnessKind, _ ticked: Bool) {
-        unrestrictedKinds = Permissions.remember(kind, ticked: ticked, in: state.unrestrictedFile)
+    func rememberTick(_ kind: HarnessKind, _ ticked: Bool, unattended: Bool) {
+        unrestrictedKinds = Permissions.remember(kind, ticked: ticked, unattended: unattended, in: state.unrestrictedFile)
     }
 
     /// A folder picker for the New terminal sheet; nil when cancelled.

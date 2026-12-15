@@ -79,6 +79,17 @@ public enum Permissions {
         kind == .claude || kind == .codex || kind == .agy || kind == .deshi
     }
 
+    /// An unattended worker refuses prompts. Never turn a disabled picker
+    /// tick into a permission bypass, including on reopen or downgrade.
+    public static func launchModes(_ kind: HarnessKind, unrestricted: Bool, unattended: Bool)
+        -> (unrestricted: Bool, unattended: Bool) {
+        let worker = kind == .deshi && unattended
+        return (unrestricted && !worker, worker)
+    }
+
+    public static let deshiNote = "Skip permission prompts lets Deshi act without asking except on truncated tool calls completed by Runner. This choice is remembered.\n"
+        + "Unattended runs tools automatically and refuses requests that need approval. It leaves the saved Skip choice alone."
+
     /// The pane acts without the harness asking first; its header says so.
     public static func unrestricted(_ kind: HarnessKind, ticked: Bool) -> Bool {
         switch kind {
@@ -97,9 +108,9 @@ public enum Permissions {
 
     /// Records the tick a pane of `kind` was opened with, and returns the harnesses now remembered.
     @discardableResult
-    public static func remember(_ kind: HarnessKind, ticked: Bool, in file: URL) -> Set<HarnessKind> {
+    public static func remember(_ kind: HarnessKind, ticked: Bool, unattended: Bool = false, in file: URL) -> Set<HarnessKind> {
         var kinds = remembered(file)
-        guard canAsk(kind) else { return kinds }
+        guard canAsk(kind), !unattended else { return kinds }
         if ticked { kinds.insert(kind) } else { kinds.remove(kind) }
         let text = kinds.map(\.rawValue).sorted().map { $0 + "\n" }.joined()
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -116,18 +127,21 @@ public struct SavedPane: Codable, Equatable, Sendable {
     public let name: String
     /// Opened with "Skip permission prompts" ticked (D21.1).
     public let unrestricted: Bool
+    public let unattended: Bool
     public let session: String?
     /// The owner's coordinator (D21.2), and the panes this one may read as a worker.
     public let coordinator: Bool
     public let mayRead: [String]
 
-    public init(kind: HarnessKind, host: String, directory: String, name: String, unrestricted: Bool, session: String?,
+    public init(kind: HarnessKind, host: String, directory: String, name: String, unrestricted: Bool, unattended: Bool = false, session: String?,
                 coordinator: Bool = false, mayRead: [String] = []) {
         self.kind = kind
         self.host = host
         self.directory = directory
         self.name = name
-        self.unrestricted = unrestricted
+        let modes = Permissions.launchModes(kind, unrestricted: unrestricted, unattended: unattended)
+        self.unattended = modes.unattended
+        self.unrestricted = modes.unrestricted
         self.session = session
         self.coordinator = coordinator
         self.mayRead = mayRead
@@ -136,24 +150,21 @@ public struct SavedPane: Codable, Equatable, Sendable {
     // Until D21.1 a pane recorded `askFirst`, the opposite tick, with false meaning "no prompts". A file
     // written then reopens each pane the way it ran. Both keys are written, so an earlier build can still
     // read the file.
-    private enum CodingKeys: String, CodingKey { case kind, host, directory, name, unrestricted, askFirst, session, coordinator, mayRead }
+    private enum CodingKeys: String, CodingKey { case kind, host, directory, name, unrestricted, unattended, askFirst, session, coordinator, mayRead }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        kind = try c.decode(HarnessKind.self, forKey: .kind)
-        host = try c.decode(String.self, forKey: .host)
-        directory = try c.decode(String.self, forKey: .directory)
-        name = try c.decode(String.self, forKey: .name)
-        if let ticked = try c.decodeIfPresent(Bool.self, forKey: .unrestricted) {
-            unrestricted = ticked
-        } else if let askFirst = try c.decodeIfPresent(Bool.self, forKey: .askFirst) {
-            unrestricted = !askFirst
-        } else {
-            unrestricted = false
-        }
-        session = try c.decodeIfPresent(String.self, forKey: .session)
-        coordinator = try c.decodeIfPresent(Bool.self, forKey: .coordinator) ?? false
-        mayRead = try c.decodeIfPresent([String].self, forKey: .mayRead) ?? []
+        let ticked = try c.decodeIfPresent(Bool.self, forKey: .unrestricted)
+            ?? !(c.decodeIfPresent(Bool.self, forKey: .askFirst) ?? true)
+        try self.init(kind: c.decode(HarnessKind.self, forKey: .kind),
+                      host: c.decode(String.self, forKey: .host),
+                      directory: c.decode(String.self, forKey: .directory),
+                      name: c.decode(String.self, forKey: .name),
+                      unrestricted: ticked,
+                      unattended: c.decodeIfPresent(Bool.self, forKey: .unattended) ?? false,
+                      session: c.decodeIfPresent(String.self, forKey: .session),
+                      coordinator: c.decodeIfPresent(Bool.self, forKey: .coordinator) ?? false,
+                      mayRead: c.decodeIfPresent([String].self, forKey: .mayRead) ?? [])
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -164,6 +175,7 @@ public struct SavedPane: Codable, Equatable, Sendable {
         try c.encode(name, forKey: .name)
         try c.encode(unrestricted, forKey: .unrestricted)
         try c.encode(!unrestricted, forKey: .askFirst)
+        if unattended { try c.encode(true, forKey: .unattended) }
         try c.encodeIfPresent(session, forKey: .session)
         // written only when set, so a file without roles stays as an earlier build wrote it
         if coordinator { try c.encode(true, forKey: .coordinator) }
@@ -218,7 +230,7 @@ public enum SavedPanes {
         guard let data = try? Data(contentsOf: file), let panes = try? JSONDecoder().decode([SavedPane].self, from: data) else { return [] }
         return panes.filter { PaneNames.isValid($0.name) && ($0.host.isEmpty || Hosts.isValid($0.host)) }.map { pane in
             let session = pane.session.flatMap { SessionId.isValid($0) ? $0 : nil }
-            return SavedPane(kind: pane.kind, host: pane.host, directory: pane.directory, name: pane.name, unrestricted: pane.unrestricted, session: session,
+            return SavedPane(kind: pane.kind, host: pane.host, directory: pane.directory, name: pane.name, unrestricted: pane.unrestricted, unattended: pane.unattended, session: session,
                              coordinator: pane.coordinator, mayRead: pane.mayRead.filter(PaneNames.isValid))
         }
     }

@@ -1061,6 +1061,7 @@ def agy_hook_cli(stdin, out):
 USAGE = """usage: dojo panes | send <pane> <text...> | send <pane> - (text on stdin) | read <pane> [lines] | state <pane> | watch <pane> | label [text...] | relay <words...> | hook | install | audit [--pane P] [--since WHEN]
 
 Typed messages:
+  dojo send <deshi-pane> --new-task <text or ->
   dojo send <pane> --type assign item=... what=... [next=...] [by=...]
   dojo send <pane> --type report repo=... [pr=number|none] head=... checks=... mergeable=... [note=...]
   dojo send <pane> --type merged repo=... pr=... sha=... [item=...] [note=...]
@@ -1113,7 +1114,13 @@ def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
         if cmd == "send" and rest[1:2] == ["--type"] and len(rest) < 3:
             err.write("usage: dojo send <pane> --type assign|report|merged|bug key=value...\n")
             return 2
-        if cmd == "send" and len(rest) >= 3 and rest[1] == "--type":
+        if cmd == "send" and rest[1:2] == ["--new-task"]:
+            if len(rest) < 3:
+                err.write("usage: dojo send <deshi-pane> --new-task <text or ->\n")
+                return 2
+            text = stdin.read() if rest[2:] == ["-"] else " ".join(rest[2:])
+            res = bus_call("new-task", {"pane": rest[0], "text": text})
+        elif cmd == "send" and len(rest) >= 3 and rest[1] == "--type":
             # D21.5: dojo send <pane> --type report repo=... pr=... (each value one word, or quoted by the shell)
             fields = {}
             for word in rest[3:]:
@@ -1157,7 +1164,10 @@ def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
             return res.get("code", 1)
         if cmd == "state" and len(rest) == 1:
             res = bus_call("state", {"pane": rest[0]})
-            out.write("%s %s queued=%s\n" % (rest[0], res.get("state"), res.get("queued", 0)))
+            suffix = " reason={reason} count={count} limit={limit}".format(**res) if res.get("reason") else ""
+            if res.get("session_id"):
+                suffix += " session_id=" + res["session_id"]
+            out.write("%s %s queued=%s%s\n" % (rest[0], res.get("state"), res.get("queued", 0), suffix))
             return 0
         if cmd == "watch" and len(rest) == 1:
             res = bus_call("watch", {"pane": rest[0]})

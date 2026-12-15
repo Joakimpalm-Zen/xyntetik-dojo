@@ -347,6 +347,8 @@ class ShimTest(unittest.TestCase):
                               env=env or self.env, timeout=20)
 
     def test_cli(self):
+        r = self.run_cli("send", "deshi-1", "--new-task", "-", stdin="new work")
+        self.assertEqual(self.bus.requests[-1][::2], ("/new-task", {"pane": "deshi-1", "text": "new work"}))
         r = self.run_cli("send", "codex-1", "hello", "there")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout, "codex-1: queued (state prompt, queued 1)\n"

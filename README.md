@@ -169,3 +169,9 @@ Found a problem? Open an [issue](https://github.com/Joakimpalm-Zen/xyntetik-dojo
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> License
 
 [Apache 2.0](LICENSE). Built in Sweden by [Xyntetik](https://xyntetik.com).
+
+### Deshi workers
+
+The Deshi picker has a separate Unattended worker option. It authorizes automatic tools for this launch and refuses requests that would need a person. Skip permission prompts alone still allows Deshi to ask about incomplete calls. Selecting an Inkling 2 Mini model sets the four-tool profile without changing permission. Reconnecting a pane keeps its mode. A restored window requires a fresh unattended choice.
+
+To assign a separate task, run `dojo send <deshi-pane> --new-task <text>`, or use `-` for standard input. When a coordinator is marked, only that pane can start a new task. The bus delivers a single-use ticket in order when the worker goes idle. Deshi retrieves the assignment with its own pane token and starts a fresh session. Plain sends and typed assignments remain follow-ups. A peer can never grant approval. Use `dojo state <pane>` to check the session and any unfinished stop reason, count and limit.
