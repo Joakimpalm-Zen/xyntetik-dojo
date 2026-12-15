@@ -229,6 +229,7 @@ public final class Bus {
         /// D15: set by the pane itself, one line.
         var label = ""
         var usage: UsageBudget?
+        var usageHold = UsageHold()
         weak var warnedCoordinator: Pane?
         /// DH8.1.1: active Deshi checklist progress, bound session ID, and monotonic hook sequence.
         // Only a ticket minted for this pane can switch its session. Text
@@ -630,8 +631,13 @@ public final class Bus {
         let usage = UsageBudget.read(kind: p.kind, lines: screen.lines, footer: look.under)
         guard usage != p.usage else { return }
         p.usage = usage
+        if let usage { p.usageHold.update(usage, now: now()) }
         if usage?.low == false { p.warnedCoordinator = nil }
         onChange?()
+    }
+
+    private func heldForUsage(_ p: Pane) -> Bool {
+        p.usage?.exhausted == true && p.usageHold.active(at: now())
     }
 
     private func warnIfLow(_ p: Pane) {
@@ -1067,9 +1073,8 @@ public final class Bus {
             if target.state == .running {
                 result["note"] = "\(target.name) is busy; the message is in its input and it reads it when its current step ends."
             }
-        } else if let usage = target.usage, usage.exhausted {
-            result["note"] = "\(target.name) is out of usage (\(usage.limit)). Queued until usage is available."
-            result["usage"] = usage.json
+        } else if heldForUsage(target) {
+            result["note"] = "Queued until the printed reset or an earlier recovery."
         } else if target.state == .prompt {
             result["note"] = "\(target.name) is at a prompt; the bus never types into a prompt. Queued until it is idle."
         } else if target.hasDraft {
@@ -1083,6 +1088,11 @@ public final class Bus {
                 + "into a composer it can see. Queued until one is back."
         } else {
             result["note"] = "\(target.name) is \(target.state.rawValue); queued until it is idle."
+        }
+        if let usage = target.usage, usage.exhausted {
+            let warning = "\(target.name) shows a usage limit (\(usage.limit))."
+            result["note"] = warning + ((result["note"] as? String).map { " " + $0 } ?? "")
+            result["usage"] = usage.json
         }
         onChange?()
         return ok(result)
@@ -1155,6 +1165,7 @@ public final class Bus {
         // Keep Deshi checklist progress tied to the originating pane and active session.
         if hookName == "SessionStart" {
             pane.usage = nil
+            pane.usageHold = UsageHold()
             pane.warnedCoordinator = nil
             pane.tasks.removeAll()
             if let id = incomingSessionId {
@@ -1322,7 +1333,7 @@ public final class Bus {
         // The bus types only into a composer it can see (D35.1). A permission prompt is known from a hook, and
         // a hook can be lost; any dialog takes the composer off the screen, hook or no hook. Unseen, the queue
         // waits and the next tick looks again.
-        return p.usage?.exhausted != true && composerShown(p, io)
+        return !heldForUsage(p) && composerShown(p, io)
     }
 
     private func pasteBatch(_ p: Pane, _ io: PaneIO) {
@@ -1534,7 +1545,7 @@ public final class Bus {
             return .wait("no composer on the screen")
         }
         updateUsage(p, screen, after)
-        if p.usage?.exhausted == true { return .wait("usage limit reached") }
+        if heldForUsage(p) { return .wait("usage limit reached") }
         if let before = p.look, !Composer.footerUnchanged(after.under, since: before.under, kind: p.kind) {
             return .wait(after.under.count > before.under.count ? "new row below composer" : "composer footer changed")
         }

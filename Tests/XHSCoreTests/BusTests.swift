@@ -142,13 +142,6 @@ import Testing
             .replacingOccurrences(of: "• Working (3m 24s • esc to interrupt)", with: "■ You've hit your usage limit.")
         clock += 1
         bus.tick()
-        #expect(bus.info("codex-1")?.draft == false)
-        #expect(bus.info("codex-1")?.usage?.exhausted == true)
-        #expect(bus.info("codex-1")?.queued == 1)
-        #expect(targetIO.written.isEmpty)
-        targetIO.screen = ComposerTests.codex("› Ask Codex to do anything")
-        clock += 1
-        bus.tick()
         #expect(targetIO.typed == "[from: claude-1] your turn\r")
         #expect(bus.info("codex-1")?.draft == false)
         #expect(bus.info("codex-1")?.queued == 0)

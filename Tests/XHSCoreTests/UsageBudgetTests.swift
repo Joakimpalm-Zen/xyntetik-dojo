@@ -53,8 +53,13 @@ import Testing
         #expect(usage(.claude, plain + codex) == nil)
     }
 
+    func monday(hour: Int, minute: Int, second: Int = 0) -> Date {
+        Calendar.current.date(from: DateComponents(year: 2025, month: 9, day: 1, hour: hour, minute: minute, second: second))!
+    }
+
     @Test func exhaustionHoldsUntilRecoveryAndAnswersTheSenderImmediately() {
         let r = Rig(kind: .agy)
+        r.clock = monday(hour: 12, minute: 30)
         r.io.screen = AgyDeliveryTests.idle.replacingOccurrences(of: "5h 90%", with: "5h 0%")
         let result = r.send("work")
         #expect(result["delivered"] as? Bool == false)
@@ -96,7 +101,9 @@ import Testing
         let r = Rig(kind: .agy)
         r.io.screen = AgyDeliveryTests.idle.replacingOccurrences(of: "week 90%", with: "week 0%")
         let res = r.send("work")
-        #expect(res["delivered"] as? Bool == false)
+        #expect(res["delivered"] as? Bool == true)
+        #expect(r.enters == 1)
+        #expect((res["note"] as? String)?.contains("reset unknown") == true)
         #expect((res["note"] as? String)?.contains("13:00") == false)
         #expect((res["note"] as? String)?.contains("weekly") == true)
         let panes = r.bus.handle(path: "/panes", token: r.sender, body: body([:]))
@@ -106,14 +113,51 @@ import Testing
 
     @Test func exhaustionBetweenPasteAndEnterHoldsEnter() {
         let r = Rig(kind: .agy, submitDelay: 0.15)
+        r.clock = monday(hour: 12, minute: 30)
         r.io.screen = MockIO.emptied(.agy)
         r.send("work")
         let echo = MockIO.screen(.agy, holding: "[from: fable] work")
-        r.io.screen = echo.replacingOccurrences(of: "week 90%", with: "week 0%")
+        r.io.screen = echo.replacingOccurrences(of: "5h 90%", with: "5h 0%")
         r.fire()
         #expect(r.enters == 0)
         r.io.screen = echo
         r.wait(1)
+        #expect(r.enters == 1)
+    }
+
+    @Test func aStaticZeroCannotRenewItsOwnDeadline() {
+        let start = monday(hour: 12, minute: 59, second: 58)
+        let five = AgyDeliveryTests.idle.replacingOccurrences(of: "5h 90%", with: "5h 0%")
+        let midnight = monday(hour: 23, minute: 59, second: 58)
+        let week = MockIO.emptied(.claude).replacingOccurrences(of: "  status", with: remote)
+            .replacingOccurrences(of: "92%", with: "0%")
+        let duration = MockIO.emptied(.claude).replacingOccurrences(of: "  status", with: local)
+            .replacingOccurrences(of: "91%", with: "0%")
+        for (kind, screen, now, seconds) in [
+            (HarnessKind.agy, five, start, 2),
+            (.agy, five.replacingOccurrences(of: "13:00", with: "00:00"), midnight, 2),
+            (.claude, week, midnight, 2),
+            (.claude, duration, start, 6 * 86400 + 3600)
+        ] {
+            let r = Rig(kind: kind)
+            r.clock = now
+            r.io.screen = screen
+            #expect(r.send("work")["delivered"] as? Bool == false)
+            r.clock += TimeInterval(seconds - 1)
+            r.bus.tick()
+            #expect(r.io.written.isEmpty)
+            r.wait(1)
+            #expect(r.enters == 1)
+            #expect(r.send("follow up")["delivered"] as? Bool == true)
+        }
+    }
+
+    @Test func anUndatedRefusalIsReportedWithoutHolding() {
+        let r = Rig(kind: .codex)
+        r.io.screen = "■ You've hit your usage limit.\n" + MockIO.emptied(.codex)
+        let res = r.send("work")
+        #expect(res["delivered"] as? Bool == true)
+        #expect((res["note"] as? String)?.contains("reset unknown") == true)
         #expect(r.enters == 1)
     }
 }

@@ -108,3 +108,60 @@ public struct UsageBudget: Equatable, Sendable {
         return budget
     }
 }
+
+/// Resolve a displayed reset once. In particular a relative countdown that
+/// stays on an idle screen must never slide forward at each bus tick.
+struct UsageHold {
+    private struct Window {
+        var printed: String?
+        var until: Date?
+
+        mutating func update(zero: Bool, reset: String?, now: Date) {
+            guard zero, let reset else { self = Window(); return }
+            guard printed != reset else { return }
+            printed = reset
+            until = UsageHold.deadline(reset, now: now)
+        }
+    }
+
+    private var five = Window()
+    private var week = Window()
+
+    mutating func update(_ usage: UsageBudget, now: Date) {
+        five.update(zero: usage.fiveLeft == 0, reset: usage.fiveReset, now: now)
+        week.update(zero: usage.weekLeft == 0, reset: usage.weekReset, now: now)
+    }
+
+    func active(at date: Date) -> Bool {
+        (five.until ?? .distantPast) > date || (week.until ?? .distantPast) > date
+    }
+
+    /// The status lines have no time zone. Interpret wall times on the
+    /// local calendar, including the rollover through midnight.
+    private static func deadline(_ reset: String, now: Date) -> Date? {
+        if !reset.contains(":") {
+            var seconds = 0
+            for part in reset.matches(of: #/([0-9]+)([dhm])/#) {
+                guard let count = Int(part.1) else { return nil }
+                seconds += count * (part.2 == "d" ? 86400 : part.2 == "h" ? 3600 : 60)
+            }
+            return seconds <= 7 * 86400 ? now.addingTimeInterval(TimeInterval(seconds)) : nil
+        }
+        let fields = reset.split(separator: " ")
+        guard let time = fields.last else { return nil }
+        let parts = time.split(separator: ":")
+        guard parts.count == 2, let hour = Int(parts[0]), let minute = Int(parts[1]) else { return nil }
+        let calendar = Calendar(identifier: .gregorian)
+        var match = DateComponents(hour: hour, minute: minute, second: 0)
+        if fields.count == 2 {
+            let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+            guard let day = days.firstIndex(of: String(fields[0])) else { return nil }
+            match.weekday = day + 1
+        }
+        // Already in the printed minute means the hold has ended. A
+        // five-hour reset further away than five hours is a stale clock.
+        guard let date = calendar.nextDate(after: now.addingTimeInterval(-60), matching: match, matchingPolicy: .nextTime),
+              match.weekday != nil || date.timeIntervalSince(now) <= 5 * 3600 else { return nil }
+        return date
+    }
+}
