@@ -21,6 +21,10 @@ struct XHSApp: App {
                 Button("Smaller Text") { model.zoom(-1) }.keyboardShortcut("-", modifiers: .command)
                 Button("Default Text Size") { model.zoom(nil) }.keyboardShortcut("0", modifiers: .command)
             }
+            // D80: the same key in every harness; the bus writes the one each harness has for it.
+            CommandGroup(after: .pasteboard) {
+                Button("Send Now") { model.sendNow() }.keyboardShortcut(.return, modifiers: .command)
+            }
             // The tabs: All on Cmd-1, the first eight panes on Cmd-2 to Cmd-9, and the step keys Terminal.app uses.
             CommandMenu("Tabs") {
                 Button("All") { model.show(tab: nil) }.keyboardShortcut("1", modifiers: .command)

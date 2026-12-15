@@ -380,6 +380,10 @@ public final class Bus {
 
     public init() {}
 
+    /// agy's settings on this machine, which the send-now key reads and never writes (D80).
+    public var agySettings = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".gemini/antigravity-cli/settings.json")
+
     // MARK: registry
 
     public var names: [String] { panes.map(\.name) }
@@ -539,6 +543,19 @@ public final class Bus {
         guard let text, !text.isEmpty else { return }
         p.busPastes.append(text)
         if p.busPastes.count > 32 { p.busPastes.removeFirst(p.busPastes.count - 32) }
+    }
+
+    /// The owner's send-now key (D80): what is typed in the pane goes to its harness right away, on the key
+    /// that harness has for it. False when nothing was typed: at a permission prompt, where an Enter could
+    /// approve, in a pane that has ended, and in the model server.
+    @discardableResult
+    public func sendNow(_ name: String) -> Bool {
+        guard let p = pane(named: name), let io = p.io, p.state != .prompt, p.state != .exited else { return false }
+        let agyNow = p.kind == .agy && p.host.isEmpty && SendNow.agySendsImmediately(agySettings)
+        guard let keys = SendNow.keys(for: p.kind, busy: p.state == .running, agySendsImmediately: agyNow) else { return false }
+        noteOwnerInput(name, .submit)
+        io.write(keys)
+        return true
     }
 
     /// The owner typed into the pane: hold relayed messages for a moment, and while text may be unsent.

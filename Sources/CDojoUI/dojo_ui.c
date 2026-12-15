@@ -599,9 +599,14 @@ static void on_close_clicked(GtkButton *button, gpointer data) {
     if (pane->live && pane->cb.close) pane->cb.close(pane->cb.ctx);
 }
 
-// Copy and paste as terminals have them on Linux: Ctrl-Shift-C and Ctrl-Shift-V.
+// Copy and paste as terminals have them on Linux, Ctrl-Shift-C and Ctrl-Shift-V, and Ctrl-Enter to send now (D80).
 static gboolean on_pane_key(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
     DojoPane *pane = data;
+    GdkModifierType held = state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK | GDK_SUPER_MASK);
+    if (held == GDK_CONTROL_MASK && (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter)) {
+        if (pane->live && pane->cb.send_now) pane->cb.send_now(pane->cb.ctx);
+        return TRUE;
+    }
     GdkModifierType wanted = GDK_CONTROL_MASK | GDK_SHIFT_MASK;
     if ((state & (wanted | GDK_ALT_MASK | GDK_SUPER_MASK)) != wanted) return FALSE;
     if (keyval == GDK_KEY_C || keyval == GDK_KEY_c) {

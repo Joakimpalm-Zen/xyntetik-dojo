@@ -276,9 +276,12 @@ The keys are a Linux terminal's, where the Mac's are Cmd keys:
 |---|---|---|
 | Add a pane | Ctrl-Shift-T | Cmd-T |
 | Copy, paste | Ctrl-Shift-C, Ctrl-Shift-V | Cmd-C, Cmd-V |
+| Send now: what is typed goes to the harness right away | Ctrl-Enter | Cmd-Return |
 | The All tab, then the first eight panes | Alt-1, Alt-2 to Alt-9 | Cmd-1, Cmd-2 to Cmd-9 |
 | The next tab, the one before | Ctrl-PageDown, Ctrl-PageUp | Cmd-Shift-], Cmd-Shift-[ |
 | Bigger text, smaller, the default size | Ctrl-plus, Ctrl-minus, Ctrl-0 | Cmd-plus, Cmd-minus, Cmd-0 |
+
+Send now writes the key each harness has for it: Ctrl-X Ctrl-S for Claude, Enter for Codex, pi and Deshi, which take a message within the turn. Antigravity takes it after its current step, on Enter or Alt-M, whichever its Queued Messages setting makes the one that sends; Dojo reads that setting from `~/.gemini/antigravity-cli/settings.json` as the key is pressed. Where the setting is absent, or Antigravity runs on a host, Dojo goes by its documented default, Queue: if yours sends immediately without saying so there, this key queues the message. Nothing is written at a permission prompt.
 
 On the Mac, Cmd-V pastes text in every pane. With only an image copied, Claude and Antigravity look for the image when the paste comes in empty; for Codex and pi on this Mac, which do not, Dojo presses their own Ctrl-V. Ctrl-V is never Dojo's on the Mac: it goes to the harness, which may read the clipboard itself (Claude and pi paste text with it too).
 
