@@ -187,6 +187,7 @@ final class AppModel: NSObject, ObservableObject {
         startServer()
         // "dojo install" once the bus is up, off the main thread (D39)
         if policy == .app, !smoke {
+            bus.followClaims()
             tools.install { [weak self] trouble in
                 MainActor.assumeIsolated {
                     if let trouble { self?.problem = trouble }

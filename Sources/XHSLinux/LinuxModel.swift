@@ -204,6 +204,7 @@ final class LinuxModel {
         startServer()
         // "dojo install" once the bus is up, off the main thread (D39)
         if !smoke {
+            bus.followClaims()
             ToolInstall.install { [weak self] trouble in
                 MainActor.assumeIsolated {
                     if let trouble { self?.problem = trouble }
@@ -295,7 +296,7 @@ final class LinuxModel {
         guard let info, !info.label.isEmpty else { return item.pane.setLabel("", tab: "", idle: "", tip: "") }
         let idle = info.idleFlag.map { "idle \(LinuxModel.minutes($0))" } ?? ""
         let tip = info.idleFlag.map { "Idle for \(LinuxModel.minutes($0)) while labelled \(info.label): it may have stopped with work in hand" }
-            ?? "Set by the pane with dojo label: \(info.label)"
+            ?? info.label
         item.pane.setLabel(LinuxModel.shown(info.label, compact: false), tab: LinuxModel.shown(info.label, compact: true),
                            idle: idle, tip: tip)
     }

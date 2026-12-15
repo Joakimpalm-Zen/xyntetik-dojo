@@ -172,6 +172,11 @@ Found a problem? Open an [issue](https://github.com/Joakimpalm-Zen/xyntetik-dojo
 
 ### Deshi workers
 
-The Deshi picker has a separate Unattended worker option. It authorizes automatic tools for this launch and refuses requests that would need a person. Skip permission prompts alone still allows Deshi to ask about incomplete calls. Selecting an Inkling 2 Mini model sets the four-tool profile without changing permission. Reconnecting a pane keeps its mode. A restored window requires a fresh unattended choice.
+**Unattended worker** lets Deshi use tools automatically and refuses requests that need a person. It disables **Skip permission prompts** without changing your remembered choice. With Skip alone, Deshi can still ask about incomplete calls. Picking an Inkling 2 Mini model selects the four-tool profile and leaves permissions alone.
 
-To assign a separate task, run `dojo send <deshi-pane> --new-task <text>`, or use `-` for standard input. When a coordinator is marked, only that pane can start a new task. The bus delivers a single-use ticket in order when the worker goes idle. Deshi retrieves the assignment with its own pane token and starts a fresh session. Plain sends and typed assignments remain follow-ups. A peer can never grant approval. Use `dojo state <pane>` to check the session and any unfinished stop reason, count and limit.
+Reconnecting or reopening a saved worker restores its mode, including Unattended. Older saves without the Unattended field load with that option off.
+
+- **Start a new task** with `dojo send worker --new-task <text>` for a Deshi pane named `worker`. Use `-` to read from standard input. If a coordinator is marked, only that pane can start a new task. The bus waits for the worker to go idle and creates a single-use ticket at delivery. Deshi redeems it with its pane token and starts a fresh session. Unused tickets expire when the session changes or the worker exits.
+- **Follow up** with a plain send or a typed assignment. In the worker pane, Ctrl-Enter on Linux or Cmd-Return on macOS submits your draft immediately. A peer message never grants approval.
+- **Summarize between jobs** from the designated coordinator with exactly `dojo send worker /compact`. The worker must be idle with an empty composer. Wait for compaction to finish before sending the next job.
+- **Check progress** with `dojo state worker` for the session and any unfinished stop reason, count and limit. Local pane labels show open Bocka claims and an optional note. The usage balances in `dojo panes` and `dojo state` come from recognized Claude Code, Codex and agy status lines. Deshi has no such meter in Dojo.

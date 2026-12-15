@@ -224,6 +224,12 @@ class ShimTest(unittest.TestCase):
         self.assertEqual(content[0]["text"], "key [redacted: github token]\n[dojo token]")
         self.assertIn("took 2 secrets out", content[1]["text"])
 
+    def test_a_bocka_label_marks_a_refresh_and_keeps_legacy_arguments(self):
+        self.env["DOJO_LABEL_SOURCE"] = "bocka"
+        for args in [("T1, T2",), ()]:
+            self.assertEqual(self.cli("label", *args)[0], 0)
+            self.assertEqual(self.bus.requests[-1][2], {"source": "bocka", "text": " ".join(args)})
+
     def test_label_sets_the_panes_own_label_and_no_words_clear_it(self):
         code, out, _ = self.cli("label", "B11,", "D15")
         self.assertEqual((code, out), (0, "claude-1: label B11, D15\n"))

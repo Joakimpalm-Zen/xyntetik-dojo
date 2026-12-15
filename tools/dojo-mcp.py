@@ -10,7 +10,7 @@ Modes:
                               a typed message: assign, report, merged or bug (docs/bus-capabilities.md)
   dojo read <pane> [lines]    print the last lines of a terminal's screen
   dojo state <pane>           print a terminal's state
-  dojo label [text...]        set this terminal's own label, shown beside its name; no text clears it
+  dojo label [text...]        add a note beside this terminal's open claims; no text clears the note
   dojo hook                   forward a harness hook event (JSON on stdin) to the bus
   dojo install                link ~/.dojo/bin/dojo and add the Codex MCP server and hooks
   dojo audit [--pane P] [--since WHEN] [--type T]
@@ -1115,7 +1115,10 @@ def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
                     p.get("state"), p.get("queued", 0), p.get("model") or "", role, label))
             return 0
         if cmd == "label":
-            res = bus_call("label", {"text": " ".join(rest)})
+            request = {"text": " ".join(rest)}
+            if os.environ.get("DOJO_LABEL_SOURCE") == "bocka":
+                request["source"] = "bocka"
+            res = bus_call("label", request)
             out.write("%s: %s\n" % (res.get("pane"), "label " + res["label"] if res.get("label") else "no label"))
             return 0
         if cmd == "send" and rest[1:2] == ["--type"] and len(rest) < 3:
