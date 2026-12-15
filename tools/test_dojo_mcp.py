@@ -25,6 +25,7 @@ class FakeBus:
     def __init__(self):
         self.requests = []
         self.relay_on = False
+        self.usage = None
         bus = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -67,6 +68,11 @@ class FakeBus:
                     out, code = None, 200
                 else:
                     out, code = {"error": "no such operation"}, 404
+                if bus.usage and self.path in ("/panes", "/state", "/send"):
+                    target = out["panes"][1] if self.path == "/panes" else out
+                    target["usage"] = bus.usage
+                    if self.path == "/send":
+                        target["note"] = "Out of 5h usage until 13:00. Queued."
                 data = b"" if out is None else json.dumps(out).encode()
                 self.send_response(code)
                 self.send_header("Content-Length", str(len(data)))
@@ -176,6 +182,18 @@ class ShimTest(unittest.TestCase):
         send = next(t for t in m.TOOLS if t["name"] == "send")
         self.assertEqual(send["inputSchema"]["properties"]["type"]["enum"], ["assign", "report", "merged", "bug"])
         self.assertEqual(send["inputSchema"]["required"], ["pane"])
+
+    def test_usage_is_visible_to_the_cli_and_the_send_tool(self):
+        self.bus.usage = {"summary": "5h 0% left, resets at 13:00", "exhausted": True}
+        for args in [("panes",), ("state", "codex-1"), ("send", "codex-1", "wait")]:
+            code, out, _ = self.cli(*args)
+            self.assertEqual(code, 0)
+            self.assertIn("13:00", out)
+        response = self.mcp([{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": "send", "arguments": {"pane": "codex-1", "text": "wait"}}}])
+        result = json.loads(response[0]["result"]["content"][0]["text"])
+        self.assertIn("13:00", result["note"])
+        self.assertTrue(result["usage"]["exhausted"])
 
     def test_send_says_why_a_message_waits(self):
         code, out, _ = self.cli("send", "codex-1", "hello")

@@ -105,7 +105,7 @@ Each remote pane has its own forward to the bus, on a free port of its host, so 
 The operations, as MCP tools for Claude, Codex and agy (`mcp__dojo__panes` and so on; `label` is a command only) and as the `dojo` command for pi and any shell in a pane:
 
 ```
-dojo panes                         # name, kind, host, state, queued, model, label; * marks you
+dojo panes                         # name, kind, host, state, queued, model, usage, label; * marks you
 dojo send codex-1 "please review the diff in src/bus.rs"
 dojo send codex-1 - <<'EOF'              # quotes, backticks, several lines: on stdin, nothing runs
 Two things:
@@ -144,6 +144,10 @@ The pi extension also registers Runner as pi's `runner` provider. It observes th
 
 <a id="safety-rules"></a>
 ### Compact a local model between jobs
+
+`dojo panes` and `dojo state` show the five-hour and weekly balances and reset times available in a recognized Claude Code, Codex or agy footer. A custom status line may show no usage. Context remaining is separate. Reset times use the harness's clock.
+
+When the pane shows zero usage or a recognized limit refusal, `dojo send` tells the sender what the pane shows. A depleted window with a printed reset holds delivery until that time or an earlier recovery. The hold expires even if the screen stays unchanged. Without a reset the normal delivery rules apply immediately. Clock times without a zone use Dojo’s local time. A positive remainder below one percent still allows delivery. The coordinator gets one warning when a worker falls below 10%, rearmed after recovery.
 
 The designated coordinator can send exactly `dojo send worker /compact` to an idle pi, Deshi, Claude Code, Codex or agy pane named `worker`. This asks the harness to summarize its context. The bus passes the command alone, records the action and refuses a busy pane or an unsent draft. Wait for the harness to finish before sending the next job. Other text, including slash commands with arguments, keeps the sender label.
 

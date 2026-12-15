@@ -40,8 +40,8 @@ TOOLS = [
     {
         "name": "panes",
         "description": "List the terminals in the Xyntetik Dojo window: "
-        "name, kind (claude, codex, pi, agy for the Antigravity CLI, or runner for the model server), host, state (starting, running, idle, prompt, exited) "
-        "and queued messages. The field 'you' is your own terminal.",
+        "name, kind (claude, codex, pi, agy for the Antigravity CLI, or runner for the model server), host, state (starting, running, idle, prompt, exited), "
+        "queued messages and usage when known. The field 'you' is your own terminal.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -87,7 +87,7 @@ TOOLS = [
     {
         "name": "state",
         "description": "State of one terminal: starting, running, idle, prompt or exited, "
-        "plus the number of queued messages.",
+        "plus the number of queued messages and usage when known.",
         "inputSchema": {
             "type": "object",
             "properties": {"pane": {"type": "string", "description": "Terminal name"}},
@@ -1106,6 +1106,8 @@ def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
                 mark = "*" if p.get("name") == res.get("you") else " "
                 # D21.2: once the owner marks a coordinator, the agents say which they are
                 role = " (%s)" % p["role"] if p.get("role") else ""
+                if usage := p.get("usage", {}).get("summary"):
+                    role += " (" + usage + ")"
                 # D15: what the pane says it is working on, last so the columns before it stay put
                 label = " label=%s" % p["label"] if p.get("label") else ""
                 out.write("%s %-12s %-6s %-14s %-8s queued=%s %s%s%s\n" % (
@@ -1170,6 +1172,8 @@ def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
         if cmd == "state" and len(rest) == 1:
             res = bus_call("state", {"pane": rest[0]})
             suffix = " reason={reason} count={count} limit={limit}".format(**res) if res.get("reason") else ""
+            if usage := res.get("usage", {}).get("summary"):
+                suffix += " (" + usage + ")"
             if res.get("session_id"):
                 suffix += " session_id=" + res["session_id"]
             out.write("%s %s queued=%s%s\n" % (rest[0], res.get("state"), res.get("queued", 0), suffix))
