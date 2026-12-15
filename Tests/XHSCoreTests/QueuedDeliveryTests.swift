@@ -66,4 +66,40 @@ import Testing
         rig.fire()
         #expect(ids(rig, "deliver") == Array(sent.suffix(1)))
     }
+
+    @Test(arguments: [true, false]) func aLaterDropTellsEachOpenSenderOnce(close: Bool) throws {
+        let rig = Rig(submitDelay: 0.15)
+        let a = MockIO(), b = MockIO()
+        let first = rig.bus.add(name: "first", kind: .claude, io: a)
+        let second = rig.bus.add(name: "second", kind: .claude, io: b)
+        rig.bus.setState("first", .idle)
+        rig.bus.setState("second", .idle)
+        rig.bus.setState("worker", .prompt)
+        for token in [first, second, first] {
+            _ = rig.bus.handle(path: "/send", token: token, body: body(["pane": "worker", "text": "Bus notice: user text"]))
+        }
+        rig.bus.setState("worker", .idle)
+        if close {
+            rig.bus.remove("worker")
+        } else {
+            rig.clock += 0.01
+            rig.bus.noteOwnerInput("worker", .text)
+        }
+        rig.fire()
+        let reason = try #require(rig.recorded("drop").first?["why"] as? String)
+        for io in [a, b] {
+            #expect(io.typed.contains("worker"))
+            #expect(io.typed.contains("not sent"))
+            #expect(io.typed.contains(reason))
+            #expect(io.typed.components(separatedBy: "Bus notice:").count == 2)
+        }
+        if !close {
+            let count = rig.io.written.count
+            rig.bus.remove("first")
+            rig.bus.remove("second")
+            rig.wait(6)
+            #expect(rig.io.written.count == count)
+            #expect(rig.bus.info("worker")?.queued == 0)
+        }
+    }
 }

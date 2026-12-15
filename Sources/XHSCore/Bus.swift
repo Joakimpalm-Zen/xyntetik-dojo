@@ -210,6 +210,7 @@ public final class Bus {
         let sender: Pane
         let text: String
         let newTask: Bool
+        var notice = false
     }
 
     final class Pane {
@@ -422,11 +423,11 @@ public final class Bus {
     public func remove(_ name: String) {
         let gone = pane(named: name)
         if let gone {
+            gone.state = .exited
             endQueue(gone, why: "pane closed")
             note(["op": "close", "pane": name])
         }
         // a queue elsewhere can still hold it as a sender: it is no pane to type into any more
-        gone?.state = .exited
         panes.removeAll { $0.name == name }
         for p in panes { p.watchers.removeAll { $0.asker === gone } }
         if let gone { for p in panes { p.mayRead.removeAll { $0 == ObjectIdentifier(gone) } } }
@@ -444,6 +445,7 @@ public final class Bus {
         }
         if state == .prompt { p.promptSince = now() }
         if state == .exited {
+            p.state = .exited
             endQueue(p, why: "pane exited")
             p.tasks.removeAll()
             p.taskProgress = nil
@@ -477,8 +479,9 @@ public final class Bus {
     }
 
     private func tell(_ asker: Pane, about target: Pane, _ news: String) {
-        asker.queue.append(QueuedMessage(sender: target, text: "Bus notice: " + news, newTask: false))
-        flush(asker)
+        guard asker.state != .exited, panes.contains(where: { $0 === asker }) else { return }
+        asker.queue.append(QueuedMessage(sender: target, text: "Bus notice: " + news, newTask: false, notice: true))
+        if asker !== target { flush(asker) }
     }
 
     /// The session this pane can resume, nil before its first turn.
@@ -1357,6 +1360,16 @@ public final class Bus {
         p.queue.removeFirst(count)
         p.pastedCount = 0
         p.pasted = nil
+        if case .dropped(let reason) = disposition {
+            // A sender may have been renamed or closed. A notice is identified
+            // by its origin, never by the words a sender chose to write.
+            var notified = Set<ObjectIdentifier>()
+            for entry in batch where !entry.notice {
+                if notified.insert(ObjectIdentifier(entry.sender)).inserted {
+                    tell(entry.sender, about: p, "Message to \(p.name) not sent because \(reason).")
+                }
+            }
+        }
     }
 
     private func endQueue(_ p: Pane, why: String) {
