@@ -1006,12 +1006,12 @@ public final class Bus {
             guard sender.coordinator, sender.state != .exited, sender !== target else {
                 return error(403, "Only the coordinator can compact another pane")
             }
-            guard target.kind == .pi || target.kind == .deshi else {
+            guard [.pi, .deshi, .claude, .codex, .agy].contains(target.kind) else {
                 return error(409, "Compaction is unavailable for \(target.kind.title)")
             }
             guard target.state == .idle, !target.turnOpen, target.queue.isEmpty, !target.hasDraft,
                   let io = target.io, readyForPaste(target, io),
-                  target.kind == .pi || target.look?.composer.isEmpty == true else {
+                  target.kind == .pi || Composer.shownEmpty(kind: target.kind, screen: io.liveScreen(), columns: io.columns) else {
                 return error(409, "Compact only between jobs with a free, empty composer")
             }
             // Admit only an immediate command. Never leave one waiting for
