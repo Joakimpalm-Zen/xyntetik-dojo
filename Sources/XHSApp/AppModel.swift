@@ -1035,11 +1035,15 @@ final class AppModel: NSObject, ObservableObject {
     /// action to: it goes to the window's first responder here.
     private func provePaste(_ name: String) async {
         guard let view = items.first(where: { $0.name == name })?.view else { return }
-        let paste = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] }
-            .first { $0.keyEquivalent == "v" && $0.keyEquivalentModifierMask == .command }
+        var paste: NSMenuItem?
+        for menu in NSApp.mainMenu?.items ?? [] {
+            for item in menu.submenu?.items ?? [] where item.keyEquivalent == "v" && item.keyEquivalentModifierMask == .command {
+                paste = item
+            }
+        }
         guard let paste, let action = paste.action, paste.target == nil, view.window?.firstResponder === view,
               view.validateUserInterfaceItem(paste) else {
-            print("DOJO_SMOKE failed: Cmd-V is not Paste for the pane with the keys (\(paste.map { "\($0.title) \(String(describing: $0.action))" } ?? "no such key"))")
+            print("DOJO_SMOKE failed: Cmd-V is not Paste for the pane with the keys (\(paste?.title ?? "no such key"))")
             exit(1)
         }
         let board = NSPasteboard(name: NSPasteboard.Name("dojo-smoke-\(getpid())"))
