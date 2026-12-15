@@ -145,7 +145,7 @@ The pi extension also registers Runner as pi's `runner` provider. It observes th
 <a id="safety-rules"></a>
 ### Compact a local model between jobs
 
-The designated coordinator can send exactly `dojo send worker /compact` to an idle pi or Deshi pane named `worker`. This asks the harness to summarize its context. The bus passes the command alone, records the action and refuses a busy pane or an unsent draft. Wait for the harness to finish before sending the next job. Other text, including slash commands with arguments, keeps the sender label.
+The designated coordinator can send exactly `dojo send worker /compact` to an idle pi, Deshi, Claude Code, Codex or agy pane named `worker`. This asks the harness to summarize its context. The bus passes the command alone, records the action and refuses a busy pane or an unsent draft. Wait for the harness to finish before sending the next job. Other text, including slash commands with arguments, keeps the sender label.
 
 ## Safety rules
 
