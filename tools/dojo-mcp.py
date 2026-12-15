@@ -878,7 +878,10 @@ def _tokens(n):
 
 def _left(bucket):
     try:
-        return "%.0f%%" % (max(0.0, min(1.0, float(bucket["remaining_fraction"]))) * 100)
+        fraction = float(bucket["remaining_fraction"])
+        if not 0 <= fraction <= 1:
+            return None
+        return "<1%" if 0 < fraction < 0.01 else "%.0f%%" % (fraction * 100)
     except (TypeError, ValueError, KeyError):
         return None
 
