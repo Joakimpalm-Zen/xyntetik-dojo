@@ -31,16 +31,16 @@ import Testing
     }
 
     @Test func aPaneSetsOnlyItsOwnLabel() {
-        let (status, reply) = label("B11, D15")
-        #expect(status == 200 && reply["pane"] as? String == "claude-1" && reply["label"] as? String == "B11, D15")
-        #expect(bus.info("claude-1")?.label == "B11, D15")
+        let (status, reply) = label("build, review")
+        #expect(status == 200 && reply["pane"] as? String == "claude-1" && reply["label"] as? String == "build, review")
+        #expect(bus.info("claude-1")?.label == "build, review")
         #expect(bus.info("codex-1")?.label == "")
         // A pane named in the body is not who gets it: the token says who asks
         _ = bus.handle(path: "/label", token: otherToken, body: body(["text": "mine", "pane": "claude-1"]))
-        #expect(bus.info("claude-1")?.label == "B11, D15" && bus.info("codex-1")?.label == "mine")
+        #expect(bus.info("claude-1")?.label == "build, review" && bus.info("codex-1")?.label == "mine")
         // Everyone sees it in the listing
         let panes = json(bus.handle(path: "/panes", token: otherToken, body: Data()).body)["panes"] as? [[String: Any]]
-        #expect(panes?.first?["label"] as? String == "B11, D15")
+        #expect(panes?.first?["label"] as? String == "build, review")
     }
 
     @Test func aLabelIsOneShortLineAndEmptyClearsIt() {
@@ -58,10 +58,10 @@ import Testing
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-label-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         bus.record = BusRecord(directory: dir)
-        _ = label("B11")
+        _ = label("review")
         let file = try #require(BusRecord.files(in: dir).first)
         let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map { json(Data($0.utf8)) }
-        #expect(lines.contains { $0["op"] as? String == "label" && $0["from"] as? String == "claude-1" && $0["label"] as? String == "B11" })
+        #expect(lines.contains { $0["op"] as? String == "label" && $0["from"] as? String == "claude-1" && $0["label"] as? String == "review" })
     }
 
     @Test func aLabelledPaneIdleTenMinutesIsFlagged() {
@@ -69,7 +69,7 @@ import Testing
         bus.onChange = { changes += 1 }
         bus.setState("claude-1", .idle)
         bus.setState("codex-1", .idle)
-        _ = label("B11")
+        _ = label("review")
         clock.date += bus.idleFlagAfter - 1
         bus.tick()
         #expect(bus.info("claude-1")?.idleFlag == nil)
@@ -115,13 +115,13 @@ import Testing
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-live-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let live = LiveState(url: dir.appendingPathComponent("live.json"), started: clock.date)
-        _ = label("B11")
+        _ = label("review")
         _ = bus.handle(path: "/send", token: otherToken, body: body(["pane": "claude-1", "text": "a secret message"]))
         bus.setSession("claude-1", "a-session-id")
         live.write(bus.all)
         let data = try Data(contentsOf: live.url)
         let text = String(decoding: data, as: UTF8.self)
-        for kept in ["claude-1", "codex-1", "B11", "\"state\"", "\"since\"", "\"pid\"", "\"started\""] {
+        for kept in ["claude-1", "codex-1", "review", "\"state\"", "\"since\"", "\"pid\"", "\"started\""] {
             #expect(text.contains(kept), "\(kept) missing")
         }
         for left in ["a secret message", "a-session-id", ownToken, otherToken, "queued", "model"] {
@@ -130,7 +130,7 @@ import Testing
         let mode = try FileManager.default.attributesOfItem(atPath: live.url.path)[.posixPermissions] as? NSNumber
         #expect(mode?.intValue == 0o600)
         let panes = try #require(LiveState.read(live.url))
-        #expect(panes.map { $0["name"] as? String } == ["claude-1", "codex-1"] && panes[0]["label"] as? String == "B11")
+        #expect(panes.map { $0["name"] as? String } == ["claude-1", "codex-1"] && panes[0]["label"] as? String == "review")
         // A file from a Dojo that is gone reads as no Dojo
         #expect(LiveState.read(live.url, alive: { _ in false }) == nil)
         live.remove()
