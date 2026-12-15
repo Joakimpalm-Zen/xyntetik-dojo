@@ -47,6 +47,52 @@ private final class Rig {
         #expect(Relay.program(config: rig.config) == .success(rig.program.path))
     }
 
+    @Test func aPackagedProgramIsAllowedButTheConfigMustStillBeMine() throws {
+        let rig = try Rig()
+        let packaged = "/usr/bin/true"
+        var info = stat()
+        try #require(stat(packaged, &info) == 0 && info.st_uid == 0)
+        try packaged.write(to: rig.config, atomically: true, encoding: .utf8)
+        chmod(rig.config.path, 0o644)
+        #expect(Relay.program(config: rig.config) == .success(packaged))
+        if getuid() != 0 {
+            #expect(Relay.program(config: URL(fileURLWithPath: packaged)) == .failure("the relay config belongs to another user"))
+        }
+    }
+
+    @Test func aUserProgramInAPrivateGroupFolderStillWorks() throws {
+        let rig = try Rig()
+        chmod(rig.dir.path, 0o775)
+        #expect(Relay.program(config: rig.config) == .success(rig.program.path))
+    }
+
+    @Test func aLinkInAReplaceableFolderCannotAuthorizeARootProgram() throws {
+        guard getuid() != 0 else { return }
+        let rig = try Rig()
+        let link = rig.dir.appendingPathComponent("packaged")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/usr/bin/true")
+        try link.path.write(to: rig.config, atomically: true, encoding: .utf8)
+        chmod(rig.config.path, 0o644)
+        guard case .failure(let why)? = Relay.program(config: rig.config) else { Issue.record("accepted"); return }
+        #expect(why.contains("folder") && why.contains("/"))
+    }
+
+    @Test func packageFilesAndFoldersMustBeProtected() {
+        for folder in [true, false] {
+            var info = stat()
+            info.st_mode = (folder ? S_IFDIR : S_IFREG) | 0o755
+            #expect(Relay.unsafePackagePart(info, path: "/pkg", folder: folder) == nil)
+            for bit in [mode_t(0o020), mode_t(0o002)] {
+                info.st_mode |= bit
+                #expect(Relay.unsafePackagePart(info, path: "/pkg", folder: folder)?.contains("/pkg is writable") == true)
+                info.st_mode &= ~bit
+            }
+            info.st_uid = getuid() == 501 ? 502 : 501
+            #expect(Relay.unsafePackagePart(info, path: "/pkg", folder: folder)?.contains("expected root") == true)
+            if !folder { #expect(Relay.unsafe(info, "program") != nil) }
+        }
+    }
+
     @Test func aRelativePathIsRefused() throws {
         let rig = try Rig()
         try "tool\n".write(to: rig.config, atomically: true, encoding: .utf8)
