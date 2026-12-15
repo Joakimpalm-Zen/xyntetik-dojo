@@ -2,6 +2,20 @@ import AppKit
 import SwiftTerm
 import XHSCore
 
+/// How a harness takes an image from the clipboard, when Cmd-V finds no text there (D81).
+enum ImagePaste {
+    /// The program looks at the clipboard itself when a paste comes in empty (Claude, agy), or takes no
+    /// images from it (Deshi, a shell).
+    case emptyPaste
+    /// It ignores an empty paste and takes the image on its own Ctrl-V (Codex, pi).
+    case controlV
+
+    /// A harness on a host would look at that host's clipboard, so there the paste stays empty.
+    static func of(_ kind: HarnessKind, host: String) -> ImagePaste {
+        host.isEmpty && (kind == .codex || kind == .pi) ? .controlV : .emptyPaste
+    }
+}
+
 /// One terminal: a SwiftTerm view with its own pty process, readable and writable by the bus.
 ///
 /// The pane owns the process itself so that every byte from the harness passes `dataReceived` on its way
@@ -33,6 +47,12 @@ final class TerminalPane: TerminalView, PaneIO {
     var onExit: ((Int32?) -> Void)?
     /// Called with what each batch of the owner's keystrokes did to the composer.
     var onOwnerInput: ((Bus.OwnerKey) -> Void)?
+    /// Called with the bytes the owner's keys and pastes send to the program; a test reads them.
+    var onSend: (([UInt8]) -> Void)?
+    /// Where Cmd-V reads from; a test gives the pane one of its own, so the owner's is left alone.
+    var clipboard = NSPasteboard.general
+    /// How the program in this pane takes an image from the clipboard (D81).
+    var imagePaste = ImagePaste.emptyPaste
     /// Called each time the pane arrives in a window, as a move between the grid and a tab does.
     var onLanded: (() -> Void)?
     /// Number of times this view has been attached to a non-nil window.
@@ -78,6 +98,19 @@ final class TerminalPane: TerminalView, PaneIO {
         // Through the delegate, like typed keys: the bus learns the owner has unsent text here.
         send(txt: Delivery.droppedPaths(urls.map(\.path)))
         return true
+    }
+
+    // MARK: paste
+
+    /// Cmd-V (the Edit menu's Paste) in every pane. Ctrl-V is not Dojo's: it goes to the harness as typed.
+    override func paste(_ sender: Any) {
+        pasteText(clipboard.string(forType: .string) ?? "")
+    }
+
+    /// Ctrl-V as AppKit reports it, for the terminal to write in the form the program asked for.
+    static func controlV(_ type: NSEvent.EventType) -> NSEvent? {
+        NSEvent.keyEvent(with: type, location: .zero, modifierFlags: .control, timestamp: 0, windowNumber: 0, context: nil,
+                         characters: "\u{16}", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9)
     }
 
     /// Paper, Novel's ink and Novel's sixteen colours for the terminal.
@@ -302,6 +335,7 @@ extension TerminalPane: LocalProcessDelegate {
 extension TerminalPane: TerminalViewDelegate {
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
         onOwnerInput?(OwnerInput.key(data))
+        onSend?(Array(data))
         process.send(data: data)
     }
 

@@ -457,6 +457,7 @@ final class AppModel: NSObject, ObservableObject {
         }
         // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
         view.onOwnerInput = { [weak self, weak view] key in if let view { self?.bus.noteOwnerInput(view.paneName, key) } }
+        view.imagePaste = ImagePaste.of(kind, host: host)
         let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, io: view)
         tokens[name] = token
         if !host.isEmpty { recentHosts = RecentHosts.remember(host, in: state.hostsFile) }
@@ -1029,6 +1030,26 @@ final class AppModel: NSObject, ObservableObject {
         await expect(name, after: "closing the pane with the keys")
     }
 
+    /// D81: Cmd-V through the menu bar pastes in the pane with the keys, from a clipboard of the smoke's own.
+    private func provePaste(_ name: String) async {
+        guard let view = items.first(where: { $0.name == name })?.view else { return }
+        let board = NSPasteboard(name: NSPasteboard.Name("dojo-smoke-\(getpid())"))
+        board.clearContents()
+        board.setString("pasted", forType: .string)
+        var sent: [UInt8] = []
+        view.clipboard = board
+        view.onSend = { sent += $0 }
+        press(key: "v")
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        view.onSend = nil
+        view.clipboard = .general
+        board.releaseGlobally()
+        guard String(decoding: sent, as: UTF8.self).contains("pasted") else {
+            print("DOJO_SMOKE failed: Cmd-V sent \(String(decoding: sent, as: UTF8.self).debugDescription), not the clipboard's text")
+            exit(1)
+        }
+    }
+
     private func expectLit(_ pane: String, after step: String) {
         let lit = items.filter { !$0.view.dimmed }.map(\.name)
         guard lit == [pane] else {
@@ -1049,15 +1070,16 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     /// Cmd and a digit, through the menu bar as a key press goes.
-    private func press(digit: Int) {
-        let key = String(digit)
+    private func press(digit: Int) { press(key: String(digit)) }
+
+    private func press(key: String) {
         // SwiftUI fills a menu's ForEach when the menu is about to show, and an app that is never in front
         // does not get that far by itself.
         if let tabs = NSApp.mainMenu?.items.first(where: { $0.title == "Tabs" })?.submenu { tabs.delegate?.menuNeedsUpdate?(tabs) }
         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: mainWindow?.windowNumber ?? 0,
                                            context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0),
               NSApp.mainMenu?.performKeyEquivalent(with: event) == true else {
-            print("DOJO_SMOKE failed: Cmd-\(digit) did nothing")
+            print("DOJO_SMOKE failed: Cmd-\(key) did nothing")
             exit(1)
         }
     }
@@ -1114,6 +1136,7 @@ final class AppModel: NSObject, ObservableObject {
         if bus.info(name)?.host.isEmpty == true {
             await proveContained()
             await proveFocus(name)
+            await provePaste(name)
             await proveAttention(name)
         }
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/panes")!)
