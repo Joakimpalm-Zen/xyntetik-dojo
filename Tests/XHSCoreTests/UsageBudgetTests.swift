@@ -9,7 +9,7 @@ import Testing
     // The remote Claude Code build did not print its version.
     let local = "  Fable 5.2 high | ctx 71% (712k/1000k) | wk 91% left (resets 6d1h)"
     let remote = "   ctx 87% 349k/1M  Opus 5.5  effort high · think  7d 92% left ↻Tue 00:00  base  ~ "
-    let codex = "  GPT-6.3-Astra high · ~/origin · Context 78% left · weekly 58% left"
+    let codex = "  GPT-6.3-Astra high · ~/work · Context 78% left · weekly 58% left"
 
     func usage(_ kind: HarnessKind, _ screen: String) -> [String: Any]? {
         let r = Rig(kind: kind)
