@@ -511,9 +511,11 @@ final class LinuxModel {
             "\(preset.value)\t\(RunnerContext.displayLabel(for: preset.value, autoFlags: autoFlags))"
         }.joined(separator: "\n"))
         info.context_label = strdup(RunnerContext.displayLabel(for: runnerContext, autoFlags: autoFlags))
-        info.fit_note = strdup(selectedFit.map {
+        // D78: an override in place is explained first; one Runner cannot use is all that matters.
+        let override = RunnerLocalOverride.note(in: state.runnerHome)
+        info.fit_note = strdup([override?.text, selectedFit.map {
             "\($0.resident) GiB resident, \(RunnerContext.effectiveFlags($0.flags, context: runnerContext))"
-        } ?? "")
+        }].compactMap { $0 }.joined(separator: "\n"))
     }
 
     /// What the tickbox does, in plain words, for the agent chosen.

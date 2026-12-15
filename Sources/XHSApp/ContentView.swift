@@ -865,6 +865,12 @@ struct PickerSheet: View {
                         }
                     }
                 }
+                if let note = model.runnerLocalNote {
+                    Text(note.text)
+                        .font(.caption)
+                        .foregroundStyle(Color(note.warns ? Theme.coralInk : Theme.muted))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let fit = selectedFit {
                     Text("\(fit.resident) GiB resident, \(RunnerContext.effectiveFlags(fit.flags, context: model.runnerContext))")
                         .font(.caption)

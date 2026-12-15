@@ -476,7 +476,42 @@ public struct RunnerLocalOverride: Equatable, Sendable {
         public let warns: Bool
     }
 
-    public static func note(in runnerHome: URL) -> Note? { nil }
+    /// Nil with no override in place: one set aside stops nothing.
+    public static func note(in runnerHome: URL) -> Note? {
+        let file = runnerHome.appendingPathComponent("local")
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        let text = try? String(contentsOf: file, encoding: .utf8)
+        if let trouble = text.map(trouble) ?? "it cannot be read" {
+            return Note(text: "The local override in ~/.dojo/runner/local cannot be served: \(trouble). Runner serves nothing until you fix it, remove it or choose a model here, which sets it aside.", warns: true)
+        }
+        return Note(text: "From the local override in ~/.dojo/runner/local, served in place of the roster. Choosing another model sets it aside.", warns: false)
+    }
+
+    /// Why tools/runner-start.sh would refuse this override, or nil. The checks are that script's (`serve_local`).
+    private static func trouble(_ text: String) -> String? {
+        var file = "", args = "", env = ""
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: true) where !raw.hasPrefix("#") {
+            let line = String(raw)
+            guard let eq = line.firstIndex(of: "=") else { return "'\(line)' is not key=value" }
+            let value = String(line[line.index(after: eq)...])
+            switch String(line[..<eq]) {
+            case "file": file = value
+            case "args": args = value
+            case "env": env = value
+            case let key: return "unknown key '\(key)'"
+            }
+        }
+        if file.isEmpty { return "it names no file" }
+        if !file.hasPrefix("/") { return "file= must be an absolute path, and '\(file)' is not" }
+        var folder: ObjCBool = false
+        if !FileManager.default.fileExists(atPath: file, isDirectory: &folder) || folder.boolValue { return "it names \(file), which is not there" }
+        let ours = ["-m", "--model", "-hf", "--hf", "--serve", "--port", "--tray"]
+        if let word = args.split(whereSeparator: \.isWhitespace).first(where: { ours.contains(String($0)) }) { return "args may not set \(word)" }
+        for pair in env.split(whereSeparator: \.isWhitespace) where pair.range(of: "^[A-Za-z_][A-Za-z0-9_]*=", options: .regularExpression) == nil {
+            return "env '\(pair)' is not NAME=VALUE"
+        }
+        return nil
+    }
 
     /// Loads active `local` if present, otherwise `local.saved` (previously parked by the picker).
     public static func load(in runnerHome: URL) -> RunnerLocalOverride? {
