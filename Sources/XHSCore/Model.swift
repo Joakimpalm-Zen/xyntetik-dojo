@@ -484,6 +484,18 @@ public struct RunnerLocalOverride: Equatable, Sendable {
         return nil
     }
 
+    /// `local.saved-20261215-223000`, in UTC, with a number after it when that name is taken.
+    private static func datedName(for file: URL, _ date: Date) -> URL {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "UTC")
+        format.dateFormat = "yyyyMMdd-HHmmss"
+        let name = file.path + "-" + format.string(from: date)
+        var free = name, n = 2
+        while FileManager.default.fileExists(atPath: free) { free = "\(name)-\(n)"; n += 1 }
+        return URL(fileURLWithPath: free)
+    }
+
     /// Activates or parks `~/.dojo/runner/local` when switching between local and roster models.
     public static func setActive(_ active: Bool, in runnerHome: URL, now: Date = Date()) {
         let activeURL = runnerHome.appendingPathComponent("local")
@@ -494,10 +506,13 @@ public struct RunnerLocalOverride: Equatable, Sendable {
                 try? fm.moveItem(at: savedURL, to: activeURL)
             }
         } else {
-            if fm.fileExists(atPath: activeURL.path) {
-                try? fm.removeItem(at: savedURL)
-                try? fm.moveItem(at: activeURL, to: savedURL)
+            guard fm.fileExists(atPath: activeURL.path) else { return }
+            // One parked before may be the owner's own writing, so it is kept beside this one under a dated
+            // name (D89). Where that fails nothing moves, and the override stays active.
+            if fm.fileExists(atPath: savedURL.path) {
+                guard (try? fm.moveItem(at: savedURL, to: datedName(for: savedURL, now))) != nil else { return }
             }
+            try? fm.moveItem(at: activeURL, to: savedURL)
         }
     }
 }
