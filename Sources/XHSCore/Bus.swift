@@ -211,6 +211,7 @@ public final class Bus {
         let text: String
         let newTask: Bool
         var notice = false
+        var compact = false
     }
 
     final class Pane {
@@ -454,6 +455,7 @@ public final class Bus {
         }
         note(line)
         p.state = state
+        cancelStaleCompact(p)
         p.stateSince = now()
         onChange?()
         flush(p)
@@ -689,6 +691,7 @@ public final class Bus {
         } else {
             for other in panes { other.coordinator = false }
         }
+        for p in panes { cancelStaleCompact(p) }
         note(["op": "role", "coordinator": name ?? ""])
         onChange?()
         return nil
@@ -977,9 +980,31 @@ public final class Bus {
         // target is the text as sent.
         line["text"] = Redact.apply(text, tokens: secretTokens).text
         line["chars"] = text.count
-        let entry = QueuedMessage(sender: sender, text: text, newTask: newTask)
-        target.queue.append(entry)
-        flush(target)
+        // Match before sanitizing. Removing controls or trimming a normal
+        // message must never turn it into a command.
+        let compact = !newTask && args["type"] == nil && args["text"] as? String == "/compact"
+        let entry = QueuedMessage(sender: sender, text: text, newTask: newTask, compact: compact)
+        if compact {
+            line["action"] = "compact"
+            guard sender.coordinator, sender.state != .exited, sender !== target else {
+                return error(403, "Only the coordinator can compact another pane")
+            }
+            guard target.kind == .pi || target.kind == .deshi else {
+                return error(409, "Compaction is unavailable for \(target.kind.title)")
+            }
+            guard target.state == .idle, !target.turnOpen, target.queue.isEmpty, !target.hasDraft,
+                  let io = target.io, readyForPaste(target, io),
+                  target.kind == .pi || target.look?.composer.isEmpty == true else {
+                return error(409, "Compact only between jobs with a free, empty composer")
+            }
+            // Admit only an immediate command. Never leave one waiting for
+            // another job or a different coordinator.
+            target.queue.append(entry)
+            pasteBatch(target, io)
+        } else {
+            target.queue.append(entry)
+            flush(target)
+        }
         let delivered = !target.waiting.contains { $0.id == entry.id }
         line["message_id"] = entry.id
         line["outcome"] = delivered ? "delivered" : "queued"
@@ -1202,12 +1227,17 @@ public final class Bus {
             if p.enterOwed { return }
         }
         guard p.state == .idle || p.state == .running, !p.queue.isEmpty, p.pastedCount == 0, !p.enterPending, let io = p.io else { return }
-        if let last = p.lastOwnerInput, now().timeIntervalSince(last) < ownerQuietInterval { return }
+        guard readyForPaste(p, io) else { return }
+        pasteBatch(p, io)
+    }
+
+    private func readyForPaste(_ p: Pane, _ io: PaneIO) -> Bool {
+        if let last = p.lastOwnerInput, now().timeIntervalSince(last) < ownerQuietInterval { return false }
         // The bus's own Enter came just before: what it did (a turn, a dialog) is on the screen a moment later,
         // and the next message is looked at against that screen, not the one from before. A message that came
         // during another's submit delay went in right behind its Enter, on main as well (the second read of
         // #116); a tick later the screen has caught up.
-        if let sent = p.enterSentAt, now().timeIntervalSince(sent) < enterSettleInterval { return }
+        if let sent = p.enterSentAt, now().timeIntervalSince(sent) < enterSettleInterval { return false }
         // A hook ends a draft hold, but a turn the harness refuses fires none, and the owner's text is gone
         // from the composer all the same. The screen showing it empty ends the hold too (D18). Only after the
         // owner has been quiet, so a key not yet drawn cannot be missed.
@@ -1218,28 +1248,34 @@ public final class Bus {
             // Only in the buffer the harness draws itself in: a pager or an editor in the other one shows no
             // composer of the harness's, whatever its rows look like (D39).
             let screen = io.liveScreen()
-            if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home { return }
+            if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home { return false }
             // Or the harness's own row for a composer its text has left (D71): Claude Code's, once the
             // owner's prompt waits in its queue behind the turn. Only after the owner's Enter with no key of
             // theirs since; a key after it (Up, to edit what is queued) puts their words back, and that is a
             // draft again. Before, this hold lasted until Claude Code took the prompt from its queue, which
             // can be the rest of a long turn, for words that had been sent.
             guard Composer.shownEmpty(kind: p.kind, screen: screen)
-                    || (!p.typedSinceSubmit && composerSaysTheTextLeft(p, io, screen)) else { return }
+                    || (!p.typedSinceSubmit && composerSaysTheTextLeft(p, io, screen)) else { return false }
             p.hasDraft = false
             p.typedSinceSubmit = false
         }
         // The bus types only into a composer it can see (D35.1). A permission prompt is known from a hook, and
         // a hook can be lost; any dialog takes the composer off the screen, hook or no hook. Unseen, the queue
         // waits and the next tick looks again.
-        guard composerShown(p, io) else { return }
+        return composerShown(p, io)
+    }
+
+    private func pasteBatch(_ p: Pane, _ io: PaneIO) {
         // A task ticket must arrive alone, after the current turn. Keep FIFO
         // order for follow-ups on either side of the assignment.
+        let compact = p.queue[0].compact
         let assignment = p.queue[0].newTask
         if assignment && p.state == .running { return }
-        let batch = assignment ? p.queue.prefix(1) : p.queue.prefix { !$0.newTask }
+        let batch = assignment || compact ? p.queue.prefix(1) : p.queue.prefix { !$0.newTask && !$0.compact }
         let message: String
-        if assignment {
+        if compact {
+            message = "/compact"
+        } else if assignment {
             // Keep the sender object until delivery, even across a rename.
             // Only delivered tickets belong to the current session.
             let entry = p.queue[0]
@@ -1258,10 +1294,12 @@ public final class Bus {
             // Enter comes a moment later, and only if nothing changed meanwhile: a prompt that opened, or
             // owner keys typed after the paste, would make Enter send the wrong thing.
             p.enterPending = true
+            let firstID = p.queue.first?.id
             let pasted = now()
             schedule(submitDelay) { [weak self, weak p, weak io] in
                 // a pane closed meanwhile gets nothing more, and the record says nothing of it after its close (D39)
-                guard let self, let p, p.enterPending, self.panes.contains(where: { $0 === p }) else { return }
+                guard let self, let p, p.enterPending, p.queue.first?.id == firstID,
+                      self.panes.contains(where: { $0 === p }), !self.cancelStaleCompact(p) else { return }
                 p.enterPending = false
                 let cancelled = p.enterCancelled
                 p.enterCancelled = false
@@ -1570,8 +1608,23 @@ public final class Bus {
 
     /// D26: the Enter the guard held back, pressed once the pane is idle or running and the owner has been quiet.
     /// Never when owner text came after the paste: then the composer holds their words too.
+    /// A role change or a new turn during the echo delay must not grant a
+    /// command to the next job. Leave any visible text for the owner.
+    @discardableResult
+    private func cancelStaleCompact(_ p: Pane) -> Bool {
+        guard let entry = p.queue.first, entry.compact,
+              !entry.sender.coordinator || entry.sender.state == .exited || p.state != .idle || p.turnOpen
+        else { return false }
+        p.enterPending = false
+        p.enterOwed = false
+        p.hasDraft = !p.enterCancelled
+        p.enterCancelled = false
+        finishPaste(p, .dropped("coordinator or idle state changed before compaction"))
+        return true
+    }
+
     private func pressOwedEnter(_ p: Pane) {
-        guard let io = p.io else { return }
+        guard !cancelStaleCompact(p), let io = p.io else { return }
         if let typed = p.lastOwnerText, let pasted = p.pastedAt, typed > pasted {
             p.enterOwed = false
             finishPaste(p, .dropped("the owner typed after the paste"))
