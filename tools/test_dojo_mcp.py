@@ -25,6 +25,7 @@ class FakeBus:
     def __init__(self):
         self.requests = []
         self.relay_on = False
+        self.usage = None
         bus = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -67,6 +68,11 @@ class FakeBus:
                     out, code = None, 200
                 else:
                     out, code = {"error": "no such operation"}, 404
+                if bus.usage and self.path in ("/panes", "/state", "/send"):
+                    target = out["panes"][1] if self.path == "/panes" else out
+                    target["usage"] = bus.usage
+                    if self.path == "/send":
+                        target["note"] = "Out of 5h usage until 13:00. Queued."
                 data = b"" if out is None else json.dumps(out).encode()
                 self.send_response(code)
                 self.send_header("Content-Length", str(len(data)))
@@ -176,6 +182,18 @@ class ShimTest(unittest.TestCase):
         send = next(t for t in m.TOOLS if t["name"] == "send")
         self.assertEqual(send["inputSchema"]["properties"]["type"]["enum"], ["assign", "report", "merged", "bug"])
         self.assertEqual(send["inputSchema"]["required"], ["pane"])
+
+    def test_usage_is_visible_to_the_cli_and_the_send_tool(self):
+        self.bus.usage = {"summary": "5h 0% left, resets at 13:00", "exhausted": True}
+        for args in [("panes",), ("state", "codex-1"), ("send", "codex-1", "wait")]:
+            code, out, _ = self.cli(*args)
+            self.assertEqual(code, 0)
+            self.assertIn("13:00", out)
+        response = self.mcp([{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": "send", "arguments": {"pane": "codex-1", "text": "wait"}}}])
+        result = json.loads(response[0]["result"]["content"][0]["text"])
+        self.assertIn("13:00", result["note"])
+        self.assertTrue(result["usage"]["exhausted"])
 
     def test_send_says_why_a_message_waits(self):
         code, out, _ = self.cli("send", "codex-1", "hello")
@@ -704,6 +722,13 @@ class AgyHookTest(unittest.TestCase):
                                r"Model: Gemini 3.8 Flash \(High\) \| Thinking: HIGH$")
         self.assertNotIn("\x1b", out, "no colours")
 
+    def test_only_zero_remaining_usage_displays_as_zero(self):
+        for fraction, shown in [(0, "0%"), (0.004, "<1%"), (0.006, "<1%"), (0.01, "1%")]:
+            with self.subTest(fraction=fraction):
+                bucket = {"remaining_fraction": fraction}
+                line = self.statusline(self.status(quota={"gemini-5h": bucket, "gemini-weekly": bucket}))
+                self.assertTrue(line.startswith(f"Usage: 5h {shown} left, resets at n/a · week {shown} left | "), line)
+
     def test_a_claude_or_gpt_model_shows_the_third_party_quota(self):
         # agy 1.5.9 live, 2026-11-30: Claude and GPT models share the 3p buckets, Gemini models the gemini ones
         quota = {"3p-5h": {"remaining_fraction": 0.79, "reset_in_seconds": 13858},
@@ -715,6 +740,11 @@ class AgyHookTest(unittest.TestCase):
             self.assertRegex(line, r"^Usage: 5h 79% left, resets at \d\d:\d\d · week 86% left \| ")
         line = self.statusline(self.status(quota=quota))
         self.assertRegex(line, r"^Usage: 5h 100% left, resets at \d\d:\d\d · week 7% left \| ")
+
+    def test_an_invalid_fraction_cannot_signal_exhaustion(self):
+        for fraction in [-1, 2, "NaN"]:
+            line = self.statusline(self.status(quota={"gemini-5h": {"remaining_fraction": fraction}}))
+            self.assertTrue(line.startswith("Usage: 5h n/a,"), line)
 
     def test_a_partial_or_broken_payload_still_gives_a_line(self):
         for data in ({}, "not json", "[1]", {"model": None, "quota": {"gemini-5h": {"remaining_fraction": "x"}}}):

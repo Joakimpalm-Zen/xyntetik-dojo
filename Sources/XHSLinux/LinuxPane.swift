@@ -18,6 +18,8 @@ final class LinuxPane: PaneIO {
     var onExit: ((Int32?) -> Void)?
     /// Called with what each batch of the owner's keystrokes did to the composer.
     var onOwnerInput: ((Bus.OwnerKey) -> Void)?
+    /// Ctrl-Enter (D80).
+    var onSendNow: (() -> Void)?
     /// The header's close button.
     var onClose: (() -> Void)?
     var onFocused: (() -> Void)?
@@ -41,7 +43,7 @@ final class LinuxPane: PaneIO {
     private let screen: Screen
     private var process: LocalProcess!
 
-    init(app: OpaquePointer, name: String, kind: HarnessKind) {
+    init(app: OpaquePointer, name: String, kind: HarnessKind, local: Bool) {
         paneName = name
         self.kind = kind
         screen = Screen()
@@ -53,6 +55,10 @@ final class LinuxPane: PaneIO {
             guard let ctx, let bytes, length > 0 else { return }
             let typed = Array(UnsafeBufferPointer(start: UnsafeRawPointer(bytes).assumingMemoryBound(to: UInt8.self), count: length))
             MainActor.assumeIsolated { LinuxPane.from(ctx).typed(typed) }
+        }
+        callbacks.send_now = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).onSendNow?() }
         }
         callbacks.resized = { ctx, columns, rows in
             guard let ctx else { return }
@@ -106,7 +112,7 @@ final class LinuxPane: PaneIO {
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxPane.from(ctx).onReopen?() }
         }
-        ui = dojo_pane_new(app, kind.rawValue, callbacks)
+        ui = dojo_pane_new(app, kind.rawValue, local ? 1 : 0, callbacks)
     }
 
     private nonisolated static func from(_ ctx: UnsafeMutableRawPointer) -> LinuxPane {
@@ -317,22 +323,7 @@ private final class Screen: TerminalDelegate, LocalProcessDelegate, @unchecked S
     /// one it continues, with the blanks the copy trimmed off its end put back.
     func live() -> PaneScreen {
         let snapshot = terminal.contentSnapshot(region: .history(maximumScrollbackRows: 0))
-        let columns = snapshot.inputState.dimensions.cols
-        var lines: [String] = []
-        var cursorLine: Int?
-        var open = 0
-        for row in snapshot.rows {
-            if row.isWrapped, let line = lines.popLast() {
-                let blanks = open == 1 && row.cells.first?.width == 2 ? 0 : open
-                lines.append(line + String(repeating: " ", count: blanks) + row.text)
-            } else {
-                lines.append(row.text)
-            }
-            let written = row.cells.lastIndex { !$0.text.isEmpty && $0.text != "\u{0}" }.map { $0 + max(row.cells[$0].width, 1) } ?? 0
-            open = written == 0 ? 0 : max(columns - written, 0)
-            if row.absoluteRow == snapshot.cursorRow { cursorLine = lines.count - 1 }
-        }
-        return PaneScreen(lines: lines, cursorLine: cursorLine, alternate: snapshot.inputState.isAlternateBuffer)
+        return PaneScreen(snapshot: snapshot)
     }
 
     // MARK: TerminalDelegate

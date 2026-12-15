@@ -82,8 +82,60 @@ import Testing
         let mode = try #require(argv.firstIndex(of: "--tui-mode"))
         #expect(argv[mode + 1] == "fullscreen")
         let remote = Launcher.harnessWords(kind: .pi, paneName: "pi-1", port: 7788, runnerModel: nil)
-        #expect(!remote.contains(.literal("--model")))
         #expect(remote.contains(.literal("--tools")))
+    }
+
+    @Test func remotePiDiscoversOnTheHostBeforeChoosingTheProvider() throws {
+        // Run the host's actual last command. Stand in only for the HTTP server and pi.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pi = root.appendingPathComponent(".dojo/bin/pi")
+        try FileManager.default.createDirectory(at: pi.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\nprintf '%s\\0' \"$@\"\n".write(to: pi, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pi.path)
+        let plan = Launcher.plan(kind: .pi, paneName: "pi-1", host: "box", port: 7788, token: "t",
+                                 runnerModel: nil, loginShell: "/bin/bash", session: "resume-me",
+                                 runnerURL: "http://127.0.0.1:18080/v1")
+        let remote = try #require(shellArgs(plan.args[3]).last)
+        let inner = try #require(shellArgs(remote).last)
+        let args = harnessArgs(inner, home: root.path)
+        let harness = #"""
+        import subprocess, sys, threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        class Server(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.path == "/v1/models" else 404)
+                self.end_headers()
+                self.wfile.write(sys.argv[1].encode())
+        with HTTPServer(("127.0.0.1", 0), Server) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            command = [arg.replace(":18080/v1", ":"+str(server.server_port)+"/v1") for arg in sys.argv[2:]]
+            sys.exit(subprocess.call(command))
+        """#
+        func run(_ body: String) throws -> (Int32, [String]) {
+            let process = Process(), pipe = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["python3", "-c", harness, body] + args
+            process.environment = ["PATH": root.path + ":/usr/bin:/bin", "HOME": root.path]
+            process.standardOutput = pipe
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(decoding: data, as: UTF8.self).components(separatedBy: "\0"))
+        }
+        let (code, words) = try run(#"{"data":[{},{"id":"a $(echo b) 'c'"},{"id":"later"}]}"#)
+        #expect(code == 0)
+        for (flag, value) in [("--model", "a $(echo b) 'c'"), ("--provider", "runner"),
+                              ("--session-id", "resume-me"), ("--tools", "read,bash,edit,write")] {
+            let index = try #require(words.firstIndex(of: flag))
+            #expect(words[index + 1] == value)
+        }
+        for body in [#"{"data":[]}"#, "bad json"] {
+            let (code, lines) = try run(body)
+            #expect(code != 0)
+            #expect(lines.count == 1 && lines[0].contains("Runner is not answering at http://127.0.0.1:"))
+        }
     }
 
     @Test func windowsHostRunsTheSameInnerCommandInMsysBash() throws {

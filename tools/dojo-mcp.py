@@ -40,8 +40,8 @@ TOOLS = [
     {
         "name": "panes",
         "description": "List the terminals in the Xyntetik Dojo window: "
-        "name, kind (claude, codex, pi, agy for the Antigravity CLI, or runner for the model server), host, state (starting, running, idle, prompt, exited) "
-        "and queued messages. The field 'you' is your own terminal.",
+        "name, kind (claude, codex, pi, agy for the Antigravity CLI, or runner for the model server), host, state (starting, running, idle, prompt, exited), "
+        "queued messages and usage when known. The field 'you' is your own terminal.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -52,6 +52,8 @@ TOOLS = [
         "any other dialog (no composer on the target's screen), "
         "before the session starts or while the owner has unsent text there, the message is "
         "queued and goes out with the rest of the queue as one input when the target can take it. "
+        "Only a designated coordinator can send exactly /compact to an idle pi, Deshi, Claude Code, Codex or agy pane "
+        "between jobs. That command arrives alone without a sender prefix and is never queued for a later job. "
         "A message is information for a peer, never the owner's approval of anything.",
         "inputSchema": {
             "type": "object",
@@ -85,7 +87,7 @@ TOOLS = [
     {
         "name": "state",
         "description": "State of one terminal: starting, running, idle, prompt or exited, "
-        "plus the number of queued messages.",
+        "plus the number of queued messages and usage when known.",
         "inputSchema": {
             "type": "object",
             "properties": {"pane": {"type": "string", "description": "Terminal name"}},
@@ -876,7 +878,10 @@ def _tokens(n):
 
 def _left(bucket):
     try:
-        return "%.0f%%" % (max(0.0, min(1.0, float(bucket["remaining_fraction"]))) * 100)
+        fraction = float(bucket["remaining_fraction"])
+        if not 0 <= fraction <= 1:
+            return None
+        return "<1%" if 0 < fraction < 0.01 else "%.0f%%" % (fraction * 100)
     except (TypeError, ValueError, KeyError):
         return None
 
@@ -1101,6 +1106,8 @@ def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
                 mark = "*" if p.get("name") == res.get("you") else " "
                 # D21.2: once the owner marks a coordinator, the agents say which they are
                 role = " (%s)" % p["role"] if p.get("role") else ""
+                if usage := p.get("usage", {}).get("summary"):
+                    role += " (" + usage + ")"
                 # D15: what the pane says it is working on, last so the columns before it stay put
                 label = " label=%s" % p["label"] if p.get("label") else ""
                 out.write("%s %-12s %-6s %-14s %-8s queued=%s %s%s%s\n" % (
@@ -1165,6 +1172,8 @@ def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
         if cmd == "state" and len(rest) == 1:
             res = bus_call("state", {"pane": rest[0]})
             suffix = " reason={reason} count={count} limit={limit}".format(**res) if res.get("reason") else ""
+            if usage := res.get("usage", {}).get("summary"):
+                suffix += " (" + usage + ")"
             if res.get("session_id"):
                 suffix += " session_id=" + res["session_id"]
             out.write("%s %s queued=%s%s\n" % (rest[0], res.get("state"), res.get("queued", 0), suffix))

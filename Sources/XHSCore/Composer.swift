@@ -20,6 +20,11 @@ public enum Composer {
         /// Only where that was seen: for any other harness the owner's text after a placeholder is a draft
         /// (the second read of #113, on agy's mode sentences).
         var hintAfterPlaceholder = false
+
+        func empty(_ text: String) -> Bool {
+            text.isEmpty || placeholders.contains(text) ||
+                (hintAfterPlaceholder && placeholders.contains { text.hasPrefix($0 + "  ") })
+        }
     }
 
     /// Codex 0.166.0: the composer is `› ` and its placeholders are in the binary. Claude Code: `❯` and a
@@ -227,7 +232,7 @@ public enum Composer {
         let marked = foot.indices.last(where: { afterMark($0) != nil })
         let at: Int         // the composer's first row on the screen
         let first: String   // what it shows, after the mark
-        let end: Int        // the first row under the composer: its footer starts here
+        var end: Int        // the first row under the composer: its footer starts here
         var block: Int      // the first row that is not the composer's own text
         var headHidden = false
         if kind == .claude, afterPaste, let pasted,
@@ -300,7 +305,16 @@ public enum Composer {
                 block = closing
                 end = kind == .agy ? afterTaskRows(foot, from: closing + 1) : closing + 1
             case .codex:
-                guard at == 0 || foot[at - 1].text.isEmpty else { return nil }
+                // Codex 0.177.4 draws two full-width rules when it gets no
+                // terminal background colour. A frame by itself could be a
+                // menu. Require a known empty input or the actual paste.
+                func fullRule(_ i: Int) -> Bool {
+                    guard rawFoot.indices.contains(i), let columns, columns >= 8 else { return false }
+                    return rawFoot[i].count == columns && rawFoot[i].allSatisfy { $0 == "─" }
+                }
+                let framed = fullRule(at - 1)
+                guard framed || at == 0 || foot[at - 1].text.isEmpty else { return nil }
+                if framed, !(afterPaste && pasted != nil), !rule.empty(first) { return nil }
                 if afterPaste, let pasted {
                     if first.hasSuffix("↑"), !bare(pasted).hasSuffix("↑"), at + 1 < foot.count {
                         // Codex 0.169.0 inline-scrolls multi-line pastes below its placeholder threshold,
@@ -312,7 +326,8 @@ public enum Composer {
                             guard slice.allSatisfy({ $0.text.isEmpty || ($0.setIn && !startsWithBoxDrawing($0.text) && !isNumberedChoice($0.text)) })
                             else { return false }
                             let afterBox = endIdx + 1
-                            if afterBox < foot.count, !foot[afterBox].text.isEmpty { return false }
+                            if framed { guard fullRule(afterBox) else { return false } }
+                            else if afterBox < foot.count, !foot[afterBox].text.isEmpty { return false }
                             let candidate = [cleanFirst] + slice.map(\.text)
                             guard !candidate.contains(where: { $0.hasSuffix("↓") }),
                                   bare(candidate.joined()).count >= editedRun else { return false }
@@ -328,10 +343,14 @@ public enum Composer {
                 } else if afterPaste {
                     end = foot.indices.first(where: { $0 > at && (foot[$0].text.isEmpty || !foot[$0].setIn) }) ?? foot.count
                 } else {
-                    guard at + 1 == foot.count || foot[at + 1].text.isEmpty, !isStandIn(first, standIn) else { return nil }
+                    guard framed || at + 1 == foot.count || foot[at + 1].text.isEmpty, !isStandIn(first, standIn) else { return nil }
                     end = at + 1
                 }
                 block = end
+                if framed {
+                    guard fullRule(end), end + 1 < foot.count else { return nil }
+                    end += 1
+                }
             case .deshi:
                 guard at > 0, at + 3 == foot.count,
                       isRuledLine(foot[at - 1].text), isRuledLine(foot[at + 1].text),
@@ -516,6 +535,12 @@ public enum Composer {
                 if !digit { part.append(character) } else if !inDigits { part.append("#") }
                 inDigits = digit
             }
+            // The context meter changes units as its count grows (0/1M to 99k/1M).
+            // Match only the counter in that position, retaining all other footer text.
+            if part.hasPrefix("ctx #% #") {
+                part = part.replacingOccurrences(of: #"^ctx #% #[kKM]/(?=#[kKM]?( |$))"#,
+                                                 with: "ctx #% #/", options: .regularExpression)
+            }
             if !part.isEmpty { out.append(part) }
         }
         return out
@@ -584,7 +609,15 @@ public enum Composer {
     /// stands after an empty row, and under it come an empty row and the footer, one block of rows: text
     /// after a second empty row is the draft's (D39, an outside read: a draft that starts with new lines read
     /// as empty, and so did a row set in that starts with a mark, such as a pager's "  >").
-    public static func shownEmpty(kind: HarnessKind, screen: String) -> Bool {
+    static func shownEmpty(kind: HarnessKind, screen: PaneScreen, columns: Int? = nil) -> Bool {
+        if kind == .claude, screen.dimHintAtCursor, let cursor = screen.cursorLine,
+           look(kind: kind, lines: screen.lines, cursorLine: cursor, alternate: screen.alternate) != nil {
+            return true
+        }
+        return shownEmpty(kind: kind, screen: screen.lines.joined(separator: "\n"), columns: columns)
+    }
+
+    public static func shownEmpty(kind: HarnessKind, screen: String, columns: Int? = nil) -> Bool {
         guard let rule = rule(for: kind) else { return false }
         let blank = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\u{a0}"))
         var lines = screen.components(separatedBy: "\n")
@@ -599,13 +632,15 @@ public enum Composer {
         // Codex draws a hint at the right edge of the same row when a usage limit is near ("4 on 17 Nov ·
         // /status"). A placeholder is only drawn in an empty composer, so one followed by the harness's own
         // padding is still empty; a single space and more words is the owner's text.
-        let padded = rule.hintAfterPlaceholder && rule.placeholders.contains { rest.hasPrefix($0 + "  ") }
-        guard rest.isEmpty || rule.placeholders.contains(rest) || padded else { return false }
+        guard rule.empty(rest) else { return false }
         switch kind {
         case .claude, .agy:
             return at > 0 && isRuledLine(foot[at - 1].text) && at + 1 < foot.count && isRuledLine(foot[at + 1].text)
         case .codex:
-            guard at == 0 || foot[at - 1].text.isEmpty else { return false }
+            if at > 0, !foot[at - 1].text.isEmpty {
+                guard let columns, isRuledLine(foot[at - 1].text) else { return false }
+                return look(kind: kind, lines: lines, cursorLine: nil, columns: columns) != nil
+            }
             guard at + 1 < foot.count else { return true }
             guard foot[at + 1].text.isEmpty else { return false }
             let under = foot[(at + 1)...].map(\.text)

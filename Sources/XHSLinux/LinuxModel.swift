@@ -302,15 +302,7 @@ final class LinuxModel {
 
     /// What the bus holds for the pane, before the state word.
     private func note(_ info: Bus.Info?) -> String {
-        if let queued = info?.queued, queued > 0 {
-            return LinuxModel.escaped(info?.draft == true ? "\(queued) queued, unsent text here"
-                : info?.needsOwnerEnter == true ? "\(queued) queued, Enter needed (typed before paste, head hidden)"
-                : info?.noComposer == true ? "\(queued) queued, no composer on screen" : "\(queued) queued")
-        }
-        if info?.needsOwnerEnter == true { return "Enter needed: typed before paste, composer head hidden" }
-        // nothing queued: a message is in the composer and its Enter waits (D35.1)
-        if info?.noComposer == true { return "Enter held, message not in a free composer" }
-        return ""
+        LinuxModel.escaped(info?.deliveryNote ?? "")
     }
 
     /// A Runner strip's phase word, as the Mac's: serving must read at a glance.
@@ -644,7 +636,7 @@ final class LinuxModel {
         }
         if let problem = paneNameProblem(name, excludingLive: Set(replacing), claiming: saved) { return problem }
         for name in replacing { close(name) }
-        let pane = LinuxPane(app: app, name: name, kind: kind)
+        let pane = LinuxPane(app: app, name: name, kind: kind, local: host.isEmpty)
         pane.onExit = { [weak self, weak pane] _ in if let pane { self?.bus.setState(pane.paneName, .exited) } }
         pane.onClose = { [weak self, weak pane] in if let pane { self?.close(pane.paneName) } }
         pane.onFocused = { [weak self] in self?.markSeen() }
@@ -680,6 +672,7 @@ final class LinuxModel {
         if fontSize != LinuxModel.defaultTextSize { pane.setTextSize(fontSize) }
         // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
         pane.onOwnerInput = { [weak self, weak pane] key in if let pane { self?.bus.noteOwnerInput(pane.paneName, key) } }
+        pane.onSendNow = { [weak self, weak pane] in if let pane { self?.bus.sendNow(pane.paneName) } }
         let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, io: pane)
         tokens[name] = token
         if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }
