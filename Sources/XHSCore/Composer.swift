@@ -516,6 +516,12 @@ public enum Composer {
                 if !digit { part.append(character) } else if !inDigits { part.append("#") }
                 inDigits = digit
             }
+            // The context meter changes units as its count grows (0/1M to 99k/1M).
+            // Match only the counter in that position, retaining all other footer text.
+            if part.hasPrefix("ctx #% #") {
+                part = part.replacingOccurrences(of: #"^ctx #% #[kKM]/(?=#[kKM]?( |$))"#,
+                                                 with: "ctx #% #/", options: .regularExpression)
+            }
             if !part.isEmpty { out.append(part) }
         }
         return out
@@ -584,6 +590,14 @@ public enum Composer {
     /// stands after an empty row, and under it come an empty row and the footer, one block of rows: text
     /// after a second empty row is the draft's (D39, an outside read: a draft that starts with new lines read
     /// as empty, and so did a row set in that starts with a mark, such as a pager's "  >").
+    static func shownEmpty(kind: HarnessKind, screen: PaneScreen) -> Bool {
+        if kind == .claude, screen.dimHintAtCursor, let cursor = screen.cursorLine,
+           look(kind: kind, lines: screen.lines, cursorLine: cursor, alternate: screen.alternate) != nil {
+            return true
+        }
+        return shownEmpty(kind: kind, screen: screen.lines.joined(separator: "\n"))
+    }
+
     public static func shownEmpty(kind: HarnessKind, screen: String) -> Bool {
         guard let rule = rule(for: kind) else { return false }
         let blank = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\u{a0}"))
