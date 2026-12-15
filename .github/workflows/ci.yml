@@ -1,14 +1,6 @@
 name: ci
 
-# The Swift tests, the shim's Python tests, the Runner pick test, the hygiene tree check and the app
-# bundle, on macOS. It runs on pull requests (where it gates the merge), on every push to main and once
-# a week. On main too since 2026-11-18 (D61): each pull request is checked alone, so several merged close
-# together were never run as one, and main had no run to read. The SwiftPM build directory is cached on the
-# dependency lock, so SwiftTerm compiles once per lock change rather than twice per run. The smoke (two
-# panes, a click, typed keys echoed back) gates the merge like the tests. Its record on the hosted runners
-# before it did, counted from the logs: 61 of the 62 runs that reached it from 2026-11-10 to 2026-11-15
-# passed; the one that did not said "a click did not focus the pane", in a change that was not about that.
-# A smoke that is red on its own: run the job again once, and file it if it is red a second time.
+# Keep ci, linux and hygiene under their current names until branch protection requires gate.
 on:
   pull_request:
   push:
@@ -20,50 +12,178 @@ on:
 permissions:
   contents: read
 
-jobs:
-  ci:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: toolchain
-        run: swift --version && python3 --version
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .build
-          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
-      - name: tests
-        run: make test
-      - name: app bundle
-        run: make app
-      - name: smoke
-        run: make smoke
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-  # The Linux app and the core's tests, on Ubuntu: the window builds against GTK 4 and VTE, and
-  # XHSCore's tests run as they do on the Mac. Swift comes from swiftly, Swift's own installer, as the
-  # README has it, since the app needs a newer Swift than the runner ships. No launch proof here: it
-  # needs a display.
-  linux:
-    runs-on: ubuntu-latest
+env:
+  RUSTUP_TOOLCHAIN: '1.100.1'
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      ci: ${{ steps.pick.outputs.ci }}
+      linux: ${{ steps.pick.outputs.linux }}
+      bocka-linux: ${{ steps.pick.outputs.bocka-linux }}
+      deshi-linux: ${{ steps.pick.outputs.deshi-linux }}
+      deb: ${{ steps.pick.outputs.deb }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: packages
+        with:
+          fetch-depth: 0
+      - run: python3 -m unittest discover -s tools -p test_ci.py
+      - id: pick
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/ci.py changes | tee -a "$GITHUB_OUTPUT"
+        shell: bash
+
+  hygiene:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: self-test the checker
+        run: python3 tools/check-hygiene.py --self-test
+      - name: the tree
+        run: python3 tools/check-hygiene.py --files
+      - name: commits and pull request text
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libgtk-4-dev libvte-2.91-gtk4-dev xvfb xauth binutils-gold gnupg2 libcurl4-openssl-dev libxml2-dev libncurses-dev libz3-dev
-      - name: toolchain
+          printf '%s\n' "$PR_TITLE" > /tmp/pr-title.txt
+          printf '%s\n' "$PR_BODY" > /tmp/pr-body.txt
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            range="$HEAD~1..$HEAD"
+          else
+            range="$BASE..$HEAD"
+          fi
+          echo "checking $range"
+          python3 tools/check-hygiene.py --range "$range" --text /tmp/pr-title.txt --text /tmp/pr-body.txt
+      - name: shellcheck
         run: |
-          curl -fsSLO "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz"
-          tar zxf "swiftly-$(uname -m).tar.gz"
-          ./swiftly init --assume-yes --quiet-shell-followup
-          echo "$HOME/.local/share/swiftly/bin" >> "$GITHUB_PATH"
-          rm -f swiftly "swiftly-$(uname -m).tar.gz" LICENSE.txt
-      - name: versions
-        run: swift --version && python3 --version && pkg-config --modversion gtk4 vte-2.91-gtk4
+          shopt -s nullglob
+          shellcheck -S warning tools/*.sh packaging/*.sh packaging/linux/*.sh bocka/packaging/linux/*.sh deshi/scripts/*.sh
+
+  ci:
+    needs: changes
+    if: github.repository == 'Joakimpalm-Zen/xyntetik-dojo' && needs.changes.outputs.ci == 'true'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: swift --version && python3 --version
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: needs.changes.outputs.linux == 'true'
+        with:
+          path: .build
+          key: dojo-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift', '.swift-version') }}
+      - name: Dojo tests, app and smoke
+        if: needs.changes.outputs.linux == 'true'
+        run: |
+          make test
+          make app
+          make smoke
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: needs.changes.outputs.bocka-linux == 'true'
+        with:
+          path: bocka/.build
+          key: bocka-${{ runner.os }}-${{ hashFiles('bocka/Package.resolved', 'bocka/Package.swift', '.swift-version') }}
+      - name: Bocka tests
+        if: needs.changes.outputs.bocka-linux == 'true'
+        run: make -C bocka test
+      - name: Deshi tests
+        if: github.event_name != 'pull_request' && needs.changes.outputs.deshi-linux == 'true'
+        working-directory: deshi
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo test --locked --all-targets
+
+  linux:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/linux-swift
+      - run: swift --version && python3 --version && pkg-config --modversion gtk4 vte-2.91-gtk4
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
-          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
-      - name: the app
-        run: make linux
-      - name: tests
-        run: make linux-test linux-paste-test
+          key: dojo-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift', '.swift-version') }}
+      - run: make linux
+      - run: make linux-test linux-paste-test
+
+  bocka-linux:
+    needs: changes
+    if: needs.changes.outputs.bocka-linux == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/linux-swift
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: bocka/.build
+          key: bocka-${{ runner.os }}-${{ hashFiles('bocka/Package.resolved', 'bocka/Package.swift', '.swift-version') }}
+      - run: make -C bocka test
+
+  deshi-linux:
+    needs: changes
+    if: needs.changes.outputs.deshi-linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: deshi
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.22.1'
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            deshi/target
+          key: deshi-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('deshi/Cargo.lock') }}
+      - run: npm install --global @earendil-works/pi-coding-agent@1.7.0
+      - run: cargo test --locked --all-targets
+      - name: offline parity
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: |
+          cargo build --locked --bin deshi
+          scripts/verify-pi-parity.sh --offline
+
+  deb:
+    needs: changes
+    if: needs.changes.outputs.deb == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/linux-swift
+      - uses: ./.github/actions/deb
+      - name: keep the trial package
+        if: github.event_name == 'pull_request' && github.repository == 'Joakimpalm-Zen/xyntetik-dojo'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: xyntetik-dojo_amd64.deb
+          path: xyntetik-dojo_amd64.deb
+
+  gate:
+    if: always()
+    needs: [changes, hygiene, ci, linux, bocka-linux, deshi-linux, deb]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: require every requested job to have passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 tools/ci.py gate

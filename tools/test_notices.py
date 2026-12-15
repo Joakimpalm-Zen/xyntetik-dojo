@@ -53,4 +53,9 @@ class NoticesTests(unittest.TestCase):
     def test_the_release_and_bundles_enforce_the_check(self):
         self.assertIn("THIRD-PARTY-NOTICES", (ROOT / "Makefile").read_text())
         self.assertIn("THIRD-PARTY-NOTICES", (ROOT / "packaging/linux/make-deb.sh").read_text())
-        self.assertIn("tools/notices.py --deb", (ROOT / ".github/workflows/release.yml").read_text())
+        for workflow in ("ci.yml", "release.yml"):
+            self.assertIn("uses: ./.github/actions/deb", (ROOT / ".github/workflows" / workflow).read_text())
+        action = (ROOT / ".github/actions/deb/action.yml").read_text()
+        verify = action.index("tools/notices.py --deb xyntetik-dojo_amd64.deb")
+        self.assertLess(action.index("make linux-deb"), verify)
+        self.assertLess(verify, action.index("sudo apt-get install"))

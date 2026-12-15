@@ -1,0 +1,57 @@
+import unittest
+
+from ci import gate, select
+
+
+class Changes(unittest.TestCase):
+    def jobs(self, *paths, public=True, present=("bocka", "deshi")):
+        return {key for key, value in select(paths, set(present), public, False).items() if value == "true"}
+
+    def test_components_and_docs(self):
+        self.assertEqual(self.jobs("README.md", "docs/manual", "other/guide.md"), set())
+        self.assertEqual(self.jobs("Sources/a.swift", "Tests/a", "tools/readme.md"), {"ci", "linux"})
+        self.assertEqual(self.jobs("bocka/README.md"), {"ci", "bocka-linux"})
+        self.assertEqual(self.jobs("deshi/a.rs"), {"deshi-linux"})
+        self.assertEqual(self.jobs("bocka/test", "deshi/test", "Sources/x", public=False),
+                         {"linux", "bocka-linux", "deshi-linux"})
+        self.assertEqual(self.jobs("Sources/a", "docs/a"), {"ci", "linux"})
+
+    def test_packaging(self):
+        for path in ("packaging/linux/a", "Package.resolved", "Package.swift", "tools/dojo-mcp.py",
+                     "tools/notices.py", "THIRD-PARTY-NOTICES"):
+            self.assertEqual(self.jobs(path), {"ci", "linux", "deb"}, path)
+        self.assertEqual(self.jobs("deshi/Cargo.lock"), {"deshi-linux", "deb"})
+        self.assertEqual(self.jobs("bocka/packaging/a"), {"ci", "bocka-linux", "deb"})
+
+    def test_full_runs_and_missing_components(self):
+        for path in (".github/workflows/ci.yml", "Makefile", "unknown", ".github/actions/readme.md"):
+            self.assertTrue(all(v == "true" for v in select([path], {"deshi", "bocka"}, True, False).values()))
+        self.assertEqual(self.jobs("Makefile", present=()), {"ci", "linux", "deb"})
+        self.assertEqual(self.jobs("deshi/src/main.rs", present=()), {"ci", "linux", "deb"})
+        self.assertEqual(select(["README.md"], {"deshi"}, False, True),
+                         {"ci": "false", "linux": "true", "deb": "true", "bocka-linux": "false", "deshi-linux": "true"})
+
+
+class Gate(unittest.TestCase):
+    def setUp(self):
+        self.flags = select(["tools/x"], set(), True, False)
+        self.needs = {name: {"result": "success" if value == "true" else "skipped"}
+                      for name, value in self.flags.items()}
+        self.needs["changes"] = {"result": "success", "outputs": self.flags}
+        self.needs["hygiene"] = {"result": "success"}
+
+    def test_only_exact_match_passes(self):
+        self.assertEqual(gate(self.needs), [])
+        for name in self.needs:
+            expected = self.needs[name]["result"]
+            for result in ("cancelled", "failure", "skipped", "success", ""):
+                if result != expected:
+                    wrong = dict(self.needs[name], result=result)
+                    self.assertTrue(gate({**self.needs, name: wrong}), (name, result))
+            self.assertTrue(gate({k: v for k, v in self.needs.items() if k != name}), name)
+
+    def test_missing_or_invalid_outputs_never_authorize_a_skip(self):
+        self.flags["deb"] = ""
+        self.assertTrue(gate(self.needs))
+        del self.flags["deb"]
+        self.assertTrue(gate(self.needs))

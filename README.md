@@ -109,6 +109,7 @@ Open a new terminal after it, so that `swift` is on your PATH.
 ```sh
 git clone https://github.com/Joakimpalm-Zen/xyntetik-dojo.git
 cd xyntetik-dojo
+swiftly install
 make linux-install
 ```
 
