@@ -1,0 +1,23 @@
+name: Build and smoke test the Ubuntu package
+description: Build and smoke test the Ubuntu package
+runs:
+  using: composite
+  steps:
+    - name: the package
+      shell: bash
+      run: |
+        make linux-deb
+        cp build/xyntetik-dojo_*_amd64.deb xyntetik-dojo_amd64.deb
+        dpkg-deb -I xyntetik-dojo_amd64.deb
+    - name: verify notices in the packaged artifact
+      shell: bash
+      run: python3 tools/notices.py --deb xyntetik-dojo_amd64.deb
+    - name: the tag is the version
+      if: github.ref_type == 'tag'
+      shell: bash
+      run: test "v$(dpkg-deb -f xyntetik-dojo_amd64.deb Version)" = "$GITHUB_REF_NAME"
+    - name: it installs and starts
+      shell: bash
+      run: |
+        sudo apt-get install -y ./xyntetik-dojo_amd64.deb xvfb
+        DOJO_SMOKE=1 DOJO_PORT=7791 xvfb-run -a xyntetik-dojo

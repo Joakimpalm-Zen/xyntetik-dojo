@@ -1,0 +1,19 @@
+name: Install GTK and the pinned Swift toolchain on Ubuntu
+description: Install GTK and the pinned Swift toolchain on Ubuntu
+runs:
+  using: composite
+  steps:
+    - name: packages
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y pkg-config libgtk-4-dev libvte-2.91-gtk4-dev xvfb xauth binutils-gold gnupg2 libcurl4-openssl-dev libxml2-dev libncurses-dev libz3-dev
+    - name: toolchain
+      shell: bash
+      run: |
+        curl -fsSLO "https://download.swift.org/swiftly/linux/swiftly-$(uname -m).tar.gz"
+        tar zxf "swiftly-$(uname -m).tar.gz"
+        ./swiftly init --assume-yes --quiet-shell-followup --skip-install
+        "$HOME/.local/share/swiftly/bin/swiftly" install --assume-yes
+        echo "$HOME/.local/share/swiftly/bin" >> "$GITHUB_PATH"
+        rm -f swiftly "swiftly-$(uname -m).tar.gz" LICENSE.txt
