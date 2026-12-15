@@ -1,5 +1,5 @@
 #!/bin/sh
-# Starts Xyntetik Runner for the pi panes. Nothing about Runner versions or models is written here:
+# Starts Xyntetik Runner for Deshi and pi panes. Nothing about Runner versions or models is written here:
 #  - the binary is `runner` on PATH (yours), else ~/.dojo/runner/runner, downloaded from the latest release
 #    and replaced when a newer release exists (checked against SHA256SUMS);
 #  - the models are Runner's own roster, docs/model-tiers.json in its repository (Tier 1 and Tier 2 text
@@ -17,9 +17,9 @@
 # DOJO_RUNNER_CONTEXTS (262144 down to 16384) that the model was trained for and Runner's free-RAM verdict
 # says FITS, with the cache that verdict names; when every context pages, at 16384 with a q8 cache. On a
 # machine with such a card a context counts only when that verdict has every layer on the GPU. No
-# context below 16384 is served, and a model trained for less is skipped: pi keeps 4096 tokens of the
-# context for itself and its prompt takes about 2000, so a smaller context leaves a pi pane no room to
-# answer (at 4096 every request asks for one token). `--pick` prints the choice and stops.
+# context below 16384 is served for the roster. This is the Deshi minimum. The pi extension
+# separately checks the actual serving context against pi's compaction settings.
+# `--pick` prints the choice and stops.
 # A local override: ~/.dojo/runner/local, written by hand on this machine and kept in no repository, names one GGUF
 # file to serve instead of the roster (file=, args= and env= lines; see serve_local below). With it the roster is not
 # read; when it names a file that is not there, nothing is served (exit 6), never another model in its place.
@@ -36,8 +36,8 @@ home="${DOJO_RUNNER_HOME:-$HOME/.dojo/runner}"
 release="https://github.com/Joakimpalm-Zen/xyntetik-runner/releases/latest"
 roster_url="https://raw.githubusercontent.com/Joakimpalm-Zen/xyntetik-runner/main/docs/model-tiers.json"
 contexts="${DOJO_RUNNER_CONTEXTS:-262144 131072 65536 32768 16384}"
-# The smallest context a pi pane can work in (D22): pi's own reserve of 4096 plus its prompt plus room
-# for an answer.
+# Deshi at 16k has a 13926 token soft limit before output and tool schemas.
+# A smaller or larger pi reserve must never change this shared Runner floor.
 floor=16384
 share="${DOJO_RUNNER_RAM_SHARE:-}"
 port="${DOJO_RUNNER_PORT:-8080}"
@@ -49,7 +49,7 @@ if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then echo "DOJO_RUNNER_PORT is '$
 tray=""
 if [ "${DOJO_RUNNER_TRAY:-}" = off ] || [ -n "${SSH_CONNECTION:-}" ]; then tray="--tray off"; fi
 # The context served when Runner's verdict says every context pages right now.
-fallback_ctx=16384
+fallback_ctx=$floor
 mkdir -p "$home/heads"
 # The binary's name here: a Windows host (MSYS2 bash, as Dojo runs a pane there) keeps the release's .exe.
 case "$(uname -s)" in
@@ -62,7 +62,7 @@ note() { printf '%s\n' "$*" >&2; }
 kept=""
 for ctx in $contexts; do
     case $ctx in ''|*[!0-9]*) continue ;; esac
-    if [ "$ctx" -ge "$floor" ]; then kept="$kept $ctx"; else note "DOJO_RUNNER_CONTEXTS: $ctx is below the $floor a pi pane needs; left out."; fi
+    if [ "$ctx" -ge "$floor" ]; then kept="$kept $ctx"; else note "DOJO_RUNNER_CONTEXTS: $ctx is below the $floor a Deshi pane needs; left out."; fi
 done
 contexts=${kept# }
 [ -n "$contexts" ] || contexts=$floor
@@ -234,7 +234,7 @@ PYGGUF
 # The contexts to try for a model: those of the list no larger than its trained context, largest first;
 # the smallest of the list when all are larger. An unknown trained context keeps 16384 as the ceiling.
 contexts_for() {
-    ceiling=${1:-16384}
+    ceiling=${1:-$floor}
     out=""
     for ctx in $contexts; do [ "$ctx" -le "$ceiling" ] && out="$out $ctx"; done
     [ -n "$out" ] || out=$(printf '%s\n' $contexts | sort -n | head -1)
@@ -290,7 +290,7 @@ list_fits() {
             resident=$(awk -v b="$bytes" 'BEGIN { printf "%.2f", b / 1073741824 }')
             if awk -v r="$resident" -v h="$half" 'BEGIN { exit !(r <= h) }'; then
                 note "  $id: fits, $resident GiB in $parts parts, wired in"
-                printf '%s\t%s\t%s\t%s\n' "$id" "$spelling" "-c 16384 --kv q8 --mlock" "$resident" >> "$home/fits.new"
+                printf '%s\t%s\t%s\t%s\n' "$id" "$spelling" "-c $floor --kv q8 --mlock" "$resident" >> "$home/fits.new"
             else
                 note "  $id: $resident GiB in $parts parts, more than $share of $within"
             fi
@@ -312,7 +312,7 @@ list_fits() {
         fi
         trained=$(trained_context "$head" || true)
         if [ -n "$trained" ] && [ "$trained" -lt "$floor" ]; then
-            note "  $id: trained for a context of $trained, below the $floor a pi pane needs (pi keeps 4096 for itself); skipped"
+            note "  $id: trained for a context of $trained, below the $floor a Deshi pane needs; skipped"
             continue
         fi
         tried=$(contexts_for "$trained")

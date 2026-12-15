@@ -116,8 +116,8 @@ grep -q "$(printf 'in-a-folder\tx/ToolUse:merged-Q8_0\t')" "$tmp/home/fits" || f
 # a fetch that fails is an error line naming what was asked for, not a quiet skip
 grep -q "error: gone-folder: could not fetch the first 16 MiB of x/Gone/old/gone.gguf" "$tmp/log" || fail "a failed fetch must be an error line with its path"
 grep -q "granite-8b: 4.90 GiB stay resident, more than 0.5 of this machine's RAM" "$tmp/log" || fail "the 8B skip is missing from the log"
-# D22: a model trained for less than a pi pane needs is skipped, and says why
-grep -q "short-ctx: trained for a context of 8192, below the 16384 a pi pane needs (pi keeps 4096 for itself); skipped" "$tmp/log" || fail "a model trained for 8192 must be skipped by the floor"
+# D22: a model trained for less than a Deshi pane needs is skipped, and says why
+grep -q "short-ctx: trained for a context of 8192, below the 16384 a Deshi pane needs; skipped" "$tmp/log" || fail "a model trained for 8192 must be skipped by the floor"
 grep -q "short-ctx" "$tmp/home/fits" && fail "a model below the floor must not be listed as fitting"
 grep -q "coder-30b" "$tmp/log" && fail "the 30B file should not be asked about on an 8 GiB machine"
 grep -q "latest release is v9.9.9" "$tmp/log" || fail "the latest release tag was not read"
@@ -147,7 +147,7 @@ got=$(STUB_TOTAL_BYTES=17179869184 STUB_AVAIL=6.00 DOJO_RUNNER_RAM_SHARE=0.75 DO
 [ "$got" = "Serving ibm-granite/granite-4.2-8b-GGUF:granite-4.2-8b-Q4_K_M -c 16384 --kv q8 --mlock" ] || fail "share and contexts overrides: got '$got'"
 grep -q "must fit in 12.00 GiB, 0.75 of this machine's RAM" "$tmp/log" || fail "the share note is missing"
 grep -q "granite-8b: trained for a context of 32768; trying 16384" "$tmp/log" || fail "the context list override was not used"
-grep -q "DOJO_RUNNER_CONTEXTS: 8192 is below the 16384 a pi pane needs; left out." "$tmp/log" || fail "a context below the floor must be dropped and named"
+grep -q "DOJO_RUNNER_CONTEXTS: 8192 is below the 16384 a Deshi pane needs; left out." "$tmp/log" || fail "a context below the floor must be dropped and named"
 # Nothing at or above the floor left: the floor itself is tried.
 got=$(STUB_TOTAL_BYTES=17179869184 STUB_AVAIL=6.00 DOJO_RUNNER_CONTEXTS="4096" run)
 [ "$got" = "Serving ibm-granite/granite-4.2-8b-GGUF:granite-4.2-8b-Q4_K_M -c 16384 --kv q8 --mlock" ] || fail "only 4096 asked: got '$got'"
