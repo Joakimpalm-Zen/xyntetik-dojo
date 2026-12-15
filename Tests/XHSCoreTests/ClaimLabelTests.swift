@@ -82,4 +82,56 @@ import Testing
             #expect(bus.info("worker")?.label == (mode == "exit 0" ? "T2" : ""))
         }
     }
+
+    @Test func aQuietWindowStartsNoPlanReadsBetweenBackstops() {
+        var clock = Date()
+        var reads = 0
+        bus.now = { clock }
+        bus.readClaims = { complete in
+            reads += 1
+            complete(["worker": ["T1"]])
+        }
+        bus.followClaims()
+        bus.tick()
+        #expect(reads == 1)
+        label("review")
+        for _ in 1...299 { clock += 1; bus.tick() }
+        #expect(reads == 1)
+        clock += 1
+        bus.tick()
+        #expect(reads == 2)
+        label("T1", fromBocka: true)
+        label("T2", fromBocka: true)
+        bus.tick()
+        #expect(reads == 3)
+        _ = bus.add(name: "second", kind: .claude)
+        bus.tick()
+        #expect(reads == 4)
+        _ = bus.rename("second", to: "other")
+        bus.tick()
+        #expect(reads == 5)
+        bus.remove("other")
+        bus.tick()
+        #expect(reads == 6)
+        bus.remove("worker")
+        clock += 600
+        bus.tick()
+        #expect(reads == 6)
+    }
+
+    @Test func aSignalDuringAReadDiscardsTheOldReply() {
+        var pending: [@MainActor @Sendable (ClaimLabels.Snapshot?) -> Void] = []
+        bus.readClaims = { pending.append($0) }
+        bus.followClaims()
+        bus.tick()
+        label("", fromBocka: true)
+        bus.tick()
+        #expect(pending.count == 1)
+        pending.removeFirst()(["worker": ["T1"]])
+        #expect(bus.info("worker")?.label == "")
+        bus.tick()
+        #expect(pending.count == 1)
+        pending.removeFirst()(["worker": ["T2"]])
+        #expect(bus.info("worker")?.label == "T2")
+    }
 }

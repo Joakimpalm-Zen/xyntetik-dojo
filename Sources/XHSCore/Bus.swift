@@ -409,6 +409,7 @@ public final class Bus {
                      io: io)
         p.stateSince = now()
         panes.append(p)
+        claimsMayHaveChanged(p)
         note(["op": "open", "pane": name, "kind": kind.rawValue, "host": host, "posture": p.posture as Any])
         onChange?()
         return token
@@ -426,6 +427,7 @@ public final class Bus {
         if new == name { return nil }
         guard pane(named: new) == nil else { return "\(new) is already open." }
         p.name = new
+        claimsMayHaveChanged(p)
         note(["op": "rename", "pane": name, "to": new])
         onChange?()
         return nil
@@ -440,6 +442,7 @@ public final class Bus {
         }
         // a queue elsewhere can still hold it as a sender: it is no pane to type into any more
         panes.removeAll { $0.name == name }
+        if let gone { claimsMayHaveChanged(gone) }
         for p in panes { p.watchers.removeAll { $0.asker === gone } }
         if let gone { for p in panes { p.mayRead.removeAll { $0 == ObjectIdentifier(gone) } } }
         if let gone { tellWatchers(of: gone, "\(gone.name) was closed.") }
@@ -663,20 +666,32 @@ public final class Bus {
         onChange?()
     }
 
+    private func claimsMayHaveChanged(_ p: Pane) {
+        guard nextClaimRead != nil, p.host.isEmpty, p.kind.isAgent else { return }
+        nextClaimRead = .distantPast
+        if !panes.contains(where: { $0.host.isEmpty && $0.kind.isAgent }) { setClaims(nil) }
+    }
+
     private func refreshClaims() {
         guard let due = nextClaimRead, now() >= due, !readingClaims,
               panes.contains(where: { $0.host.isEmpty && $0.kind.isAgent }) else { return }
         readingClaims = true
-        nextClaimRead = now().addingTimeInterval(15)
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        // Events in this window coalesce until the next tick. A plan edit
+        // made elsewhere may send no signal to any pane in this window.
+        nextClaimRead = now().addingTimeInterval(5 * 60)
+        readClaims { [weak self] list in
+            guard let self else { return }
+            self.readingClaims = false
+            // A relabel arrived during the read. The next tick will
+            // request a newer snapshot instead of restoring old IDs.
+            if self.nextClaimRead != .distantPast { self.setClaims(list) }
+        }
+    }
+
+    var readClaims: (@escaping @MainActor @Sendable (ClaimLabels.Snapshot?) -> Void) -> Void = { completion in
+        DispatchQueue.global(qos: .utility).async {
             let list = ClaimLabels.read()
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.readingClaims = false
-                // A relabel arrived during the read. The next tick will
-                // request a newer snapshot instead of restoring old IDs.
-                if self.nextClaimRead != .distantPast { self.setClaims(list) }
-            }
+            DispatchQueue.main.async { completion(list) }
         }
     }
 
@@ -720,7 +735,7 @@ public final class Bus {
         guard clean.count <= Bus.maxLabelLength else { return error(413, "a label is at most \(Bus.maxLabelLength) characters") }
         let note = sender.host.isEmpty ? ClaimLabels.note(clean) : clean
         if args["source"] as? String == "bocka" || note == nil {
-            if nextClaimRead != nil { nextClaimRead = .distantPast }
+            claimsMayHaveChanged(sender)
             line["source"] = "bocka"
         } else if let note, note != sender.label {
             sender.label = note

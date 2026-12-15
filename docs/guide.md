@@ -129,7 +129,7 @@ Four kinds of message have a typed form: `assign`, `report`, `merged` and `bug`.
 
 `send` types `[from: <your pane>] <text>` into the target terminal and presses Enter, so the target harness gets it as typed input. Ask any harness to do it in plain words: "send codex-1 a summary of what you changed".
 
-Local pane labels show the open Bocka claims held by the pane’s current name. Dojo reads `bocka active --json` in the background every 15 seconds and refreshes after Bocka signals a change. Without a readable plan, only the note shows. Remote panes keep their own text.
+Local pane labels show the open Bocka claims held by the pane’s current name. Dojo reads `bocka active --json` in the background when a local agent pane opens, closes or changes name, and when Bocka signals a change. A check every five minutes catches edits from elsewhere. Without a readable plan, only the note shows. Remote panes keep their own text.
 
 Use `dojo label reviewing` to add a note of up to 40 characters. On local panes, item IDs come from Bocka and are removed from notes. Sending just a list of IDs requests a refresh. Plain `dojo label` clears the note and keeps the claims. The label appears in the header, tab and `dojo panes`. After ten idle minutes it turns coral and shows the idle time.
 
