@@ -469,6 +469,15 @@ public struct RunnerLocalOverride: Equatable, Sendable {
         return RunnerLocalOverride(file: file, args: args, active: active)
     }
 
+    /// What the picker says about an override in place (D78).
+    public struct Note: Equatable, Sendable {
+        public let text: String
+        /// Runner serves nothing until something is done.
+        public let warns: Bool
+    }
+
+    public static func note(in runnerHome: URL) -> Note? { nil }
+
     /// Loads active `local` if present, otherwise `local.saved` (previously parked by the picker).
     public static func load(in runnerHome: URL) -> RunnerLocalOverride? {
         let activeURL = runnerHome.appendingPathComponent("local")
