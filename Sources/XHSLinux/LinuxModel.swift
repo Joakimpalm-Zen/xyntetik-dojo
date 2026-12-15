@@ -249,6 +249,11 @@ final class LinuxModel {
     /// The Mac's tones that read as text: coral ink for what the owner should notice, teal ink for the coordinator.
     private static let coralInk = "#8C3A21", tealInk = "#0B5E54"
 
+    static func permissionBadge(_ kind: HarnessKind, unrestricted: Bool, unattended: Bool) -> String? {
+        if unattended { return toned("unattended", coralInk) }
+        return Permissions.unrestricted(kind, ticked: unrestricted) ? toned("unrestricted", coralInk) : nil
+    }
+
     /// The words after the name, as the Mac's header has them: what the pane is and where, its role, whether
     /// it acts without asking, its folder and its model. Its label is a capsule of its own (`showLabel`).
     private func words(_ item: Item, _ info: Bus.Info?) -> String {
@@ -260,8 +265,9 @@ final class LinuxModel {
         } else if let reads = info?.reads, !reads.isEmpty {
             parts.append(LinuxModel.escaped(reads.count == 1 ? "reads \(reads[0])" : "reads \(reads.count) panes"))
         }
-        if item.unattended { parts.append("unattended") }
-        else if Permissions.unrestricted(item.kind, ticked: item.unrestricted) { parts.append(LinuxModel.toned("unrestricted", LinuxModel.coralInk)) }
+        if let badge = LinuxModel.permissionBadge(item.kind, unrestricted: item.unrestricted, unattended: item.unattended) {
+            parts.append(badge)
+        }
         if item.startedFresh { parts.append(LinuxModel.toned("started fresh", LinuxModel.coralInk)) }
         if !item.directory.isEmpty { parts.append(LinuxModel.escaped((item.directory as NSString).lastPathComponent)) }
         if let model = info?.model, !model.isEmpty { parts.append(LinuxModel.escaped(model)) }

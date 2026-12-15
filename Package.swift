@@ -40,6 +40,7 @@ targets += [
 // The Linux window: GTK 4 and VTE through a small C layer (CDojoUI), with XHSCore under it.
 products.append(.executable(name: "xyntetik-dojo", targets: ["XHSLinux"]))
 targets += [
+    .testTarget(name: "XHSLinuxTests", dependencies: ["XHSLinux"]),
     .systemLibrary(name: "CVte", pkgConfig: "vte-2.91-gtk4",
                    providers: [.apt(["libvte-2.91-gtk4-dev", "libgtk-4-dev"])]),
     .target(name: "CDojoUI", dependencies: ["CVte"]),
