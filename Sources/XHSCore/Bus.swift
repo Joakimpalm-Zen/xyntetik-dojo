@@ -216,7 +216,7 @@ public final class Bus {
         /// The panes this one may read while it is a worker, by the owner's grant.
         var mayRead: [ObjectIdentifier] = []
         /// Who sent what; the `[from: name]` line is built at delivery, so a renamed sender is named right.
-        var queue: [(sender: Pane, text: String)] = []
+        var queue: [(sender: Pane, text: String, newTask: Bool)] = []
         var lastOwnerInput: Date?
         /// When the owner last typed a key that can add text, apart from the other keys (D26).
         var lastOwnerText: Date?
@@ -410,6 +410,7 @@ public final class Bus {
         }
         if state == .prompt { p.promptSince = now() }
         if state == .exited {
+            p.tasks.removeAll()
             p.taskProgress = nil
             p.progressSessionId = nil
             p.progressSeq = nil
@@ -441,7 +442,7 @@ public final class Bus {
     }
 
     private func tell(_ asker: Pane, about target: Pane, _ news: String) {
-        asker.queue.append((sender: target, text: "Bus notice: " + news))
+        asker.queue.append((sender: target, text: "Bus notice: " + news, newTask: false))
         flush(asker)
     }
 
@@ -451,6 +452,7 @@ public final class Bus {
     /// For a pane whose session the app chose or already knows.
     public func setSession(_ name: String, _ id: String?) {
         guard let p = pane(named: name) else { return }
+        if p.sessionId != id { p.tasks.removeAll() }
         p.sessionId = id
         if p.progressSessionId != id {
             p.progressSessionId = id
@@ -938,13 +940,7 @@ public final class Bus {
         line["text"] = Redact.apply(text, tokens: secretTokens).text
         line["chars"] = text.count
         let before = target.queue.count
-        if newTask {
-            let ticket = "[deshi-task:\(UUID().uuidString.lowercased())]"
-            target.tasks[Delivery.line(from: sender.name, text: ticket)] = Delivery.line(from: sender.name, text: text)
-            target.queue.append((sender: sender, text: ticket))
-        } else {
-            target.queue.append((sender: sender, text: text))
-        }
+        target.queue.append((sender: sender, text: text, newTask: newTask))
         flush(target)
         let delivered = target.queue.count <= before
         line["outcome"] = delivered ? "delivered" : "queued"
@@ -1029,11 +1025,13 @@ public final class Bus {
         pane.quietSince = nil
         // Not SessionStart/TaskProgress: a session with no turn yet has nothing to resume, and resuming it fails.
         if hookName != "SessionStart", let id = incomingSessionId, id != pane.sessionId {
+            if pane.progressSessionId != id { pane.tasks.removeAll() }
             pane.sessionId = id
             onSession?()
         }
         // Keep Deshi checklist progress tied to the originating pane and active session.
         if hookName == "SessionStart" {
+            pane.tasks.removeAll()
             if let id = incomingSessionId {
                 if pane.progressSessionId != id {
                     pane.progressSessionId = id
@@ -1196,10 +1194,20 @@ public final class Bus {
         guard composerShown(p, io) else { return }
         // A task ticket must arrive alone, after the current turn. Keep FIFO
         // order for follow-ups on either side of the assignment.
-        let batch = p.queue.prefix(p.tasks.isEmpty ? p.queue.count : 1)
-        if let first = batch.first, p.state == .running,
-           p.tasks[Delivery.line(from: first.sender.name, text: first.text)] != nil { return }
-        let message = batch.map { Delivery.line(from: $0.sender.name, text: $0.text) }.joined(separator: "\n")
+        let assignment = p.queue[0].newTask
+        if assignment && p.state == .running { return }
+        let batch = assignment ? p.queue.prefix(1) : p.queue.prefix { !$0.newTask }
+        let message: String
+        if assignment {
+            // Keep the sender object until delivery, even across a rename.
+            // Only delivered tickets belong to the current session.
+            let entry = p.queue[0]
+            let ticket = "[deshi-task:\(UUID().uuidString.lowercased())]"
+            message = Delivery.line(from: entry.sender.name, text: ticket)
+            p.tasks[message] = Delivery.line(from: entry.sender.name, text: entry.text)
+        } else {
+            message = batch.map { Delivery.line(from: $0.sender.name, text: $0.text) }.joined(separator: "\n")
+        }
         var senders: [String] = []
         for entry in batch where !senders.contains(entry.sender.name) { senders.append(entry.sender.name) }
         // The target's posture at the time: in a pane that skips its prompts, what follows is the agent's.
