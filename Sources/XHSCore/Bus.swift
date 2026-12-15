@@ -1214,7 +1214,7 @@ public final class Bus {
         guard Composer.rule(for: p.kind) != nil, let io = p.io else { return true }
         let screen = io.liveScreen()
         if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home { return false }
-        if Composer.shownEmpty(kind: p.kind, screen: screen) { return true }
+        if Composer.shownEmpty(kind: p.kind, screen: screen, columns: io.columns) { return true }
         let cols = io.columns > 0 ? io.columns : nil
         guard let prompt, !prompt.isEmpty,
               let look = Composer.look(kind: p.kind, lines: screen.lines, cursorLine: nil,
@@ -1271,7 +1271,7 @@ public final class Bus {
             // theirs since; a key after it (Up, to edit what is queued) puts their words back, and that is a
             // draft again. Before, this hold lasted until Claude Code took the prompt from its queue, which
             // can be the rest of a long turn, for words that had been sent.
-            guard Composer.shownEmpty(kind: p.kind, screen: screen)
+            guard Composer.shownEmpty(kind: p.kind, screen: screen, columns: io.columns)
                     || (!p.typedSinceSubmit && composerSaysTheTextLeft(p, io, screen)) else { return false }
             p.hasDraft = false
             p.typedSinceSubmit = false
@@ -1557,7 +1557,7 @@ public final class Bus {
         let cols = io.columns > 0 ? io.columns : nil
         guard let free = Composer.look(kind: p.kind, lines: screen.lines, cursorLine: cursor,
                                        alternate: screen.alternate, columns: cols) else { return hook }
-        if Composer.shownEmpty(kind: p.kind, screen: screen) { return .sentIt }
+        if Composer.shownEmpty(kind: p.kind, screen: screen, columns: io.columns) { return .sentIt }
         // The harness's own row in a composer that holds no typed text: the pasted text has left it.
         if Composer.rowsOfAComposerTheTextLeft(for: p.kind).contains(free.composer) { return .sentIt }
         if Composer.holding(kind: p.kind, lines: screen.lines, cursorLine: cursor, pasted: text, before: p.look,
