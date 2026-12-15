@@ -501,6 +501,18 @@ public final class Bus {
         if p.busPastes.count > 32 { p.busPastes.removeFirst(p.busPastes.count - 32) }
     }
 
+    /// The owner's send-now key (D80): what is typed in the pane goes to its harness right away, on the key
+    /// that harness has for it. False when nothing was typed: at a permission prompt, where an Enter could
+    /// approve, in a pane that has ended, and in the model server.
+    @discardableResult
+    public func sendNow(_ name: String) -> Bool {
+        guard let p = pane(named: name), let io = p.io, p.state != .prompt, p.state != .exited,
+              let keys = SendNow.keys(for: p.kind, busy: p.state == .running) else { return false }
+        noteOwnerInput(name, .submit)
+        io.write(keys)
+        return true
+    }
+
     /// The owner typed into the pane: hold relayed messages for a moment, and while text may be unsent.
     public func noteOwnerInput(_ name: String, _ key: OwnerKey = .text) {
         guard let p = pane(named: name), key != .reply, key != .pointer else { return }

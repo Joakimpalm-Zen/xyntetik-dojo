@@ -258,6 +258,16 @@ final class AppModel: NSObject, ObservableObject {
         }
     }
 
+    /// D80: Cmd-Return, for the pane with the keys. Never from behind the picker.
+    func sendNow() {
+        guard !picking, let pane = items.first(where: { ObjectIdentifier($0.view) == focusedPane }) else { return }
+        sentNow = pane.name
+        bus.sendNow(pane.name)
+    }
+
+    /// The pane the last Cmd-Return was for; the smoke reads it.
+    private(set) var sentNow: String?
+
     // MARK: what needs the owner
 
     /// A smoke is never in front, and stands in for an owner who is.
@@ -1031,6 +1041,17 @@ final class AppModel: NSObject, ObservableObject {
         await expect(name, after: "closing the pane with the keys")
     }
 
+    /// D80: Cmd-Return through the menu bar reaches the pane with the keys.
+    private func proveSendNow(_ name: String) {
+        sentNow = nil
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: mainWindow?.windowNumber ?? 0,
+                                           context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36),
+              NSApp.mainMenu?.performKeyEquivalent(with: event) == true, sentNow == name else {
+            print("DOJO_SMOKE failed: Cmd-Return went to \(sentNow ?? "no pane"), not \(name)")
+            exit(1)
+        }
+    }
+
     private func expectLit(_ pane: String, after step: String) {
         let lit = items.filter { !$0.view.dimmed }.map(\.name)
         guard lit == [pane] else {
@@ -1116,6 +1137,7 @@ final class AppModel: NSObject, ObservableObject {
         if bus.info(name)?.host.isEmpty == true {
             await proveContained()
             await proveFocus(name)
+            proveSendNow(name)
             await proveAttention(name)
         }
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/panes")!)

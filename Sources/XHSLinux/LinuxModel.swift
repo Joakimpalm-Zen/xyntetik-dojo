@@ -675,6 +675,7 @@ final class LinuxModel {
         if fontSize != LinuxModel.defaultTextSize { pane.setTextSize(fontSize) }
         // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
         pane.onOwnerInput = { [weak self, weak pane] key in if let pane { self?.bus.noteOwnerInput(pane.paneName, key) } }
+        pane.onSendNow = { [weak self, weak pane] in if let pane { self?.bus.sendNow(pane.paneName) } }
         let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, io: pane)
         tokens[name] = token
         if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }

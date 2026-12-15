@@ -85,6 +85,8 @@ typedef struct {
     void *ctx;
     // Bytes for the pane's program: the owner's keys and the terminal's own answers.
     void (*input)(void *ctx, const char *bytes, size_t length);
+    // D80: Ctrl-Enter, the owner's send-now key.
+    void (*send_now)(void *ctx);
     void (*resized)(void *ctx, int columns, int rows);
     void (*close)(void *ctx);
     void (*focused)(void *ctx);

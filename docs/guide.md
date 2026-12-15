@@ -268,6 +268,7 @@ The keys are a Linux terminal's, where the Mac's are Cmd keys:
 |---|---|---|
 | Add a pane | Ctrl-Shift-T | Cmd-T |
 | Copy, paste | Ctrl-Shift-C, Ctrl-Shift-V | Cmd-C, Cmd-V |
+| Send now: what is typed goes to the harness right away | Ctrl-Enter | Cmd-Return |
 | The All tab, then the first eight panes | Alt-1, Alt-2 to Alt-9 | Cmd-1, Cmd-2 to Cmd-9 |
 | The next tab, the one before | Ctrl-PageDown, Ctrl-PageUp | Cmd-Shift-], Cmd-Shift-[ |
 | Bigger text, smaller, the default size | Ctrl-plus, Ctrl-minus, Ctrl-0 | Cmd-plus, Cmd-minus, Cmd-0 |
