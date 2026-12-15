@@ -3,7 +3,7 @@
 // session state (idle, running, prompt) to the supervisor bus.
 // Load it with: pi -e ~/.dojo/dojo-pi.ts --provider runner
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -145,7 +145,18 @@ export default async function (pi: any) {
   const layers = paneSettings();
   const available = models.filter(m => {
     const problem = contextProblem(m.id, modelLimits(m, served).contextWindow, layers);
-    if (problem) console.error(problem);
+    if (problem) {
+      // Pi quits before session_start if the requested model was filtered out.
+      // Let its generic provider/login error print first, then end the pane
+      // with the actual remedy. An exit listener must write synchronously.
+      const requested = (flag: string, value: string) => process.argv.some((arg, i) =>
+        arg === flag && process.argv[i + 1] === value);
+      if (requested("--provider", "runner") && requested("--model", m.id)) {
+        process.once("exit", () => writeSync(2, problem + "\n"));
+      } else {
+        console.error(problem);
+      }
+    }
     return !problem;
   });
   if (available.length > 0) {

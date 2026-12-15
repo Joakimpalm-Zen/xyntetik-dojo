@@ -168,3 +168,26 @@ test('pi checks the settings it actually loaded before starting work', async () 
     globalThis.fetch = originalFetch;
   }
 });
+
+test('a refused pane ends with the settings to change, after pi reports the missing provider', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const root = mkdtempSync(join(tmpdir(), 'dojo-pi-'));
+  try {
+    const script = `
+      import dojo from ${JSON.stringify(new URL('./dojo-pi.ts', import.meta.url).href)};
+      globalThis.fetch = async () => ({ json: async () => ({ data: [{ id: 'm', context_window: 16384 }] }) });
+      await dojo({ on() {}, registerProvider() { throw new Error('unexpected provider'); } });
+      console.error('Unknown provider. Use /login.');
+      process.exit(1);
+    `;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', script, 'pi', '--provider', 'runner', '--model', 'm'],
+      { cwd: root, env: { ...process.env, PI_CODING_AGENT_DIR: root }, encoding: 'utf8' });
+    assert.equal(child.status, 1);
+    assert.match(child.stderr.trim().split('\n').at(-1), /reserveTokens=16384.*keepRecentTokens=20000.*lower/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
