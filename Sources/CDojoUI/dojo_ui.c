@@ -628,6 +628,8 @@ static gboolean on_pane_key(GtkEventControllerKey *controller, guint keyval, gui
     }
     if (keyval == GDK_KEY_V || keyval == GDK_KEY_v) {
         if (pane->image_key && image_without_text(gtk_widget_get_clipboard(pane->term))) {
+            // VTE 0.84.0 ignores the kitty keyboard enable sequence and
+            // emits 0x16 for Ctrl-V even after an application requests it.
             on_commit(VTE_TERMINAL(pane->term), "\026", 1, pane);
         } else {
             vte_terminal_paste_clipboard(VTE_TERMINAL(pane->term));
