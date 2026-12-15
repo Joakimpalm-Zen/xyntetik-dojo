@@ -460,7 +460,7 @@ final class LinuxModel {
 
     /// The picker's Open, and its Start/Restart Runner. The tick is remembered for the agent, as on the Mac (D21.1).
     private func picked(kind: HarnessKind, host: String, name: String, directory: String, unrestricted: Bool, unattended: Bool) -> String? {
-        let ticked = Permissions.canAsk(kind) && unrestricted
+        let ticked = Permissions.canAsk(kind) && unrestricted && !unattended
         if kind == .runner, host.trimmingCharacters(in: .whitespaces).isEmpty, let existing = runnerPane(host: "") {
             close(existing.name)
         }
@@ -609,6 +609,7 @@ final class LinuxModel {
     @discardableResult
     func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String = "",
                  unrestricted: Bool = false, unattended: Bool = false, session: String? = nil, reopened: Bool = false, claiming saved: String? = nil) -> String? {
+        let (unrestricted, unattended) = Permissions.launchModes(kind, unrestricted: unrestricted, unattended: unattended)
         guard let app else { return "The window is not up yet." }
         let host = rawHost.trimmingCharacters(in: .whitespaces)
         if !host.isEmpty, !Hosts.isValid(host) {
@@ -875,7 +876,7 @@ final class LinuxModel {
         }
         let opened = items.map { item in
             SavedPane(kind: item.kind, host: bus.info(item.name)?.host ?? "", directory: item.directory, name: item.name,
-                      unrestricted: item.unrestricted, session: bus.sessionId(item.name),
+                      unrestricted: item.unrestricted, unattended: item.unattended, session: bus.sessionId(item.name),
                       coordinator: bus.coordinatorName == item.name,
                       mayRead: Set(bus.info(item.name)?.reads ?? []).union(pendingReads[item.name] ?? []).sorted())
         }
@@ -897,7 +898,7 @@ final class LinuxModel {
         keepingList = true
         for pane in panes {
             if let trouble = addPane(kind: pane.kind, host: pane.host, name: pane.name, directory: pane.directory,
-                                     unrestricted: pane.unrestricted, session: pane.session, reopened: true, claiming: pane.name) {
+                                     unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, reopened: true, claiming: pane.name) {
                 errors.append("\(pane.name): \(trouble)")
             } else {
                 restored.append(pane)
@@ -942,7 +943,7 @@ final class LinuxModel {
     private func mapPendingReadTargets(_ transform: (String) -> String?) {
         lastPanes = lastPanes.map { pane in
             SavedPane(kind: pane.kind, host: pane.host, directory: pane.directory, name: pane.name,
-                      unrestricted: pane.unrestricted, session: pane.session, coordinator: pane.coordinator,
+                      unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, coordinator: pane.coordinator,
                       mayRead: pane.mayRead.compactMap(transform))
         }
     }

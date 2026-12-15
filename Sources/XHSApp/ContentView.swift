@@ -919,7 +919,7 @@ struct PickerSheet: View {
     }
 
     private func add(_ kind: HarnessKind) {
-        let ticked = Permissions.canAsk(kind) && form.unrestricted
+        let ticked = Permissions.canAsk(kind) && form.unrestricted && !form.unattended
         if let problem = model.addPane(kind: kind, host: form.host, name: form.name, directory: form.folder, unrestricted: ticked, unattended: kind == .deshi && form.unattended) {
             form.error = problem
         } else {

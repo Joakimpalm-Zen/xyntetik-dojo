@@ -419,6 +419,7 @@ final class AppModel: NSObject, ObservableObject {
 
     private func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String,
                          unrestricted: Bool, unattended: Bool = false, session: String?, reopened: Bool, claiming saved: String?) -> String? {
+        let (unrestricted, unattended) = Permissions.launchModes(kind, unrestricted: unrestricted, unattended: unattended)
         let host = rawHost.trimmingCharacters(in: .whitespaces)
         if !host.isEmpty, !Hosts.isValid(host) {
             return "Host is an ssh destination such as box or user@box."
@@ -660,7 +661,7 @@ final class AppModel: NSObject, ObservableObject {
         }
         let opened = items.map { item in
             SavedPane(kind: item.kind, host: bus.info(item.name)?.host ?? "", directory: item.directory, name: item.name,
-                      unrestricted: item.unrestricted, session: bus.sessionId(item.name),
+                      unrestricted: item.unrestricted, unattended: item.unattended, session: bus.sessionId(item.name),
                       coordinator: bus.coordinatorName == item.name,
                       mayRead: Set(bus.info(item.name)?.reads ?? []).union(pendingReads[item.name] ?? []).sorted())
         }
@@ -678,7 +679,7 @@ final class AppModel: NSObject, ObservableObject {
         keepingList = true
         for pane in panes {
             if let trouble = addPane(kind: pane.kind, host: pane.host, name: pane.name, directory: pane.directory,
-                                     unrestricted: pane.unrestricted, session: pane.session, reopened: true, claiming: pane.name) {
+                                     unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, reopened: true, claiming: pane.name) {
                 errors.append("\(pane.name): \(trouble)")
             } else {
                 restored.append(pane)
@@ -717,7 +718,7 @@ final class AppModel: NSObject, ObservableObject {
     private func mapPendingReadTargets(_ transform: (String) -> String?) {
         lastPanes = lastPanes.map { pane in
             SavedPane(kind: pane.kind, host: pane.host, directory: pane.directory, name: pane.name,
-                      unrestricted: pane.unrestricted, session: pane.session, coordinator: pane.coordinator,
+                      unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, coordinator: pane.coordinator,
                       mayRead: pane.mayRead.compactMap(transform))
         }
     }
@@ -1298,7 +1299,7 @@ final class AppModel: NSObject, ObservableObject {
             lastPanes = SavedPanes.load(state.panesFile).map { pane in
                 SavedPane(kind: pane.kind, host: pane.host,
                           directory: pane.name == "fresh" ? missing : pane.directory,
-                          name: pane.name, unrestricted: pane.unrestricted, session: pane.session,
+                          name: pane.name, unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session,
                           coordinator: pane.coordinator, mayRead: pane.mayRead)
             }
             reopenLast()
