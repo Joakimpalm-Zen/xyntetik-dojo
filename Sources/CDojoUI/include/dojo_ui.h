@@ -42,7 +42,7 @@ typedef struct {
     void (*activate)(void *ctx, DojoApp *app);
     // The picker's Open: kind is a harness's raw name. Returns NULL when the pane opened, or a message
     // (malloc'd, freed here) that the picker shows.
-    char *(*add)(void *ctx, const char *kind, const char *host, const char *folder, const char *name, int unrestricted);
+    char *(*add)(void *ctx, const char *kind, const char *host, const char *folder, const char *name, int unrestricted, int unattended);
     // The saved-panes bar: reopen (1) or dismiss (0).
     void (*saved)(void *ctx, int reopen);
     // The window is closing: 1 lets it.
