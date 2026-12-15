@@ -1,7 +1,7 @@
 // Xyntetik Dojo extension for pi.
 // Registers the local Runner server as the "runner" provider and reports the
 // session state (idle, running, prompt) to the supervisor bus.
-// Load it with: pi -e ~/.dojo/dojo-pi.ts --provider runner
+// Load it with: pi -e ~/.dojo/dojo-pi.ts --provider runner --model <id>
 
 import { readFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
