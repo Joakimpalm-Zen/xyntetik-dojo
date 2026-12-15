@@ -317,22 +317,7 @@ private final class Screen: TerminalDelegate, LocalProcessDelegate, @unchecked S
     /// one it continues, with the blanks the copy trimmed off its end put back.
     func live() -> PaneScreen {
         let snapshot = terminal.contentSnapshot(region: .history(maximumScrollbackRows: 0))
-        let columns = snapshot.inputState.dimensions.cols
-        var lines: [String] = []
-        var cursorLine: Int?
-        var open = 0
-        for row in snapshot.rows {
-            if row.isWrapped, let line = lines.popLast() {
-                let blanks = open == 1 && row.cells.first?.width == 2 ? 0 : open
-                lines.append(line + String(repeating: " ", count: blanks) + row.text)
-            } else {
-                lines.append(row.text)
-            }
-            let written = row.cells.lastIndex { !$0.text.isEmpty && $0.text != "\u{0}" }.map { $0 + max(row.cells[$0].width, 1) } ?? 0
-            open = written == 0 ? 0 : max(columns - written, 0)
-            if row.absoluteRow == snapshot.cursorRow { cursorLine = lines.count - 1 }
-        }
-        return PaneScreen(lines: lines, cursorLine: cursorLine, alternate: snapshot.inputState.isAlternateBuffer)
+        return PaneScreen(snapshot: snapshot)
     }
 
     // MARK: TerminalDelegate

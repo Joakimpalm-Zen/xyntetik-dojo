@@ -34,6 +34,7 @@ public struct PaneScreen: Equatable, Sendable {
     public var lines: [String]
     /// Which of `lines` the cursor is on; nil when the terminal does not say.
     public var cursorLine: Int?
+    var dimHintAtCursor = false
     /// Whether the terminal shows its alternate buffer, the one a full-screen program switches to; nil when
     /// the terminal does not say.
     public var alternate: Bool?
@@ -128,6 +129,20 @@ public final class Bus {
         /// The pane's screen shows no composer (a dialog is open there, or a screen the bus does not know):
         /// the bus holds its queue, or the Enter it owes, until one is back (D35.1).
         public let noComposer: Bool
+        public let enterHold: String?
+
+        public var deliveryNote: String? {
+            if queued > 0 {
+                if draft { return "\(queued) queued, unsent text here" }
+                if needsOwnerEnter { return "\(queued) queued, Enter needed (typed before paste, head hidden)" }
+                if let enterHold { return "\(queued) queued, \(enterHold)" }
+                return noComposer ? "\(queued) queued, no composer on screen" : "\(queued) queued"
+            }
+            if needsOwnerEnter { return "Enter needed: typed before paste, composer head hidden" }
+            if let enterHold { return "Enter held, \(enterHold)" }
+            return noComposer ? "Enter held, message not in a free composer" : nil
+        }
+
         /// The owner typed text without a subsequent proof the composer emptied, and the composer's head is
         /// hidden above the viewport: the bus left the paste in the composer and awaits the owner's Enter.
         public let needsOwnerEnter: Bool
@@ -149,7 +164,7 @@ public final class Bus {
 
         public init(name: String, kind: HarnessKind, host: String, state: PaneState, queued: Int, model: String,
                     draft: Bool, noComposer: Bool, needsOwnerEnter: Bool, role: String, reads: [String],
-                    label: String, since: Date, idleFlag: TimeInterval?, progress: TaskProgress? = nil, stop: WorkerStop? = nil, deshiSession: String? = nil) {
+                    label: String, since: Date, idleFlag: TimeInterval?, progress: TaskProgress? = nil, stop: WorkerStop? = nil, deshiSession: String? = nil, enterHold: String? = nil) {
             self.name = name
             self.kind = kind
             self.host = host
@@ -167,6 +182,7 @@ public final class Bus {
             self.progress = progress
             self.stop = stop
             self.deshiSession = deshiSession
+            self.enterHold = enterHold
         }
 
         var json: [String: Any] {
@@ -175,6 +191,7 @@ public final class Bus {
                 "draft": draft, "no_composer": noComposer, "needs_owner_enter": needsOwnerEnter,
                 "role": role, "reads": reads, "label": label
             ]
+            if let enterHold { out["enter_hold"] = enterHold }
             if let deshiSession { out["session_id"] = deshiSession }
             if let stop {
                 out["reason"] = stop.reason
@@ -226,6 +243,10 @@ public final class Bus {
         var mayRead: [ObjectIdentifier] = []
         /// Who sent what; the `[from: name]` line is built at delivery, so a renamed sender is named right.
         var queue: [QueuedMessage] = []
+        // A pasted prefix still belongs to the queue until Enter or a recorded drop.
+        // Receipts and the header count the suffix still waiting to reach the input.
+        var pastedCount = 0
+        var waiting: ArraySlice<QueuedMessage> { queue.dropFirst(pastedCount) }
         var lastOwnerInput: Date?
         /// When the owner last typed a key that can add text, apart from the other keys (D26).
         var lastOwnerText: Date?
@@ -256,6 +277,7 @@ public final class Bus {
         /// The bus looked for the harness's composer on the screen and did not see one, so it typed nothing,
         /// or held back an Enter (D35.1). True only while something waits on it: a queue, or an Enter.
         var noComposer = false
+        var enterHold: String?
         /// What the bus last pasted into the composer and has not yet pressed Enter on: the Enter goes out
         /// only once the composer shows this, so the bus's own text is never taken for a dialog, and an Enter
         /// never goes to a screen the text did not reach.
@@ -399,7 +421,10 @@ public final class Bus {
 
     public func remove(_ name: String) {
         let gone = pane(named: name)
-        if gone != nil { note(["op": "close", "pane": name]) }
+        if let gone {
+            endQueue(gone, why: "pane closed")
+            note(["op": "close", "pane": name])
+        }
         // a queue elsewhere can still hold it as a sender: it is no pane to type into any more
         gone?.state = .exited
         panes.removeAll { $0.name == name }
@@ -419,6 +444,7 @@ public final class Bus {
         }
         if state == .prompt { p.promptSince = now() }
         if state == .exited {
+            endQueue(p, why: "pane exited")
             p.tasks.removeAll()
             p.taskProgress = nil
             p.progressSessionId = nil
@@ -518,7 +544,7 @@ public final class Bus {
         // The owner emptied the composer themselves: the bus's owed Enter would only send an empty line.
         if p.enterOwed, key == .clear {
             p.enterOwed = false
-            nothingWaits(p)
+            finishPaste(p, .dropped("the owner emptied the composer"))
             note(["op": "enter", "pane": name, "outcome": "dropped", "why": "the owner emptied the composer"])
         }
         // The same while the bus's Enter is still on its way: when its moment comes there is nothing to press
@@ -951,10 +977,10 @@ public final class Bus {
         let entry = QueuedMessage(sender: sender, text: text, newTask: newTask)
         target.queue.append(entry)
         flush(target)
-        let delivered = !target.queue.contains { $0.id == entry.id }
+        let delivered = !target.waiting.contains { $0.id == entry.id }
         line["message_id"] = entry.id
         line["outcome"] = delivered ? "delivered" : "queued"
-        var result: [String: Any] = ["pane": target.name, "delivered": delivered, "queued": target.queue.count, "state": target.state.rawValue]
+        var result: [String: Any] = ["pane": target.name, "delivered": delivered, "queued": target.waiting.count, "state": target.state.rawValue]
         if delivered {
             if target.state == .running {
                 result["note"] = "\(target.name) is busy; the message is in its input and it reads it when its current step ends."
@@ -965,6 +991,8 @@ public final class Bus {
             result["note"] = "the owner has unsent text in \(target.name); queued until it is sent, cleared, or the composer shows empty."
         } else if target.needsOwnerEnter {
             result["note"] = "awaiting the owner's Enter in \(target.name): owner typed before the paste and the composer's head is hidden."
+        } else if let reason = target.enterHold {
+            result["note"] = "Queued behind a message in \(target.name). Its Enter is held, \(reason)."
         } else if target.noComposer {
             result["note"] = "\(target.name) shows no composer on its screen (a dialog may be open there); the bus types only "
                 + "into a composer it can see. Queued until one is back."
@@ -1141,7 +1169,7 @@ public final class Bus {
         guard Composer.rule(for: p.kind) != nil, let io = p.io else { return true }
         let screen = io.liveScreen()
         if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home { return false }
-        if Composer.shownEmpty(kind: p.kind, screen: screen.lines.joined(separator: "\n")) { return true }
+        if Composer.shownEmpty(kind: p.kind, screen: screen) { return true }
         let cols = io.columns > 0 ? io.columns : nil
         guard let prompt, !prompt.isEmpty,
               let look = Composer.look(kind: p.kind, lines: screen.lines, cursorLine: nil,
@@ -1170,7 +1198,7 @@ public final class Bus {
             pressOwedEnter(p)
             if p.enterOwed { return }
         }
-        guard p.state == .idle || p.state == .running, !p.queue.isEmpty, !p.enterPending, let io = p.io else { return }
+        guard p.state == .idle || p.state == .running, !p.queue.isEmpty, p.pastedCount == 0, !p.enterPending, let io = p.io else { return }
         if let last = p.lastOwnerInput, now().timeIntervalSince(last) < ownerQuietInterval { return }
         // The bus's own Enter came just before: what it did (a turn, a dialog) is on the screen a moment later,
         // and the next message is looked at against that screen, not the one from before. A message that came
@@ -1193,7 +1221,7 @@ public final class Bus {
             // theirs since; a key after it (Up, to edit what is queued) puts their words back, and that is a
             // draft again. Before, this hold lasted until Claude Code took the prompt from its queue, which
             // can be the rest of a long turn, for words that had been sent.
-            guard Composer.shownEmpty(kind: p.kind, screen: screen.lines.joined(separator: "\n"))
+            guard Composer.shownEmpty(kind: p.kind, screen: screen)
                     || (!p.typedSinceSubmit && composerSaysTheTextLeft(p, io, screen)) else { return }
             p.hasDraft = false
             p.typedSinceSubmit = false
@@ -1218,15 +1246,11 @@ public final class Bus {
         } else {
             message = batch.map { Delivery.line(from: $0.sender.name, text: $0.text) }.joined(separator: "\n")
         }
-        var senders: [String] = []
-        for entry in batch where !senders.contains(entry.sender.name) { senders.append(entry.sender.name) }
-        // The target's posture at the time: in a pane that skips its prompts, what follows is the agent's.
-        note(["op": "deliver", "pane": p.name, "senders": senders, "messages": batch.count, "message_ids": batch.map(\.id),
-              "chars": message.count,
-              "posture": p.posture as Any])
-        p.queue.removeFirst(batch.count)
+        p.pastedCount = batch.count
         p.pasted = message
+        note(["op": "paste", "pane": p.name, "message_ids": batch.map(\.id)])
         io.write(Delivery.bytes(message, bracketedPaste: io.bracketedPasteEnabled))
+        guard p.pastedCount > 0 else { return }
         if submitDelay > 0 {
             // Enter comes a moment later, and only if nothing changed meanwhile: a prompt that opened, or
             // owner keys typed after the paste, would make Enter send the wrong thing.
@@ -1234,7 +1258,7 @@ public final class Bus {
             let pasted = now()
             schedule(submitDelay) { [weak self, weak p, weak io] in
                 // a pane closed meanwhile gets nothing more, and the record says nothing of it after its close (D39)
-                guard let self, let p, self.panes.contains(where: { $0 === p }) else { return }
+                guard let self, let p, p.enterPending, self.panes.contains(where: { $0 === p }) else { return }
                 p.enterPending = false
                 let cancelled = p.enterCancelled
                 p.enterCancelled = false
@@ -1242,13 +1266,13 @@ public final class Bus {
                 let keysAfter = p.lastOwnerInput.map { $0 > pasted } ?? false
                 if cancelled {
                     // The owner emptied the composer: nothing of the bus's is left to send.
-                    self.nothingWaits(p)
+                    self.finishPaste(p, .dropped("the owner emptied the composer"))
                     self.note(["op": "enter", "pane": p.name, "outcome": "dropped", "why": "the owner emptied the composer"])
                 } else if p.ownerEnterAfterPaste, let io, self.ownersEnterSettledIt(p, io) {
                     // dropped there: theirs sent the text, or left a draft of their own
                 } else if textAfter {
                     // The owner's words are in that composer now: the bus never sends them (D26).
-                    self.nothingWaits(p)
+                    self.finishPaste(p, .dropped("the owner typed after the paste"))
                     self.note(["op": "enter", "pane": p.name, "outcome": "dropped", "why": "the owner typed after the paste"])
                 } else if p.state == .idle || p.state == .running, !p.hasDraft, !keysAfter, let io {
                     switch self.afterPasteDecision(p, io) {
@@ -1260,7 +1284,7 @@ public final class Bus {
                             p.ownerTypedUnproven = false
                             p.ownerSubmitted = false
                         }
-                        self.nothingWaits(p)
+                        self.finishPaste(p, .delivered)
                         self.note(["op": "enter", "pane": p.name, "outcome": "sent"])
                         self.enterStartedATurn(p)
                     case .needsOwnerEnter:
@@ -1271,12 +1295,10 @@ public final class Bus {
                         self.note(["op": "enter", "pane": p.name, "outcome": "owed",
                                    "why": "owner typed before paste and composer head is hidden; owner's Enter needed"])
                         self.onChange?()
-                    case .wait:
+                    case .wait(let why):
                         p.enterOwed = true
                         p.pastedAt = pasted
-                        if !p.noComposer { p.noComposer = true }
-                        self.note(["op": "enter", "pane": p.name, "outcome": "owed", "why": "no composer on the screen"])
-                        self.onChange?()
+                        self.holdEnter(p, why: why)
                     }
                 } else {
                     p.enterOwed = true
@@ -1289,8 +1311,7 @@ public final class Bus {
         } else {
             recordBusPaste(p, p.pasted)
             io.write(Delivery.enter)
-            p.pasted = nil
-            p.look = nil
+            finishPaste(p, .delivered)
             note(["op": "enter", "pane": p.name, "outcome": "sent"])
             enterStartedATurn(p)
         }
@@ -1309,13 +1330,53 @@ public final class Bus {
 
     /// The Enter the bus owed is pressed, or no longer its to press: nothing of its waits in the composer,
     /// so the header has nothing to say about one (D35.1).
-    private func nothingWaits(_ p: Pane) {
+    private enum Disposition {
+        case delivered
+        case dropped(String)
+    }
+
+    /// The only path out of the queue. Record the identities before retiring
+    /// them, including on exit while an Enter is pending or held.
+    private func retire(_ p: Pane, count: Int, as disposition: Disposition) {
+        guard count > 0 else { return }
+        let batch = p.queue.prefix(count)
+        var senders: [String] = []
+        for entry in batch where !senders.contains(entry.sender.name) { senders.append(entry.sender.name) }
+        var line: [String: Any] = ["pane": p.name, "senders": senders, "messages": count, "message_ids": batch.map(\.id)]
+        switch disposition {
+        case .delivered:
+            line["op"] = "deliver"
+            line["chars"] = p.pasted?.count
+            line["posture"] = p.posture
+        case .dropped(let reason):
+            line["op"] = "drop"
+            line["why"] = reason
+            if let message = p.pasted { p.tasks.removeValue(forKey: message) }
+        }
+        note(line)
+        p.queue.removeFirst(count)
+        p.pastedCount = 0
         p.pasted = nil
+    }
+
+    private func endQueue(_ p: Pane, why: String) {
+        retire(p, count: p.queue.count, as: .dropped(why))
+        p.enterOwed = false
+        p.enterPending = false
+        p.enterCancelled = false
+        p.enterHold = nil
+        p.needsOwnerEnter = false
+        p.noComposer = false
+    }
+
+    private func finishPaste(_ p: Pane, _ disposition: Disposition) {
+        retire(p, count: p.pastedCount, as: disposition)
         p.look = nil
         p.ownerEnterAfterPaste = false
         p.hookCarriedThePaste = false
         p.settling = nil
-        var changed = false
+        var changed = p.enterHold != nil
+        p.enterHold = nil
         if p.needsOwnerEnter {
             p.needsOwnerEnter = false
             changed = true
@@ -1330,20 +1391,39 @@ public final class Bus {
     private enum AfterPasteDecision {
         case send(headHidden: Bool)
         case needsOwnerEnter
-        case wait
+        case wait(String)
+    }
+
+    private func holdEnter(_ p: Pane, why: String) {
+        guard p.enterHold != why else { return }
+        p.enterHold = why
+        p.noComposer = true
+        note(["op": "enter", "pane": p.name, "outcome": "owed", "why": why,
+              "message_ids": p.queue.prefix(p.pastedCount).map(\.id)])
+        onChange?()
     }
 
     private func afterPasteDecision(_ p: Pane, _ io: PaneIO) -> AfterPasteDecision {
         guard Composer.rule(for: p.kind) != nil else { return .send(headHidden: false) }
         let screen = io.liveScreen()
-        if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home { return .wait }
+        if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home { return .wait("other terminal buffer") }
         let cursor = cursorEvidence.contains(p.kind) ? screen.cursorLine : nil
         let cols = io.columns > 0 ? io.columns : nil
         guard let after = Composer.holding(kind: p.kind, lines: screen.lines, cursorLine: cursor,
                                            pasted: p.pasted ?? "", before: p.look,
-                                           alternate: screen.alternate, columns: cols),
-              p.look.map({ Composer.footerUnchanged(after.under, since: $0.under, kind: p.kind) }) ?? true else {
-            return .wait
+                                           alternate: screen.alternate, columns: cols) else {
+            if cursor != nil, Composer.holding(kind: p.kind, lines: screen.lines, cursorLine: nil,
+                    pasted: p.pasted ?? "", before: p.look, alternate: screen.alternate, columns: cols) != nil {
+                return .wait("cursor outside composer")
+            }
+            if Composer.look(kind: p.kind, lines: screen.lines, cursorLine: cursor,
+                             alternate: screen.alternate, columns: cols) != nil {
+                return .wait("waiting for the paste to appear")
+            }
+            return .wait("no composer on the screen")
+        }
+        if let before = p.look, !Composer.footerUnchanged(after.under, since: before.under, kind: p.kind) {
+            return .wait(after.under.count > before.under.count ? "new row below composer" : "composer footer changed")
         }
         if p.ownerTypedUnproven, after.headHidden { return .needsOwnerEnter }
         return .send(headHidden: after.headHidden)
@@ -1409,7 +1489,7 @@ public final class Bus {
         let cols = io.columns > 0 ? io.columns : nil
         guard let free = Composer.look(kind: p.kind, lines: screen.lines, cursorLine: cursor,
                                        alternate: screen.alternate, columns: cols) else { return hook }
-        if Composer.shownEmpty(kind: p.kind, screen: screen.lines.joined(separator: "\n")) { return .sentIt }
+        if Composer.shownEmpty(kind: p.kind, screen: screen) { return .sentIt }
         // The harness's own row in a composer that holds no typed text: the pasted text has left it.
         if Composer.rowsOfAComposerTheTextLeft(for: p.kind).contains(free.composer) { return .sentIt }
         if Composer.holding(kind: p.kind, lines: screen.lines, cursorLine: cursor, pasted: text, before: p.look,
@@ -1434,7 +1514,7 @@ public final class Bus {
             p.ownerTypedUnproven = false
             p.ownerSubmitted = false
         }
-        nothingWaits(p)
+        finishPaste(p, did == .sentIt ? .delivered : .dropped("the owner left a draft"))
         if did == .leftADraft {
             p.hasDraft = true
             p.typedSinceSubmit = true
@@ -1481,7 +1561,7 @@ public final class Bus {
         guard let io = p.io else { return }
         if let typed = p.lastOwnerText, let pasted = p.pastedAt, typed > pasted {
             p.enterOwed = false
-            nothingWaits(p)
+            finishPaste(p, .dropped("the owner typed after the paste"))
             note(["op": "enter", "pane": p.name, "outcome": "dropped", "why": "the owner typed after the paste"])
             return
         }
@@ -1502,13 +1582,13 @@ public final class Bus {
             case .sentIt:
                 p.enterOwed = false
                 p.ownerTypedUnproven = false
-                nothingWaits(p)
+                finishPaste(p, .dropped("the composer no longer holds the paste"))
                 note(["op": "enter", "pane": p.name, "outcome": "dropped", "why": "the composer no longer holds the paste"])
                 onChange?()
                 return
             case .leftADraft:
                 p.enterOwed = false
-                nothingWaits(p)
+                finishPaste(p, .dropped("the owner edited the paste"))
                 p.hasDraft = true
                 p.typedSinceSubmit = true
                 p.ownerTypedUnproven = true
@@ -1525,6 +1605,7 @@ public final class Bus {
         }
         switch decision {
         case .needsOwnerEnter:
+            p.enterHold = nil
             if !p.needsOwnerEnter {
                 p.needsOwnerEnter = true
                 note(["op": "enter", "pane": p.name, "outcome": "owed",
@@ -1536,11 +1617,8 @@ public final class Bus {
                 onChange?()
             }
             return
-        case .wait:
-            if !p.noComposer {
-                p.noComposer = true
-                onChange?()
-            }
+        case .wait(let why):
+            holdEnter(p, why: why)
             return
         case .send(let headHidden):
             let unproven = p.ownerEnterAfterPaste
@@ -1551,7 +1629,7 @@ public final class Bus {
                 p.ownerTypedUnproven = false
                 p.ownerSubmitted = false
             }
-            nothingWaits(p)
+            finishPaste(p, .delivered)
             if unproven {
                 p.hasDraft = true
                 p.typedSinceSubmit = false
@@ -1571,10 +1649,10 @@ public final class Bus {
     }
 
     private func info(_ p: Pane) -> Info {
-        Info(name: p.name, kind: p.kind, host: p.host, state: p.state, queued: p.queue.count, model: p.model, draft: p.hasDraft,
+        Info(name: p.name, kind: p.kind, host: p.host, state: p.state, queued: p.waiting.count, model: p.model, draft: p.hasDraft,
              noComposer: p.noComposer, needsOwnerEnter: p.needsOwnerEnter, role: role(of: p)?.rawValue ?? "",
              reads: panes.filter { p.mayRead.contains(ObjectIdentifier($0)) }.map(\.name),
-             label: p.label, since: p.stateSince, idleFlag: idleFlag(of: p), progress: p.taskProgress, stop: p.stop, deshiSession: p.kind == .deshi ? p.sessionId : nil)
+             label: p.label, since: p.stateSince, idleFlag: idleFlag(of: p), progress: p.taskProgress, stop: p.stop, deshiSession: p.kind == .deshi ? p.sessionId : nil, enterHold: p.enterHold)
     }
 
     private static func jsonInt(_ raw: Any?) -> Int? {
