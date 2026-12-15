@@ -106,8 +106,7 @@ import Testing
         deinit { try? fm.removeItem(at: root) }
 
         func script(_ url: URL, _ body: String) throws {
-            try Data(("#!/bin/sh\n" + body + "\n").utf8).write(to: url)
-            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            try writeScript(url, body)
         }
 
         func path(of folder: String?) -> String {
