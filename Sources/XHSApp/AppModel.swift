@@ -1366,8 +1366,8 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     /// The picker opened a pane of `kind` with the tick as given: the next one starts the same way.
-    func rememberTick(_ kind: HarnessKind, _ ticked: Bool) {
-        unrestrictedKinds = Permissions.remember(kind, ticked: ticked, in: state.unrestrictedFile)
+    func rememberTick(_ kind: HarnessKind, _ ticked: Bool, unattended: Bool) {
+        unrestrictedKinds = Permissions.remember(kind, ticked: ticked, unattended: unattended, in: state.unrestrictedFile)
     }
 
     /// A folder picker for the New terminal sheet; nil when cancelled.

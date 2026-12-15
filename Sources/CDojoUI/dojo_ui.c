@@ -1257,6 +1257,7 @@ struct Picker {
     GtkWidget *name;
     GtkWidget *unrestricted;
     GtkWidget *unattended;
+    gboolean skip_before_worker;
     GtkWidget *note;
     GtkWidget *error;
     GtkWidget *runner_status;
@@ -1280,6 +1281,15 @@ static const char *picker_kind(Picker *picker) {
         if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(picker->segments[i]))) return KIND_NAMES[i];
     }
     return KIND_NAMES[0];
+}
+
+static void picker_worker_toggled(GtkCheckButton *button, gpointer data) {
+    Picker *picker = data;
+    GtkCheckButton *skip = GTK_CHECK_BUTTON(picker->unrestricted);
+    gboolean worker = gtk_check_button_get_active(button);
+    if (worker) picker->skip_before_worker = gtk_check_button_get_active(skip);
+    gtk_check_button_set_active(skip, worker ? FALSE : picker->skip_before_worker);
+    gtk_widget_set_sensitive(picker->unrestricted, !worker);
 }
 
 static gboolean picker_remote(Picker *picker) {
@@ -1419,7 +1429,8 @@ static void picker_sync(Picker *picker, gboolean opening, gboolean tick) {
     if (!deshi) gtk_check_button_set_active(GTK_CHECK_BUTTON(picker->unattended), FALSE);
     gtk_widget_set_sensitive(picker->unrestricted, info.can_ask && !gtk_check_button_get_active(GTK_CHECK_BUTTON(picker->unattended)));
     if (!info.can_ask) gtk_check_button_set_active(GTK_CHECK_BUTTON(picker->unrestricted), TRUE);
-    else if (tick) gtk_check_button_set_active(GTK_CHECK_BUTTON(picker->unrestricted), info.ticked);
+    else if (tick && !gtk_check_button_get_active(GTK_CHECK_BUTTON(picker->unattended)))
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(picker->unrestricted), info.ticked);
 
     int hosts = fill_list(picker, picker->host_recent, picker->host, info.recent_hosts, FALSE, G_CALLBACK(on_recent_clicked), NULL);
     gtk_widget_set_visible(picker->host_recent, hosts > 0);
@@ -1666,7 +1677,7 @@ void dojo_app_open_picker(DojoApp *app) {
     picker->name = field_entry("claude-1");
     picker->unrestricted = gtk_check_button_new_with_label("Skip permission prompts");
     picker->unattended = gtk_check_button_new_with_label("Unattended worker (auto tools, refuse prompts)");
-    g_object_bind_property(picker->unattended, "active", picker->unrestricted, "sensitive", G_BINDING_INVERT_BOOLEAN);
+    g_signal_connect(picker->unattended, "toggled", G_CALLBACK(picker_worker_toggled), picker);
     picker->choose = quiet_button("Choose");
     g_signal_connect(picker->choose, "clicked", G_CALLBACK(picker_choose_folder), picker);
 

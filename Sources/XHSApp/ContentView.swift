@@ -750,7 +750,7 @@ struct PickerSheet: View {
                         Color.clear.frame(width: 1, height: 1).gridCellUnsizedAxes(.vertical)
                         // pi has no prompts to skip: the box shows how it runs and cannot be changed
                         Toggle("Skip permission prompts",
-                               isOn: Permissions.canAsk(form.kind) ? $form.unrestricted : .constant(true))
+                               isOn: form.unattended ? .constant(false) : (Permissions.canAsk(form.kind) ? $form.unrestricted : .constant(true)))
                             .toggleStyle(.checkbox)
                             .disabled(!Permissions.canAsk(form.kind) || form.unattended)
                     }
@@ -923,7 +923,7 @@ struct PickerSheet: View {
         if let problem = model.addPane(kind: kind, host: form.host, name: form.name, directory: form.folder, unrestricted: ticked, unattended: kind == .deshi && form.unattended) {
             form.error = problem
         } else {
-            if Permissions.canAsk(kind) { model.rememberTick(kind, ticked) }
+            if Permissions.canAsk(kind) { model.rememberTick(kind, ticked, unattended: form.unattended) }
             model.picking = false
         }
     }
@@ -944,8 +944,7 @@ struct PickerSheet: View {
                 + "sandbox. Ticked, it approves every tool request without asking and runs commands outside the sandbox. "
                 + "Remembered for Antigravity."
         case .deshi:
-            return "Unticked, Deshi asks before it runs a command or edits a file (showing diffs first). "
-                + "Ticked, it acts without asking except for Runner-synthesized truncated tool calls. Remembered for Deshi."
+            return Permissions.deshiNote
         case .runner, .shell:
             return ""
         }

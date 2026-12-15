@@ -87,6 +87,9 @@ public enum Permissions {
         return (unrestricted && !worker, worker)
     }
 
+    public static let deshiNote = "Skip permission prompts lets Deshi act without asking except on truncated tool calls completed by Runner. This choice is remembered.\n"
+        + "Unattended runs tools automatically and refuses requests that need approval. It leaves the saved Skip choice alone."
+
     /// The pane acts without the harness asking first; its header says so.
     public static func unrestricted(_ kind: HarnessKind, ticked: Bool) -> Bool {
         switch kind {
@@ -105,9 +108,9 @@ public enum Permissions {
 
     /// Records the tick a pane of `kind` was opened with, and returns the harnesses now remembered.
     @discardableResult
-    public static func remember(_ kind: HarnessKind, ticked: Bool, in file: URL) -> Set<HarnessKind> {
+    public static func remember(_ kind: HarnessKind, ticked: Bool, unattended: Bool = false, in file: URL) -> Set<HarnessKind> {
         var kinds = remembered(file)
-        guard canAsk(kind) else { return kinds }
+        guard canAsk(kind), !unattended else { return kinds }
         if ticked { kinds.insert(kind) } else { kinds.remove(kind) }
         let text = kinds.map(\.rawValue).sorted().map { $0 + "\n" }.joined()
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)

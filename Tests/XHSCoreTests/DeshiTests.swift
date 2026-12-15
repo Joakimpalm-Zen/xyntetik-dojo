@@ -116,6 +116,19 @@ import Testing
         #expect(bus.handle(path: "/take-task", token: worker, body: take).status == 409)
     }
 
+    @Test func unattendedLeavesTheSkipPreferenceAlone() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        Permissions.remember(.deshi, ticked: false, unattended: true, in: file)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        Permissions.remember(.deshi, ticked: true, in: file)
+        let modes = Permissions.launchModes(.deshi, unrestricted: true, unattended: true)
+        #expect(!modes.unrestricted)
+        Permissions.remember(.deshi, ticked: modes.unrestricted, unattended: modes.unattended, in: file)
+        #expect(Permissions.remembered(file) == [.deshi])
+        #expect(Permissions.launchModes(.deshi, unrestricted: true, unattended: false).unrestricted)
+    }
+
     @Test func workerLaunch() {
         let model = "Inkling-2-Mini-selective-q6_k-expiq3_xxs-mix.gguf"
         let base = Launcher.harnessWords(kind: .deshi, paneName: "worker", port: 7788, runnerModel: model)

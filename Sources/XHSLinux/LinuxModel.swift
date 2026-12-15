@@ -467,7 +467,7 @@ final class LinuxModel {
         // Runner takes its own name and the home folder; the fields are the agent's.
         let trouble = kind == .runner ? addPane(kind: .runner, host: host, name: "")
                                       : addPane(kind: kind, host: host, name: name, directory: directory, unrestricted: ticked, unattended: kind == .deshi && unattended)
-        if trouble == nil, Permissions.canAsk(kind) { _ = Permissions.remember(kind, ticked: ticked, in: state.unrestrictedFile) }
+        if trouble == nil, Permissions.canAsk(kind) { _ = Permissions.remember(kind, ticked: ticked, unattended: unattended, in: state.unrestrictedFile) }
         return trouble
     }
 
@@ -532,8 +532,7 @@ final class LinuxModel {
                 + "sandbox. Ticked, it approves every tool request without asking and runs commands outside the sandbox. "
                 + "Remembered for Antigravity."
         case .deshi:
-            return "Unticked, Deshi asks before it runs a command or edits a file (showing diffs first). "
-                + "Ticked, it acts without asking except for Runner-synthesized truncated tool calls. Remembered for Deshi."
+            return Permissions.deshiNote
         case .runner, .shell:
             return ""
         }
