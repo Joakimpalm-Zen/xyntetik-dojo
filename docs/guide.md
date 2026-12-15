@@ -53,7 +53,7 @@ What needs you, once:
 
 Press plus, pick Claude, Codex, pi or Antigravity, fill in the host, folder and name as you like and press Open (or Return). Tick "Skip permission prompts" for a pane that should act without asking; unticked, the harness asks first (see "What needs you, once" above). The box comes back the way you last left it for that agent. Runner, the local model server, has a card of its own below with its state, its button and the model it serves. Leave the host empty for this Mac. A pane starts in the folder you give (type it, press Choose, or pick a recent one from the clock at the field's edge), or in your home directory. With a host set, the folder is on that host, typed as it is there; Choose and the recent folders are this Mac's, so they step aside. It runs in your login shell (`$SHELL -l -i`), so PATH is the one your terminal has. A pane never inherits `CLAUDE*` variables from the process that opened the app (so `make run` from inside a Claude Code session does not make the pane's Claude a child session). Close a pane with its x button; that ends the harness.
 
-A local pi pane first asks Runner for its models (`GET /v1/models`), starts pi with the first one and shows it in the header. If Runner does not answer, the pane says so and pi is not started.
+A local pi pane first asks Runner for its models (`GET /v1/models`), starts pi with the first one and shows it in the header. For a remote pane the same lookup runs on the host, using its own Runner URL. If Runner does not answer, the pane says so and pi is not started.
 
 **Runner.** The picker says whether Runner is serving on this Mac and what. If it is not, add a Runner pane: it runs `tools/runner-start.sh`, which keeps nothing about versions or models of its own:
 
@@ -61,7 +61,8 @@ A local pi pane first asks Runner for its models (`GET /v1/models`), starts pi w
 - The models are Runner's own roster, `docs/model-tiers.json` in its repository: the Tier 1 and Tier 2 text models, fetched on every start (a copy is kept for when the network is away). A model admitted there is a candidate here the next time a Runner pane starts; nothing in this app changes.
 - Every roster file no larger than this Mac's RAM is asked about with `runner --info fit` on its first 16 MiB. A model fits when the weights that stay resident (the hot set for a Gemma E-series model, whose row-gathered token table is never resident; the whole file otherwise, a mixture of experts included) are within half of the RAM, or the share `DOJO_RUNNER_RAM_SHARE` names in the app's environment (`0.75` for a Mac that runs nothing else: a 69 GB model on 128 GB). On a machine whose graphics card has memory of its own (an NVIDIA card; not a Mac, whose GPU shares the RAM) the weights must be within three quarters of the card's memory instead, or that share of it, so that the model runs on the card and not split with the CPU; a context is then chosen only when Runner has every layer on the GPU. All that fit are listed in the pane and in `~/.dojo/runner/fits`, largest resident weights first.
 - The pane serves the model you chose, or else the largest that fits, wired into RAM (`--mlock`). Runner's own verdict counts the RAM free right now: the contexts 262144, 131072, 65536, 32768 and 16384 (or the list `DOJO_RUNNER_CONTEXTS` names, less any below 16384) are tried largest first, skipping those above the context the model was trained for (read from its head; Runner would otherwise stretch the model with YaRN), and the first the verdict says fits is served with the cache setting it names; when every one pages, the model is served anyway at context 16384 with a q8 cache and the rest of the machine makes room (what an 8 GB Mac with harnesses open does with Bolt E4B).
-- No context below 16384 is served, and a model trained for less is skipped, with the reason in the pane: pi keeps 4096 tokens of the context for itself and its prompt takes about 2000, so a smaller context leaves a pi pane no room to answer (at 4096, every request asks for one token).
+- The roster keeps the 16384 minimum for Deshi. At that size Deshi normally has a 13926-token soft limit, with 4096 reserved for output before subtracting the tool schemas.
+- Dojo checks each served model separately for pi. Pi reserves 16384 tokens for compaction and keeps 20000 recent tokens by default. Allowing 2048 each for the prompt and work requires 40480 tokens, so choose 64k or larger with these defaults. For a smaller window, lower `compaction.reserveTokens` and `compaction.keepRecentTokens` in pi settings. Dojo reads the agent and project settings, including overrides for `runner/<model>`, and leaves the files alone. Pi also has a separate 4096-token safety margin for output.
 - **Choosing.** Once a Runner pane has run on this Mac (the list comes from the last start, which is when the heads are read and `--info fit` asked), the picker's Serve popup lists the models that fit with their resident size, largest first, the one serving or chosen selected and its serve flags under the popup. Pick another and the Runner pane is replaced by one serving it, and that choice is kept in `~/.dojo/runner/model` for later Runner panes (delete the file to go back to the largest that fits).
 - **A local file.** To serve one GGUF file of your own instead of the roster, write `~/.dojo/runner/local` by hand, one `key=value` a line: `file=/path/to/model.gguf`, and if you want them `args=` (Runner's serve arguments, as `-c 32768 --kv q8`) and `env=` (Runner's environment, `NAME=VALUE` tokens, as `NAME=1`). Lines starting with `#` are skipped. With the file in place the roster is not read and `--pick` says what would be served. Nothing in it is run by the shell: the words are split on spaces and passed as they are. A file that is not there, a key it does not know, an `env` token that is not `NAME=VALUE`, or an argument the script sets itself (`-m`, `-hf`, `--serve`, `--port`, `--tray`) stops the start with the reason; another model is never served in its place. The path must be absolute. A roster choice beside it is not passed over silently: with `DOJO_RUNNER_MODEL` set for the start, the two conflict and nothing is served until one goes; a choice remembered from the picker is not used while the file is in place, and the pane says so. Remove the file to go back to the roster.
 
@@ -104,7 +105,7 @@ Each remote pane has its own forward to the bus, on a free port of its host, so 
 The operations, as MCP tools for Claude, Codex and agy (`mcp__dojo__panes` and so on; `label` is a command only) and as the `dojo` command for pi and any shell in a pane:
 
 ```
-dojo panes                         # name, kind, host, state, queued, model, label; * marks you
+dojo panes                         # name, kind, host, state, queued, model, usage, label; * marks you
 dojo send codex-1 "please review the diff in src/bus.rs"
 dojo send codex-1 - <<'EOF'              # quotes, backticks, several lines: on stdin, nothing runs
 Two things:
@@ -144,7 +145,11 @@ The pi extension also registers Runner as pi's `runner` provider. It observes th
 <a id="safety-rules"></a>
 ### Compact a local model between jobs
 
-The designated coordinator can send exactly `dojo send worker /compact` to an idle pi or Deshi pane named `worker`. This asks the harness to summarize its context. The bus passes the command alone, records the action and refuses a busy pane or an unsent draft. Wait for the harness to finish before sending the next job. Other text, including slash commands with arguments, keeps the sender label.
+`dojo panes` and `dojo state` show the five-hour and weekly balances and reset times available in a recognized Claude Code, Codex or agy footer. A custom status line may show no usage. Context remaining is separate. Reset times use the harness's clock.
+
+When the pane shows zero usage or a recognized limit refusal, `dojo send` tells the sender what the pane shows. A depleted window with a printed reset holds delivery until that time or an earlier recovery. The hold expires even if the screen stays unchanged. Without a reset the normal delivery rules apply immediately. Clock times without a zone use Dojo’s local time. A positive remainder below one percent still allows delivery. The coordinator gets one warning when a worker falls below 10%, rearmed after recovery.
+
+The designated coordinator can send exactly `dojo send worker /compact` to an idle pi, Deshi, Claude Code, Codex or agy pane named `worker`. This asks the harness to summarize its context. The bus passes the command alone, records the action and refuses a busy pane or an unsent draft. Wait for the harness to finish before sending the next job. Other text, including slash commands with arguments, keeps the sender label.
 
 ## Safety rules
 
@@ -275,11 +280,16 @@ The keys are a Linux terminal's, where the Mac's are Cmd keys:
 |---|---|---|
 | Add a pane | Ctrl-Shift-T | Cmd-T |
 | Copy, paste | Ctrl-Shift-C, Ctrl-Shift-V | Cmd-C, Cmd-V |
+| Send now: what is typed goes to the harness right away | Ctrl-Enter | Cmd-Return |
 | The All tab, then the first eight panes | Alt-1, Alt-2 to Alt-9 | Cmd-1, Cmd-2 to Cmd-9 |
 | The next tab, the one before | Ctrl-PageDown, Ctrl-PageUp | Cmd-Shift-], Cmd-Shift-[ |
 | Bigger text, smaller, the default size | Ctrl-plus, Ctrl-minus, Ctrl-0 | Cmd-plus, Cmd-minus, Cmd-0 |
 
+Send now writes the key each harness has for it: Ctrl-X Ctrl-S for Claude, Enter for Codex, pi and Deshi, which take a message within the turn. Antigravity takes it after its current step, on Enter or Alt-M, whichever its Queued Messages setting makes the one that sends; Dojo reads that setting from `~/.gemini/antigravity-cli/settings.json` as the key is pressed. Where the setting is absent, or Antigravity runs on a host, Dojo goes by its documented default, Queue: if yours sends immediately without saying so there, this key queues the message. Nothing is written at a permission prompt.
+
 On the Mac, Cmd-V pastes text in every pane. With only an image copied, Claude and Antigravity look for the image when the paste comes in empty; for Codex and pi on this Mac, which do not, Dojo presses their own Ctrl-V. Ctrl-V is never Dojo's on the Mac: it goes to the harness, which may read the clipboard itself (Claude and pi paste text with it too).
+
+On Linux, Ctrl-Shift-V in a local Codex or pi pane lets the harness read an image-only clipboard with its own Ctrl-V command. Text takes priority when the clipboard offers both. SSH panes keep normal terminal paste.
 
 What differs, because the two systems do:
 

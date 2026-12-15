@@ -85,6 +85,8 @@ typedef struct {
     void *ctx;
     // Bytes for the pane's program: the owner's keys and the terminal's own answers.
     void (*input)(void *ctx, const char *bytes, size_t length);
+    // D80: Ctrl-Enter, the owner's send-now key.
+    void (*send_now)(void *ctx);
     void (*resized)(void *ctx, int columns, int rows);
     void (*close)(void *ctx);
     void (*focused)(void *ctx);
@@ -145,7 +147,7 @@ int dojo_app_screenshot(DojoApp *app, const char *png_path);
 
 // A pane: a header and a terminal, in the grid. `kind` is the harness's raw name; "runner" is not in the
 // grid and has no tab: it is a strip along the bottom of the window, one line with its log above it.
-DojoPane *dojo_pane_new(DojoApp *app, const char *kind, DojoPaneCallbacks callbacks);
+DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallbacks callbacks);
 // Bytes from the program, to the screen.
 void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
 // The header and the tab: the name; the words beside it and the note before the state, both as Pango

@@ -134,3 +134,9 @@ linux-deb:
 
 clean:
 	rm -rf build .build
+
+.PHONY: linux-paste-test
+linux-paste-test:
+	mkdir -p .build
+	$(CC) -ffunction-sections -Wl,--gc-sections -I Sources/CDojoUI/include tools/test_linux_paste.c -o .build/test-linux-paste $$(pkg-config --cflags --libs gtk4 vte-2.91-gtk4) -lm
+	xvfb-run -a env GDK_BACKEND=x11 GSK_RENDERER=cairo DOJO_TEST_DISPLAY=private .build/test-linux-paste

@@ -130,6 +130,7 @@ public final class Bus {
         /// the bus holds its queue, or the Enter it owes, until one is back (D35.1).
         public let noComposer: Bool
         public let enterHold: String?
+        public let usage: UsageBudget?
 
         public var deliveryNote: String? {
             if queued > 0 {
@@ -164,7 +165,7 @@ public final class Bus {
 
         public init(name: String, kind: HarnessKind, host: String, state: PaneState, queued: Int, model: String,
                     draft: Bool, noComposer: Bool, needsOwnerEnter: Bool, role: String, reads: [String],
-                    label: String, since: Date, idleFlag: TimeInterval?, progress: TaskProgress? = nil, stop: WorkerStop? = nil, deshiSession: String? = nil, enterHold: String? = nil) {
+                    label: String, since: Date, idleFlag: TimeInterval?, progress: TaskProgress? = nil, stop: WorkerStop? = nil, deshiSession: String? = nil, enterHold: String? = nil, usage: UsageBudget? = nil) {
             self.name = name
             self.kind = kind
             self.host = host
@@ -183,6 +184,7 @@ public final class Bus {
             self.stop = stop
             self.deshiSession = deshiSession
             self.enterHold = enterHold
+            self.usage = usage
         }
 
         var json: [String: Any] {
@@ -191,6 +193,7 @@ public final class Bus {
                 "draft": draft, "no_composer": noComposer, "needs_owner_enter": needsOwnerEnter,
                 "role": role, "reads": reads, "label": label
             ]
+            if let usage { out["usage"] = usage.json }
             if let enterHold { out["enter_hold"] = enterHold }
             if let deshiSession { out["session_id"] = deshiSession }
             if let stop {
@@ -225,6 +228,9 @@ public final class Bus {
         var stateSince = Date()
         /// D15: set by the pane itself, one line.
         var label = ""
+        var usage: UsageBudget?
+        var usageHold = UsageHold()
+        weak var warnedCoordinator: Pane?
         /// DH8.1.1: active Deshi checklist progress, bound session ID, and monotonic hook sequence.
         // Only a ticket minted for this pane can switch its session. Text
         // typed or quoted in a terminal cannot manufacture a new assignment.
@@ -380,6 +386,10 @@ public final class Bus {
 
     public init() {}
 
+    /// agy's settings on this machine, which the send-now key reads and never writes (D80).
+    public var agySettings = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".gemini/antigravity-cli/settings.json")
+
     // MARK: registry
 
     public var names: [String] { panes.map(\.name) }
@@ -447,6 +457,7 @@ public final class Bus {
         if state == .prompt { p.promptSince = now() }
         if state == .exited {
             p.state = .exited
+            p.usage = nil
             endQueue(p, why: "pane exited")
             p.tasks.removeAll()
             p.taskProgress = nil
@@ -541,6 +552,19 @@ public final class Bus {
         if p.busPastes.count > 32 { p.busPastes.removeFirst(p.busPastes.count - 32) }
     }
 
+    /// The owner's send-now key (D80): what is typed in the pane goes to its harness right away, on the key
+    /// that harness has for it. False when nothing was typed: at a permission prompt, where an Enter could
+    /// approve, in a pane that has ended, and in the model server.
+    @discardableResult
+    public func sendNow(_ name: String) -> Bool {
+        guard let p = pane(named: name), let io = p.io, p.state != .prompt, p.state != .exited else { return false }
+        let agyNow = p.kind == .agy && p.host.isEmpty && SendNow.agySendsImmediately(agySettings)
+        guard let keys = SendNow.keys(for: p.kind, busy: p.state == .running, agySendsImmediately: agyNow) else { return false }
+        noteOwnerInput(name, .submit)
+        io.write(keys)
+        return true
+    }
+
     /// The owner typed into the pane: hold relayed messages for a moment, and while text may be unsent.
     public func noteOwnerInput(_ name: String, _ key: OwnerKey = .text) {
         guard let p = pane(named: name), key != .reply, key != .pointer else { return }
@@ -592,13 +616,46 @@ public final class Bus {
         if before != p.hasDraft { onChange?() }
     }
 
+    /// A read may come between ticks. Sample on send and on a state query as
+    /// well, without waiting for a hook or a quiet screen.
+    private func readUsage(_ p: Pane) {
+        guard p.state != .exited, [.claude, .codex, .agy].contains(p.kind), let io = p.io else { return }
+        let screen = io.liveScreen()
+        if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home { return }
+        guard let look = Composer.look(kind: p.kind, lines: screen.lines, cursorLine: nil,
+                                       alternate: screen.alternate, columns: io.columns) else { return }
+        updateUsage(p, screen, look)
+    }
+
+    private func updateUsage(_ p: Pane, _ screen: PaneScreen, _ look: Composer.Look) {
+        let usage = UsageBudget.read(kind: p.kind, lines: screen.lines, footer: look.under)
+        guard usage != p.usage else { return }
+        p.usage = usage
+        if let usage { p.usageHold.update(usage, now: now()) }
+        if usage?.low == false { p.warnedCoordinator = nil }
+        onChange?()
+    }
+
+    private func heldForUsage(_ p: Pane) -> Bool {
+        p.usage?.exhausted == true && p.usageHold.active(at: now())
+    }
+
+    private func warnIfLow(_ p: Pane) {
+        guard let usage = p.usage, usage.low, let coordinator = panes.first(where: { $0.coordinator }),
+              coordinator !== p, coordinator !== p.warnedCoordinator, coordinator.state != .exited else { return }
+        p.warnedCoordinator = coordinator
+        tell(coordinator, about: p, "\(p.name) is low on usage. \(usage.summary).")
+    }
+
     /// Delivers what can be delivered now and notices turns that ended without a Stop hook.
     /// The app calls this once a second.
     public func tick() {
         noteUnknownCallersLeftOut()
         for p in panes {
             if p.state == .running || p.state == .starting { watchQuiet(p) }
+            if p.queue.isEmpty { readUsage(p) }
             flush(p)
+            warnIfLow(p)
             expireWatchers(of: p)
             // D15: the header says how long a labelled pane has been idle, a minute at a time.
             let minutes = idleFlag(of: p).map { Int($0 / 60) }
@@ -814,6 +871,7 @@ public final class Bus {
         let result: (status: Int, body: Data)
         switch op {
         case "panes":
+            for p in panes { readUsage(p) }
             result = ok(["you": sender.name, "panes": panes.map { info($0).json }])
         case "take-task":
             guard let ticket = args["line"] as? String,
@@ -834,6 +892,7 @@ public final class Bus {
             result = read(args, &line)
         case "state":
             guard let target = target(args) else { return recorded(line, noPane(args)) }
+            readUsage(target)
             result = ok(info(target).json)
         case "watch":
             result = watch(from: sender, args)
@@ -989,12 +1048,13 @@ public final class Bus {
             guard sender.coordinator, sender.state != .exited, sender !== target else {
                 return error(403, "Only the coordinator can compact another pane")
             }
-            guard target.kind == .pi || target.kind == .deshi else {
+            guard [.pi, .deshi, .claude, .codex, .agy].contains(target.kind) else {
                 return error(409, "Compaction is unavailable for \(target.kind.title)")
             }
+            readUsage(target)
             guard target.state == .idle, !target.turnOpen, target.queue.isEmpty, !target.hasDraft,
                   let io = target.io, readyForPaste(target, io),
-                  target.kind == .pi || target.look?.composer.isEmpty == true else {
+                  target.kind == .pi || Composer.shownEmpty(kind: target.kind, screen: io.liveScreen(), columns: io.columns) else {
                 return error(409, "Compact only between jobs with a free, empty composer")
             }
             // Admit only an immediate command. Never leave one waiting for
@@ -1013,6 +1073,8 @@ public final class Bus {
             if target.state == .running {
                 result["note"] = "\(target.name) is busy; the message is in its input and it reads it when its current step ends."
             }
+        } else if heldForUsage(target) {
+            result["note"] = "Queued until the printed reset or an earlier recovery."
         } else if target.state == .prompt {
             result["note"] = "\(target.name) is at a prompt; the bus never types into a prompt. Queued until it is idle."
         } else if target.hasDraft {
@@ -1026,6 +1088,11 @@ public final class Bus {
                 + "into a composer it can see. Queued until one is back."
         } else {
             result["note"] = "\(target.name) is \(target.state.rawValue); queued until it is idle."
+        }
+        if let usage = target.usage, usage.exhausted {
+            let warning = "\(target.name) shows a usage limit (\(usage.limit))."
+            result["note"] = warning + ((result["note"] as? String).map { " " + $0 } ?? "")
+            result["usage"] = usage.json
         }
         onChange?()
         return ok(result)
@@ -1097,6 +1164,9 @@ public final class Bus {
         }
         // Keep Deshi checklist progress tied to the originating pane and active session.
         if hookName == "SessionStart" {
+            pane.usage = nil
+            pane.usageHold = UsageHold()
+            pane.warnedCoordinator = nil
             pane.tasks.removeAll()
             if let id = incomingSessionId {
                 if pane.progressSessionId != id {
@@ -1197,7 +1267,7 @@ public final class Bus {
         guard Composer.rule(for: p.kind) != nil, let io = p.io else { return true }
         let screen = io.liveScreen()
         if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home { return false }
-        if Composer.shownEmpty(kind: p.kind, screen: screen) { return true }
+        if Composer.shownEmpty(kind: p.kind, screen: screen, columns: io.columns) { return true }
         let cols = io.columns > 0 ? io.columns : nil
         guard let prompt, !prompt.isEmpty,
               let look = Composer.look(kind: p.kind, lines: screen.lines, cursorLine: nil,
@@ -1221,6 +1291,7 @@ public final class Bus {
     /// there and has nothing unsent. A running harness keeps the input in its own queue and reads it
     /// when its current step ends, which is sooner than the end of its turn.
     private func flush(_ p: Pane) {
+        if !p.queue.isEmpty { readUsage(p) }
         // An owed Enter goes first, and nothing more is typed on top of the text it is owed for.
         if p.enterOwed {
             pressOwedEnter(p)
@@ -1254,7 +1325,7 @@ public final class Bus {
             // theirs since; a key after it (Up, to edit what is queued) puts their words back, and that is a
             // draft again. Before, this hold lasted until Claude Code took the prompt from its queue, which
             // can be the rest of a long turn, for words that had been sent.
-            guard Composer.shownEmpty(kind: p.kind, screen: screen)
+            guard Composer.shownEmpty(kind: p.kind, screen: screen, columns: io.columns)
                     || (!p.typedSinceSubmit && composerSaysTheTextLeft(p, io, screen)) else { return false }
             p.hasDraft = false
             p.typedSinceSubmit = false
@@ -1262,7 +1333,7 @@ public final class Bus {
         // The bus types only into a composer it can see (D35.1). A permission prompt is known from a hook, and
         // a hook can be lost; any dialog takes the composer off the screen, hook or no hook. Unseen, the queue
         // waits and the next tick looks again.
-        return composerShown(p, io)
+        return !heldForUsage(p) && composerShown(p, io)
     }
 
     private func pasteBatch(_ p: Pane, _ io: PaneIO) {
@@ -1473,6 +1544,8 @@ public final class Bus {
             }
             return .wait("no composer on the screen")
         }
+        updateUsage(p, screen, after)
+        if heldForUsage(p) { return .wait("usage limit reached") }
         if let before = p.look, !Composer.footerUnchanged(after.under, since: before.under, kind: p.kind) {
             return .wait(after.under.count > before.under.count ? "new row below composer" : "composer footer changed")
         }
@@ -1540,7 +1613,7 @@ public final class Bus {
         let cols = io.columns > 0 ? io.columns : nil
         guard let free = Composer.look(kind: p.kind, lines: screen.lines, cursorLine: cursor,
                                        alternate: screen.alternate, columns: cols) else { return hook }
-        if Composer.shownEmpty(kind: p.kind, screen: screen) { return .sentIt }
+        if Composer.shownEmpty(kind: p.kind, screen: screen, columns: io.columns) { return .sentIt }
         // The harness's own row in a composer that holds no typed text: the pasted text has left it.
         if Composer.rowsOfAComposerTheTextLeft(for: p.kind).contains(free.composer) { return .sentIt }
         if Composer.holding(kind: p.kind, lines: screen.lines, cursorLine: cursor, pasted: text, before: p.look,
@@ -1718,7 +1791,7 @@ public final class Bus {
         Info(name: p.name, kind: p.kind, host: p.host, state: p.state, queued: p.waiting.count, model: p.model, draft: p.hasDraft,
              noComposer: p.noComposer, needsOwnerEnter: p.needsOwnerEnter, role: role(of: p)?.rawValue ?? "",
              reads: panes.filter { p.mayRead.contains(ObjectIdentifier($0)) }.map(\.name),
-             label: p.label, since: p.stateSince, idleFlag: idleFlag(of: p), progress: p.taskProgress, stop: p.stop, deshiSession: p.kind == .deshi ? p.sessionId : nil, enterHold: p.enterHold)
+             label: p.label, since: p.stateSince, idleFlag: idleFlag(of: p), progress: p.taskProgress, stop: p.stop, deshiSession: p.kind == .deshi ? p.sessionId : nil, enterHold: p.enterHold, usage: p.usage)
     }
 
     private static func jsonInt(_ raw: Any?) -> Int? {

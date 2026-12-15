@@ -62,6 +62,7 @@ struct DojoPane {
     DojoApp *app;
     // A Runner pane: a strip along the bottom, not a cell in the grid.
     gboolean strip;
+    gboolean image_key;
     GtkWidget *box;
     GtkWidget *header;
     GtkWidget *dot;
@@ -599,9 +600,26 @@ static void on_close_clicked(GtkButton *button, gpointer data) {
     if (pane->live && pane->cb.close) pane->cb.close(pane->cb.ctx);
 }
 
-// Copy and paste as terminals have them on Linux: Ctrl-Shift-C and Ctrl-Shift-V.
+// Codex and pi read an image from the same machine's clipboard on Ctrl-V.
+// VTE asks for text, which produces no input for an image alone.
+static gboolean uses_image_key(const char *kind, int local) {
+    return local && (g_str_equal(kind, "codex") || g_str_equal(kind, "pi"));
+}
+
+static gboolean image_without_text(GdkClipboard *clipboard) {
+    GdkContentFormats *formats = gdk_clipboard_get_formats(clipboard);
+    return gdk_content_formats_contain_gtype(formats, GDK_TYPE_TEXTURE)
+        && !gdk_content_formats_contain_gtype(formats, G_TYPE_STRING);
+}
+
+// Ctrl-Shift-C and Ctrl-Shift-V copy and paste. Ctrl-Enter sends now.
 static gboolean on_pane_key(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
     DojoPane *pane = data;
+    GdkModifierType held = state & (GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_ALT_MASK | GDK_SUPER_MASK);
+    if (held == GDK_CONTROL_MASK && (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter)) {
+        if (pane->live && pane->cb.send_now) pane->cb.send_now(pane->cb.ctx);
+        return TRUE;
+    }
     GdkModifierType wanted = GDK_CONTROL_MASK | GDK_SHIFT_MASK;
     if ((state & (wanted | GDK_ALT_MASK | GDK_SUPER_MASK)) != wanted) return FALSE;
     if (keyval == GDK_KEY_C || keyval == GDK_KEY_c) {
@@ -609,7 +627,13 @@ static gboolean on_pane_key(GtkEventControllerKey *controller, guint keyval, gui
         return TRUE;
     }
     if (keyval == GDK_KEY_V || keyval == GDK_KEY_v) {
-        vte_terminal_paste_clipboard(VTE_TERMINAL(pane->term));
+        if (pane->image_key && image_without_text(gtk_widget_get_clipboard(pane->term))) {
+            // VTE 0.84.0 ignores the kitty keyboard enable sequence and
+            // emits 0x16 for Ctrl-V even after an application requests it.
+            on_commit(VTE_TERMINAL(pane->term), "\026", 1, pane);
+        } else {
+            vte_terminal_paste_clipboard(VTE_TERMINAL(pane->term));
+        }
         return TRUE;
     }
     return FALSE;
@@ -1121,12 +1145,13 @@ static void build_cell(DojoPane *pane) {
     gtk_box_append(GTK_BOX(app->tabs), pane->tab);
 }
 
-DojoPane *dojo_pane_new(DojoApp *app, const char *kind, DojoPaneCallbacks callbacks) {
+DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallbacks callbacks) {
     DojoPane *pane = g_new0(DojoPane, 1);
     pane->app = app;
     pane->cb = callbacks;
     pane->live = TRUE;
     pane->strip = g_strcmp0(kind, "runner") == 0;
+    pane->image_key = uses_image_key(kind, local);
     g_strlcpy(pane->state, "starting", sizeof pane->state);
     if (pane->strip) {
         build_strip(pane);

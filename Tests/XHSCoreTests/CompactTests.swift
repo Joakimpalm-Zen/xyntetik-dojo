@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftTerm
 @testable import XHSCore
 
 @MainActor @Suite struct CompactTests {
@@ -9,6 +10,7 @@ import Testing
         let r = Rig(kind: kind, submitDelay: 0.15)
         r.bus.setCoordinator("fable")
         if kind == .deshi { r.io.screen = deshi("") }
+        else { r.io.screen = MockIO.emptied(kind) }
         return r
     }
 
@@ -20,13 +22,14 @@ import Testing
         r.bus.handle(path: "/send", token: r.sender, body: body(["pane": "worker", "text": "/compact"])).status
     }
 
-    @Test(arguments: [HarnessKind.pi, .deshi])
+    @Test(arguments: [HarnessKind.pi, .deshi, .agy, .claude, .codex])
     func aCoordinatorCompactsTheIdleWorkerAlone(_ kind: HarnessKind) {
         let r = rig(kind)
         r.io.bracketedPasteEnabled = true
         #expect(compact(r) == 200)
         #expect(r.io.written == [Delivery.bytes("/compact", bracketedPaste: true)])
         if kind == .deshi { r.io.screen = deshi("/compact") }
+        else { r.io.screen = MockIO.screen(kind, holding: "/compact") }
         r.fire()
         #expect(r.enters == 1)
         let record = r.recorded("send").last
@@ -34,6 +37,37 @@ import Testing
         #expect(record?["from"] as? String == "fable")
         #expect(record?["pane"] as? String == "worker")
         #expect(r.recorded("deliver").count == 1)
+    }
+
+    @Test(arguments: [HarnessKind.claude, .codex, .agy])
+    func aVisibleDraftOrDialogNeverTakesTheCommand(_ kind: HarnessKind) {
+        let r = rig(kind)
+        for screen in [MockIO.screen(kind, holding: "my work"), "Enter to confirm"] {
+            r.io.screen = screen
+            #expect(compact(r) == 409)
+            #expect(r.io.written.isEmpty)
+        }
+    }
+
+    // A real slash echo also brings up completions and changes the shortcuts row.
+    @Test(arguments: ["claude-2.1.348", "codex-0.177.4-framed", "codex-0.177.4-blank"])
+    func theCommandIsSubmittedWithTheCompletionListVisible(_ fixture: String) throws {
+        let r = rig(fixture.hasPrefix("claude") ? .claude : .codex)
+        r.io.columns = 105
+        let replies = CodexFrameTests.Replies()
+        let terminal = Terminal(delegate: replies, options: TerminalOptions(cols: 105, rows: 26))
+        func show(_ state: String) throws {
+            let path = "Tests/XHSAppTests/Fixtures/\(fixture)-105x26-compact-\(state).bin"
+            let data = try Data(contentsOf: repoRoot.appendingPathComponent(path))
+            terminal.feed(buffer: Array(data)[...])
+            r.io.snapshot = PaneScreen(snapshot: terminal.contentSnapshot(region: .history(maximumScrollbackRows: 0)))
+        }
+        try show("start")
+        #expect(compact(r) == 200)
+        #expect(r.io.typed == "/compact")
+        try show("echo")
+        r.fire()
+        #expect(r.enters == 1)
     }
 
     @Test func aCommandCannotWaitForALaterJobOrAnOwnerDraft() {

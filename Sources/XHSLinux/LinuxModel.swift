@@ -631,7 +631,7 @@ final class LinuxModel {
         }
         if let problem = paneNameProblem(name, excludingLive: Set(replacing), claiming: saved) { return problem }
         for name in replacing { close(name) }
-        let pane = LinuxPane(app: app, name: name, kind: kind)
+        let pane = LinuxPane(app: app, name: name, kind: kind, local: host.isEmpty)
         pane.onExit = { [weak self, weak pane] _ in if let pane { self?.bus.setState(pane.paneName, .exited) } }
         pane.onClose = { [weak self, weak pane] in if let pane { self?.close(pane.paneName) } }
         pane.onFocused = { [weak self] in self?.markSeen() }
@@ -667,6 +667,7 @@ final class LinuxModel {
         if fontSize != LinuxModel.defaultTextSize { pane.setTextSize(fontSize) }
         // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
         pane.onOwnerInput = { [weak self, weak pane] key in if let pane { self?.bus.noteOwnerInput(pane.paneName, key) } }
+        pane.onSendNow = { [weak self, weak pane] in if let pane { self?.bus.sendNow(pane.paneName) } }
         let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, io: pane)
         tokens[name] = token
         if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }
