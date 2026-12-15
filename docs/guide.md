@@ -272,6 +272,8 @@ The keys are a Linux terminal's, where the Mac's are Cmd keys:
 | The next tab, the one before | Ctrl-PageDown, Ctrl-PageUp | Cmd-Shift-], Cmd-Shift-[ |
 | Bigger text, smaller, the default size | Ctrl-plus, Ctrl-minus, Ctrl-0 | Cmd-plus, Cmd-minus, Cmd-0 |
 
+On the Mac, Cmd-V pastes text in every pane. With only an image copied, Claude and Antigravity look for the image when the paste comes in empty; for Codex and pi on this Mac, which do not, Dojo presses their own Ctrl-V. Ctrl-V is never Dojo's on the Mac: it goes to the harness, which may read the clipboard itself (Claude and pi paste text with it too).
+
 What differs, because the two systems do:
 
 - The app is one a machine: starting it again brings the open window to the front.

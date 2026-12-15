@@ -104,7 +104,14 @@ final class TerminalPane: TerminalView, PaneIO {
 
     /// Cmd-V (the Edit menu's Paste) in every pane. Ctrl-V is not Dojo's: it goes to the harness as typed.
     override func paste(_ sender: Any) {
-        pasteText(clipboard.string(forType: .string) ?? "")
+        let text = clipboard.string(forType: .string) ?? ""
+        if text.isEmpty, imagePaste == .controlV, clipboard.canReadObject(forClasses: [NSImage.self]),
+           let down = TerminalPane.controlV(.keyDown), let up = TerminalPane.controlV(.keyUp) {
+            keyDown(with: down)
+            keyUp(with: up)
+            return
+        }
+        pasteText(text)
     }
 
     /// Ctrl-V as AppKit reports it, for the terminal to write in the form the program asked for.
