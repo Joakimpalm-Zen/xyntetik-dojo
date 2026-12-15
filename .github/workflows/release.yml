@@ -10,7 +10,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: ["packaging/linux/**", ".github/workflows/release.yml", "Package.swift", "Package.resolved"]
+    paths: ["packaging/linux/**", "tools/notices.py", "packaging/notices/**", "THIRD-PARTY-NOTICES", ".github/workflows/release.yml", "Package.swift", "Package.resolved"]
   workflow_dispatch:
 
 permissions:
@@ -39,6 +39,8 @@ jobs:
           make linux-deb
           cp build/xyntetik-dojo_*_amd64.deb xyntetik-dojo_amd64.deb
           dpkg-deb -I xyntetik-dojo_amd64.deb
+      - name: verify notices in the packaged artifact
+        run: python3 tools/notices.py --deb xyntetik-dojo_amd64.deb
       - name: the tag is the version
         if: github.ref_type == 'tag'
         run: test "v$(dpkg-deb -f xyntetik-dojo_amd64.deb Version)" = "$GITHUB_REF_NAME"

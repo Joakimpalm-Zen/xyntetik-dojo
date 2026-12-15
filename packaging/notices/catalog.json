@@ -1,0 +1,24 @@
+{
+  "https://github.com/apple/swift-argument-parser#6a52f3251125d74daf04fcbd5e6f08a75d074382": {
+    "LICENSE.txt": "packaging/notices/swift-runtime.license"
+  },
+  "https://github.com/apple/swift-asn1.git#97fd57437fc94cfa6b62f2b8f84c50f433534e17": {
+    "LICENSE.txt": "LICENSE",
+    "NOTICE.txt": "packaging/notices/swift-asn1.notice"
+  },
+  "https://github.com/apple/swift-crypto.git#95ba0316a9b733e92bb6b071255ff46263bbe7dc": {
+    "LICENSE.txt": "LICENSE",
+    "NOTICE.txt": "packaging/notices/swift-crypto.notice"
+  },
+  "https://github.com/migueldeicaza/SwiftTerm.git#2f573f73af5e768d90847dce20c97fa9535d7164": {
+    "LICENSE": "packaging/notices/swiftterm.license"
+  },
+  "https://github.com/rarestype/h#aa3626829160917d4378330617971977cbd78f5b": {
+    "LICENSE": "packaging/notices/apache.license",
+    "NOTICE": "packaging/notices/h.notice"
+  },
+  "https://github.com/tayloraswift/swift-png#2d17c6c51c098628574c0383f1119892655a73a2": {
+    "LICENSE": "packaging/notices/apache.license",
+    "NOTICE": "packaging/notices/swift-png.notice"
+  }
+}
