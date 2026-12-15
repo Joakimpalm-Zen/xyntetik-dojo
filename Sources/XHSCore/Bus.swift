@@ -347,6 +347,10 @@ public final class Bus {
 
     public init() {}
 
+    /// agy's settings on this machine, which the send-now key reads and never writes (D80).
+    public var agySettings = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".gemini/antigravity-cli/settings.json")
+
     // MARK: registry
 
     public var names: [String] { panes.map(\.name) }
