@@ -226,6 +226,31 @@ import Testing
         #expect(restored.active)
     }
 
+    /// D89: an override written by hand while another is parked. Parking it keeps both: the one parked before
+    /// moves to a dated name, and a second one in the same second does not take its place.
+    @Test func parkingAnOverrideNeverLosesTheOneParkedBefore() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("dojo-local-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        func write(_ text: String, _ name: String) throws { try text.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        func kept() throws -> Set<String> {
+            Set(try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).map { try String(contentsOf: $0, encoding: .utf8) })
+        }
+        let at = Date(timeIntervalSince1970: 1_765_800_000)
+        try write("file=/m/one.gguf\n", "local.saved")
+        try write("file=/m/two.gguf\n", "local")
+        RunnerLocalOverride.setActive(false, in: dir, now: at)
+        #expect(try kept() == ["file=/m/one.gguf\n", "file=/m/two.gguf\n"])
+        #expect(RunnerLocalOverride.load(in: dir)?.file == "/m/two.gguf", "the one just parked is the one offered")
+        try write("file=/m/three.gguf\n", "local")
+        RunnerLocalOverride.setActive(false, in: dir, now: at)
+        #expect(try kept() == ["file=/m/one.gguf\n", "file=/m/two.gguf\n", "file=/m/three.gguf\n"])
+        #expect(!fm.fileExists(atPath: dir.appendingPathComponent("local").path))
+        let names = try fm.contentsOfDirectory(atPath: dir.path)
+        #expect(names.allSatisfy { $0.hasPrefix("local.saved") }, "\(names)")
+    }
+
     @MainActor
     @Test func taskProgressDeliveryClearingAndSessionSwitch() throws {
         let bus = Bus()

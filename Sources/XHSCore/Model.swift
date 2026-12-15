@@ -485,7 +485,7 @@ public struct RunnerLocalOverride: Equatable, Sendable {
     }
 
     /// Activates or parks `~/.dojo/runner/local` when switching between local and roster models.
-    public static func setActive(_ active: Bool, in runnerHome: URL) {
+    public static func setActive(_ active: Bool, in runnerHome: URL, now: Date = Date()) {
         let activeURL = runnerHome.appendingPathComponent("local")
         let savedURL = runnerHome.appendingPathComponent("local.saved")
         let fm = FileManager.default
