@@ -459,6 +459,7 @@ final class AppModel: NSObject, ObservableObject {
         }
         // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
         view.onOwnerInput = { [weak self, weak view] key in if let view { self?.bus.noteOwnerInput(view.paneName, key) } }
+        view.imagePaste = ImagePaste.of(kind, host: host)
         let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, io: view)
         tokens[name] = token
         if !host.isEmpty { recentHosts = RecentHosts.remember(host, in: state.hostsFile) }
@@ -1031,6 +1032,39 @@ final class AppModel: NSObject, ObservableObject {
         await expect(name, after: "closing the pane with the keys")
     }
 
+    /// D81: the menu bar has Cmd-V as Paste for whatever holds the keys, and that is the pane, which pastes from
+    /// a clipboard of the smoke's own. A smoke is never in front, so AppKit has no key window to send the menu's
+    /// action to: it goes to the window's first responder here.
+    private func provePaste(_ name: String) async {
+        guard let view = items.first(where: { $0.name == name })?.view else { return }
+        var paste: NSMenuItem?
+        for menu in NSApp.mainMenu?.items ?? [] {
+            for item in menu.submenu?.items ?? [] where item.keyEquivalent == "v" && item.keyEquivalentModifierMask == .command {
+                paste = item
+            }
+        }
+        guard let paste, let action = paste.action, paste.target == nil, view.window?.firstResponder === view,
+              view.validateUserInterfaceItem(paste) else {
+            print("DOJO_SMOKE failed: Cmd-V is not Paste for the pane with the keys (\(paste?.title ?? "no such key"))")
+            exit(1)
+        }
+        let board = NSPasteboard(name: NSPasteboard.Name("dojo-smoke-\(getpid())"))
+        board.clearContents()
+        board.setString("pasted", forType: .string)
+        var sent: [UInt8] = []
+        view.clipboard = board
+        view.onSend = { sent += $0 }
+        NSApp.sendAction(action, to: view.window?.firstResponder, from: paste)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        view.onSend = nil
+        view.clipboard = .general
+        board.releaseGlobally()
+        guard String(decoding: sent, as: UTF8.self).contains("pasted") else {
+            print("DOJO_SMOKE failed: Cmd-V sent \(String(decoding: sent, as: UTF8.self).debugDescription), not the clipboard's text")
+            exit(1)
+        }
+    }
+
     private func expectLit(_ pane: String, after step: String) {
         let lit = items.filter { !$0.view.dimmed }.map(\.name)
         guard lit == [pane] else {
@@ -1116,6 +1150,7 @@ final class AppModel: NSObject, ObservableObject {
         if bus.info(name)?.host.isEmpty == true {
             await proveContained()
             await proveFocus(name)
+            await provePaste(name)
             await proveAttention(name)
         }
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/panes")!)
