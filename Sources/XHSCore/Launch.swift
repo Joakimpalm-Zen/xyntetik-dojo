@@ -270,6 +270,11 @@ public enum Launcher {
             var words: [ShellWord] = [.literal("pi"), .literal("-e"), .raw(#""$HOME/.dojo/dojo-pi.ts""#),
                                       .literal("--provider"), .literal("runner")]
             if let runnerModel { words += [.literal("--model"), .literal(runnerModel)] }
+            else {
+                // Use the host shell to run pi, including the npm shim under MSYS2.
+                words = [.literal("/bin/sh"), .literal("-c"), .literal(piOnHost),
+                         .literal("sh"), .literal(hostModelLookup)] + words.dropFirst()
+            }
             // The app names pi's session from the start: the same flag creates it and finds it again.
             if let session { words += [.literal("--session-id"), .literal(session)] }
             // Full-screen layout with the composer at the bottom, whatever the owner's tuiMode setting says;
@@ -892,6 +897,30 @@ public enum Launcher {
         }
         return env
     }
+
+    /// Pi 1.0 and later require a model with --provider. On SSH the machine that runs pi
+    /// must discover it, after env applies that pane's Runner URL. Remote setup provides
+    /// python3 on PATH. Keep the server's model id out of every shell command.
+    static let piOnHost = #"""
+        model=$(python3 -I -c "$1") || { echo "$model"; exit 1; }
+        shift
+        exec pi "$@" --model "$model"
+        """#
+
+    static let hostModelLookup = """
+        import http.client, json, os, sys, urllib.request
+        url = os.environ.get("DOJO_RUNNER_URL") or "\(runnerURL)"
+        try:
+            with urllib.request.urlopen(url + "/models", timeout=2) as response:
+                models = json.load(response)["data"]
+            model = next(m["id"] for m in models if isinstance(m, dict)
+                         and isinstance(m.get("id"), str) and m["id"] and m["id"].isprintable())
+        except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, StopIteration):
+            print("Runner is not answering at " + url + ".")
+            print("Add a Runner pane on this host. Then close this pane and add pi again.")
+            sys.exit(1)
+        print(model)
+        """
 
     /// What a local coding pane shows when Runner does not answer.
     public static func runnerOfflinePlan(kind: HarnessKind) -> LaunchPlan {

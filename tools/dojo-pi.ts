@@ -1,7 +1,7 @@
 // Xyntetik Dojo extension for pi.
 // Registers the local Runner server as the "runner" provider and reports the
 // session state (idle, running, prompt) to the supervisor bus.
-// Load it with: pi -e ~/.dojo/dojo-pi.ts --provider runner
+// Load it with: pi -e ~/.dojo/dojo-pi.ts --provider runner --model <id>
 
 const RUNNER_URL = process.env.DOJO_RUNNER_URL || "http://127.0.0.1:8080/v1";
 
