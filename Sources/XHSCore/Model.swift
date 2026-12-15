@@ -456,8 +456,7 @@ public struct RunnerLocalOverride: Equatable, Sendable {
     public static func parse(_ text: String, active: Bool) -> RunnerLocalOverride? {
         var file = ""
         var args = ""
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(raw)
+        for line in lines(of: text) {
             if line.isEmpty || line.hasPrefix("#") { continue }
             guard let eq = line.firstIndex(of: "=") else { continue }
             let key = String(line[..<eq])
@@ -469,15 +468,74 @@ public struct RunnerLocalOverride: Equatable, Sendable {
         return RunnerLocalOverride(file: file, args: args, active: active)
     }
 
+    /// What the picker says about an override in place (D78).
+    public struct Note: Equatable, Sendable {
+        public let text: String
+        /// Runner serves nothing until something is done.
+        public let warns: Bool
+    }
+
+    /// Nil with no override in place: one set aside stops nothing.
+    public static func note(in runnerHome: URL) -> Note? {
+        let file = runnerHome.appendingPathComponent("local")
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        if let trouble = read(file).map(trouble) ?? "it cannot be read" {
+            return Note(text: "The local override in ~/.dojo/runner/local cannot be served: \(trouble). Runner serves nothing until you fix it, remove it or choose a model here, which sets it aside.", warns: true)
+        }
+        return Note(text: "From the local override in ~/.dojo/runner/local, served in place of the roster. Choosing another model sets it aside.", warns: false)
+    }
+
+    /// The file as the shell takes it, byte for byte: text that is not UTF-8, in a comment say, does not make
+    /// the rest unreadable.
+    private static func read(_ file: URL) -> String? {
+        (try? Data(contentsOf: file)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// The shell's lines end at a line feed alone; a String takes a carriage return and line feed as one character.
+    private static func lines(of text: String) -> [String] {
+        text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { String($0) }
+    }
+
+    /// The shell's words are parted by spaces and tabs, not by every blank Unicode has.
+    private static func words(_ text: String) -> [String] {
+        text.unicodeScalars.split { $0 == " " || $0 == "\t" }.map { String($0) }
+    }
+
+    /// Why tools/runner-start.sh would refuse this override, or nil. The checks are that script's (`serve_local`),
+    /// and OverrideVerdictTests holds the two together.
+    private static func trouble(_ text: String) -> String? {
+        var file = "", args = "", env = ""
+        for line in lines(of: text) where !line.isEmpty && !line.hasPrefix("#") {
+            guard let eq = line.firstIndex(of: "=") else { return "'\(line)' is not key=value" }
+            let value = String(line[line.index(after: eq)...])
+            switch String(line[..<eq]) {
+            case "file": file = value
+            case "args": args = value
+            case "env": env = value
+            case let key: return "unknown key '\(key)'"
+            }
+        }
+        if file.isEmpty { return "it names no file" }
+        if !file.hasPrefix("/") { return "file= must be an absolute path, and '\(file)' is not" }
+        var folder: ObjCBool = false
+        if !FileManager.default.fileExists(atPath: file, isDirectory: &folder) || folder.boolValue { return "it names \(file), which is not there" }
+        let ours = ["-m", "--model", "-hf", "--hf", "--serve", "--port", "--tray"]
+        if let word = words(args).first(where: ours.contains) { return "args may not set \(word)" }
+        for pair in words(env) where pair.range(of: "^[A-Za-z_][A-Za-z0-9_]*=", options: .regularExpression) == nil {
+            return "env '\(pair)' is not NAME=VALUE"
+        }
+        return nil
+    }
+
     /// Loads active `local` if present, otherwise `local.saved` (previously parked by the picker).
     public static func load(in runnerHome: URL) -> RunnerLocalOverride? {
         let activeURL = runnerHome.appendingPathComponent("local")
-        if let text = try? String(contentsOf: activeURL, encoding: .utf8),
+        if let text = read(activeURL),
            let parsed = parse(text, active: true) {
             return parsed
         }
         let savedURL = runnerHome.appendingPathComponent("local.saved")
-        if let text = try? String(contentsOf: savedURL, encoding: .utf8),
+        if let text = read(savedURL),
            let parsed = parse(text, active: false) {
             return parsed
         }

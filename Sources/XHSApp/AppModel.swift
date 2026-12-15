@@ -95,6 +95,8 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var runnerFits: [RunnerFit] = []
     /// Optional local GGUF override (~/.dojo/runner/local or ~/.dojo/runner/local.saved).
     @Published private(set) var runnerLocal: RunnerLocalOverride?
+    /// What the picker says about an override in place, and whether it stops Runner (D78).
+    @Published private(set) var runnerLocalNote: RunnerLocalOverride.Note?
     /// The model the owner chose for Runner panes (~/.dojo/runner/model), empty for the largest that fits.
     @Published private(set) var runnerChoice = ""
     /// Optional context override (~/.dojo/runner/context), empty for Auto.
@@ -368,6 +370,7 @@ final class AppModel: NSObject, ObservableObject {
     func refreshRunner() {
         runnerFits = RunnerFit.parse((try? String(contentsOf: state.runnerHome.appendingPathComponent("fits"), encoding: .utf8)) ?? "")
         runnerLocal = RunnerLocalOverride.load(in: state.runnerHome)
+        runnerLocalNote = RunnerLocalOverride.note(in: state.runnerHome)
         runnerChoice = ((try? String(contentsOf: state.runnerHome.appendingPathComponent("model"), encoding: .utf8)) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         runnerContext = RunnerContext.load(state.runnerHome.appendingPathComponent("context"))
@@ -389,6 +392,7 @@ final class AppModel: NSObject, ObservableObject {
             runnerChoice = spelling
         }
         runnerLocal = RunnerLocalOverride.load(in: state.runnerHome)
+        runnerLocalNote = RunnerLocalOverride.note(in: state.runnerHome)
     }
 
     /// Selects a Runner context override (empty string restores Auto).

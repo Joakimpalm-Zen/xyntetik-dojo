@@ -243,6 +243,34 @@ import Testing
         #expect(restored.active)
     }
 
+    /// D78: what the picker says under its model while ~/.dojo/runner/local is in place. Runner's start script
+    /// serves nothing from a file it cannot use, so the picker says what is wrong in place of only a model.
+    @Test func thePickerExplainsAnOverrideInPlace() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-local-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let gguf = dir.appendingPathComponent("my.gguf").path
+        try Data().write(to: URL(fileURLWithPath: gguf))
+        func note(_ text: String) throws -> RunnerLocalOverride.Note? {
+            try text.write(to: dir.appendingPathComponent("local"), atomically: true, encoding: .utf8)
+            return RunnerLocalOverride.note(in: dir)
+        }
+        #expect(RunnerLocalOverride.note(in: dir) == nil, "no override, nothing to explain")
+        let good = try #require(try note("# mine\nfile=\(gguf)\nargs=-c 32768 --kv q8\nenv=A_1=x B=\n"))
+        #expect(!good.warns)
+        #expect(good.text.contains("~/.dojo/runner/local") && good.text.contains("sets it aside"))
+        for (text, reason) in [("args=-c 1\n", "it names no file"), ("file=my.gguf\n", "must be an absolute path"),
+                               ("file=/nowhere/x.gguf\n", "/nowhere/x.gguf, which is not there"), ("file=\(dir.path)\n", "which is not there"),
+                               ("file=\(gguf)\nmodel=x\n", "unknown key 'model'"), ("just words\n", "'just words' is not key=value"),
+                               ("file=\(gguf)\nargs=-c 1 --port 9\n", "args may not set --port"), ("file=\(gguf)\nenv=1A=x\n", "env '1A=x' is not NAME=VALUE"),
+                               ("file=\(gguf)\nenv=A\n", "env 'A' is not NAME=VALUE")] {
+            let bad = try #require(try note(text), "\(text)")
+            #expect(bad.warns && bad.text.contains(reason), "\(text) gave \(bad.text)")
+        }
+        RunnerLocalOverride.setActive(false, in: dir)
+        #expect(RunnerLocalOverride.note(in: dir) == nil, "set aside, it stops nothing")
+    }
+
     /// D89: an override written by hand while another is parked. Parking it keeps both: the one parked before
     /// moves to a dated name, and a second one in the same second does not take its place.
     @Test func parkingAnOverrideNeverLosesTheOneParkedBefore() throws {
