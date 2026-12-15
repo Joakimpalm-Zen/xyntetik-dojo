@@ -152,7 +152,7 @@ public final class Bus {
         public let role: String
         /// The panes a worker may read, by the owner's grant.
         public let reads: [String]
-        /// D15: what the pane says it is working on, set by the pane itself (`dojo label`); empty for none.
+        /// Open claims for the pane's current name, followed by its optional note.
         public let label: String
         /// D15: when the pane's state last changed.
         public let since: Date
@@ -409,6 +409,7 @@ public final class Bus {
                      io: io)
         p.stateSince = now()
         panes.append(p)
+        claimsMayHaveChanged(p)
         note(["op": "open", "pane": name, "kind": kind.rawValue, "host": host, "posture": p.posture as Any])
         onChange?()
         return token
@@ -426,6 +427,7 @@ public final class Bus {
         if new == name { return nil }
         guard pane(named: new) == nil else { return "\(new) is already open." }
         p.name = new
+        claimsMayHaveChanged(p)
         note(["op": "rename", "pane": name, "to": new])
         onChange?()
         return nil
@@ -440,6 +442,7 @@ public final class Bus {
         }
         // a queue elsewhere can still hold it as a sender: it is no pane to type into any more
         panes.removeAll { $0.name == name }
+        if let gone { claimsMayHaveChanged(gone) }
         for p in panes { p.watchers.removeAll { $0.asker === gone } }
         if let gone { for p in panes { p.mayRead.removeAll { $0 == ObjectIdentifier(gone) } } }
         if let gone { tellWatchers(of: gone, "\(gone.name) was closed.") }
@@ -647,10 +650,61 @@ public final class Bus {
         tell(coordinator, about: p, "\(p.name) is low on usage. \(usage.summary).")
     }
 
+    private var claims = ClaimLabels.Snapshot()
+    private var readingClaims = false
+    private var nextClaimRead: Date?
+
+    /// Normal windows only. Tests and smoke builds never read the owner's plan.
+    public func followClaims() {
+        nextClaimRead = .distantPast
+    }
+
+    func setClaims(_ snapshot: ClaimLabels.Snapshot?) {
+        let updated = snapshot ?? [:]
+        guard claims != updated else { return }
+        claims = updated
+        onChange?()
+    }
+
+    private func claimsMayHaveChanged(_ p: Pane) {
+        guard nextClaimRead != nil, p.host.isEmpty, p.kind.isAgent else { return }
+        nextClaimRead = .distantPast
+        if !panes.contains(where: { $0.host.isEmpty && $0.kind.isAgent }) { setClaims(nil) }
+    }
+
+    private func refreshClaims() {
+        guard let due = nextClaimRead, now() >= due, !readingClaims,
+              panes.contains(where: { $0.host.isEmpty && $0.kind.isAgent }) else { return }
+        readingClaims = true
+        // Events in this window coalesce until the next tick. A plan edit
+        // made elsewhere may send no signal to any pane in this window.
+        nextClaimRead = now().addingTimeInterval(5 * 60)
+        readClaims { [weak self] list in
+            guard let self else { return }
+            self.readingClaims = false
+            // A relabel arrived during the read. The next tick will
+            // request a newer snapshot instead of restoring old IDs.
+            if self.nextClaimRead != .distantPast { self.setClaims(list) }
+        }
+    }
+
+    var readClaims: (@escaping @MainActor @Sendable (ClaimLabels.Snapshot?) -> Void) -> Void = { completion in
+        DispatchQueue.global(qos: .utility).async {
+            let list = ClaimLabels.read()
+            DispatchQueue.main.async { completion(list) }
+        }
+    }
+
+    private func displayedLabel(_ p: Pane) -> String {
+        guard p.host.isEmpty, let ids = claims[p.name], !ids.isEmpty else { return p.label }
+        return ids.joined(separator: ", ") + (p.label.isEmpty ? "" : " · " + p.label)
+    }
+
     /// Delivers what can be delivered now and notices turns that ended without a Stop hook.
     /// The app calls this once a second.
     public func tick() {
         noteUnknownCallersLeftOut()
+        refreshClaims()
         for p in panes {
             if p.state == .running || p.state == .starting { watchQuiet(p) }
             if p.queue.isEmpty { readUsage(p) }
@@ -667,7 +721,7 @@ public final class Bus {
     }
 
     private func idleFlag(of p: Pane) -> TimeInterval? {
-        guard p.state == .idle, !p.label.isEmpty else { return nil }
+        guard p.state == .idle, !displayedLabel(p).isEmpty else { return nil }
         let idle = now().timeIntervalSince(p.stateSince)
         return idle >= idleFlagAfter ? idle : nil
     }
@@ -679,13 +733,18 @@ public final class Bus {
         let clean = String(String.UnicodeScalarView(given.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }))
             .trimmingCharacters(in: .whitespaces)
         guard clean.count <= Bus.maxLabelLength else { return error(413, "a label is at most \(Bus.maxLabelLength) characters") }
-        line["label"] = clean
-        if clean != sender.label {
-            sender.label = clean
+        let note = sender.host.isEmpty ? ClaimLabels.note(clean) : clean
+        if args["source"] as? String == "bocka" || note == nil {
+            claimsMayHaveChanged(sender)
+            line["source"] = "bocka"
+        } else if let note, note != sender.label {
+            sender.label = note
             sender.flaggedMinutes = nil
             onChange?()
         }
-        return ok(["pane": sender.name, "label": clean])
+        let label = displayedLabel(sender)
+        line["label"] = label
+        return ok(["pane": sender.name, "label": label])
     }
 
     private func expireWatchers(of target: Pane) {
@@ -1791,7 +1850,7 @@ public final class Bus {
         Info(name: p.name, kind: p.kind, host: p.host, state: p.state, queued: p.waiting.count, model: p.model, draft: p.hasDraft,
              noComposer: p.noComposer, needsOwnerEnter: p.needsOwnerEnter, role: role(of: p)?.rawValue ?? "",
              reads: panes.filter { p.mayRead.contains(ObjectIdentifier($0)) }.map(\.name),
-             label: p.label, since: p.stateSince, idleFlag: idleFlag(of: p), progress: p.taskProgress, stop: p.stop, deshiSession: p.kind == .deshi ? p.sessionId : nil, enterHold: p.enterHold, usage: p.usage)
+             label: displayedLabel(p), since: p.stateSince, idleFlag: idleFlag(of: p), progress: p.taskProgress, stop: p.stop, deshiSession: p.kind == .deshi ? p.sessionId : nil, enterHold: p.enterHold, usage: p.usage)
     }
 
     private static func jsonInt(_ raw: Any?) -> Int? {

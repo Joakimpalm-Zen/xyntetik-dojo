@@ -115,7 +115,7 @@ EOF
 dojo read claude-1 60              # last 60 lines of claude-1's screen
 dojo state pi-1
 dojo watch codex-1                 # one line comes here when codex-1 next goes idle, reaches a prompt or exits
-dojo label D35.1                   # what this pane is working on, in its header; alone, it clears the label
+dojo label reviewing               # add a note beside open claims, or omit the text to clear the note
 dojo send fable --type report repo=xyntetik-dojo pr=92 head=e07bd8a checks=ci=pass,hygiene=pass mergeable=yes
 ```
 
@@ -129,7 +129,9 @@ Four kinds of message have a typed form: `assign`, `report`, `merged` and `bug`.
 
 `send` types `[from: <your pane>] <text>` into the target terminal and presses Enter, so the target harness gets it as typed input. Ask any harness to do it in plain words: "send codex-1 a summary of what you changed".
 
-A pane can also give itself a label, a short line that says what it is working on: `dojo label B11, D15` (at most 40 characters; `dojo label` with nothing clears it). It shows in a capsule beside the pane's name, in its tab and in `dojo panes`. A pane labels only itself. A labelled pane that has been idle for ten minutes turns its label coral and says how long (`idle 12m`), so a session that stopped with work in hand stands out without anyone reporting it. Nothing in Dojo sets a label: a tool you run in the pane does, such as Bocka for the item the pane has claimed. With no such tool, nothing shows.
+Local pane labels show the open Bocka claims held by the pane’s current name. Dojo reads `bocka active --json` in the background when a local agent pane opens, closes or changes name, and when Bocka signals a change. A check every five minutes catches edits from elsewhere. Without a readable plan, only the note shows. Remote panes keep their own text.
+
+Use `dojo label reviewing` to add a note of up to 40 characters. On local panes, item IDs come from Bocka and are removed from notes. Sending just a list of IDs requests a refresh. Plain `dojo label` clears the note and keeps the claims. The label appears in the header, tab and `dojo panes`. After ten idle minutes it turns coral and shows the idle time.
 
 | Harness | Bus tools | State | Peer rule |
 |---|---|---|---|

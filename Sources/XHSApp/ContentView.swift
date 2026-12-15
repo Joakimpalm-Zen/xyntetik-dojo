@@ -526,7 +526,7 @@ struct PaneLabel: View {
         .overlay(shape.stroke(Color(flagged ? Theme.coral : Theme.rule), lineWidth: 1))
 
         .help(info.idleFlag.map { "Idle for \(PaneLabel.minutes($0)) while labelled \(info.label): it may have stopped with work in hand" }
-              ?? "Set by the pane with dojo label: \(info.label)")
+              ?? info.label)
     }
 }
 
