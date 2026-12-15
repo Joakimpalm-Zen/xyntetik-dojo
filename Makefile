@@ -21,6 +21,7 @@ build:
 
 test:
 	swift test
+	python3 tools/notices.py
 	python3 -m unittest discover -s tools -p 'test_*.py'
 	node --test tools/test_dojo_pi.mjs
 	sh tools/test_runner_start.sh
@@ -37,9 +38,11 @@ build/AppIcon.icns: packaging/make-icon.swift
 icon: build/AppIcon.icns
 
 app: build build/AppIcon.icns
+	python3 tools/notices.py
 	rm -rf $(APP)
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources/tools
 	cp $(BIN) $(APP)/Contents/MacOS/
+	cp THIRD-PARTY-NOTICES $(APP)/Contents/Resources/
 	cp tools/dojo-mcp.py tools/dojo-pi.ts tools/runner-start.sh $(APP)/Contents/Resources/tools/
 	cp packaging/Info.plist $(APP)/Contents/Info.plist
 	cp build/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
@@ -109,6 +112,7 @@ linux:
 # to the Mac: it needs node --test, which Ubuntu 26.04's own node cannot run (a symbol its library lacks).
 linux-test:
 	swift test
+	python3 tools/notices.py --checkouts .build/checkouts
 	python3 -m unittest discover -s tools -p 'test_*.py'
 	sh tools/test_runner_start.sh
 	sh tools/test_remote_setup.sh

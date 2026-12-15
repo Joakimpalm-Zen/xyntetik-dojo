@@ -22,7 +22,8 @@ arch=$(dpkg --print-architecture)
 
 # A build folder of its own: the runtime is linked in here and not in the build `make linux` keeps.
 scratch="$root/.build/deb"
-swift build -c release --product xyntetik-dojo --static-swift-stdlib --scratch-path "$scratch"
+swift build -c release --product xyntetik-dojo --static-swift-stdlib --scratch-path "$scratch" --force-resolved-versions
+python3 tools/notices.py --checkouts "$scratch/checkouts"
 program=$(swift build -c release --static-swift-stdlib --scratch-path "$scratch" --show-bin-path)/xyntetik-dojo
 
 stage="$root/build/deb"
@@ -48,7 +49,6 @@ Categories=Development;
 StartupWMClass=com.xyntetik.dojo
 LAUNCHER
 cat > "$pkg/usr/share/doc/xyntetik-dojo/copyright" <<'COPYRIGHT'
-Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: Xyntetik Dojo
 Source: https://github.com/Joakimpalm-Zen/xyntetik-dojo
 
@@ -58,6 +58,8 @@ License: Apache-2.0
  On Debian and Ubuntu the full text of the Apache License 2.0 is in
  /usr/share/common-licenses/Apache-2.0.
 COPYRIGHT
+printf '\n' >> "$pkg/usr/share/doc/xyntetik-dojo/copyright"
+cat THIRD-PARTY-NOTICES >> "$pkg/usr/share/doc/xyntetik-dojo/copyright"
 
 # The libraries the program is linked to, as package names with the versions this build needs.
 # dpkg-shlibdeps reads them from the program itself; it wants a debian/control beside it to run.
