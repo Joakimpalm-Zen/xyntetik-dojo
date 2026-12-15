@@ -16,6 +16,15 @@
 
 typedef struct Picker Picker;
 
+// What the window shows: every pane together, or one pane on its own tab. The strip of tabs holds
+// them in that order: All, then a tab for each pane.
+typedef enum { DOJO_SHOWN_ALL, DOJO_SHOWN_PANE } DojoShownKind;
+typedef struct {
+    DojoShownKind kind;
+    // The pane, for DOJO_SHOWN_PANE.
+    DojoPane *pane;
+} DojoShown;
+
 struct DojoApp {
     GtkApplication *gtk;
     // The plus button's sheet while it is open.
@@ -34,8 +43,8 @@ struct DojoApp {
     GtkWidget *saved_label;
     // Every pane, the Runner strips too, in the order they opened or were swapped to.
     GPtrArray *panes;
-    // The pane whose tab shows, NULL for the grid of all.
-    DojoPane *solo;
+    // What the window shows. All of it zero is the grid of all.
+    DojoShown shown;
     // The pane that last had the keys: it stays lit while they are in a field for a moment.
     DojoPane *key_pane;
     DojoAppCallbacks cb;
@@ -57,6 +66,11 @@ struct DojoApp {
     // The frames rendered since the window opened (the launch proof reads it).
     unsigned long frames;
 };
+
+// The pane that fills the window, when one does.
+static DojoPane *solo(DojoApp *app) {
+    return app->shown.kind == DOJO_SHOWN_PANE ? app->shown.pane : NULL;
+}
 
 struct DojoPane {
     DojoApp *app;
@@ -500,7 +514,7 @@ static void reflow(DojoApp *app) {
     guint in_row = 0;
     for (guint i = 0; i < list->len; i++) {
         DojoPane *pane = g_ptr_array_index(list, i);
-        if (app->solo && pane != app->solo) continue;
+        if (solo(app) && pane != solo(app)) continue;
         if (!row || in_row == columns) {
             row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
             gtk_box_set_homogeneous(GTK_BOX(row), TRUE);
@@ -514,10 +528,10 @@ static void reflow(DojoApp *app) {
 
     gtk_stack_set_visible_child_name(GTK_STACK(app->stack), list->len == 0 ? "empty" : "grid");
     gtk_widget_set_visible(app->tabs_view, list->len > 0);
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->all_tab), app->solo == NULL);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->all_tab), app->shown.kind == DOJO_SHOWN_ALL);
     for (guint i = 0; i < list->len; i++) {
         DojoPane *pane = g_ptr_array_index(list, i);
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(pane->tab), pane == app->solo);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(pane->tab), pane == solo(app));
         gtk_box_reorder_child_after(GTK_BOX(app->tabs), pane->tab,
                                     i == 0 ? app->all_tab : ((DojoPane *)g_ptr_array_index(list, i - 1))->tab);
     }
@@ -530,8 +544,8 @@ static void reflow(DojoApp *app) {
 
 // Shows one pane's tab, or the grid of all for NULL, and gives a pane the keys.
 static void show_tab(DojoApp *app, DojoPane *pane) {
-    DojoPane *before = app->solo;
-    app->solo = pane;
+    DojoPane *before = solo(app);
+    app->shown = pane ? (DojoShown){DOJO_SHOWN_PANE, pane} : (DojoShown){DOJO_SHOWN_ALL, NULL};
     reflow(app);
     DojoPane *keys = pane ? pane : before ? before : app->key_pane;
     if (!keys || keys->strip) {
@@ -546,7 +560,7 @@ static void show_tab(DojoApp *app, DojoPane *pane) {
 static void step_tab(DojoApp *app, int step) {
     GPtrArray *list = agents(app);
     int count = (int)list->len + 1, now = 0;
-    for (guint i = 0; i < list->len; i++) if (g_ptr_array_index(list, i) == app->solo) now = (int)i + 1;
+    for (guint i = 0; i < list->len; i++) if (g_ptr_array_index(list, i) == solo(app)) now = (int)i + 1;
     int next = ((now + step) % count + count) % count;
     show_tab(app, next == 0 ? NULL : g_ptr_array_index(list, next - 1));
     g_ptr_array_free(list, TRUE);
@@ -1217,11 +1231,11 @@ void dojo_pane_show_alone(DojoPane *pane) {
 }
 
 int dojo_pane_is_alone(DojoPane *pane) {
-    return pane->live && pane->app->solo == pane;
+    return pane->live && solo(pane->app) == pane;
 }
 
 int dojo_app_shows_one(DojoApp *app) {
-    return app->solo != NULL;
+    return solo(app) != NULL;
 }
 
 void dojo_app_show_all(DojoApp *app) {
@@ -1259,7 +1273,7 @@ void dojo_pane_remove(DojoPane *pane) {
     if (parent) gtk_box_remove(GTK_BOX(parent), pane->box);
     if (pane->tab) gtk_box_remove(GTK_BOX(app->tabs), pane->tab);
     // Its tab goes with it; the grid shows what is left.
-    if (app->solo == pane) app->solo = NULL;
+    if (solo(app) == pane) app->shown = (DojoShown){DOJO_SHOWN_ALL, NULL};
     if (app->key_pane == pane) app->key_pane = NULL;
     if (!pane->strip) reflow(app);
     // the last reference: the widgets go, and the struct with them

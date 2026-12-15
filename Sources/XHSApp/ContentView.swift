@@ -46,7 +46,7 @@ struct ContentView: View {
             } else {
                 // The overview tab is the grid; every pane has a tab of its own that fills the window.
                 TabStrip(agents: agents)
-                if let selected = agents.first(where: { $0.id == model.selectedTab }) {
+                if let selected = agents.first(where: { model.shown == .pane($0.id) }) {
                     PaneCell(item: selected).id(selected.id).padding(Theme.paneGap)
                 } else {
                     PaneGrid(items: agents)
@@ -179,7 +179,7 @@ struct TabStrip: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 5) {
-                TabButton(selected: model.selectedTab == nil, action: { model.show(tab: nil) }) {
+                TabButton(selected: model.shown == .all, action: { model.show(.all) }) {
                     EnsoMark().frame(width: 12, height: 12)
                     Text("All").bold()
                     Text("\(agents.count)").foregroundStyle(Color(Theme.muted))
@@ -190,7 +190,7 @@ struct TabStrip: View {
                     }
                 }
                 ForEach(agents) { item in
-                    let selected = model.selectedTab == item.id
+                    let selected = model.shown == .pane(item.id)
                     TabButton(selected: selected, action: { model.show(tab: item.id) }) {
                         StateDot(state: model.bus.info(item.name)?.state)
                         Text(item.name).font(.system(.callout, design: .monospaced)).fontWeight(selected ? .bold : .regular)
