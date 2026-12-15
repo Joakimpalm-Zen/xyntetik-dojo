@@ -302,15 +302,7 @@ final class LinuxModel {
 
     /// What the bus holds for the pane, before the state word.
     private func note(_ info: Bus.Info?) -> String {
-        if let queued = info?.queued, queued > 0 {
-            return LinuxModel.escaped(info?.draft == true ? "\(queued) queued, unsent text here"
-                : info?.needsOwnerEnter == true ? "\(queued) queued, Enter needed (typed before paste, head hidden)"
-                : info?.noComposer == true ? "\(queued) queued, no composer on screen" : "\(queued) queued")
-        }
-        if info?.needsOwnerEnter == true { return "Enter needed: typed before paste, composer head hidden" }
-        // nothing queued: a message is in the composer and its Enter waits (D35.1)
-        if info?.noComposer == true { return "Enter held, message not in a free composer" }
-        return ""
+        LinuxModel.escaped(info?.deliveryNote ?? "")
     }
 
     /// A Runner strip's phase word, as the Mac's: serving must read at a glance.

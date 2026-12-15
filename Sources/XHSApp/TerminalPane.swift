@@ -2,6 +2,20 @@ import AppKit
 import SwiftTerm
 import XHSCore
 
+/// How a harness takes an image from the clipboard, when Cmd-V finds no text there (D81).
+enum ImagePaste {
+    /// The program looks at the clipboard itself when a paste comes in empty (Claude, agy), or takes no
+    /// images from it (Deshi, a shell).
+    case emptyPaste
+    /// It ignores an empty paste and takes the image on its own Ctrl-V (Codex, pi).
+    case controlV
+
+    /// A harness on a host would look at that host's clipboard, so there the paste stays empty.
+    static func of(_ kind: HarnessKind, host: String) -> ImagePaste {
+        host.isEmpty && (kind == .codex || kind == .pi) ? .controlV : .emptyPaste
+    }
+}
+
 /// One terminal: a SwiftTerm view with its own pty process, readable and writable by the bus.
 ///
 /// The pane owns the process itself so that every byte from the harness passes `dataReceived` on its way
@@ -33,6 +47,12 @@ final class TerminalPane: TerminalView, PaneIO {
     var onExit: ((Int32?) -> Void)?
     /// Called with what each batch of the owner's keystrokes did to the composer.
     var onOwnerInput: ((Bus.OwnerKey) -> Void)?
+    /// Called with the bytes the owner's keys and pastes send to the program; a test reads them.
+    var onSend: (([UInt8]) -> Void)?
+    /// Where Cmd-V reads from; a test gives the pane one of its own, so the owner's is left alone.
+    var clipboard = NSPasteboard.general
+    /// How the program in this pane takes an image from the clipboard (D81).
+    var imagePaste = ImagePaste.emptyPaste
     /// Called each time the pane arrives in a window, as a move between the grid and a tab does.
     var onLanded: (() -> Void)?
     /// Number of times this view has been attached to a non-nil window.
@@ -78,6 +98,26 @@ final class TerminalPane: TerminalView, PaneIO {
         // Through the delegate, like typed keys: the bus learns the owner has unsent text here.
         send(txt: Delivery.droppedPaths(urls.map(\.path)))
         return true
+    }
+
+    // MARK: paste
+
+    /// Cmd-V (the Edit menu's Paste) in every pane. Ctrl-V is not Dojo's: it goes to the harness as typed.
+    override func paste(_ sender: Any) {
+        let text = clipboard.string(forType: .string) ?? ""
+        if text.isEmpty, imagePaste == .controlV, clipboard.canReadObject(forClasses: [NSImage.self]),
+           let down = TerminalPane.controlV(.keyDown), let up = TerminalPane.controlV(.keyUp) {
+            keyDown(with: down)
+            keyUp(with: up)
+            return
+        }
+        pasteText(text)
+    }
+
+    /// Ctrl-V as AppKit reports it, for the terminal to write in the form the program asked for.
+    static func controlV(_ type: NSEvent.EventType) -> NSEvent? {
+        NSEvent.keyEvent(with: type, location: .zero, modifierFlags: .control, timestamp: 0, windowNumber: 0, context: nil,
+                         characters: "\u{16}", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9)
     }
 
     /// Paper, Novel's ink and Novel's sixteen colours for the terminal.
@@ -191,25 +231,7 @@ final class TerminalPane: TerminalView, PaneIO {
         guard let snapshot = terminalContentSnapshot(region: .history(maximumScrollbackRows: 0)) else {
             return PaneScreen(lines: screenText().components(separatedBy: "\n"))
         }
-        let columns = snapshot.inputState.dimensions.cols
-        var lines: [String] = []
-        var cursorLine: Int?
-        var open = 0   // the columns the row before left unwritten at its right edge
-        for row in snapshot.rows {
-            if row.isWrapped, let line = lines.popLast() {
-                // The row before ran to the right edge: put back the blanks the copy trimmed off its end.
-                // They are counted in columns, not in characters, since a wide character fills two. One
-                // column left open before a wide character is where that character did not fit, not a blank.
-                let blanks = open == 1 && row.cells.first?.width == 2 ? 0 : open
-                lines.append(line + String(repeating: " ", count: blanks) + row.text)
-            } else {
-                lines.append(row.text)
-            }
-            let written = row.cells.lastIndex { !$0.text.isEmpty && $0.text != "\u{0}" }.map { $0 + max(row.cells[$0].width, 1) } ?? 0
-            open = written == 0 ? 0 : max(columns - written, 0)
-            if row.absoluteRow == snapshot.cursorRow { cursorLine = lines.count - 1 }
-        }
-        return PaneScreen(lines: lines, cursorLine: cursorLine, alternate: snapshot.inputState.isAlternateBuffer)
+        return PaneScreen(snapshot: snapshot)
     }
 
     /// A click focuses the pane. With the Metal surface up the click lands on the GPU layer's view, which
@@ -302,6 +324,7 @@ extension TerminalPane: LocalProcessDelegate {
 extension TerminalPane: TerminalViewDelegate {
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
         onOwnerInput?(OwnerInput.key(data))
+        onSend?(Array(data))
         process.send(data: data)
     }
 

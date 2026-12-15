@@ -44,7 +44,8 @@ final class MockIO: PaneIO {
 
     func screenText() -> String { screen }
     func visibleText() -> String { screen }
-    func liveScreen() -> PaneScreen { PaneScreen(lines: live ?? screen.components(separatedBy: "\n"), cursorLine: cursorLine, alternate: alternate) }
+    var snapshot: PaneScreen?
+    func liveScreen() -> PaneScreen { snapshot ?? PaneScreen(lines: live ?? screen.components(separatedBy: "\n"), cursorLine: cursorLine, alternate: alternate) }
 
     /// Everything typed so far as one string.
     var typed: String { String(decoding: written.flatMap { $0 }, as: UTF8.self) }
