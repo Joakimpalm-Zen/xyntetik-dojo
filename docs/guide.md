@@ -289,6 +289,8 @@ Send now writes the key each harness has for it: Ctrl-X Ctrl-S for Claude, Enter
 
 On the Mac, Cmd-V pastes text in every pane. With only an image copied, Claude and Antigravity look for the image when the paste comes in empty; for Codex and pi on this Mac, which do not, Dojo presses their own Ctrl-V. Ctrl-V is never Dojo's on the Mac: it goes to the harness, which may read the clipboard itself (Claude and pi paste text with it too).
 
+On Linux, Ctrl-Shift-V in a local Codex or pi pane lets the harness read an image-only clipboard with its own Ctrl-V command. Text takes priority when the clipboard offers both. SSH panes keep normal terminal paste.
+
 What differs, because the two systems do:
 
 - The app is one a machine: starting it again brings the open window to the front.

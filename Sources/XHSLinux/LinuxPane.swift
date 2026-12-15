@@ -43,7 +43,7 @@ final class LinuxPane: PaneIO {
     private let screen: Screen
     private var process: LocalProcess!
 
-    init(app: OpaquePointer, name: String, kind: HarnessKind) {
+    init(app: OpaquePointer, name: String, kind: HarnessKind, local: Bool) {
         paneName = name
         self.kind = kind
         screen = Screen()
@@ -112,7 +112,7 @@ final class LinuxPane: PaneIO {
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxPane.from(ctx).onReopen?() }
         }
-        ui = dojo_pane_new(app, kind.rawValue, callbacks)
+        ui = dojo_pane_new(app, kind.rawValue, local ? 1 : 0, callbacks)
     }
 
     private nonisolated static func from(_ ctx: UnsafeMutableRawPointer) -> LinuxPane {
