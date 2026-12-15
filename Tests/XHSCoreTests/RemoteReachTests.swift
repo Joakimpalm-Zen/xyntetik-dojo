@@ -66,7 +66,13 @@ import Testing
         case aBannerAndNoAnswer = "printf '%s\n' '* idle queued=0 is what this banner says' '  fable        claude local          idle     queued=0 '; exit 0"
         /// A shim from before the call: its usage error.
         case old = "echo 'usage: dojo send <name> <text...> | read <name> [lines]' >&2; exit 2"
-        /// A shim that cannot run: its Python is gone, in the words of env and of a shell.
+        /// D92: the shim is being written as the pane asks, in Linux's words and status, once and for good.
+        /// The second file is the count of the first case's asking.
+        case busyOnce = "test -e \"$DOJO_TEST_SEEN.once\" || { : > \"$DOJO_TEST_SEEN.once\"; echo '/bin/sh: 1: dojo: Text file busy' >&2; exit 126; }; printf '%s\\n' '* claude-1     claude box            starting queued=0 '; exit 0"
+        case busy = "echo '/bin/sh: 1: dojo: Text file busy' >&2; exit 126"
+        /// A shim that fails and says nothing.
+        case silent = "exit 3"
+        /// A shim that cannot run though the host has a python3: its words and status do not say there is none.
         case noPython = "echo 'env: python3: No such file or directory' >&2; exit 127"
         case noPythonInAShellsWords = "echo '/opt/dojo/bin/dojo: 2: exec: python3: not found' >&2; exit 127"
         /// python3 on the PATH is a wrapper to an interpreter that was removed: bash gives 126 for that.
@@ -76,8 +82,7 @@ import Testing
         /// cases that are recognised by their own sign as a host that has no hooks today either.
         var starts: Bool {
             switch self {
-            case .answers, .renamed, .agyAnswers, .aBannerBeforeTheAnswer, .aLabelThatSaysQueued, .old, .noPython, .noPythonInAShellsWords,
-                 .noPythonBehindAWrapper: return true
+            case .answers, .renamed, .agyAnswers, .aBannerBeforeTheAnswer, .aLabelThatSaysQueued, .old, .busyOnce: return true
             default: return false
             }
         }
@@ -88,6 +93,8 @@ import Testing
             case .notReachable, .theShimSpokeAndGave127, .theShimSpokeAndGave126: return "bus not reachable."
             case .refused, .refusedEchoingTheToken: return "bus refused (401)."
             case .pageNotFound: return "bus refused (404)."
+            case .busy, .noPythonBehindAWrapper: return "the dojo command on the host could not be run (status 126)."
+            case .noPython, .noPythonInAShellsWords: return "the dojo command on the host could not be run (status 127)."
             default: return "the answer was not from a bus that knows this pane."
             }
         }
@@ -115,6 +122,7 @@ import Testing
     static func install(_ shim: Shim?, on host: Host) throws {
         let path = host.remoteHome.appendingPathComponent(".dojo/bin/dojo")
         try? host.fm.removeItem(at: path)
+        try? host.fm.removeItem(atPath: host.seen.path + ".once")
         guard let shim else { return }
         try host.script(path, [
             "printf '%s\\n' \"$*\" \"$DOJO_PORT $DOJO_TOKEN\" > \"$DOJO_TEST_SEEN.dojo\"",
@@ -156,6 +164,37 @@ import Testing
                 #expect(run.errors.contains(Self.line + shim.says), "\(what): \(run.errors)")
             }
         }
+    }
+
+    /// D92: no hooks are possible on a host with no python3, and only its absence says so: the same shim, with
+    /// the same words and status, starts the harness where `command -v python3` finds none, and ends the pane
+    /// where it finds one.
+    @Test(arguments: [Shim.noPython, .noPythonInAShellsWords, .busy])
+    func onlyAMissingInterpreterStartsAPaneWhoseShimCannotRun(_ shim: Shim) async throws {
+        let host = try Host()
+        let bin = host.root.appendingPathComponent("no-python")
+        try host.fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        for tool in ["sh", "env", "sleep"] {
+            let real = ["/bin/", "/usr/bin/"].map { $0 + tool }.first { host.fm.isExecutableFile(atPath: $0) }
+            try host.fm.createSymbolicLink(atPath: bin.appendingPathComponent(tool).path, withDestinationPath: try #require(real))
+        }
+        try Self.install(shim, on: host)
+        let path = host.remoteHome.appendingPathComponent(".dojo/bin").path + ":" + bin.path
+        func check(_ path: String) async throws -> (Int32, String) {
+            try await awayFromTheTests {
+                let errors = host.root.appendingPathComponent("said").path
+                guard let child = Launcher.Detached("/bin/sh", ["-c", Launcher.reachCheck], environment: ["PATH": path, "DOJO_PORT": "50001",
+                                                    "DOJO_TOKEN": "tok", "DOJO_TEST_SEEN": host.seen.path], errors: errors) else { throw CocoaError(.executableLoad) }
+                _ = child.output.readDataToEndOfFile()
+                child.outputEnded()
+                return (child.exitCode(), (try? String(contentsOfFile: errors, encoding: .utf8)) ?? "")
+            }
+        }
+        let without = try await check(path)
+        #expect(without.0 == 0 && without.1.isEmpty, "no python3 on the host: \(without)")
+        try host.script(bin.appendingPathComponent("python3"), "exit 0")
+        let with = try await check(path)
+        #expect(with.0 == 1 && with.1 == Self.line + shim.says + "\n", "a python3 on the host: \(with)")
     }
 
     /// A Runner pane on a host reports no hooks: the shim is not asked, whatever it would say.
