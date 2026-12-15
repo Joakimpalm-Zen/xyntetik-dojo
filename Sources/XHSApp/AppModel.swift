@@ -1030,16 +1030,25 @@ final class AppModel: NSObject, ObservableObject {
         await expect(name, after: "closing the pane with the keys")
     }
 
-    /// D81: Cmd-V through the menu bar pastes in the pane with the keys, from a clipboard of the smoke's own.
+    /// D81: the menu bar has Cmd-V as Paste for whatever holds the keys, and that is the pane, which pastes from
+    /// a clipboard of the smoke's own. A smoke is never in front, so AppKit has no key window to send the menu's
+    /// action to: it goes to the window's first responder here.
     private func provePaste(_ name: String) async {
         guard let view = items.first(where: { $0.name == name })?.view else { return }
+        let paste = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] }
+            .first { $0.keyEquivalent == "v" && $0.keyEquivalentModifierMask == .command }
+        guard let paste, let action = paste.action, paste.target == nil, view.window?.firstResponder === view,
+              view.validateUserInterfaceItem(paste) else {
+            print("DOJO_SMOKE failed: Cmd-V is not Paste for the pane with the keys (\(paste.map { "\($0.title) \(String(describing: $0.action))" } ?? "no such key"))")
+            exit(1)
+        }
         let board = NSPasteboard(name: NSPasteboard.Name("dojo-smoke-\(getpid())"))
         board.clearContents()
         board.setString("pasted", forType: .string)
         var sent: [UInt8] = []
         view.clipboard = board
         view.onSend = { sent += $0 }
-        press(key: "v")
+        NSApp.sendAction(action, to: view.window?.firstResponder, from: paste)
         try? await Task.sleep(nanoseconds: 300_000_000)
         view.onSend = nil
         view.clipboard = .general
@@ -1070,16 +1079,15 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     /// Cmd and a digit, through the menu bar as a key press goes.
-    private func press(digit: Int) { press(key: String(digit)) }
-
-    private func press(key: String) {
+    private func press(digit: Int) {
+        let key = String(digit)
         // SwiftUI fills a menu's ForEach when the menu is about to show, and an app that is never in front
         // does not get that far by itself.
         if let tabs = NSApp.mainMenu?.items.first(where: { $0.title == "Tabs" })?.submenu { tabs.delegate?.menuNeedsUpdate?(tabs) }
         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: mainWindow?.windowNumber ?? 0,
                                            context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0),
               NSApp.mainMenu?.performKeyEquivalent(with: event) == true else {
-            print("DOJO_SMOKE failed: Cmd-\(key) did nothing")
+            print("DOJO_SMOKE failed: Cmd-\(digit) did nothing")
             exit(1)
         }
     }
