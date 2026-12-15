@@ -871,7 +871,7 @@ struct PickerSheet: View {
                         .foregroundStyle(Color(note.warns ? Theme.coralInk : Theme.muted))
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let fit = selectedFit {
+                if let fit = selectedFit, model.runnerLocalNote?.warns != true {
                     Text("\(fit.resident) GiB resident, \(RunnerContext.effectiveFlags(fit.flags, context: model.runnerContext))")
                         .font(.caption)
                         .foregroundStyle(Color(Theme.muted))
@@ -898,6 +898,8 @@ struct PickerSheet: View {
     /// The popup's selection: active local override, else chosen roster model, else serving, else largest that fits.
     private var chosenSpelling: String {
         if model.runnerLocal?.active == true { return RunnerLocalOverride.spelling }
+        // D78: an override Runner cannot read stands in the way of every model, so none is shown as chosen
+        if model.runnerLocalNote?.warns == true { return "" }
         let fits = model.runnerFits
         if fits.contains(where: { $0.spelling == model.runnerChoice }) { return model.runnerChoice }
         if !model.runnerModel.isEmpty, let serving = fits.first(where: { model.runnerModel.contains($0.stem) }) { return serving.spelling }

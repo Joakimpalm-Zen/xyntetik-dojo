@@ -511,11 +511,12 @@ final class LinuxModel {
             "\(preset.value)\t\(RunnerContext.displayLabel(for: preset.value, autoFlags: autoFlags))"
         }.joined(separator: "\n"))
         info.context_label = strdup(RunnerContext.displayLabel(for: runnerContext, autoFlags: autoFlags))
-        // D78: an override in place is explained first; one Runner cannot use is all that matters.
+        // D78: an override in place is explained first; with one Runner cannot use, that is all there is to say.
         let override = RunnerLocalOverride.note(in: state.runnerHome)
-        info.fit_note = strdup([override?.text, selectedFit.map {
+        let fitted = override?.warns == true ? nil : selectedFit.map {
             "\($0.resident) GiB resident, \(RunnerContext.effectiveFlags($0.flags, context: runnerContext))"
-        }].compactMap { $0 }.joined(separator: "\n"))
+        }
+        info.fit_note = strdup([override?.text, fitted].compactMap { $0 }.joined(separator: "\n"))
     }
 
     /// What the tickbox does, in plain words, for the agent chosen.
@@ -543,6 +544,8 @@ final class LinuxModel {
     /// The list's selection: active local override, else chosen roster model, else serving, else largest that fits.
     private var chosenSpelling: String {
         if runnerLocal?.active == true { return RunnerLocalOverride.spelling }
+        // D78: an override Runner cannot read stands in the way of every model, so none is shown as chosen
+        if RunnerLocalOverride.note(in: state.runnerHome)?.warns == true { return "" }
         if runnerFits.contains(where: { $0.spelling == runnerChoice }) { return runnerChoice }
         if !runnerModel.isEmpty, let serving = runnerFits.first(where: { runnerModel.contains($0.stem) }) { return serving.spelling }
         return allRunnerModels.first?.spelling ?? ""
