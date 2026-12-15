@@ -704,6 +704,13 @@ class AgyHookTest(unittest.TestCase):
                                r"Model: Gemini 3.8 Flash \(High\) \| Thinking: HIGH$")
         self.assertNotIn("\x1b", out, "no colours")
 
+    def test_only_zero_remaining_usage_displays_as_zero(self):
+        for fraction, shown in [(0, "0%"), (0.004, "<1%"), (0.006, "<1%"), (0.01, "1%")]:
+            with self.subTest(fraction=fraction):
+                bucket = {"remaining_fraction": fraction}
+                line = self.statusline(self.status(quota={"gemini-5h": bucket, "gemini-weekly": bucket}))
+                self.assertTrue(line.startswith(f"Usage: 5h {shown} left, resets at n/a · week {shown} left | "), line)
+
     def test_a_claude_or_gpt_model_shows_the_third_party_quota(self):
         # agy 1.5.9 live, 2026-11-30: Claude and GPT models share the 3p buckets, Gemini models the gemini ones
         quota = {"3p-5h": {"remaining_fraction": 0.79, "reset_in_seconds": 13858},
@@ -715,6 +722,11 @@ class AgyHookTest(unittest.TestCase):
             self.assertRegex(line, r"^Usage: 5h 79% left, resets at \d\d:\d\d · week 86% left \| ")
         line = self.statusline(self.status(quota=quota))
         self.assertRegex(line, r"^Usage: 5h 100% left, resets at \d\d:\d\d · week 7% left \| ")
+
+    def test_an_invalid_fraction_cannot_signal_exhaustion(self):
+        for fraction in [-1, 2, "NaN"]:
+            line = self.statusline(self.status(quota={"gemini-5h": {"remaining_fraction": fraction}}))
+            self.assertTrue(line.startswith("Usage: 5h n/a,"), line)
 
     def test_a_partial_or_broken_payload_still_gives_a_line(self):
         for data in ({}, "not json", "[1]", {"model": None, "quota": {"gemini-5h": {"remaining_fraction": "x"}}}):
