@@ -125,7 +125,7 @@ import Testing
         try? host.fm.removeItem(atPath: host.seen.path + ".once")
         guard let shim else { return }
         // The check waits a second before it asks a shim that could not run again; here it need not.
-        try host.script(host.remoteHome.appendingPathComponent(".dojo/bin/sleep"), "echo slept >> \"$DOJO_TEST_SEEN.slept\"")
+        try host.script(host.remoteHome.appendingPathComponent(".dojo/bin/sleep"), "echo \"$1\" >> \"$DOJO_TEST_SEEN.slept\"")
         try? host.fm.removeItem(atPath: host.seen.path + ".slept")
         try host.script(path, [
             "printf '%s\\n' \"$*\" \"$DOJO_PORT $DOJO_TOKEN\" > \"$DOJO_TEST_SEEN.dojo\"",
@@ -199,7 +199,13 @@ import Testing
         let with = try await check(path)
         #expect(with.0 == 1 && with.1 == Self.line + shim.says + "\n", "a python3 on the host: \(with)")
         let slept = (try? String(contentsOfFile: host.seen.path + ".slept", encoding: .utf8)) ?? ""
-        #expect(slept == "slept\nslept\n", "asked three times in all, with a wait between")
+        #expect(slept == "1\n1\n", "asked three times in all, a second apart")
+        // Once with the host's own sleep, for the time it really takes
+        guard shim == .busy else { return }
+        try host.fm.removeItem(at: host.remoteHome.appendingPathComponent(".dojo/bin/sleep"))
+        let began = Date()
+        #expect(try await check(path).0 == 1)
+        #expect(Date().timeIntervalSince(began) >= 1.9)
     }
 
     /// A Runner pane on a host reports no hooks: the shim is not asked, whatever it would say.
