@@ -67,6 +67,23 @@ import Testing
     }
 
     @MainActor
+    @Test func receiptTracksTheNewMessageWhenOnlyAnOlderAssignmentLeaves() {
+        let rig = PromptHookLostTests.Rig(kind: .deshi, submitDelay: 0.15)
+        rig.bus.setState("worker", .idle)
+        rig.io.screen = ""
+        let input = body(["pane": "worker", "text": "next work"])
+        let first = rig.bus.handle(path: "/new-task", token: rig.sender, body: input)
+        #expect(json(first.body)["delivered"] as? Bool == false)
+        rig.io.screen = "──────────────────\n❯ \n──────────────────\nDeshi · local · ctx 1k/8k"
+        let receipt = rig.send("follow up")
+        #expect(rig.io.typed.contains("[deshi-task:"))
+        #expect(!rig.io.typed.contains("follow up"))
+        #expect(receipt["queued"] as? Int == 1)
+        #expect(receipt["delivered"] as? Bool == false)
+        #expect(rig.recorded("send").last?["outcome"] as? String == "queued")
+    }
+
+    @MainActor
     @Test func queuedAssignmentUsesSenderAtDelivery() throws {
         let bus = Bus()
         bus.submitDelay = 0

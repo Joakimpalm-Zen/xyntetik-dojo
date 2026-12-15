@@ -186,6 +186,15 @@ public final class Bus {
         }
     }
 
+    /// Follow the individual message through a flush. Older entries may
+    /// leave in a separate batch while this one is still waiting.
+    struct QueuedMessage {
+        let id = UUID().uuidString.lowercased()
+        let sender: Pane
+        let text: String
+        let newTask: Bool
+    }
+
     final class Pane {
         var name: String
         let kind: HarnessKind
@@ -216,7 +225,7 @@ public final class Bus {
         /// The panes this one may read while it is a worker, by the owner's grant.
         var mayRead: [ObjectIdentifier] = []
         /// Who sent what; the `[from: name]` line is built at delivery, so a renamed sender is named right.
-        var queue: [(sender: Pane, text: String, newTask: Bool)] = []
+        var queue: [QueuedMessage] = []
         var lastOwnerInput: Date?
         /// When the owner last typed a key that can add text, apart from the other keys (D26).
         var lastOwnerText: Date?
@@ -442,7 +451,7 @@ public final class Bus {
     }
 
     private func tell(_ asker: Pane, about target: Pane, _ news: String) {
-        asker.queue.append((sender: target, text: "Bus notice: " + news, newTask: false))
+        asker.queue.append(QueuedMessage(sender: target, text: "Bus notice: " + news, newTask: false))
         flush(asker)
     }
 
@@ -939,10 +948,11 @@ public final class Bus {
         // target is the text as sent.
         line["text"] = Redact.apply(text, tokens: secretTokens).text
         line["chars"] = text.count
-        let before = target.queue.count
-        target.queue.append((sender: sender, text: text, newTask: newTask))
+        let entry = QueuedMessage(sender: sender, text: text, newTask: newTask)
+        target.queue.append(entry)
         flush(target)
-        let delivered = target.queue.count <= before
+        let delivered = !target.queue.contains { $0.id == entry.id }
+        line["message_id"] = entry.id
         line["outcome"] = delivered ? "delivered" : "queued"
         var result: [String: Any] = ["pane": target.name, "delivered": delivered, "queued": target.queue.count, "state": target.state.rawValue]
         if delivered {
@@ -1211,7 +1221,8 @@ public final class Bus {
         var senders: [String] = []
         for entry in batch where !senders.contains(entry.sender.name) { senders.append(entry.sender.name) }
         // The target's posture at the time: in a pane that skips its prompts, what follows is the agent's.
-        note(["op": "deliver", "pane": p.name, "senders": senders, "messages": batch.count, "chars": message.count,
+        note(["op": "deliver", "pane": p.name, "senders": senders, "messages": batch.count, "message_ids": batch.map(\.id),
+              "chars": message.count,
               "posture": p.posture as Any])
         p.queue.removeFirst(batch.count)
         p.pasted = message
