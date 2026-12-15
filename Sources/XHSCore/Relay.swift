@@ -44,7 +44,11 @@ public enum Relay {
         let path = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard path.hasPrefix("/") else { return .failure("the relay program must be an absolute path") }
         guard stat(path, &info) == 0 else { return .failure("no relay program at \(path)") }
-        if let why = unsafe(info, "the relay program") { return .failure(why) }
+        if info.st_uid == 0 && getuid() != 0 {
+            if let why = unsafePackagePath(path) { return .failure(why) }
+        } else if info.st_uid != getuid() {
+            return .failure("the relay program belongs to user \(info.st_uid), expected you or root")
+        } else if let why = unsafe(info, "the relay program") { return .failure(why) }
         guard info.st_mode & 0o111 != 0 else { return .failure("the relay program is not executable") }
         return .success(path)
     }
@@ -53,6 +57,53 @@ public enum Relay {
         if info.st_mode & S_IFMT != S_IFREG { return "\(what) is not a regular file" }
         if info.st_uid != getuid() { return "\(what) belongs to another user" }
         if info.st_mode & 0o022 != 0 { return "\(what) is writable by others" }
+        return nil
+    }
+
+    /// A package can install a link beside its executable. Check each
+    /// directory on the way to the link and on the way to its target.
+    /// Keep the configured name for exec, since it selects the relay mode.
+    private static func unsafePackagePath(_ path: String) -> String? {
+        var pending = Array(path.components(separatedBy: "/").reversed())
+        var folders = [String]()
+        var links = 0
+        var info = stat()
+        guard lstat("/", &info) == 0 else { return "cannot check relay folder /" }
+        if let why = unsafePackagePart(info, path: "/", folder: true) { return why }
+        while let part = pending.popLast() {
+            if part.isEmpty || part == "." { continue }
+            if part == ".." {
+                _ = folders.popLast()
+                continue
+            }
+            let name = "/" + (folders + [part]).joined(separator: "/")
+            guard lstat(name, &info) == 0 else { return "cannot check relay path \(name)" }
+            if info.st_mode & S_IFMT == S_IFLNK {
+                // A symlink's own mode bits are ignored. The containing
+                // directory controls replacement of the link.
+                guard info.st_uid == 0 else { return "relay link \(name) belongs to user \(info.st_uid), expected root" }
+                links += 1
+                guard links <= 40, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: name) else {
+                    return "cannot resolve relay link \(name)"
+                }
+                if target.hasPrefix("/") { folders.removeAll() }
+                pending.append(contentsOf: target.components(separatedBy: "/").reversed())
+                continue
+            }
+            if let why = unsafePackagePart(info, path: name, folder: !pending.isEmpty) { return why }
+            if pending.isEmpty { return nil }
+            folders.append(part)
+        }
+        return "the relay program is not a regular file"
+    }
+
+    static func unsafePackagePart(_ info: stat, path: String, folder: Bool) -> String? {
+        let what = (folder ? "relay folder " : "relay program ") + path
+        if info.st_uid != 0 { return "\(what) belongs to user \(info.st_uid), expected root" }
+        if info.st_mode & 0o022 != 0 { return "\(what) is writable by group or others" }
+        if info.st_mode & S_IFMT != (folder ? S_IFDIR : S_IFREG) {
+            return folder ? "\(what) is not a folder" : "\(what) is not a regular file"
+        }
         return nil
     }
 
