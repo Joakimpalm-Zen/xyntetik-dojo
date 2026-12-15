@@ -408,10 +408,12 @@ public enum Launcher {
     ///
     /// Three hosts start as before, each known by its own sign and none by "anything else", and never by
     /// words found somewhere in what the shim printed: no shim on the host (`command -v` fails); a shim
-    /// from before the call (status 2 and its usage line first); a shim whose Python is gone (status 127 or
-    /// 126, the shell's own for a command that is not there or cannot be run, with no word of the shim's
-    /// own and no traceback).
-    /// Such a host has no hooks with or without this.
+    /// from before the call (status 2 and its usage line first); a shim that cannot run on a host with no
+    /// python3 (`command -v` finds none). Such a host has no hooks with or without this.
+    ///
+    /// The status alone does not say the Python is gone (D92): the shell gives 126 or 127 as well for a shim
+    /// that is being written just then ("Text file busy") and for a broken interpreter. With a python3 on the
+    /// host such a shim is asked three times in all, a second apart, and then the pane does not start.
     ///
     /// The pane's line is fixed words and, for a refusal, the status number. What the shim said is never
     /// shown: a program on the port can answer with the request's headers, and the token is one of them.
@@ -420,8 +422,13 @@ public enum Launcher {
     /// apostrophe and no backslash: each would cost tens of bytes in the quoting a fish login shell needs.
     public static let reachCheck = [
         #"command -v dojo >/dev/null 2>&1 || exit 0"#,
-        #"all=$(dojo panes 2>&1); code=$?"#,
-        #"nl=$(echo; echo x); nl=${nl%x}; rest=$all; said=; known="#,
+        #"nl=$(echo; echo x); nl=${nl%x}; tries=0; unrun="#,
+        // 126 and 127 with not a word from the shim: the shell could not run it.
+        #"while :; do all=$(dojo panes 2>&1); code=$?; case $code in 126|127) ;; *) break;; esac; "#
+            + #"case "$nl$all" in *"${nl}dojo:"*|*Traceback*) break;; esac; "#
+            + #"command -v python3 >/dev/null 2>&1 || exit 0; "#
+            + #"tries=$((tries+1)); case $tries in 3) unrun=yes; break;; esac; sleep 1 2>/dev/null; done"#,
+        #"rest=$all; said=; known="#,
         // Line by line. The answer is any line of the exact shape the shim gives the caller's own pane: a
         // star, a name, a kind, a host and a state, five words and no more, then "queued=". Each is read by
         // its place: the name is one (the shim writes None for none), the kind is one the bus gives
@@ -437,12 +444,10 @@ public enum Launcher {
             + #""dojo: "*) case $said in "") said=$line;; esac;; esac; "#
             + #"case $rest in *"$nl"*) rest=${rest#*"$nl"};; *) break;; esac; done"#,
         #"case $code$known in 0yes) exit 0;; esac"#,
-        // No Python: the shell's own status for a command that is not there (127) or that cannot be run
-        // (126: a wrapper whose interpreter was removed), and not a word from the shim.
         // A shim from before the call: its usage line first, with its status for that.
-        #"case $code in 126|127) case "$nl$all" in *"${nl}dojo:"*|*Traceback*) ;; *) exit 0;; esac;; "#
-            + #"2) case $all in "usage: "*) exit 0;; esac;; esac"#,
+        #"case $code in 2) case $all in "usage: "*) exit 0;; esac;; esac"#,
         #"why="the answer was not from a bus that knows this pane""#,
+        #"case $unrun in yes) why="the dojo command on the host could not be run (status $code)";; esac"#,
         #"case $said in "dojo: bus not reachable"*) why="bus not reachable";; "#
             + #""dojo: bus refused ("*) n=${said#"dojo: bus refused ("}; n=${n%%")"*}; "#
             + #"case $n in ""|*[!0-9]*) why="bus refused";; *) why="bus refused ($n)";; esac;; esac"#,
