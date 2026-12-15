@@ -273,6 +273,8 @@ The keys are a Linux terminal's, where the Mac's are Cmd keys:
 | The next tab, the one before | Ctrl-PageDown, Ctrl-PageUp | Cmd-Shift-], Cmd-Shift-[ |
 | Bigger text, smaller, the default size | Ctrl-plus, Ctrl-minus, Ctrl-0 | Cmd-plus, Cmd-minus, Cmd-0 |
 
+Send now writes the key each harness has for it: Ctrl-X Ctrl-S for Claude, Enter for Codex, pi and Deshi, which take a message within the turn. Antigravity takes it after its current step, on Enter or Alt-M, whichever its Queued Messages setting makes the one that sends; Dojo reads that setting from `~/.gemini/antigravity-cli/settings.json` as the key is pressed. Where the setting is absent, or Antigravity runs on a host, Dojo goes by its documented default, Queue: if yours sends immediately without saying so there, this key queues the message. Nothing is written at a permission prompt.
+
 What differs, because the two systems do:
 
 - The app is one a machine: starting it again brings the open window to the front.

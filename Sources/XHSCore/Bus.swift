@@ -510,8 +510,9 @@ public final class Bus {
     /// approve, in a pane that has ended, and in the model server.
     @discardableResult
     public func sendNow(_ name: String) -> Bool {
-        guard let p = pane(named: name), let io = p.io, p.state != .prompt, p.state != .exited,
-              let keys = SendNow.keys(for: p.kind, busy: p.state == .running) else { return false }
+        guard let p = pane(named: name), let io = p.io, p.state != .prompt, p.state != .exited else { return false }
+        let agyNow = p.kind == .agy && p.host.isEmpty && SendNow.agySendsImmediately(agySettings)
+        guard let keys = SendNow.keys(for: p.kind, busy: p.state == .running, agySendsImmediately: agyNow) else { return false }
         noteOwnerInput(name, .submit)
         io.write(keys)
         return true
