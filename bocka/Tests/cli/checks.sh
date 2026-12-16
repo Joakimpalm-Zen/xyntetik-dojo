@@ -5,7 +5,10 @@
 set -u
 B=$1
 W=$(mktemp -d "${TMPDIR:-/tmp}/bocka-cli.XXXXXX")
-trap 'rm -rf "$W"' EXIT
+# SSH needs a short socket path even when HOME or TMPDIR is deep.
+cache=$(mktemp -d /tmp/bocka-cache.XXXXXX) || exit 1
+export BOCKA_CACHE_DIR="$cache"
+trap 'rm -rf "$W" "$cache"' EXIT
 export BOCKA_CONFIG_DIR="$W/config"
 export BOCKA_LOCK_DIR="$W/locks"
 unset BOCKA_STORE BOCKA_ACTOR DOJO_PANE DOJO_TOKEN
