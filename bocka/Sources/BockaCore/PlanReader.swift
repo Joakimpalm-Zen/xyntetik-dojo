@@ -24,6 +24,17 @@ public struct PlanLists: @unchecked Sendable {
     public var decisions: [DecisionGroup] = []
     public var claims: [Item] = []
 
+    /// Count all projects in one pass alongside the other lists. A sidebar repaint
+    /// should cost the number of projects, even if a hidden project is very large.
+    public struct Totals: Sendable {
+        public fileprivate(set) var total = 0, closed = 0, done = 0, reviewed = 0
+        public var open: Int { total - closed }
+    }
+    private var counts: [String: Totals] = [:]
+    public func totals(for project: String) -> Totals { counts[project] ?? Totals() }
+    public private(set) var projects: [Item] = []
+
+
     public init() {}
 
     public init(_ store: Store) {
@@ -31,6 +42,15 @@ public struct PlanLists: @unchecked Sendable {
         requests = store.ownerRequests()
         decisions = store.decisionQueue()
         claims = store.claims()
+        projects = store.projects
+        for item in store.items where item.kind != .project {
+            var count = counts[item.project] ?? Totals()
+            count.total += 1
+            if !item.status.isOpen { count.closed += 1 }
+            if item.status == .done { count.done += 1 }
+            if item.reviewed { count.reviewed += 1 }
+            counts[item.project] = count
+        }
     }
 }
 

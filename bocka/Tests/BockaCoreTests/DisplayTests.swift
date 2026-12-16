@@ -77,6 +77,25 @@ import Testing
         #expect(store.outlineChildren(of: "R1", showClosed: true).map(\.id) == ["R1.1", "R1.2", "R1.3"])
     }
 
+    @Test func sidebarCountsFollowTheReadAcrossEdits() throws {
+        var result = try importing("## R1 - One\n\n- [ ] R1.1 A.\n- [ ] R1.2 B.\n")
+        let before = PlanLists(store(of: result))
+        let index = try #require(result.items.firstIndex { $0.id == "R1.1" })
+        result.items[index].reviewed = true
+        result.items[index].status = .done
+        let store = store(of: result)
+        let after = PlanLists(store)
+        #expect(before.totals(for: "R").open == after.totals(for: "R").open + 1)
+        for project in ["R", "empty"] {
+            let counts = after.totals(for: project)
+            #expect(counts.open == store.openCount(project: project))
+            #expect(counts.closed == store.closedCount(project: project))
+            #expect(counts.done == store.doneCount(project: project))
+            #expect(counts.reviewed == store.reviewedCount(project: project).reviewed)
+            #expect(counts.total == store.reviewedCount(project: project).total)
+        }
+    }
+
     @Test func reviewedCountsPerProject() throws {
         var result = try importing("## R1 - One\n\n- [ ] R1.1 A.\n")
         result.items[result.items.firstIndex { $0.id == "R1.1" }!].reviewed = true

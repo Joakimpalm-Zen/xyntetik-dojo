@@ -124,12 +124,9 @@ final class LinuxModel {
     private var listsWithTheRead: PlanLists?
     private var mutator: Mutator? {
         didSet {
-            let lists = listsWithTheRead ?? PlanLists(store)
+            lists = listsWithTheRead ?? PlanLists(store)
             listsWithTheRead = nil
-            ready = lists.ready
             requests = lists.requests.filter { !($0.kind == .decision && $0.item.ownerDiscuss != nil) }
-            decisions = lists.decisions
-            claims = lists.claims
             if let id = selectedItem, store.item(id) == nil {
                 selectedItem = nil
             }
@@ -139,10 +136,11 @@ final class LinuxModel {
         }
     }
 
-    private(set) var ready = ReadyList()
+    private(set) var lists = PlanLists()
+    var ready: ReadyList { lists.ready }
     private(set) var requests: [OwnerRequest] = []
-    private(set) var decisions: [DecisionGroup] = []
-    private(set) var claims: [Item] = []
+    var decisions: [DecisionGroup] { lists.decisions }
+    var claims: [Item] { lists.claims }
     private(set) var log: [LogEntry] = []
     private(set) var overview = Overview()
     private(set) var lastLook: String?
@@ -580,7 +578,7 @@ final class LinuxModel {
             query = ""
             message = nil
             notice = nil
-            sidebar = opened.store.projects.first.map { .project($0.id) }
+            sidebar = lists.projects.first.map { .project($0.id) }
             // A copy changes only when this window fills it, and the window reads it again then.
             if !isShotMode, session == nil {
                 watcher = Gtk.watch(path: url.path) { [weak self] in
