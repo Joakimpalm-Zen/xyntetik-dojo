@@ -61,18 +61,35 @@ import Testing
     }
 
     /// Runs a program to its end without holding the main actor, which the bus answers on.
-    private func run(_ program: String, _ arguments: [String], _ environment: [String: String]) async throws -> Ran {
+    ///
+    /// The process says itself when it has ended, through its termination handler. Waiting for it with
+    /// `waitUntilExit` on another thread than the one that started it can miss the end on macOS and
+    /// never return. A program that runs longer than `limit` is stopped, and the result says so: a
+    /// stuck program fails its check and does not hang the run.
+    private func run(_ program: String, _ arguments: [String], _ environment: [String: String], in directory: URL? = nil,
+                     limit: TimeInterval = 120) async throws -> Ran {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: program)
         process.arguments = arguments
         process.environment = environment
+        if let directory { process.currentDirectoryURL = directory }
         let out = Pipe(), err = Pipe()
         process.standardOutput = out
         process.standardError = err
         process.standardInput = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try Self.start(process)
+        let pid = process.processIdentifier
         return await withCheckedContinuation { continuation in
             DispatchQueue.global().async {
+                // The reads below end when the program does, so ending the program is what a time limit is.
+                nonisolated(unsafe) var stopped = false
+                let watch = DispatchWorkItem {
+                    stopped = true
+                    kill(pid, SIGKILL)
+                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: watch)
                 // Both pipes are read to their ends before the wait, so a long answer cannot fill one.
                 let errors = DispatchQueue(label: "contract.stderr")
                 nonisolated(unsafe) var errData = Data()
@@ -83,10 +100,13 @@ import Testing
                 }
                 let outData = out.fileHandleForReading.readDataToEndOfFile()
                 done.wait()
-                process.waitUntilExit()
-                continuation.resume(returning: Ran(code: process.terminationStatus,
-                                                   out: String(decoding: outData, as: UTF8.self),
-                                                   err: String(decoding: errData, as: UTF8.self)))
+                let ended = exited.wait(timeout: .now() + 10) == .success
+                watch.cancel()
+                var said = String(decoding: errData, as: UTF8.self)
+                if stopped { said += "\n\(program) ran longer than \(Int(limit)) s and was stopped" }
+                if !ended { said += "\n\(program) closed its output and was not seen to end" }
+                continuation.resume(returning: Ran(code: stopped || !ended ? -1 : process.terminationStatus,
+                                                   out: String(decoding: outData, as: UTF8.self), err: said))
             }
         }
     }
@@ -98,6 +118,19 @@ import Testing
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         return what()
+    }
+
+    /// A program that does not end is stopped at the limit and its check fails; the run does not hang.
+    @Test func aProgramThatDoesNotEndIsStoppedAndSaidSo() async throws {
+        let began = Date()
+        let stuck = try await run("/bin/sleep", ["60"], ["PATH": "/usr/bin:/bin"], limit: 1)
+        #expect(stuck.code != 0)
+        #expect(stuck.err.contains("ran longer than 1 s and was stopped"), "\(stuck.all)")
+        #expect(Date().timeIntervalSince(began) < 30)
+        // and one that ends is told by its own end, however many are run one after another
+        for _ in 0..<50 {
+            #expect(try await run("/usr/bin/true", [], [:]).code == 0)
+        }
     }
 
     @Test func theSuitesProgramsHoldTheirContractsOverARealBus() async throws {
@@ -310,8 +343,8 @@ import Testing
         let port = try #require(server.port)
 
         let turn = try await run(deshi, ["--url", "http://127.0.0.1:\(modelPort)/v1", "--model", "test", "--no-session", "-p", "Say done."],
-                                 ["PATH": path, "HOME": root.path, "PWD": root.appendingPathComponent("work").path,
-                                  "DOJO_TOKEN": token, "DOJO_PORT": String(port), "DOJO_PANE": "agent"])
+                                 ["PATH": path, "HOME": root.path, "DOJO_TOKEN": token, "DOJO_PORT": String(port), "DOJO_PANE": "agent"],
+                                 in: root.appendingPathComponent("work"))
         #expect(turn.code == 0, "\(turn.all)")
         #expect(turn.out.contains("Done."), "\(turn.all)")
 
