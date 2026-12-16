@@ -154,6 +154,10 @@ jobs:
           key: deshi-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('deshi/Cargo.lock') }}
       - run: npm install --global @earendil-works/pi-coding-agent@1.7.0
       - run: cargo test --locked --all-targets
+      - name: compare crate licenses with every locked archive, including other platforms
+        run: |
+          cargo fetch --locked
+          python3 ../tools/notices.py --check-crates
       - name: offline parity
         env:
           CARGO_NET_OFFLINE: 'true'

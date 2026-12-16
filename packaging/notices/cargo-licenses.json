@@ -1,0 +1,25 @@
+{
+  "accepted": {
+    "Apache-2.0": "Carry the license and any notices, including bundled components.",
+    "BSD-3-Clause": "Carry attribution, disclaimer and non-endorsement clause.",
+    "BSL-1.0": "Boost Software License. Carry the grant and disclaimer.",
+    "CDLA-Permissive-2.0": "Carry the data agreement with the webpki-roots data.",
+    "ISC": "Carry the copyright and permission notice.",
+    "MIT": "Carry the copyright and permission notice.",
+    "MPL-2.0": "File-level copyleft. Include the exact source link for the unmodified crate.",
+    "Unicode-3.0": "Carry the Unicode copyright and permission notice."
+  },
+  "choices": {
+    "Apache-2.0 OR BSL-1.0": "Apache-2.0",
+    "Apache-2.0 OR ISC OR MIT": "MIT",
+    "Apache-2.0 OR MIT": "MIT",
+    "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT": "MIT",
+    "MIT OR Apache-2.0": "MIT",
+    "MIT OR Apache-2.0 OR LGPL-2.1-or-later": "MIT",
+    "MIT OR Apache-2.0 OR Zlib": "MIT",
+    "MIT/Apache-2.0": "MIT",
+    "Unlicense OR MIT": "MIT",
+    "Unlicense/MIT": "MIT",
+    "Zlib OR Apache-2.0 OR MIT": "MIT"
+  }
+}
