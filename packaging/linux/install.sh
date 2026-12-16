@@ -37,7 +37,7 @@ python3 "$root/packaging/linux/make-icon.py" "$icon" >/dev/null
 cat > "$launcher" <<LAUNCHER
 [Desktop Entry]
 Type=Application
-Name=Xyntetik Dojo
+Name=Dojo
 Comment=Run your coding agents as a team
 Exec=$lib/xyntetik-dojo
 Icon=com.xyntetik.dojo
@@ -48,4 +48,4 @@ LAUNCHER
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$data/applications" >/dev/null 2>&1 || true
 command -v gtk4-update-icon-cache >/dev/null 2>&1 && gtk4-update-icon-cache -q -t "$data/icons/hicolor" >/dev/null 2>&1 || true
 echo "installed $lib/xyntetik-dojo"
-echo "open Xyntetik Dojo from the applications menu, or run: xyntetik-dojo"
+echo "open Dojo from the applications menu, or run: xyntetik-dojo"
