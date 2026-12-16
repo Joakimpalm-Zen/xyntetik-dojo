@@ -35,75 +35,25 @@ enum SuitePrograms {
         var all: String { out + err }
     }
 
-    /// Runs a program to its end without holding the main actor, which a bus in the test answers on.
-    ///
-    /// Started with the core's own launcher and not with Foundation's `Process`. That one crashed here,
-    /// inside its `run()`, when programs were started from this helper while other tests ran (once under
-    /// load, and once on a hosted runner with none), and on macOS its `waitUntilExit` can miss a
-    /// program's end when asked from another thread than the one that started it. The launcher starts
-    /// the program in a session of its own with every other open file closed, notices its end on a
-    /// thread of its own, and can end it and all it started.
-    ///
-    /// The launcher gives a program no folder and no input of its own, so a one-line `sh` changes to
-    /// the folder first, takes its input from a file, and becomes the program. `input` is what the
-    /// program reads on its standard input, for one that is handed an event there. A program that runs
-    /// longer than `limit` is stopped, and the result says so: a stuck program fails its check and does
-    /// not hang the run.
+    /// Runs a program to its end without holding the main actor, which a bus in the test answers on:
+    /// `TestProgram.run` on a thread of its own. Always through its one-line `sh`, so that a program
+    /// that cannot be started gives a status and what the shell said, as the checks expect. `input` is
+    /// what the program reads on its standard input, for one that is handed an event there. A program
+    /// that runs longer than `limit` is stopped, and the result says so.
     static func run(_ program: String, _ arguments: [String], _ environment: [String: String], in directory: URL? = nil,
                     input: String? = nil, limit: TimeInterval = 120) async throws -> Ran {
-        let began = Date()
-        // What the program is to read stands in a file of its own, gone when the program has ended.
-        var given: URL?
-        if let input {
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("suite-input-\(UUID().uuidString)")
-            try Data(input.utf8).write(to: file)
-            given = file
-        }
-        defer { if let given { try? FileManager.default.removeItem(at: given) } }
-        let child = try Launcher.Detached(spawning: "/bin/sh",
-                                          ["-c", #"cd "$1" || exit 97; from="$2"; shift 2; exec "$@" < "$from""#, "sh",
-                                           directory?.path ?? ".", given?.path ?? "/dev/null", program] + arguments,
-                                          environment: environment, captureErrors: true)
-        // Threads of this helper's own, not the shared dispatch queues: on a busy machine those queues
-        // can be held for a long time by other tests, and a limit that waits for one of them is no limit.
-        let stopped = Flag()
-        let over = DispatchSemaphore(value: 0)
-        Thread.detachNewThread {
-            if over.wait(timeout: .now() + limit) == .timedOut {
-                stopped.set()
-                child.stop()
-            }
-        }
-        return await withCheckedContinuation { continuation in
+        try await withCheckedThrowingContinuation { continuation in
             Thread.detachNewThread {
-                // Both pipes are read to their ends, so a long answer cannot fill one.
-                nonisolated(unsafe) var errData = Data()
-                let done = DispatchSemaphore(value: 0)
-                Thread.detachNewThread {
-                    errData = child.errorOutput?.readDataToEndOfFile() ?? Data()
-                    done.signal()
-                }
-                let outData = child.output.readDataToEndOfFile()
-                done.wait()
-                child.outputEnded()
-                let code = child.exitCode(timeout: .now() + 10)
-                over.signal()
-                let seconds = Date().timeIntervalSince(began)
-                var said = String(decoding: errData, as: UTF8.self)
-                if stopped.isSet { said += "\n\(program) ran longer than \(Int(limit)) s and was stopped" }
-                if code == nil { said += "\n\(program) closed its output and was not seen to end" }
-                continuation.resume(returning: Ran(code: stopped.isSet ? -1 : code ?? -1,
-                                                   out: String(decoding: outData, as: UTF8.self), err: said, seconds: seconds))
+                continuation.resume(with: Result {
+                    let ended = try TestProgram.run(program, arguments, environment: environment, input: input.map { Data($0.utf8) },
+                                                    directory: directory?.path ?? ".", limit: limit)
+                    var said = ended.said
+                    if ended.stopped { said += "\n\(program) ran longer than \(Int(limit)) s and was stopped" }
+                    if ended.unseen { said += "\n\(program) closed its output and was not seen to end" }
+                    return Ran(code: ended.status, out: ended.text, err: said, seconds: ended.seconds)
+                })
             }
         }
-    }
-
-    /// Set from one thread and read from another.
-    private final class Flag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = false
-        func set() { lock.lock(); value = true; lock.unlock() }
-        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
     }
 
     /// A few lines that stand in for a model server: they list one model and answer every chat with

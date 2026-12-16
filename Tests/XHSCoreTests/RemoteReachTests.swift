@@ -245,20 +245,10 @@ import Testing
             for shell in shells {
                 for shim in [nil] + Shim.allCases.map({ Optional($0) }) {
                     try Self.install(shim, on: host)
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: shell)
-                    process.arguments = ["-c", Launcher.reachCheck]
-                    process.environment = ["PATH": host.remoteHome.appendingPathComponent(".dojo/bin").path + ":/usr/bin:/bin",
-                                           "DOJO_PANE": "claude-1", "DOJO_PORT": "50001", "DOJO_TOKEN": "tok",
-                                           "DOJO_TEST_SEEN": host.seen.path]
-                    let errors = Pipe()
-                    process.standardError = errors
-                    process.standardOutput = FileHandle.nullDevice
-                    process.standardInput = FileHandle.nullDevice
-                    try process.run()
-                    let said = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                    process.waitUntilExit()
-                    results.append((shell, shim, process.terminationStatus, said))
+                    let ended = try TestProgram.run(shell, ["-c", Launcher.reachCheck], environment: [
+                        "PATH": host.remoteHome.appendingPathComponent(".dojo/bin").path + ":/usr/bin:/bin",
+                        "DOJO_PANE": "claude-1", "DOJO_PORT": "50001", "DOJO_TOKEN": "tok", "DOJO_TEST_SEEN": host.seen.path])
+                    results.append((shell, shim, ended.status, ended.said))
                 }
             }
             return results

@@ -92,6 +92,35 @@ import Testing
         #expect(gone, "the sleeper was still there ten seconds after a limit of half a second")
     }
 
+    /// The limit keeps its time when the shared queues are all taken. It was a block on a shared queue,
+    /// which runs when a thread of that queue is free: with the queue's threads all busy, as on a
+    /// machine where much runs at once, a limit of half a second acted after a quarter of a minute, and a
+    /// host that never answers could hold a pane back far past its twenty seconds. In a process of its
+    /// own, since the test takes every thread of the shared queue.
+    @Test func theLimitKeepsItsTimeWhenTheSharedQueuesAreBusy() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardErrorContent]) {
+            let hold = DispatchSemaphore(value: 0)
+            for _ in 0..<600 { DispatchQueue.global().async { _ = hold.wait(timeout: .now() + 20) } }
+            Thread.sleep(forTimeInterval: 0.3)
+            guard let child = try? Launcher.Detached(spawning: "/bin/sleep", ["30"]) else {
+                fputs("the sleeper did not start\n", stderr)
+                exit(0)
+            }
+            let sleeper = child.pid
+            child.ifStillThere(after: 0.5) { $0.stop() }
+            let began = Date()
+            while kill(sleeper, 0) == 0, Date().timeIntervalSince(began) < 5 { Thread.sleep(forTimeInterval: 0.05) }
+            if kill(sleeper, 0) == 0 {
+                // Said, and the status left at 0: a failed exit test gives its caller nothing to read.
+                fputs("the sleeper was still there five seconds after a limit of half a second\n", stderr)
+                kill(sleeper, SIGKILL)
+            }
+            exit(0)
+        }
+        let said = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(said.isEmpty, "\(said)")
+    }
+
     private func standIn(_ body: String) throws -> String {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-ssh-\(UUID().uuidString)")
         try writeScript(file, body)

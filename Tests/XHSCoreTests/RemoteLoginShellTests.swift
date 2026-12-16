@@ -145,12 +145,12 @@ import Testing
             guard let child = Launcher.Detached(local, shell, environment: environment, errors: errors.path, qos: QOS_CLASS_UTILITY) else {
                 throw CocoaError(.executableLoad)
             }
-            let stuck = DispatchWorkItem { child.stop() }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: stuck)
+            // A limit that does not hold the shell once it has ended. A work item on a queue did, also
+            // after it was cancelled: every case kept its pipe open for the thirty seconds.
+            child.ifStillThere(after: 30) { $0.stop() }
             _ = child.output.readDataToEndOfFile()
             child.outputEnded()
             lastStatus = child.exitCode()
-            stuck.cancel()
             lastErrors = (try? String(contentsOf: errors, encoding: .utf8)) ?? ""
             guard let folder = fm.contents(atPath: seen.path + ".folder"), let argv = fm.contents(atPath: seen.path + ".argv"),
                   let env = fm.contents(atPath: seen.path + ".env") else { return nil }
@@ -351,19 +351,9 @@ import Testing
             var readings: [(what: String, read: [String])] = []
             for shell in Self.shellsHere {
                 for command in [line, "exec " + shell + " -c " + Shell.quoteAnyShell(line)] {
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: shell)
-                    process.arguments = ["-c", command]
-                    process.environment = ["PATH": "/usr/bin:/bin", "HOME": NSTemporaryDirectory(), "LANG": "en_US.UTF-8"]
-                    process.standardInput = FileHandle.nullDevice
-                    process.standardError = FileHandle.nullDevice
-                    let out = Pipe()
-                    process.standardOutput = out
-                    process.qualityOfService = .utility
-                    try process.run()
-                    let data = out.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-                    var read = String(decoding: data, as: UTF8.self).components(separatedBy: "\0")
+                    let ended = try TestProgram.run(shell, ["-c", command], environment: ["PATH": "/usr/bin:/bin", "HOME": NSTemporaryDirectory(),
+                                                                                      "LANG": "en_US.UTF-8"], utility: true)
+                    var read = ended.text.components(separatedBy: "\0")
                     if read.last == "" { read.removeLast() }
                     readings.append(("\(shell), \(command == line ? "quoted once" : "quoted twice")", read))
                 }
@@ -401,19 +391,9 @@ import Testing
         let levels = [line, zsh + Shell.quoteAnyShell(line), zsh + Shell.quoteAnyShell(zsh + Shell.quoteAnyShell(line))]
         let readings: [[String]] = try await awayFromTheTests {
             try levels.map { command in
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-                process.arguments = ["-f", "-o", "MAGIC_EQUAL_SUBST", "-c", command]
-                process.environment = ["PATH": "/usr/bin:/bin", "HOME": NSTemporaryDirectory()]
-                process.standardInput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                let out = Pipe()
-                process.standardOutput = out
-                process.qualityOfService = .utility
-                try process.run()
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                var read = String(decoding: data, as: UTF8.self).components(separatedBy: "\0")
+                let ended = try TestProgram.run("/bin/zsh", ["-f", "-o", "MAGIC_EQUAL_SUBST", "-c", command],
+                                                environment: ["PATH": "/usr/bin:/bin", "HOME": NSTemporaryDirectory()], utility: true)
+                var read = ended.text.components(separatedBy: "\0")
                 if read.last == "" { read.removeLast() }
                 return read
             }

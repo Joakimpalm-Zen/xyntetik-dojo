@@ -503,7 +503,11 @@ public enum Launcher {
         // started the program, misses the end now and then on macOS, and the pane then never started.
         let (output, errors, status): (String, String, Int32) = await withCheckedContinuation { continuation in
             let answer = Once(continuation)
-            DispatchQueue.global().async {
+            // Read on a thread of its own, and not by a block on the shared queue, which runs when one
+            // of that queue's threads is free. The time limit below keeps its time on a thread of its
+            // own: with the queue's threads all taken, the limit came before anyone had begun to read,
+            // and answered "no answer" for a host that had answered at once.
+            Thread.detachNewThread {
                 let data = child.output.readDataToEndOfFile()
                 let errData = child.errorOutput?.readDataToEndOfFile() ?? Data()
                 child.outputEnded()
@@ -539,7 +543,9 @@ public enum Launcher {
         guard let child = Detached(loginShell, ["-l", "-i", "-c", command]) else { return false }
         return await withCheckedContinuation { continuation in
             let answer = Once(continuation)
-            DispatchQueue.global().async {
+            // Read on a thread of its own, as the host's answer above and for the same reason: the limit
+            // answered no for a program that had listed the flag at once.
+            Thread.detachNewThread {
                 let data = child.output.readDataToEndOfFile()
                 child.outputEnded()
                 answer.give(String(decoding: data, as: UTF8.self).contains(flag))
@@ -679,14 +685,27 @@ public enum Launcher {
             lock.unlock()
         }
 
-        /// A time limit: `act` runs after `seconds` if the program is still held by whoever reads it, and
-        /// is given the program to end. The wait itself does not hold the program. It once did, as a
-        /// block on a queue that kept the program until the time ran out: a program that had answered at
-        /// once and been let go still kept its pipes open for the whole limit, two files for twenty
-        /// seconds after every probe of a host. Whoever waits for the program's answer holds it for as
-        /// long as there is anything to end; when they are done, nothing is left for the limit to do.
+        /// A time limit: `act` runs after `seconds` if the program has not been reaped by then and is
+        /// still held by whoever reads it or still running, and is given the program to end.
+        ///
+        /// The wait does not hold the program. It once did, as a block on a queue that kept the program
+        /// until the time ran out: a program that had answered at once and been let go still kept its
+        /// pipes open for the whole limit, two files for twenty seconds after every probe of a host.
+        /// Whoever waits for the program's answer holds it for as long as there is anything to end, and
+        /// so does the thread that waits for its end while it runs.
+        ///
+        /// The wait is a thread of its own and not a block on a shared queue. Such a block runs when one
+        /// of the queue's threads is free: with all of them busy, a limit of half a second was seen to
+        /// act after a quarter of a minute. The thread ends as soon as the program is reaped, so a
+        /// program that answers at once costs no thread for the rest of its limit.
         func ifStillThere(after seconds: TimeInterval, _ act: @escaping @Sendable (Detached) -> Void) {
-            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [weak self] in
+            let gone = gone
+            Thread.detachNewThread { [weak self] in
+                if gone.wait(timeout: .now() + seconds) == .success {
+                    // reaped: nothing is left to end. The word is passed on to whoever else waits for it.
+                    gone.signal()
+                    return
+                }
                 if let self { act(self) }
             }
         }

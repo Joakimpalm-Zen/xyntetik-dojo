@@ -68,24 +68,21 @@ import Testing
     }
 
     /// A separate process using the record's lock protocol. Its home and every output stay in this rig.
-    func lockedProcess(afterLock: String, arguments: [String] = []) throws -> Process {
+    func lockedProcess(afterLock: String, arguments: [String] = []) throws -> Launcher.Detached {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let child = Process()
-        child.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        child.environment = ["HOME": folder.path, "TMPDIR": folder.path, "PATH": "/usr/bin:/bin"]
-        child.arguments = ["-c", """
+        let child = try TestProgram.start("/usr/bin/python3", ["-c", """
         import fcntl, signal, sys, time
         lock = open(sys.argv[1], "a+b")
         fcntl.flock(lock, fcntl.LOCK_EX)
         sys.stdout.buffer.write(b"x")
         sys.stdout.buffer.flush()
         \(afterLock)
-        """, folder.appendingPathComponent(".writer.lock").path] + arguments
-        let ready = Pipe()
-        child.standardOutput = ready
-        try child.run()
-        let byte = try ready.fileHandleForReading.read(upToCount: 1)
+        """, folder.appendingPathComponent(".writer.lock").path] + arguments,
+                                          environment: ["HOME": folder.path, "TMPDIR": folder.path, "PATH": "/usr/bin:/bin"])
+        let byte = try child.output.read(upToCount: 1)
         #expect(byte == Data("x".utf8))
+        // Nothing more is read from it: it may be reaped as soon as it has ended.
+        child.outputEnded()
         return child
     }
 
@@ -101,13 +98,10 @@ import Testing
         with open(sys.argv[2], "ab") as record:
             record.write(sys.argv[3].encode() + b"\\n")
         """, arguments: [file.path, String(decoding: raw, as: UTF8.self)])
-        defer {
-            if child.isRunning { child.terminate() }
-            child.waitUntilExit()
-        }
+        // Ends it if the test leaves early; nothing to do once it has ended by itself.
+        defer { child.stop() }
         record.append(["op": "after"])
-        child.waitUntilExit()
-        #expect(child.terminationStatus == 0)
+        #expect(child.exitCode() == 0)
         #expect(lines().compactMap { $0["op"] as? String } == ["first", "other process", "after"])
         #expect(lines().last?["prev"] as? String == BusRecord.hash(raw))
     }
@@ -116,8 +110,8 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         record.append(["op": "before"])
         let child = try lockedProcess(afterLock: "signal.pause()")
-        kill(child.processIdentifier, SIGKILL)
-        child.waitUntilExit()
+        kill(child.pid, SIGKILL)
+        _ = child.exitCode()
         // The sidecar is still there, but only the kernel lock conveys ownership.
         #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent(".writer.lock").path))
         record.append(["op": "after"])

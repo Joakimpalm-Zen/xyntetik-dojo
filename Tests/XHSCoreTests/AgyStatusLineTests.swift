@@ -29,20 +29,11 @@ import Testing
         let shim = Self.shim
         return await withCheckedContinuation { continuation in
             DispatchQueue.global().async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-                process.arguments = ["python3", shim, "statusline", "agy"]
-                process.environment = environment
-                let input = Pipe(), output = Pipe()
-                process.standardInput = input
-                process.standardOutput = output
-                process.standardError = FileHandle.nullDevice
-                guard (try? process.run()) != nil else { return continuation.resume(returning: (-1, "")) }
-                input.fileHandleForWriting.write(Data(stdin.utf8))
-                try? input.fileHandleForWriting.close()
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                continuation.resume(returning: (process.terminationStatus, String(decoding: data, as: UTF8.self)))
+                guard let ended = try? TestProgram.run("/usr/bin/env", ["python3", shim, "statusline", "agy"],
+                                                       environment: environment, input: Data(stdin.utf8)) else {
+                    return continuation.resume(returning: (-1, ""))
+                }
+                continuation.resume(returning: (ended.status, ended.text))
             }
         }
     }
