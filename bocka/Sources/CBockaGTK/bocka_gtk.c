@@ -267,6 +267,9 @@ int bocka_test_find(GtkWidget *root, const char *css_class, const char *label, i
     int left = nth;
     GtkWidget *found = test_find_under(root, css_class, label, &left);
     if (!found) return 0;
+    // A mapped control can still be waiting for its first allocation.
+    // Publishing its origin would send the click to the window corner.
+    if (gtk_widget_get_width(found) <= 0 || gtk_widget_get_height(found) <= 0) return 0;
     GtkNative *native = gtk_widget_get_native(found);
     if (!native) return 0;
     graphene_point_t middle = GRAPHENE_POINT_INIT(gtk_widget_get_width(found) / 2.0f, gtk_widget_get_height(found) / 2.0f), out;

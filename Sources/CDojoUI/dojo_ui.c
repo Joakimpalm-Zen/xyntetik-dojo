@@ -606,6 +606,9 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
         if (list && list->len > 0) widget = ((DojoPane *)g_ptr_array_index(list, 0))->term;
     } else if (g_strcmp0(what, "close") == 0) widget = test_find_class(app->window, "close");
     if (!widget || !gtk_widget_get_mapped(widget)) return 0;
+    // A mapped control can still be waiting for its first allocation.
+    // Publishing its origin would send the click to the window corner.
+    if (gtk_widget_get_width(widget) <= 0 || gtk_widget_get_height(widget) <= 0) return 0;
     GtkNative *native = gtk_widget_get_native(widget);
     if (!native) return 0;
     graphene_point_t middle = GRAPHENE_POINT_INIT(gtk_widget_get_width(widget) / 2.0f, gtk_widget_get_height(widget) / 2.0f), out;
