@@ -17,6 +17,43 @@ enum KeyMonitor {
             guard let model else { return event }
             return handle(event, in: event.window, isKey: event.window?.isKeyWindow == true, model: model) ? nil : event
         }
+        // The press is only seen here, never taken: what was clicked still gets its click.
+        _ = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak model] event in
+            if let model { pressed(at: event.locationInWindow, in: event.window, model: model) }
+            return event
+        }
+    }
+
+    /// A press in the plan's part of its window that lands on no text field takes the keys from
+    /// whatever had them: a field of the plan's own (its search field), or something of the app's the
+    /// plan is a part of (a terminal). Without it a click on an item chose the item and the next
+    /// letter still went to that field. A press on a field is the field's own business.
+    /// `point` is in the window's measures. Returns whether the keys were taken.
+    @discardableResult
+    static func pressed(at point: NSPoint, in window: NSWindow?, model: AppModel) -> Bool {
+        guard let window, window === model.planWindow, window.attachedSheet == nil,
+              let (planWindow, frame) = PlanEvents.area(model), planWindow === window,
+              PlanArea.holds(click: point, area: frame) else { return false }
+        if isTextField(hit(point, in: window)) { return false }
+        // nothing has them already
+        guard window.firstResponder !== window else { return false }
+        return window.makeFirstResponder(nil)
+    }
+
+    /// What a press at `point` lands on, if it is a view of AppKit's own.
+    static func hit(_ point: NSPoint, in window: NSWindow) -> NSView? {
+        guard let content = window.contentView else { return nil }
+        return content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+    }
+
+    /// A text field, a text view, or something inside one (the editor a field being edited stands in).
+    static func isTextField(_ view: NSView?) -> Bool {
+        var at = view
+        while let here = at {
+            if here is NSText || here is NSTextField { return true }
+            at = here.superview
+        }
+        return false
     }
 
     /// True when the key was used. The self-test passes it events it makes itself, posted nowhere, and
@@ -91,7 +128,7 @@ enum PlanEvents {
     }
 
     /// The plan's part of its window, in the window's own measures, or nil while it is not shown.
-    private static func area(_ model: AppModel?) -> (window: NSWindow, frame: NSRect)? {
+    static func area(_ model: AppModel?) -> (window: NSWindow, frame: NSRect)? {
         guard let view = model?.planArea, let window = view.window, !view.isHiddenOrHasHiddenAncestor else { return nil }
         return (window, view.convert(view.bounds, to: nil))
     }
@@ -128,9 +165,17 @@ struct PlanWindowReader: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let window { model?.planWindow = window }
             // This view is the background of the plan's content: where it is, the plan is.
-            model?.planArea = window == nil ? nil : self
+            if let window {
+                model?.planWindow = window
+                model?.planArea = self
+            } else if model?.planArea === self {
+                // A reader that leaves takes back only its own word. When one page gives way to another
+                // (the page that says a plan is being fetched, to the plan) the new page's reader can be
+                // in the window before the old one has left; the old one then cleared the word the new
+                // one had just set, and a plan with no place in the window takes no key in another app.
+                model?.planArea = nil
+            }
         }
     }
 

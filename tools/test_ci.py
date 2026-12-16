@@ -17,6 +17,11 @@ class Changes(unittest.TestCase):
                          {"linux", "bocka-linux", "deshi-linux", "contracts"})
         self.assertEqual(self.jobs("Sources/a", "docs/a"), {"ci", "linux", "contracts"})
 
+    def test_host_builds_when_embedded_plan_changes(self):
+        for path in ("bocka/Package.swift", "bocka/Sources/BockaGTK/PlanPart.swift",
+                     "bocka/Sources/BockaCore/PlanReader.swift"):
+            self.assertIn("linux", self.jobs(path), path)
+
     def test_packaging(self):
         for path in ("packaging/linux/a", "Package.resolved", "Package.swift", "tools/dojo-mcp.py",
                      "THIRD-PARTY-NOTICES"):

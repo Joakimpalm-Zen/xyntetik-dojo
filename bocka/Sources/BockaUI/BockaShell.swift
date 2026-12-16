@@ -55,16 +55,19 @@ public enum BockaHost {
         }
 
         public var body: some View {
-            ContentView()
+            // The paper is light whatever the app's look, so everything of the system's own on it has
+            // to be drawn for a light ground too. Bocka's own app sets the whole app light; here only
+            // the plan's part is the plan's to set. The colour scheme alone reaches the controls
+            // SwiftUI draws (a check box, a field) but not what AppKit draws by its own look (the line
+            // between two panes was black on a dark system): so the plan's part is a view of its own
+            // with the light look set on it, and what it opens as a window of its own (a sheet, the
+            // question about an unsaved edit) sets it on that window.
+            LightPart(content: ContentView()
                 .environmentObject(model)
                 .font(Theme.body)
                 .foregroundStyle(Color(Theme.ink))
                 .tint(Color(Theme.controlTint))
-                // The paper is light whatever the app's look, so the system's own controls on it (a
-                // check box, a field) have to be drawn for a light ground too: on a Mac in dark mode a
-                // check box drawn for the dark look had a tick that could hardly be seen on the paper.
-                // Bocka's own app sets the whole app light; here only this view is the plan's to set.
-                .environment(\.colorScheme, .light)
+                .environment(\.colorScheme, .light))
         }
     }
 
@@ -118,6 +121,20 @@ public enum BockaHost {
         }
     }
 
+    public static func selectedItem(_ model: AppModel) -> WorkerItem? {
+        guard let id = model.selectedItem, let item = model.store.item(id),
+              let address = model.session?.plan.text ?? model.storeURL?.path else { return nil }
+        return WorkerItem(item: item, store: address, config: model.config)
+    }
+
+    /// The same ID can exist in two plans. Never navigate by ID alone.
+    public static func reveal(_ model: AppModel, id: String, store: String) -> Bool {
+        guard (model.session?.plan.text ?? model.storeURL?.path) == store,
+              model.store.item(id) != nil else { return false }
+        model.openInPlace(id)
+        return true
+    }
+
     /// The plan's keys: the plain letters (a status letter, Escape) and the command keys that are the
     /// plan's alone (`PlanKeys`). Once for a model. They act only while the focus stands in the plan's
     /// part of its window; every other key is the app's.
@@ -126,7 +143,9 @@ public enum BockaHost {
     }
 
     /// What is not saved in the plan, as one line, or nil when nothing is: for an app that wants to
-    /// turn to the plan before `mayLeave` asks about it.
+    /// turn to the plan before `mayLeave` asks about it. An editor that is open counts, whether
+    /// anything in it was changed or not: that is when `mayLeave` asks, in Bocka's own window too,
+    /// and the two must agree or the app would not turn to the plan before the question.
     public static func unsavedEdits(_ model: AppModel) -> String? {
         model.unsavedQuestion?.text
     }
@@ -143,6 +162,52 @@ public enum BockaHost {
         model.rememberLookOnLeaving()
         model.flushPush(waiting: true)
     }
+}
+
+/// The plan's part of another app's window as a view of AppKit's own, with the light look set on it:
+/// everything under it is drawn light, whatever the app's and the system's look.
+struct LightPart<Content: View>: NSViewRepresentable {
+    let content: Content
+
+    func makeNSView(context: Context) -> NSHostingView<Content> {
+        let view = NSHostingView(rootView: content)
+        view.appearance = NSAppearance(named: .aqua)
+        // The part is as large as the app makes it, not as large as its content would like to be.
+        view.sizingOptions = []
+        return view
+    }
+
+    func updateNSView(_ view: NSHostingView<Content>, context: Context) {
+        view.rootView = content
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSHostingView<Content>, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 900, height: 600))
+    }
+}
+
+/// For what the plan opens as a window of its own in another app (a sheet): that window gets the
+/// light look. Never the app's window the plan is a part of.
+struct LightWindow: NSViewRepresentable {
+    let model: AppModel
+
+    final class Marker: NSView {
+        weak var model: AppModel?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, let model, model.isHosted, let apps = model.planWindow, window !== apps else { return }
+            window.appearance = NSAppearance(named: .aqua)
+        }
+    }
+
+    func makeNSView(context: Context) -> Marker {
+        let view = Marker()
+        view.model = model
+        return view
+    }
+
+    func updateNSView(_ view: Marker, context: Context) {}
 }
 
 public final class BockaDelegate: NSObject, NSApplicationDelegate {

@@ -45,6 +45,9 @@ typedef struct {
     char *(*add)(void *ctx, const char *kind, const char *host, const char *folder, const char *name, int unrestricted, int unattended);
     // The saved-panes bar: reopen (1) or dismiss (0).
     void (*saved)(void *ctx, int reopen);
+    // The window is asked to close, before anything else is asked or ended: 0 keeps it open, and the app
+    // has said why.
+    int (*may_close)(void *ctx);
     // The window is closing: 1 lets it.
     int (*closing)(void *ctx);
     // The window came to the front.
@@ -60,6 +63,8 @@ typedef struct {
     void (*choose_context)(void *ctx, const char *context);
     // The text size keys: 1 bigger, -1 smaller, 0 the default size.
     void (*zoom)(void *ctx, int step);
+    // The plan's tab came to show: the time to give the plan the keys.
+    void (*plan_shown)(void *ctx);
     // How many sessions are still running, for the question before the window closes.
     int (*live)(void *ctx);
     // D77: the screen's state changed, as the session bus says it: mutter's PowerSaveMode (-1 unsupported,
@@ -104,6 +109,7 @@ typedef struct {
     void (*set_read)(void *ctx, const char *other, int allowed);
     // A Runner strip's Reopen: connect again and resume the session.
     void (*reopen)(void *ctx);
+    void (*issue)(void *ctx);
 } DojoPaneCallbacks;
 
 // Runs the application until its window closes. Returns its exit status. A unique application is one a
@@ -115,12 +121,33 @@ void dojo_app_get_size(DojoApp *app, int *width, int *height, int *maximized);
 // Keeps the machine from going to sleep by itself while agents run (1), or lets it again (0).
 void dojo_app_hold_awake(DojoApp *app, int hold, const char *reason);
 void dojo_app_quit(DojoApp *app);
+// The app's window, a GtkWindow, for what opens a dialog of its own over it. Untyped, as the widgets
+// below are: this header names no GTK type, and the plan's package reaches GTK by a way of its own.
+void *dojo_app_window(DojoApp *app);
+// The plan: Bocka's part of the window, on a tab of its own before All. `bar` is its controls and
+// `content` everything else, two GtkWidgets made by Bocka's package; they are the window's from here on.
+void dojo_app_set_plan(DojoApp *app, void *bar, void *content);
+// Shows the plan's tab, and whether it is the one that shows.
+void dojo_app_show_plan(DojoApp *app);
+int dojo_app_shows_plan(DojoApp *app);
+// For a check that drives the real window with clicks and keys (DOJO_SMOKE_DRIVEN). The middle of one
+// of the window's own things, in the coordinates of the window's surface, which are the screen's in
+// an X server with no window manager: "planTab", "allTab", "pane" (the first pane's terminal) or
+// "close" (the window's close button). Returns 0 when it is not on the screen.
+int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y);
+// How many of the app's windows are up: more than one while a question is asked.
+int dojo_app_test_windows(void);
 // D77: the window's content shows and paints (1), or is hidden so that the window commits no frames (0).
 // The panes' programs and terminals run on; a hidden pane keeps its size.
 void dojo_app_set_painting(DojoApp *app, int paints);
 // The frames the window has rendered since it opened (its popovers' too), for the launch proof.
 unsigned long dojo_app_frames(DojoApp *app);
 // A line under the title bar for what the owner should see; empty hides it.
+// The horizontally scrollable row of live budgets. Labels are plain text.
+void dojo_usage_clear(DojoApp *app);
+void dojo_usage_pane(DojoApp *app, const char *name, const char *summary);
+void dojo_usage_field(DojoApp *app, const char *window, const char *amount, double fraction, int warn);
+
 void dojo_app_set_problem(DojoApp *app, const char *text);
 // The bar that offers the panes of the last run; empty hides it.
 void dojo_app_set_saved(DojoApp *app, const char *text);
@@ -153,6 +180,7 @@ void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
 // The header and the tab: the name; the words beside it and the note before the state, both as Pango
 // markup; the state's raw name, which picks the dot's colour; the word shown for the state; and whether
 // the pane has something the owner has not seen, which marks its tab.
+void dojo_pane_link(DojoPane *pane, const char *id);
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
                           const char *state, const char *state_word, int unseen);
 // What the pane says it is working on (D15), in a capsule beside its name and, shorter, on its tab; empty

@@ -112,6 +112,13 @@ final class Host {
 
         gtk_window_set_child(asWindow, column)
         gtk_window_present(asWindow)
+        // A newly mapped button has no click target until GTK lays it out.
+        let pending = gtk_button_new_with_label("Pending layout")!
+        gtk_box_append(cast(strip, to: GtkBox.self), pending)
+        if gtk_widget_get_width(pending) == 0 || gtk_widget_get_height(pending) == 0 {
+            precondition(place("", "Pending layout") == nil, "reported a click before layout")
+        }
+        gtk_box_remove(cast(strip, to: GtkBox.self), pending)
         show("plan")
         if stateFile != nil {
             _ = bocka_timeout_add(100, context { [unowned self] in self.write(); return 1 }, ask, free)

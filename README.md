@@ -52,6 +52,12 @@ Dojo runs on macOS and on Ubuntu. The steps for [Ubuntu](#install-ubuntu) follow
 
 This repository also contains [Bocka](bocka/README.md) for managing a shared plan and [Deshi](deshi/README.md) for local coding. Both commands build independently. From the repository root, run `swift build --package-path bocka -c release --product bocka` or `cargo build --manifest-path deshi/Cargo.toml --release --locked`. The binaries are `bocka/.build/release/bocka` and `deshi/target/release/deshi`.
 
+The embedded plan and worker require the suite build (0.4.0 or later). Earlier packages contain the desktop alone. For a source build, put the `bocka` and `deshi` commands on your login shell's `PATH`. Install ripgrep for the small worker's `rg` searches. The Ubuntu package recommends it.
+
+Open **Bocka** in the tab strip to work on the plan selected with `bocka use`. You can also choose a plan from that tab. On macOS press **Command+B** for the plan and **Command+1** for the pane grid. On Linux use **Alt+B** and **Alt+1**. Dojo checks for unsaved plan edits before it asks about closing running sessions.
+
+To work on a Bocka item, select it, choose **Start Deshi** and confirm the local checkout. A matching recent checkout is suggested when the item or its project names a repository. The new pane uses normal permission prompts. Its item button takes you back to the original item while that plan is open. The session gets `BOCKA_STORE` and `BOCKA_ITEM`, so `bocka show "$BOCKA_ITEM"` reads the linked item. Starting the pane does not claim it.
+
 Run `make test-all` to test the three components and their interfaces. The offline parity check uses Pi 1.7.0. The suite uses temporary plans and sessions, and a stand-in model server.
 
 ### macOS
@@ -65,7 +71,9 @@ xyntetik-dojo    # opens the app
 
 Homebrew builds the app from this source on your Mac, which takes a few minutes, and keeps it in its own folder. `brew upgrade xyntetik-dojo` gets a newer version; macOS then asks again for the Desktop, Documents and the local network, because each build is signed on your Mac.
 
-Or build it yourself, which puts the app in /Applications:
+For a source build, use the Command Line Tools and Python 3.11 or newer. The build reads the dependency locks with Python’s `tomllib`. Check `python3 --version` in the same shell you use to build.
+
+To install the app in /Applications from source, run
 
 ```sh
 git clone https://github.com/Joakimpalm-Zen/xyntetik-dojo.git
@@ -75,7 +83,7 @@ make install    # builds the app and puts it in /Applications; make run opens it
 
 Or let the agent you already have do it. Paste this into Claude Code, Codex, Antigravity or pi:
 
-> Install Xyntetik Dojo on this Mac: clone https://github.com/Joakimpalm-Zen/xyntetik-dojo.git, run `make install` in it (it needs the Command Line Tools and python3; tell me if either is missing), then open /Applications/XyntetikDojo.app and tell me what it asked for on first run.
+> Install Dojo on this Mac. Check for the Command Line Tools and Python 3.11 or newer. Tell me if either is missing. Clone https://github.com/Joakimpalm-Zen/xyntetik-dojo.git and run `make install` in it. Then open /Applications/XyntetikDojo.app and tell me what it asked for on first run.
 
 <a id="install-ubuntu"></a>
 ### Ubuntu
@@ -197,4 +205,4 @@ Reconnecting or reopening a saved worker restores its mode, including Unattended
 - **Start a new task** with `dojo send worker --new-task <text>` for a Deshi pane named `worker`. Use `-` to read from standard input. If a coordinator is marked, only that pane can start a new task. The bus waits for the worker to go idle and creates a single-use ticket at delivery. Deshi redeems it with its pane token and starts a fresh session. Unused tickets expire when the session changes or the worker exits.
 - **Follow up** with a plain send or a typed assignment. In the worker pane, Ctrl-Enter on Linux or Cmd-Return on macOS submits your draft immediately. A peer message never grants approval.
 - **Summarize between jobs** from the designated coordinator with exactly `dojo send worker /compact`. The worker must be idle with an empty composer. Wait for compaction to finish before sending the next job.
-- **Check progress** with `dojo state worker` for the session and any unfinished stop reason, count and limit. Local pane labels show open Bocka claims and an optional note. The usage balances in `dojo panes` and `dojo state` come from recognized Claude Code, Codex and agy status lines. Deshi has no such meter in Dojo.
+- **Check progress** with `dojo state worker` for the session and any unfinished stop reason, count and limit. Local pane labels show open Bocka claims and an optional note. The strip below the tabs shows five-hour and weekly balances for all live metered panes. Scroll sideways to see more. Below 15% the amount is highlighted, and a known reset appears beside it. An empty window says **out**. A question mark means the pane did not show a readable figure. The usage balances in `dojo panes` and `dojo state` come from recognized Claude Code, Codex and agy status lines. Deshi has no such meter in Dojo.

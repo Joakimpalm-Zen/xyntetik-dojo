@@ -85,7 +85,7 @@ void bocka_scrolled_set_vscroll(GtkWidget *widget, double value);
 void bocka_box_clear(GtkWidget *box);
 
 // Dialogs, clipboard, desktop integration
-void bocka_pick_folder(GtkWindow *parent, const char *title, void *ctx, BockaStrFn cb, BockaFreeFn free_ctx);
+void bocka_pick_folder(GtkWindow *parent, const char *title, const char *initial, void *ctx, BockaStrFn cb, BockaFreeFn free_ctx);
 void bocka_pick_file(GtkWindow *parent, const char *title, void *ctx, BockaStrFn cb, BockaFreeFn free_ctx);
 void bocka_alert_unsaved(GtkWindow *parent, const char *heading, const char *body, void *ctx, BockaIntFn cb, BockaFreeFn free_ctx);
 void bocka_set_clipboard(GtkWidget *widget, const char *text);

@@ -267,6 +267,9 @@ int bocka_test_find(GtkWidget *root, const char *css_class, const char *label, i
     int left = nth;
     GtkWidget *found = test_find_under(root, css_class, label, &left);
     if (!found) return 0;
+    // A mapped control can still be waiting for its first allocation.
+    // Publishing its origin would send the click to the window corner.
+    if (gtk_widget_get_width(found) <= 0 || gtk_widget_get_height(found) <= 0) return 0;
     GtkNative *native = gtk_widget_get_native(found);
     if (!native) return 0;
     graphene_point_t middle = GRAPHENE_POINT_INIT(gtk_widget_get_width(found) / 2.0f, gtk_widget_get_height(found) / 2.0f), out;
@@ -1002,11 +1005,16 @@ static void on_folder_picked(GObject *source, GAsyncResult *res, gpointer user_d
     g_object_unref(source);
 }
 
-void bocka_pick_folder(GtkWindow *parent, const char *title, void *ctx, BockaStrFn cb, BockaFreeFn free_ctx) {
+void bocka_pick_folder(GtkWindow *parent, const char *title, const char *initial, void *ctx, BockaStrFn cb, BockaFreeFn free_ctx) {
     GtkFileDialog *dialog = gtk_file_dialog_new();
     if (title) gtk_file_dialog_set_title(dialog, title);
     CallbackBox *box = callback_box_new(ctx, free_ctx);
     box->fn1 = (void *)cb;
+    if (initial) {
+        GFile *folder = g_file_new_for_path(initial);
+        gtk_file_dialog_set_initial_folder(dialog, folder);
+        g_object_unref(folder);
+    }
     gtk_file_dialog_select_folder(dialog, parent, NULL, on_folder_picked, box);
 }
 
@@ -1186,6 +1194,7 @@ struct BockaWatcher {
     int fd;
     guint fd_source;
     guint debounce_source;
+    guint retry_source;
     char *root;
     GHashTable *wd_to_path;
     void *ctx;
@@ -1195,10 +1204,19 @@ struct BockaWatcher {
 
 static const uint32_t WATCH_MASK = IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM | IN_CREATE | IN_DELETE | IN_MODIFY;
 
+static gboolean watcher_retry(gpointer data);
+
+static void watcher_missing(BockaWatcher *w) {
+    if (!w->retry_source) w->retry_source = g_timeout_add_seconds(5, watcher_retry, w);
+}
+
 static void watcher_add_tree(BockaWatcher *w, const char *dir_path, int depth) {
     if (depth > 4) return;
     int wd = inotify_add_watch(w->fd, dir_path, WATCH_MASK);
-    if (wd < 0) return;
+    if (wd < 0) {
+        watcher_missing(w);
+        return;
+    }
     g_hash_table_replace(w->wd_to_path, GINT_TO_POINTER(wd), g_strdup(dir_path));
 
     DIR *d = opendir(dir_path);
@@ -1206,6 +1224,10 @@ static void watcher_add_tree(BockaWatcher *w, const char *dir_path, int depth) {
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
+        // Register folders on the window thread. Skip ordinary item files
+        // before allocating paths or issuing a separate lookup for each.
+        // Some filesystems give no type, so keep the lstat fallback.
+        if (ent->d_type != DT_DIR && ent->d_type != DT_UNKNOWN) continue;
         char *sub = g_build_filename(dir_path, ent->d_name, NULL);
         struct stat st;
         if (lstat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
@@ -1256,25 +1278,45 @@ static gboolean watcher_on_readable(gint fd, GIOCondition cond, gpointer user_da
     return G_SOURCE_CONTINUE;
 }
 
+static void watcher_start(BockaWatcher *w) {
+    if (w->fd < 0) {
+        w->fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+        if (w->fd < 0) {
+            watcher_missing(w);
+            return;
+        }
+        w->fd_source = g_unix_fd_add(w->fd, G_IO_IN, watcher_on_readable, w);
+    }
+    watcher_add_tree(w, w->root, 0);
+}
+
+// A full inotify quota must not freeze the inbox. Refresh through the normal
+// background reader while coverage is missing and once after it is restored.
+static gboolean watcher_retry(gpointer data) {
+    BockaWatcher *w = data;
+    w->retry_source = 0;
+    watcher_start(w);
+    if (w->on_change) w->on_change(w->ctx);
+    return G_SOURCE_REMOVE;
+}
+
 BockaWatcher *bocka_watcher_new(const char *root_path, void *ctx, BockaVoidFn on_change, BockaFreeFn free_ctx) {
     if (!root_path) return NULL;
-    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-    if (fd < 0) return NULL;
     BockaWatcher *w = g_new0(BockaWatcher, 1);
-    w->fd = fd;
+    w->fd = -1;
     w->root = g_strdup(root_path);
     w->wd_to_path = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
     w->ctx = ctx;
     w->on_change = on_change;
     w->free_ctx = free_ctx;
-    watcher_add_tree(w, root_path, 0);
-    w->fd_source = g_unix_fd_add(fd, G_IO_IN, watcher_on_readable, w);
+    watcher_start(w);
     return w;
 }
 
 void bocka_watcher_free(BockaWatcher *w) {
     if (!w) return;
     if (w->debounce_source) g_source_remove(w->debounce_source);
+    if (w->retry_source) g_source_remove(w->retry_source);
     if (w->fd_source) g_source_remove(w->fd_source);
     if (w->fd >= 0) close(w->fd);
     g_hash_table_destroy(w->wd_to_path);

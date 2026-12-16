@@ -10,7 +10,7 @@ SIGN := $(shell security find-identity -v -p codesigning 2>/dev/null | grep -q '
 # sandbox cannot start inside Homebrew's.
 SWIFT_BUILD_FLAGS ?=
 
-.PHONY: build test test-all version contracts upgrade-checks icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-install linux-deb linux-archive linux-release linux-release-check
+.PHONY: build test test-all version contracts upgrade-checks icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-plan-check linux-install linux-deb linux-archive linux-release linux-release-check
 
 hooks:
 	git config core.hooksPath .githooks
@@ -38,10 +38,10 @@ version:
 	@# the record is made again (this needs cargo), and the notices are checked against it.
 	@if [ -f deshi/Cargo.lock ]; then python3 tools/notices.py --update-crates >/dev/null && python3 tools/notices.py; fi
 
-# All three suites and the interfaces between their commands. No installation needed.
+# All three suites and their command interfaces. Offline parity needs the Pi version in the README.
 test-all:
 ifeq ($(shell uname -s),Linux)
-	$(MAKE) linux-test linux-paste-test
+	$(MAKE) linux-test linux-paste-test linux-plan-check
 else
 	$(MAKE) test
 endif
@@ -55,6 +55,7 @@ endif
 #   make contracts BOCKA=/path/to/bocka DESHI=/path/to/deshi
 contracts:
 	DOJO_CONTRACT_REQUIRED=1 DOJO_CONTRACT_BOCKA="$(BOCKA)" DOJO_CONTRACT_DESHI="$(DESHI)" swift test --filter ContractTests
+	DOJO_CONTRACT_BOCKA="$(BOCKA)" DESHI_BIN="$(DESHI)" python3 Tests/issue_worker.py
 
 # What an older build of a program left is met by the newer one: a plan, a saved session.
 #   make upgrade-checks BOCKA=/new/bocka OLD_BOCKA=/older/bocka DESHI=/new/deshi OLD_DESHI=/older/deshi
@@ -159,6 +160,12 @@ linux-test:
 # stays untouched.
 linux-smoke: linux
 	DOJO_SMOKE=1 DOJO_PORT=7791 SHOT=$(SHOT) PICKER=$(PICKER) $$(swift build -c release --show-bin-path)/xyntetik-dojo
+
+# Keys, pending edits at close and a slow plan host, under a private X server.
+linux-plan-check: linux
+	swift build -c release --package-path bocka --product bocka $(SWIFT_BUILD_FLAGS)
+	python3 Tests/linux/window_plan_check.py $$(swift build -c release --show-bin-path)/xyntetik-dojo \
+		$$(swift build -c release --package-path bocka --show-bin-path)/bocka $(if $(REQUIRED),--required,)
 
 # The app in ~/.local, with a launcher for the applications menu. No root.
 linux-install: linux

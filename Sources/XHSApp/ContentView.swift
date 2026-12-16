@@ -1,4 +1,5 @@
 import AppKit
+import BockaUI
 import SwiftUI
 import UniformTypeIdentifiers
 import XHSCore
@@ -30,7 +31,14 @@ struct ContentView: View {
             }
             // Agents fill the grid; Runner, the local model server, lives in a strip along the bottom.
             let agents = model.agents
-            if agents.isEmpty {
+            // With a plan there are always two tabs to choose between; without one, none until a pane opens.
+            if !agents.isEmpty || model.plan != nil { TabStrip(agents: agents) }
+            UsageStrip(agents: agents)
+            if model.shown == .bocka, let plan = model.plan {
+                // The plan's own view, from Bocka's package: its bar, its lists and the open item. While
+                // another tab is shown it is not in the window, and nothing in the window is the plan's.
+                BockaHost.PlanView(model: plan)
+            } else if agents.isEmpty {
                 VStack(spacing: 14) {
                     EnsoMark().frame(width: 96, height: 96)
                     Wordmark(size: 26)
@@ -43,14 +51,11 @@ struct ContentView: View {
                         .padding(.top, 10)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+            } else if let selected = agents.first(where: { model.shown == .pane($0.id) }) {
                 // The overview tab is the grid; every pane has a tab of its own that fills the window.
-                TabStrip(agents: agents)
-                if let selected = agents.first(where: { model.shown == .pane($0.id) }) {
-                    PaneCell(item: selected).id(selected.id).padding(Theme.paneGap)
-                } else {
-                    PaneGrid(items: agents)
-                }
+                PaneCell(item: selected).id(selected.id).padding(Theme.paneGap)
+            } else {
+                PaneGrid(items: agents)
             }
             // One strip per Runner pane: this Mac's, and one per host that runs one (D12). Each has its own
             // identity, so a replacement Runner gets a fresh strip (and its log open).
@@ -171,7 +176,8 @@ struct RunnerStrip: View {
     }
 }
 
-/// The tabs above the panes: All (the grid, with the pane count) and one per pane with its state dot and name.
+/// The tabs above the panes: the plan's when there is one, All (the grid, with the pane count) and one per
+/// pane with its state dot and name.
 struct TabStrip: View {
     @EnvironmentObject private var model: AppModel
     let agents: [AppModel.Item]
@@ -179,6 +185,17 @@ struct TabStrip: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 5) {
+                // The plan's tab, first in the strip.
+                if model.plan != nil {
+                    TabButton(selected: model.shown == .bocka, action: { model.show(.bocka) }) {
+                        Text("Bocka").bold()
+                    }
+                    .help("The plan (Cmd-B)")
+                    if model.shown == .bocka {
+                        Button("Start Deshi") { model.startWorker() }
+                            .help("Choose a checkout for the selected item")
+                    }
+                }
                 TabButton(selected: model.shown == .all, action: { model.show(.all) }) {
                     EnsoMark().frame(width: 12, height: 12)
                     Text("All").bold()
@@ -197,6 +214,10 @@ struct TabStrip: View {
                         if let info = model.bus.info(item.name), !info.label.isEmpty { PaneLabel(info: info, compact: true) }
                         if model.finishedUnseen(item) { UnseenMark() }
                     }
+                    if let issue = item.issue {
+                        Button(issue.id) { model.revealIssue(issue) }
+                            .help("Open this item in Bocka")
+                    }
                 }
             }
             .padding(.horizontal, 8)
@@ -205,6 +226,57 @@ struct TabStrip: View {
         .font(.callout)
         .background(Paper(tone: Theme.bg, density: 0.6))
         .overlay(alignment: .bottom) { Rectangle().fill(Color(Theme.rule)).frame(height: Theme.ruleWidth) }
+    }
+}
+
+struct UsageStrip: View {
+    @EnvironmentObject private var model: AppModel
+    let agents: [AppModel.Item]
+
+    private func ink(_ tone: UsageLine.Tone) -> Color {
+        tone >= .low ? Color(Theme.coralInk) : tone == .unknown ? Color(Theme.muted) : Color(Theme.ink)
+    }
+
+    var body: some View {
+        let lines = agents.compactMap { item -> (AppModel.Item, UsageLine)? in
+            let info = model.bus.info(item.name)
+            guard info?.state != .exited else { return nil }
+            return UsageLine.of(item.kind, info?.usage).map { (item, $0) }
+        }
+        if !lines.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 18) {
+                    ForEach(lines, id: \.0.id) { item, line in
+                        HStack(spacing: 7) {
+                            Text(item.name).font(.system(.caption, design: .monospaced)).foregroundStyle(Color(Theme.muted))
+                            if line.windows.isEmpty {
+                                Text(line.tone == .out ? "usage limit reached" : "usage unknown").foregroundStyle(ink(line.tone))
+                            }
+                            ForEach(line.windows, id: \.name) { window in
+                                HStack(spacing: 4) {
+                                    Text(window.name).foregroundStyle(Color(Theme.muted))
+                                    if let left = window.left {
+                                        ZStack(alignment: .leading) {
+                                            Capsule().strokeBorder(Color(Theme.line), lineWidth: 1)
+                                            Capsule().fill(Color(window.tone >= .low ? Theme.coral : Theme.teal)).frame(width: 34 * CGFloat(left))
+                                        }
+                                        .frame(width: 34, height: 6)
+                                    }
+                                    Text(window.amount).fontWeight(window.tone >= .low ? .bold : .medium).foregroundStyle(ink(window.tone))
+                                }
+                            }
+                            if let reset = line.reset, line.tone >= .low { Text("back \(reset)").foregroundStyle(Color(Theme.coralInk)) }
+                        }
+                        .help("\(item.name): \(line.words)")
+                        .accessibilityElement(children: .ignore).accessibilityLabel("\(item.name), \(line.words)")
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 5)
+            }
+            .font(.caption)
+            .background(Paper(tone: Theme.surface, density: 0.6))
+            .overlay(alignment: .bottom) { Rectangle().fill(Color(Theme.line)).frame(height: 1) }
+        }
     }
 }
 

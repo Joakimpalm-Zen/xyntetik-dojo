@@ -1,3 +1,4 @@
+import BockaGTK
 import CDojoUI
 import Foundation
 import XHSCore
@@ -30,6 +31,7 @@ final class LinuxModel {
         let unrestricted: Bool
         let unattended: Bool
         let pane: LinuxPane
+        var issue: IssueLink? = nil
         /// The start folder as given, empty for the home folder.
         let directory: String
         /// Reopened with no session to resume. The header says so.
@@ -43,6 +45,14 @@ final class LinuxModel {
     /// A launch proof with no person at the screen (DOJO_SMOKE=1): a state folder of its own, no tools
     /// copied, one shell pane, and the app quits by itself.
     let smoke: Bool
+    /// A smoke that a check drives with real clicks and keys (DOJO_SMOKE_DRIVEN=1, with DOJO_SMOKE=1):
+    /// the same state folder of its own and no tools copied, but no routine of its own. It opens one
+    /// shell pane and stays up; its sessions count as running, so that closing asks as it does for a
+    /// person; and it writes what it shows to the file DOJO_TEST_STATE names.
+    let driven: Bool
+    private let drivenState: String?
+    private var drivenWritten = Data()
+    private var drivenTimer: DispatchSourceTimer?
     let state: StatePaths
     private let loginShell: String
     private(set) var items: [Item] = []
@@ -97,6 +107,8 @@ final class LinuxModel {
     init() {
         let env = ProcessInfo.processInfo.environment
         smoke = env["DOJO_SMOKE"] == "1"
+        driven = smoke && env["DOJO_SMOKE_DRIVEN"] == "1"
+        drivenState = driven ? env["DOJO_TEST_STATE"].flatMap { $0.isEmpty ? nil : $0 } : nil
         let home = FileManager.default.homeDirectoryForCurrentUser
         let root = smoke
             ? FileManager.default.temporaryDirectory.appendingPathComponent("dojo-smoke-\(UUID().uuidString)")
@@ -129,6 +141,23 @@ final class LinuxModel {
         callbacks.saved = { ctx, reopen in
             guard let ctx else { return }
             MainActor.assumeIsolated { reopen != 0 ? LinuxModel.from(ctx).reopenLast() : LinuxModel.from(ctx).dismissLastPanes() }
+        }
+        callbacks.plan_shown = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).plan?.takeFocus() }
+        }
+        callbacks.may_close = { ctx in
+            guard let ctx else { return 1 }
+            return MainActor.assumeIsolated {
+                let model = LinuxModel.from(ctx)
+                // An edit in the plan that is not saved: the window stays, shows the plan, and says why.
+                if let app = model.app, model.plan?.unsavedEdits != nil {
+                    dojo_app_show_plan(app)
+                    model.problem = LinuxModel.unsavedPlanEdit
+                    return 0
+                }
+                return 1
+            }
         }
         callbacks.closing = { ctx in
             guard let ctx else { return 1 }
@@ -182,9 +211,60 @@ final class LinuxModel {
         Unmanaged<LinuxModel>.fromOpaque(ctx).takeUnretainedValue()
     }
 
+    /// The plan's part of the window, made by Bocka's package: nil in a smoke, unless it names a plan.
+    private var plan: BockaPlanPart?
+    /// What the window says when it stays open for an edit in the plan. It is taken away again once the
+    /// edit is saved or cancelled: the line has no button of its own, and it is no longer true.
+    private static let unsavedPlanEdit = "An edit in the plan is not saved. Save it or cancel it, then close the window."
+
+    private func startWorker() {
+        guard let plan, let item = plan.selectedItem() else {
+            problem = "Select a Bocka item first."
+            return
+        }
+        let recent = RecentHosts.load(state.foldersFile, valid: RecentHosts.isFolder)
+        let path = IssueLink.suggest(repos: item.repos, recent: recent)
+        plan.chooseCheckout(title: "Choose the checkout for \(item.id)", initial: path) { [weak self] path in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard self.plan?.selectedItem() == item else { self.problem = "The selected plan item changed."; return }
+                let link = IssueLink(id: item.id, store: item.store)
+                if let error = self.addPane(kind: .deshi, host: "", name: "", directory: path, issue: link) {
+                    self.problem = error
+                } else {
+                    self.problem = ""
+                    self.items.last?.pane.showAlone()
+                }
+            }
+        }
+    }
+
+    private func revealIssue(_ link: IssueLink) {
+        guard let app else { return }
+        dojo_app_show_plan(app)
+        if plan?.reveal(id: link.id, store: link.store) == true { problem = "" }
+        else { problem = "Open the original Bocka plan for \(link.id). The item is unavailable here." }
+    }
+
+    /// Puts the plan on its tab. The plan is the one `bocka use` chose, as in Bocka's own window. A
+    /// smoke shows none, since the plan a person chose is theirs and not a test's, unless
+    /// DOJO_SMOKE_PLAN names a folder to show.
+    private func addPlan(_ app: OpaquePointer) {
+        let named = ProcessInfo.processInfo.environment["DOJO_SMOKE_PLAN"].flatMap { $0.isEmpty ? nil : $0 }
+        guard !smoke || named != nil, let window = dojo_app_window(app) else { return }
+        let plan = BockaPlanPart(window: window, plan: smoke ? named : nil)
+        self.plan = plan
+        // The widgets are Bocka's, made through its own way to GTK: they cross as pointers without a type.
+        plan.addWorkerButton { [weak self] in
+            MainActor.assumeIsolated { self?.startWorker() }
+        }
+        dojo_app_set_plan(app, plan.bar, plan.content)
+    }
+
     /// The window is up: the tools, the lists, the bus and its server, as `AppModel.init` on the Mac.
     private func activated(_ app: OpaquePointer) {
         self.app = app
+        addPlan(app)
         showProblem()
         // The tools come first, so the recent lists are read from the right folder.
         if !smoke, let trouble = ToolInstall.copy() { problem = trouble }
@@ -220,6 +300,7 @@ final class LinuxModel {
                 guard let self else { return }
                 self.bus.tick()
                 self.ticks += 1
+                if self.problem == LinuxModel.unsavedPlanEdit, self.plan?.unsavedEdits == nil { self.problem = "" }
                 if self.ticks % 5 == 0 {
                     self.fillRunnerHeader()
                     self.refreshOutside()
@@ -228,7 +309,43 @@ final class LinuxModel {
         }
         timer.resume()
         self.timer = timer
-        if smoke { runSmoke() }
+        if driven { runDriven() } else if smoke { runSmoke() }
+    }
+
+    /// One shell pane, and the window's state written ten times a second for the check that drives it.
+    private func runDriven() {
+        if let trouble = addPane(kind: .shell, host: "", name: "driven") {
+            print("DOJO_SMOKE failed: \(trouble)")
+            exit(1)
+        }
+        guard drivenState != nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
+        timer.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.writeDrivenState() } }
+        timer.resume()
+        drivenTimer = timer
+    }
+
+    private func writeDrivenState() {
+        guard let app, let drivenState else { return }
+        var places: [String: [Double]] = [:]
+        for what in ["planTab", "allTab", "pane", "close", "issue"] {
+            var x = 0.0, y = 0.0
+            if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
+        }
+        let state: [String: Any] = [
+            "shown": dojo_app_shows_plan(app) != 0 ? "plan" : "panes",
+            "panes": items.count,
+            "live": livePanes,
+            "problem": problem,
+            "windows": Int(dojo_app_test_windows()),
+            "unsavedInThePlan": plan?.unsavedEdits ?? "",
+            "paneText": String((items.first?.pane.screenText() ?? "").suffix(400)),
+            "where": places,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]), data != drivenWritten else { return }
+        drivenWritten = data
+        try? data.write(to: URL(fileURLWithPath: drivenState), options: .atomic)
     }
 
     private func showProblem() {
@@ -328,7 +445,37 @@ final class LinuxModel {
         }
     }
 
+    private struct Budget: Equatable {
+        var name: String
+        var line: UsageLine
+    }
+    private var displayedBudgets: [Budget] = []
+
+    private func refreshUsage() {
+        guard let app else { return }
+        let budgets = items.compactMap { item -> Budget? in
+            let info = bus.info(item.name)
+            guard info?.state != .exited, let line = UsageLine.of(item.kind, info?.usage) else { return nil }
+            return Budget(name: item.name, line: line)
+        }
+        guard displayedBudgets != budgets else { return }
+        displayedBudgets = budgets
+        dojo_usage_clear(app)
+        for budget in budgets {
+            let line = budget.line
+            dojo_usage_pane(app, budget.name, "\(budget.name), \(line.words)")
+            if line.windows.isEmpty {
+                dojo_usage_field(app, "", line.tone == .out ? "usage limit reached" : "usage unknown", -1, line.tone == .out ? 1 : 0)
+            }
+            for window in line.windows {
+                dojo_usage_field(app, window.name, window.amount, window.left ?? -1, window.tone >= .low ? 1 : 0)
+            }
+            if let reset = line.reset { dojo_usage_field(app, "", "back \(reset)", -1, 1) }
+        }
+    }
+
     private func refreshHeaders() {
+        refreshUsage()
         for index in items.indices {
             let item = items[index]
             let info = bus.info(item.name)
@@ -605,10 +752,11 @@ final class LinuxModel {
     /// `directory` is the start folder: here it must exist (~ is expanded); on a host it is passed as typed.
     @discardableResult
     func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String = "",
-                 unrestricted: Bool = false, unattended: Bool = false, session: String? = nil, reopened: Bool = false, claiming saved: String? = nil) -> String? {
+                 unrestricted: Bool = false, unattended: Bool = false, session: String? = nil, reopened: Bool = false, claiming saved: String? = nil, issue: IssueLink? = nil) -> String? {
         let (unrestricted, unattended) = Permissions.launchModes(kind, unrestricted: unrestricted, unattended: unattended)
         guard let app else { return "The window is not up yet." }
         let host = rawHost.trimmingCharacters(in: .whitespaces)
+        if let issue, !issue.valid || !host.isEmpty || kind != .deshi { return "Invalid plan link for this pane." }
         if !host.isEmpty, !Hosts.isValid(host) {
             return "Host is an ssh destination such as box or user@box."
         }
@@ -663,6 +811,7 @@ final class LinuxModel {
             guard let self, let pane else { return }
             self.setRead(pane.paneName, of: other, allowed: allowed)
         }
+        if let issue { pane.link(issue.id) { [weak self] in self?.revealIssue(issue) } }
         pane.onReopen = { [weak self, weak pane] in
             guard let self, let pane, let item = self.items.first(where: { $0.pane === pane }) else { return }
             self.reopen(item)
@@ -678,7 +827,7 @@ final class LinuxModel {
         tokens[name] = token
         if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { _ = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, pane: pane, directory: directory))
+        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, pane: pane, issue: issue, directory: directory))
         if let session { bus.setSession(name, session) }
         if let saved, let index = lastPanes.firstIndex(where: { $0.name == saved }) { lastPanes.remove(at: index) }
         savePanes()
@@ -761,7 +910,7 @@ final class LinuxModel {
                                   token: token, runnerModel: model, loginShell: loginShell, remoteShell: remoteShell,
                                   directory: directory, unrestricted: unrestricted, unattended: unattended, remotePort: remotePort, session: session,
                                   runnerForward: runnerForward, runnerURL: piRunnerURL, msysBash: msysBash,
-                                  runnerHome: state.runnerHome.path))
+                                  runnerHome: state.runnerHome.path, issue: items.first { $0.pane === pane }?.issue))
     }
 
     private func start(_ pane: LinuxPane, _ plan: LaunchPlan) {
@@ -799,7 +948,7 @@ final class LinuxModel {
 
     /// Panes whose harness is still running, for the quit confirmation. A smoke is never asked.
     private var livePanes: Int {
-        smoke ? 0 : items.filter { bus.info($0.name)?.state != .exited }.count
+        smoke && !driven ? 0 : items.filter { bus.info($0.name)?.state != .exited }.count
     }
 
     /// Swaps two panes' places in the grid.
@@ -830,6 +979,9 @@ final class LinuxModel {
 
     /// Quitting, and the end of a smoke. The list stays: this is what the next launch offers to reopen.
     private func closeAll() {
+        // The plan remembers the last look, and what the owner changed in the last seconds still goes out.
+        plan?.leave()
+        plan = nil
         timer?.cancel()
         timer = nil
         if let app, !smoke {
@@ -876,7 +1028,7 @@ final class LinuxModel {
             SavedPane(kind: item.kind, host: bus.info(item.name)?.host ?? "", directory: item.directory, name: item.name,
                       unrestricted: item.unrestricted, unattended: item.unattended, session: bus.sessionId(item.name),
                       coordinator: bus.coordinatorName == item.name,
-                      mayRead: Set(bus.info(item.name)?.reads ?? []).union(pendingReads[item.name] ?? []).sorted())
+                      mayRead: Set(bus.info(item.name)?.reads ?? []).union(pendingReads[item.name] ?? []).sorted(), issue: item.issue)
         }
         SavedPanes.save(opened + lastPanes, to: state.panesFile)
     }
@@ -896,7 +1048,7 @@ final class LinuxModel {
         keepingList = true
         for pane in panes {
             if let trouble = addPane(kind: pane.kind, host: pane.host, name: pane.name, directory: pane.directory,
-                                     unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, reopened: true, claiming: pane.name) {
+                                     unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, reopened: true, claiming: pane.name, issue: pane.issue) {
                 errors.append("\(pane.name): \(trouble)")
             } else {
                 restored.append(pane)
@@ -942,7 +1094,7 @@ final class LinuxModel {
         lastPanes = lastPanes.map { pane in
             SavedPane(kind: pane.kind, host: pane.host, directory: pane.directory, name: pane.name,
                       unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, coordinator: pane.coordinator,
-                      mayRead: pane.mayRead.compactMap(transform))
+                      mayRead: pane.mayRead.compactMap(transform), issue: pane.issue)
         }
     }
 
@@ -1003,7 +1155,7 @@ final class LinuxModel {
         keepingList = true
         close(item.name, preservingPendingReads: true)
         if let trouble = addPane(kind: item.kind, host: host, name: item.name, directory: item.directory, unrestricted: item.unrestricted, unattended: item.unattended,
-                                 session: session, reopened: true) {
+                                 session: session, reopened: true, issue: item.issue) {
             discardPendingReads(for: item.name)
             keepingList = wasKeeping
             problem = "\(item.name): \(trouble)"
@@ -1136,6 +1288,7 @@ final class LinuxModel {
             }
             let env = ProcessInfo.processInfo.environment
             picture(env["SHOT"], of: "shot") { dojo_app_screenshot(app, $0) == 1 } then: { [self] in
+                provePlan(env["PLAN_SHOT"]) { [self] in
                 // The picker opens and closes; with PICKER=file.png a picture of it is written in between.
                 dojo_app_open_picker(app)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
@@ -1156,6 +1309,26 @@ final class LinuxModel {
                         }
                     }
                 }
+                }
+            }
+        }
+    }
+
+    /// With a plan in the window (DOJO_SMOKE_PLAN): its tab shows the plan and no pane, a picture of it is
+    /// written with PLAN_SHOT=file.png, and All brings the panes back. Without a plan, nothing.
+    private func provePlan(_ shot: String?, then done: @escaping () -> Void) {
+        func fail(_ why: String) -> Never {
+            print("DOJO_SMOKE failed: \(why)")
+            finish(1)
+        }
+        guard let app, plan != nil else { return done() }
+        dojo_app_show_plan(app)
+        guard dojo_app_shows_plan(app) != 0, dojo_app_shows_one(app) == 0 else { fail("the plan's tab did not show the plan") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+            picture(shot, of: "plan") { dojo_app_screenshot(app, $0) == 1 } then: { [self] in
+                dojo_app_show_all(app)
+                guard dojo_app_shows_plan(app) == 0, dojo_app_shows_one(app) == 0 else { fail("All did not bring the panes back from the plan") }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { done() }
             }
         }
     }

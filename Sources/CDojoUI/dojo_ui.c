@@ -16,9 +16,9 @@
 
 typedef struct Picker Picker;
 
-// What the window shows: every pane together, or one pane on its own tab. The strip of tabs holds
-// them in that order: All, then a tab for each pane.
-typedef enum { DOJO_SHOWN_ALL, DOJO_SHOWN_PANE } DojoShownKind;
+// What the window shows: the plan, every pane together, or one pane on its own tab. The strip of
+// tabs holds them in that order: Bocka, All, then a tab for each pane.
+typedef enum { DOJO_SHOWN_ALL, DOJO_SHOWN_PANE, DOJO_SHOWN_PLAN } DojoShownKind;
 typedef struct {
     DojoShownKind kind;
     // The pane, for DOJO_SHOWN_PANE.
@@ -34,7 +34,11 @@ struct DojoApp {
     GtkWidget *rows;
     GtkWidget *tabs;
     GtkWidget *tabs_view;
+    GtkWidget *usage_view;
+    GtkWidget *usage;
     GtkWidget *all_tab;
+    // The plan's tab, NULL while the window has no plan.
+    GtkWidget *plan_tab;
     GtkWidget *all_count;
     GtkWidget *all_waiting;
     GtkWidget *strips;
@@ -90,6 +94,7 @@ struct DojoPane {
     GtkWidget *state_word;
     GtkWidget *term;
     GtkWidget *tab;
+    GtkWidget *tab_group;
     GtkWidget *tab_dot;
     GtkWidget *tab_name;
     GtkWidget *tab_label;
@@ -125,6 +130,13 @@ static const char *STYLE =
     "  background: #D8D2BA; background-image: none; box-shadow: none; color: #16232A; }"
     ".dojo-tabs button:hover { background: #E1DBC5; }"
     ".dojo-tabs button:checked { background: #E8E3CD; border-color: #8F8770; }"
+    ".dojo-usage { padding: 4px 14px; background: #E8E3CD; color: #514D45; font-size: 0.88em;"
+    "  border-bottom: 1px solid #C5BEA5; }"
+    ".dojo-usage .amount { color: #16232A; }"
+    ".dojo-usage .low { color: #8C3A21; font-weight: bold; }"
+    ".dojo-usage progressbar trough { min-height: 6px; min-width: 34px; background: #C5BEA5; }"
+    ".dojo-usage progressbar progress { min-height: 6px; min-width: 0; background: #087B70; }"
+    ".dojo-usage progressbar.low progress { background: #C34D32; }"
     ".dojo-tab-name { font-family: monospace; }"
     ".dojo-tabs button:checked .dojo-tab-name { font-weight: bold; }"
     ".dojo-label { font-family: monospace; font-size: 0.88em; color: #16232A; background: #E8E3CD;"
@@ -528,14 +540,17 @@ static void reflow(DojoApp *app) {
         in_row++;
     }
 
-    gtk_stack_set_visible_child_name(GTK_STACK(app->stack), list->len == 0 ? "empty" : "grid");
-    gtk_widget_set_visible(app->tabs_view, list->len > 0);
+    gtk_stack_set_visible_child_name(GTK_STACK(app->stack),
+                                     app->shown.kind == DOJO_SHOWN_PLAN ? "plan" : list->len == 0 ? "empty" : "grid");
+    // With a plan there are always two tabs to choose between; without one, none until a pane opens.
+    gtk_widget_set_visible(app->tabs_view, list->len > 0 || app->plan_tab != NULL);
+    if (app->plan_tab) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->plan_tab), app->shown.kind == DOJO_SHOWN_PLAN);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->all_tab), app->shown.kind == DOJO_SHOWN_ALL);
     for (guint i = 0; i < list->len; i++) {
         DojoPane *pane = g_ptr_array_index(list, i);
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(pane->tab), pane == solo(app));
-        gtk_box_reorder_child_after(GTK_BOX(app->tabs), pane->tab,
-                                    i == 0 ? app->all_tab : ((DojoPane *)g_ptr_array_index(list, i - 1))->tab);
+        gtk_box_reorder_child_after(GTK_BOX(app->tabs), pane->tab_group,
+                                    i == 0 ? app->all_tab : ((DojoPane *)g_ptr_array_index(list, i - 1))->tab_group);
     }
     g_ptr_array_free(list, TRUE);
     count_panes(app);
@@ -558,14 +573,106 @@ static void show_tab(DojoApp *app, DojoPane *pane) {
     if (keys) gtk_widget_grab_focus(keys->term);
 }
 
-// The tab `step` places on from the one showing, through All and round.
+// Shows the plan's tab. The keys go to the plan, which the app's other side sees to.
+void dojo_app_show_plan(DojoApp *app) {
+    if (!app->plan_tab) return;
+    app->shown = (DojoShown){DOJO_SHOWN_PLAN, NULL};
+    reflow(app);
+    if (app->cb.plan_shown) app->cb.plan_shown(app->cb.ctx);
+}
+
+int dojo_app_shows_plan(DojoApp *app) {
+    return app->shown.kind == DOJO_SHOWN_PLAN;
+}
+
+static GtkWidget *test_find_class(GtkWidget *widget, const char *css_class) {
+    if (!gtk_widget_get_mapped(widget)) return NULL;
+    if (GTK_IS_BUTTON(widget) && gtk_widget_has_css_class(widget, css_class)) return widget;
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
+        GtkWidget *found = test_find_class(child, css_class);
+        if (found) return found;
+    }
+    return NULL;
+}
+
+int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
+    GtkWidget *widget = NULL;
+    if (!app->window) return 0;
+    if (g_strcmp0(what, "issue") == 0) widget = test_find_class(app->tabs, "dojo-issue");
+    else if (g_strcmp0(what, "planTab") == 0) widget = app->plan_tab;
+    else if (g_strcmp0(what, "allTab") == 0) widget = app->all_tab;
+    else if (g_strcmp0(what, "pane") == 0) {
+        GPtrArray *list = app->panes;
+        if (list && list->len > 0) widget = ((DojoPane *)g_ptr_array_index(list, 0))->term;
+    } else if (g_strcmp0(what, "close") == 0) widget = test_find_class(app->window, "close");
+    if (!widget || !gtk_widget_get_mapped(widget)) return 0;
+    // A mapped control can still be waiting for its first allocation.
+    // Publishing its origin would send the click to the window corner.
+    if (gtk_widget_get_width(widget) <= 0 || gtk_widget_get_height(widget) <= 0) return 0;
+    GtkNative *native = gtk_widget_get_native(widget);
+    if (!native) return 0;
+    graphene_point_t middle = GRAPHENE_POINT_INIT(gtk_widget_get_width(widget) / 2.0f, gtk_widget_get_height(widget) / 2.0f), out;
+    if (!gtk_widget_compute_point(widget, GTK_WIDGET(native), &middle, &out)) return 0;
+    double sx = 0, sy = 0;
+    gtk_native_get_surface_transform(native, &sx, &sy);
+    *x = out.x + sx;
+    *y = out.y + sy;
+    return 1;
+}
+
+int dojo_app_test_windows(void) {
+    GList *list = gtk_window_list_toplevels();
+    int count = 0;
+    for (GList *at = list; at; at = at->next) if (gtk_widget_get_visible(GTK_WIDGET(at->data))) count++;
+    g_list_free(list);
+    return count;
+}
+
+// The tab `step` places on from the one showing, round the strip: the plan when there is one, All, the panes.
 static void step_tab(DojoApp *app, int step) {
     GPtrArray *list = agents(app);
-    int count = (int)list->len + 1, now = 0;
-    for (guint i = 0; i < list->len; i++) if (g_ptr_array_index(list, i) == solo(app)) now = (int)i + 1;
+    int fixed = app->plan_tab ? 2 : 1;   // the tabs before the panes' own; All is the last of them
+    int count = (int)list->len + fixed, now = fixed - 1;
+    if (app->shown.kind == DOJO_SHOWN_PLAN) now = 0;
+    for (guint i = 0; i < list->len; i++) if (g_ptr_array_index(list, i) == solo(app)) now = (int)i + fixed;
     int next = ((now + step) % count + count) % count;
-    show_tab(app, next == 0 ? NULL : g_ptr_array_index(list, next - 1));
+    if (next < fixed - 1) dojo_app_show_plan(app);
+    else show_tab(app, next == fixed - 1 ? NULL : g_ptr_array_index(list, next - fixed));
     g_ptr_array_free(list, TRUE);
+}
+
+static void on_plan_tab_clicked(GtkButton *button, gpointer data) {
+    dojo_app_show_plan(data);
+}
+
+void *dojo_app_window(DojoApp *app) {
+    return app->window;
+}
+
+void dojo_app_set_plan(DojoApp *app, void *plan_bar, void *plan_content) {
+    if (app->plan_tab || !plan_bar || !plan_content) return;
+    GtkWidget *bar = GTK_WIDGET(plan_bar), *content = GTK_WIDGET(plan_content);
+    // The tab, first in the strip.
+    app->plan_tab = gtk_toggle_button_new();
+    gtk_widget_set_focusable(app->plan_tab, FALSE);
+    gtk_widget_set_focus_on_click(app->plan_tab, FALSE);
+    GtkWidget *name = gtk_label_new("Bocka");
+    gtk_widget_add_css_class(name, "dojo-count");
+    gtk_button_set_child(GTK_BUTTON(app->plan_tab), name);
+    gtk_widget_set_tooltip_text(app->plan_tab, "The plan (Alt+B)");
+    g_signal_connect(app->plan_tab, "clicked", G_CALLBACK(on_plan_tab_clicked), app);
+    gtk_box_prepend(GTK_BOX(app->tabs), app->plan_tab);
+    // The page: the plan's controls above everything else of it.
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_margin_start(bar, 8);
+    gtk_widget_set_margin_end(bar, 8);
+    gtk_widget_set_margin_top(bar, 4);
+    gtk_widget_set_margin_bottom(bar, 4);
+    gtk_box_append(GTK_BOX(page), bar);
+    gtk_widget_set_vexpand(content, TRUE);
+    gtk_box_append(GTK_BOX(page), content);
+    gtk_stack_add_named(GTK_STACK(app->stack), page, "plan");
+    reflow(app);
 }
 
 static void on_all_tab_clicked(GtkButton *button, gpointer data) {
@@ -1160,7 +1267,9 @@ static void build_cell(DojoPane *pane) {
     gtk_box_append(GTK_BOX(tab_row), pane->tab_mark);
     gtk_button_set_child(GTK_BUTTON(pane->tab), tab_row);
     g_signal_connect(pane->tab, "clicked", G_CALLBACK(on_pane_tab_clicked), pane);
-    gtk_box_append(GTK_BOX(app->tabs), pane->tab);
+    pane->tab_group = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_box_append(GTK_BOX(pane->tab_group), pane->tab);
+    gtk_box_append(GTK_BOX(app->tabs), pane->tab_group);
 }
 
 DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallbacks callbacks) {
@@ -1187,6 +1296,20 @@ DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallb
 
 void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length) {
     if (pane->live) vte_terminal_feed(VTE_TERMINAL(pane->term), bytes, (gssize)length);
+}
+
+static void on_issue_clicked(GtkButton *button, gpointer data) {
+    DojoPane *pane = data;
+    if (pane->cb.issue) pane->cb.issue(pane->cb.ctx);
+}
+
+void dojo_pane_link(DojoPane *pane, const char *id) {
+    GtkWidget *button = gtk_button_new_with_label(id);
+    gtk_widget_add_css_class(button, "dojo-issue");
+    gtk_widget_set_tooltip_text(button, "Open this item in Bocka");
+    gtk_widget_set_focusable(button, FALSE);
+    g_signal_connect(button, "clicked", G_CALLBACK(on_issue_clicked), pane);
+    gtk_box_append(GTK_BOX(pane->tab_group), button);
 }
 
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
@@ -1275,7 +1398,7 @@ void dojo_pane_remove(DojoPane *pane) {
     g_ptr_array_remove(app->panes, pane);
     GtkWidget *parent = gtk_widget_get_parent(pane->box);
     if (parent) gtk_box_remove(GTK_BOX(parent), pane->box);
-    if (pane->tab) gtk_box_remove(GTK_BOX(app->tabs), pane->tab);
+    if (pane->tab_group) gtk_box_remove(GTK_BOX(app->tabs), pane->tab_group);
     // Its tab goes with it; the grid shows what is left.
     if (solo(app) == pane) app->shown = (DojoShown){DOJO_SHOWN_ALL, NULL};
     if (app->key_pane == pane) app->key_pane = NULL;
@@ -1864,6 +1987,9 @@ static void on_quit_answer(GObject *source, GAsyncResult *result, gpointer data)
 static gboolean on_close_request(GtkWindow *window, gpointer data) {
     DojoApp *app = data;
     if (app->quitting) return FALSE;
+    // First whether the window may go at all: an edit in the plan that is not saved keeps it, and the
+    // sessions are not asked about, since nothing is ending.
+    if (app->cb.may_close && app->cb.may_close(app->cb.ctx) == 0) return TRUE;
     int live = app->cb.live ? app->cb.live(app->cb.ctx) : 0;
     if (live <= 0) {
         quit_now(app);
@@ -1904,6 +2030,11 @@ static gboolean on_window_key(GtkEventControllerKey *controller, guint keyval, g
             app->cb.zoom(app->cb.ctx, step);
             return TRUE;
         }
+    }
+    // Alt+B: the plan's tab. Alt+1 stays All, whatever stands before it in the strip.
+    if (held == GDK_ALT_MASK && (keyval == GDK_KEY_b || keyval == GDK_KEY_B) && app->plan_tab) {
+        dojo_app_show_plan(app);
+        return TRUE;
     }
     gboolean number = held == GDK_ALT_MASK && keyval >= GDK_KEY_1 && keyval <= GDK_KEY_9;
     gboolean step = held == GDK_CONTROL_MASK && (keyval == GDK_KEY_Page_Down || keyval == GDK_KEY_Page_Up);
@@ -2171,6 +2302,13 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_box_append(GTK_BOX(column), app->problem);
     gtk_box_append(GTK_BOX(column), app->saved_bar);
     gtk_box_append(GTK_BOX(column), app->tabs_view);
+    app->usage = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 18);
+    gtk_widget_add_css_class(app->usage, "dojo-usage");
+    app->usage_view = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(app->usage_view), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(app->usage_view), app->usage);
+    gtk_widget_set_visible(app->usage_view, FALSE);
+    gtk_box_append(GTK_BOX(column), app->usage_view);
     gtk_box_append(GTK_BOX(column), app->stack);
     gtk_box_append(GTK_BOX(column), app->strips);
     gtk_window_set_child(GTK_WINDOW(app->window), column);
@@ -2217,6 +2355,40 @@ int dojo_app_run(const char *application_id, int unique, int width, int height, 
 void dojo_app_quit(DojoApp *app) {
     if (app->size_timer) { g_source_remove(app->size_timer); app->size_timer = 0; }
     if (app->window) gtk_window_destroy(GTK_WINDOW(app->window));
+}
+
+void dojo_usage_clear(DojoApp *app) {
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(app->usage))) gtk_box_remove(GTK_BOX(app->usage), child);
+    gtk_widget_set_visible(app->usage_view, FALSE);
+}
+
+void dojo_usage_pane(DojoApp *app, const char *name, const char *summary) {
+    GtkWidget *pane = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+    gtk_widget_set_tooltip_text(pane, summary);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(pane), GTK_ACCESSIBLE_PROPERTY_LABEL, summary, -1);
+    GtkWidget *title = gtk_label_new(name);
+    gtk_widget_add_css_class(title, "dojo-tab-name");
+    gtk_box_append(GTK_BOX(pane), title);
+    gtk_box_append(GTK_BOX(app->usage), pane);
+    gtk_widget_set_visible(app->usage_view, TRUE);
+}
+
+void dojo_usage_field(DojoApp *app, const char *window, const char *amount, double fraction, int warn) {
+    GtkWidget *pane = gtk_widget_get_last_child(app->usage);
+    GtkWidget *field = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    if (*window) gtk_box_append(GTK_BOX(field), gtk_label_new(window));
+    if (fraction >= 0) {
+        GtkWidget *bar = gtk_progress_bar_new();
+        gtk_widget_set_valign(bar, GTK_ALIGN_CENTER);
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), fraction);
+        if (warn) gtk_widget_add_css_class(bar, "low");
+        gtk_box_append(GTK_BOX(field), bar);
+    }
+    GtkWidget *value = gtk_label_new(amount);
+    gtk_widget_add_css_class(value, warn ? "low" : "amount");
+    gtk_box_append(GTK_BOX(field), value);
+    gtk_box_append(GTK_BOX(pane), field);
 }
 
 void dojo_app_set_problem(DojoApp *app, const char *text) {
