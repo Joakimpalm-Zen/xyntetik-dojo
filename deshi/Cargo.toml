@@ -1,6 +1,6 @@
 [package]
 name = "xyntetik-deshi"
-version = "0.1.0"
+version = "0.3.1"
 edition = "2024"
 description = "Deshi, a Dojo-native Rust coding agent for local models via Xyntetik Runner and vLLM"
 license = "Apache-2.0"

@@ -10,7 +10,7 @@ SIGN := $(shell security find-identity -v -p codesigning 2>/dev/null | grep -q '
 # sandbox cannot start inside Homebrew's.
 SWIFT_BUILD_FLAGS ?=
 
-.PHONY: build test test-all contracts upgrade-checks icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-install linux-deb
+.PHONY: build test test-all version contracts upgrade-checks icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-install linux-deb linux-archive linux-release linux-release-check
 
 hooks:
 	git config core.hooksPath .githooks
@@ -21,6 +21,7 @@ build:
 
 test:
 	swift test
+	python3 tools/version.py --check
 	python3 tools/notices.py
 	python3 -m unittest discover -s tools -p 'test_*.py'
 	node --test tools/test_dojo_pi.mjs
@@ -28,6 +29,14 @@ test:
 	sh tools/test_remote_setup.sh
 	python3 tools/check-hygiene.py --self-test
 	python3 tools/check-hygiene.py --files
+
+# The suite's one version, in every file that carries it: make version V=0.4.0
+version:
+	@test -n "$(V)" || { echo "usage: make version V=<version, as 1.2.3>"; exit 2; }
+	python3 tools/version.py --set "$(V)"
+	@# The notices keep a record of the worker's lock by its content, and the version is in the lock:
+	@# the record is made again (this needs cargo), and the notices are checked against it.
+	@if [ -f deshi/Cargo.lock ]; then python3 tools/notices.py --update-crates >/dev/null && python3 tools/notices.py; fi
 
 # All three suites and the interfaces between their commands. No installation needed.
 test-all:
@@ -136,6 +145,7 @@ linux:
 # to the Mac: it needs node --test, which Ubuntu 26.04's own node cannot run (a symbol its library lacks).
 linux-test:
 	swift test
+	python3 tools/version.py --check
 	python3 tools/notices.py --checkouts .build/checkouts
 	python3 -m unittest discover -s tools -p 'test_*.py'
 	sh tools/test_runner_start.sh
@@ -159,6 +169,22 @@ linux-install: linux
 # workflow builds the one on the releases page with this.
 linux-deb:
 	sh packaging/linux/make-deb.sh
+
+# The suite's commands without the window, for a machine with no desktop:
+# build/xyntetik-dojo-cli_linux_<machine>.tar.gz. See the script for what is in it.
+linux-archive:
+	sh packaging/linux/make-archive.sh
+
+# What a release publishes for Ubuntu, in build/release, under the names it is published by (no
+# version in them, so the address of the latest release's files stays the same): the package, the
+# archive, and SHA256SUMS over exactly those two files, in the form `sha256sum -c` reads.
+linux-release: linux-deb linux-archive
+	sh packaging/linux/gather-release.sh
+
+# The files in build/release, checked as built: unpacked into a scratch folder, never installed on
+# this machine. See the script for what it checks and what only a clean container can show.
+linux-release-check:
+	python3 packaging/linux/release-check.py build/release $(if $(REQUIRED),--required,)
 
 clean:
 	rm -rf build .build
