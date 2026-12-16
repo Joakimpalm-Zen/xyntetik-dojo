@@ -37,9 +37,41 @@ import Testing
         #expect(stuck.seconds < 10, "\(stuck.seconds)")
         // and one that ends is told by its own end, however many are run one after another
         for _ in 0..<20 {
+            #if canImport(Darwin)
+            // AN EXPERIMENT, not for merging: on macOS these twenty starts go through Foundation's
+            // Process on a shared queue, as they did before the checks moved to the core's launcher.
+            // Everything else is as on main. The question is whether the way these programs are started
+            // is what slows the second process of the Mac app's smoke test, which begins at this moment.
+            #expect(await Self.startedWithFoundation("/usr/bin/true") == 0)
+            #else
             #expect(try await SuitePrograms.run("/usr/bin/true", [], [:]).code == 0)
+            #endif
         }
     }
+
+    #if canImport(Darwin)
+    private static func startedWithFoundation(_ program: String) async -> Int32 {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: program)
+                process.arguments = []
+                process.environment = [:]
+                let out = Pipe(), err = Pipe()
+                process.standardOutput = out
+                process.standardError = err
+                process.standardInput = FileHandle.nullDevice
+                let exited = DispatchSemaphore(value: 0)
+                process.terminationHandler = { _ in exited.signal() }
+                guard (try? process.run()) != nil else { return continuation.resume(returning: -1) }
+                _ = out.fileHandleForReading.readDataToEndOfFile()
+                _ = err.fileHandleForReading.readDataToEndOfFile()
+                let ended = exited.wait(timeout: .now() + 10) == .success
+                continuation.resume(returning: ended ? process.terminationStatus : -1)
+            }
+        }
+    }
+    #endif
 
     @Test func theSuitesProgramsHoldTheirContractsOverARealBus() async throws {
         guard let builtBocka = SuitePrograms.program("DOJO_CONTRACT_BOCKA", "bocka") else { return }
