@@ -137,8 +137,18 @@ import Testing
                     }
                 }
                 let gate = Gate(continuation)
-                DispatchQueue.global().async { gate.finish(read()) }
-                DispatchQueue.global().asyncAfter(deadline: .now() + 2) { gate.finish(nil) }
+                // Threads of this test's own, not blocks on the shared queue. With that queue's threads
+                // all taken, neither block ran until one was free; then both were due at once, and "no
+                // answer" could win over an answer that takes microseconds. On a hosted Mac in a stall
+                // of twenty seconds this test failed that way, for a reason that was not its subject.
+                let answered = DispatchSemaphore(value: 0)
+                Thread.detachNewThread {
+                    gate.finish(read())
+                    answered.signal()
+                }
+                Thread.detachNewThread {
+                    if answered.wait(timeout: .now() + 2) == .timedOut { gate.finish(nil) }
+                }
             }
         }
 
