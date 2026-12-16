@@ -669,11 +669,13 @@ public enum Launcher {
         /// yet reaped is reaped here, so that none stays in the process table because its caller read the
         /// answer and left without a word. This runs only once the program has ended: until then the
         /// thread that waits for its end holds this object. Nothing else can reach an object that is
-        /// being let go, so the lock is not taken.
+        /// being let go, so the lock is not taken. The reaping is asked for without waiting all the
+        /// same: whoever lets an object go, a window's thread among them, is never held here, whatever
+        /// a later change does to the rule above.
         deinit {
             guard !reaped else { return }
             var status: Int32 = 0
-            waitpid(pid, &status, 0)  // it has ended: this does not wait
+            waitpid(pid, &status, WNOHANG)
             gone.signal()
         }
 
