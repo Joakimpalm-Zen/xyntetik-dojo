@@ -59,6 +59,13 @@ enum SuiteClock {
             }
         }
 
+        /// How long the question now waiting has waited; nil when none is.
+        var waiting: TimeInterval? {
+            lock.lock()
+            defer { lock.unlock() }
+            return asked.map { Date().timeIntervalSince($0) }
+        }
+
         /// The longest wait so far. A question still waiting counts for as long as it has waited.
         var summary: String {
             lock.lock()
@@ -91,11 +98,18 @@ enum SuiteClock {
     static let running: Bool = {
         _ = began
         Thread.detachNewThread {
+            var looked = 0
             while true {
                 let now = Date()
                 if mainQueue.ask(now) { DispatchQueue.main.async { SuiteClock.mainQueue.answered() } }
                 if sharedQueue.ask(now) { DispatchQueue.global().async { SuiteClock.sharedQueue.answered() } }
                 if pool.ask(now) { Task.detached { SuiteClock.pool.answered() } }
+                // While the main queue is silent: what its thread is doing, looked at from outside, at ten
+                // seconds into a silence and again at twenty-five. That is the answer a failed test cannot give.
+                if let silent = mainQueue.waiting, silent >= (looked == 0 ? 10 : 25), looked < 2 {
+                    looked += 1
+                    lookAtTheMainThread(silentFor: silent)
+                }
                 Thread.sleep(forTimeInterval: 0.05)
             }
         }
@@ -105,6 +119,45 @@ enum SuiteClock {
         }
         return true
     }()
+}
+
+extension SuiteClock {
+    /// Says what the main thread is doing now, in the run's output: its call stack, taken by the
+    /// system's own tool for looking at a running program. On macOS, where the long silences are; a
+    /// machine without the tool says so once.
+    static func lookAtTheMainThread(silentFor seconds: TimeInterval) {
+        let tool = "/usr/bin/sample"
+        guard FileManager.default.isExecutableFile(atPath: tool) else {
+            say("suite clock: the main queue has run nothing for \(SuiteClock.seconds(seconds)) s; no \(tool) here to look at its thread")
+            return
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("suite-clock-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let ran = try? TestProgram.run(tool, ["\(pid)", "2", "-file", file.path], environment: ["PATH": "/usr/bin:/bin"], limit: 40)
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else {
+            say("suite clock: the main queue has run nothing for \(SuiteClock.seconds(seconds)) s; the look at its thread gave nothing "
+                + "(status \(ran?.status ?? -9): \((ran?.said ?? "").prefix(300)))")
+            return
+        }
+        // The tool lists every thread under a heading of its own ("<count> Thread_<id> ..."); the main
+        // one names the main queue in its heading. Its lines run up to the next thread's heading.
+        var lines: [Substring] = []
+        var inMain = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let words = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            let heading = words.count >= 2 && words[0].allSatisfy(\.isNumber) && words[1].hasPrefix("Thread_")
+            if heading {
+                if inMain { break }
+                inMain = line.contains("main-thread")
+            }
+            if inMain { lines.append(line) }
+        }
+        say("suite clock: the main queue has run nothing for \(SuiteClock.seconds(seconds)) s. Its thread, as the system's sample "
+            + "of two seconds shows it (the first 70 lines):")
+        for line in lines.prefix(70) { say("suite clock |   " + line.prefix(220)) }
+        if lines.isEmpty { say("suite clock |   (no main thread found in the sample; its first lines: " + text.prefix(400) + ")") }
+    }
 }
 
 @Suite struct SuiteClockTests {
