@@ -216,4 +216,115 @@ import Testing
         // The session started and the turn ended: the pane is idle, and no longer starting.
         #expect(bus.info("agent")?.state == .idle)
     }
+
+    /// 5. The hook script, called as each harness calls it. A harness hands the tool script one event
+    ///    as JSON on its standard input, in the harness's own words; the bus must end up knowing the
+    ///    pane's state. The events have the shapes the harnesses send, with made-up values: they are
+    ///    not recordings of a session. No built program is needed, so this part always runs.
+    @Test func theHookScriptMovesAPanesStateAsEachHarnessCallsIt() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("dojo-contract-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let path = Self.environment["PATH"] ?? "/usr/bin:/bin"
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("tools/dojo-mcp.py").path
+
+        let bus = Bus()
+        bus.submitDelay = 0
+        let tokens = ["claude-1": bus.add(name: "claude-1", kind: .claude, io: MockIO()),
+                      "codex-1": bus.add(name: "codex-1", kind: .codex, io: MockIO()),
+                      "agy-1": bus.add(name: "agy-1", kind: .agy, io: MockIO())]
+        let server = try BusServer(port: 0) { path, token, body in bus.handle(path: path, token: token, body: body) }
+        let started: Error? = await withCheckedContinuation { continuation in
+            server.start { continuation.resume(returning: $0) }
+        }
+        #expect(started == nil)
+        defer { server.stop() }
+        let port = try #require(server.port)
+
+        func json(_ event: [String: Any]) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: event), as: UTF8.self)
+        }
+        /// One event handed to the script for a pane, and the state the bus has for the pane after it.
+        ///
+        /// The script gives the bus one second to answer and never fails its harness over it: a hook
+        /// must not hold a harness up. In the app the bus answers in milliseconds. Here it answers on
+        /// the main actor of a process that runs hundreds of other tests at the same moment, and an
+        /// event can go unanswered. So an event that did not bring the state it must is handed over
+        /// again, a few times, as no harness would: that is this test's surroundings, not the contract.
+        func hook(_ pane: String, _ words: [String], _ event: [String: Any], _ more: [String: String] = [:],
+                  to wanted: PaneState) async throws -> (SuitePrograms.Ran, PaneState?) {
+            var environment = ["PATH": path, "HOME": root.path, "TMPDIR": root.path, "DOJO_PORT": String(port),
+                               "DOJO_PANE": pane, "DOJO_TOKEN": tokens[pane]!]
+            environment.merge(more) { $1 }
+            var ran = try await SuitePrograms.run("/usr/bin/env", ["python3", script] + words, environment, input: try json(event))
+            for _ in 0..<5 where bus.info(pane)?.state != wanted {
+                ran = try await SuitePrograms.run("/usr/bin/env", ["python3", script] + words, environment, input: try json(event))
+            }
+            return (ran, bus.info(pane)?.state)
+        }
+
+        // Claude Code: snake_case events, the command `dojo hook`.
+        func claude(_ name: String, _ more: [String: Any] = [:]) -> [String: Any] {
+            var event: [String: Any] = ["session_id": "00000000-0000-4000-8000-000000000001", "cwd": "/work",
+                                        "transcript_path": "/work/.transcripts/session.jsonl", "hook_event_name": name]
+            event.merge(more) { $1 }
+            return event
+        }
+        #expect(bus.info("claude-1")?.state == .starting)
+        #expect(try await hook("claude-1", ["hook"], claude("SessionStart", ["source": "startup", "model": "a-model"]), to: .idle).1 == .idle)
+        #expect(try await hook("claude-1", ["hook"], claude("UserPromptSubmit", ["prompt": "Do the thing."]), to: .running).1 == .running)
+        #expect(try await hook("claude-1", ["hook"], claude("PermissionRequest", ["tool_name": "Bash", "tool_input": ["command": "ls"]]), to: .prompt).1 == .prompt)
+        // A tool that read a large file: its result is more than the bus takes in one body, and the
+        // pane's state must reach the bus all the same.
+        let large = String(repeating: "x", count: 2 << 20)
+        let after = try await hook("claude-1", ["hook"], claude("PostToolUse", ["tool_name": "Read", "tool_input": ["file_path": "/work/big"],
+                                                                                "tool_response": ["content": large]]), to: .running)
+        #expect(after.0.code == 0, "\(after.0.all.prefix(300))")
+        #expect(after.1 == .running)
+        #expect(try await hook("claude-1", ["hook"], claude("Notification", ["notification_type": "permission_prompt", "message": "May I?"]), to: .prompt).1 == .prompt)
+        #expect(try await hook("claude-1", ["hook"], claude("Stop", ["stop_hook_active": false]), to: .idle).1 == .idle)
+        // What is not an event does not fail the harness, and changes nothing.
+        let nonsense = try await SuitePrograms.run("/usr/bin/env", ["python3", script, "hook"],
+                                                   ["PATH": path, "HOME": root.path, "DOJO_PORT": String(port), "DOJO_PANE": "claude-1",
+                                                    "DOJO_TOKEN": tokens["claude-1"]!], input: "not json")
+        #expect(nonsense.code == 0, "\(nonsense.all)")
+        #expect(bus.info("claude-1")?.state == .idle)
+
+        // Codex: the same command; a turn the owner interrupts ends idle.
+        #expect(bus.info("codex-1")?.state == .starting)
+        #expect(try await hook("codex-1", ["hook"], ["hook_event_name": "SessionStart", "session_id": "codex-session-1", "model": "a-model"], to: .idle).1 == .idle)
+        #expect(try await hook("codex-1", ["hook"], ["hook_event_name": "UserPromptSubmit", "session_id": "codex-session-1", "prompt": "Do it."], to: .running).1 == .running)
+        #expect(try await hook("codex-1", ["hook"], ["hook_event_name": "Interrupt", "session_id": "codex-session-1"], to: .idle).1 == .idle)
+        // One pane's events never move another's.
+        #expect(bus.info("claude-1")?.state == .idle && bus.info("agy-1")?.state == .starting)
+
+        // The Antigravity CLI: camelCase events and names of its own, the command `dojo hook agy`, and one
+        // JSON object printed back for every event. This test stands in for the pane's own agy process.
+        let agyEnvironment = ["DOJO_HARNESS": "agy", "DOJO_AGY_PID": String(ProcessInfo.processInfo.processIdentifier)]
+        func agy(_ name: String, _ more: [String: Any] = [:]) -> [String: Any] {
+            var event: [String: Any] = ["conversationId": "00000000-0000-4000-8000-000000000002", "cwd": "/work",
+                                        "hookEventName": name, "modelName": "a-model", "workspacePaths": ["/work"]]
+            event.merge(more) { $1 }
+            return event
+        }
+        func reply(_ ran: SuitePrograms.Ran) -> [String: Any]? {
+            (try? JSONSerialization.jsonObject(with: Data(ran.out.utf8))) as? [String: Any]
+        }
+        let began = try await hook("agy-1", ["hook", "agy"], agy("SessionStart"), agyEnvironment, to: .idle)
+        #expect(began.0.code == 0 && reply(began.0) != nil, "\(began.0.all)")
+        #expect(began.1 == .idle)
+        #expect(try await hook("agy-1", ["hook", "agy"], agy("PreInvocation", ["invocationNum": 0, "lastUserInput": "Do it."]), agyEnvironment, to: .running).1 == .running)
+        let question = try await hook("agy-1", ["hook", "agy"], agy("PreToolUse", ["stepIdx": 3, "toolCall": ["id": "t1", "name": "ask_question"]]), agyEnvironment, to: .prompt)
+        #expect(question.1 == .prompt)
+        // The question is let through to its dialog; no other tool is ever allowed this way.
+        #expect(reply(question.0)?["decision"] as? String == "allow", "\(question.0.all)")
+        let tool = try await hook("agy-1", ["hook", "agy"], agy("PreToolUse", ["stepIdx": 4, "toolCall": ["id": "t2", "name": "run_command"]]), agyEnvironment, to: .prompt)
+        #expect(reply(tool.0)?["decision"] == nil, "\(tool.0.all)")
+        // Another tool that ends while the question waits leaves the pane at its prompt; the question's own end moves it on.
+        #expect(try await hook("agy-1", ["hook", "agy"], agy("PostToolUse", ["stepIdx": 4, "toolCall": ["id": "t2", "name": "run_command"]]), agyEnvironment, to: .prompt).1 == .prompt)
+        #expect(try await hook("agy-1", ["hook", "agy"], agy("PostToolUse", ["stepIdx": 3, "toolCall": ["id": "t1", "name": "ask_question"]]), agyEnvironment, to: .running).1 == .running)
+        #expect(try await hook("agy-1", ["hook", "agy"], agy("Stop", ["terminationReason": "NO_TOOL_CALL", "fullyIdle": true]), agyEnvironment, to: .idle).1 == .idle)
+    }
 }

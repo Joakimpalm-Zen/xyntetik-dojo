@@ -45,13 +45,24 @@ enum SuitePrograms {
     /// thread of its own, and can end it and all it started.
     ///
     /// The launcher gives a program no folder and no input of its own, so a one-line `sh` changes to
-    /// the folder first and becomes the program. A program that runs longer than `limit` is stopped, and
-    /// the result says so: a stuck program fails its check and does not hang the run.
+    /// the folder first, takes its input from a file, and becomes the program. `input` is what the
+    /// program reads on its standard input, for one that is handed an event there. A program that runs
+    /// longer than `limit` is stopped, and the result says so: a stuck program fails its check and does
+    /// not hang the run.
     static func run(_ program: String, _ arguments: [String], _ environment: [String: String], in directory: URL? = nil,
-                    limit: TimeInterval = 120) async throws -> Ran {
+                    input: String? = nil, limit: TimeInterval = 120) async throws -> Ran {
         let began = Date()
-        let child = try Launcher.Detached(spawning: "/bin/sh", ["-c", #"cd "$1" || exit 97; shift; exec "$@""#, "sh",
-                                                               directory?.path ?? ".", program] + arguments,
+        // What the program is to read stands in a file of its own, gone when the program has ended.
+        var given: URL?
+        if let input {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("suite-input-\(UUID().uuidString)")
+            try Data(input.utf8).write(to: file)
+            given = file
+        }
+        defer { if let given { try? FileManager.default.removeItem(at: given) } }
+        let child = try Launcher.Detached(spawning: "/bin/sh",
+                                          ["-c", #"cd "$1" || exit 97; from="$2"; shift 2; exec "$@" < "$from""#, "sh",
+                                           directory?.path ?? ".", given?.path ?? "/dev/null", program] + arguments,
                                           environment: environment, captureErrors: true)
         // Threads of this helper's own, not the shared dispatch queues: on a busy machine those queues
         // can be held for a long time by other tests, and a limit that waits for one of them is no limit.
