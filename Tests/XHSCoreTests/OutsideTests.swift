@@ -111,7 +111,9 @@ import Testing
     @Test func theRecordKeepsEveryUse() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-outside-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
-        bus.record = BusRecord(directory: dir)
+        let record = BusRecord(directory: dir)
+        record.now = midnight(after: 2)
+        bus.record = record
         bus.outsideToken = "out"
         _ = outside()
         _ = outside(token: "wrong")

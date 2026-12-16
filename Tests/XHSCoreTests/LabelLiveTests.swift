@@ -57,7 +57,10 @@ import Testing
     @Test func theRecordKeepsEachLabel() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-label-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
-        bus.record = BusRecord(directory: dir)
+        let record = BusRecord(directory: dir)
+        record.now = midnight(after: 1)
+        bus.record = record
+        _ = label("first")
         _ = label("review")
         let file = try #require(BusRecord.files(in: dir).first)
         let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map { json(Data($0.utf8)) }
