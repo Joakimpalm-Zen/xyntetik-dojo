@@ -112,6 +112,20 @@ class CLIHelpTest(unittest.TestCase):
         self.assertIn("omit pr or use none", description)
         self.assertIn("pr=0 is refused", description)
 
+    def test_the_version_is_said_without_contacting_a_bus(self):
+        mod = load_shim()
+        def no_bus(*args, **kwargs):
+            self.fail("the version must not contact a bus")
+        mod.bus_call = mod.outside_send = no_bus
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(mod.cli(["--version"], out=out, err=err), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(out.getvalue(), "dojo %s\n" % mod.VERSION)
+        # one version for the app and its command: the app's own file says the same
+        import plistlib
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packaging", "Info.plist"), "rb") as f:
+            self.assertEqual(plistlib.load(f)["CFBundleShortVersionString"], mod.VERSION)
+
     def test_help_succeeds_without_contacting_a_bus_and_names_typed_fields(self):
         mod = load_shim()
         def no_bus(*args, **kwargs):

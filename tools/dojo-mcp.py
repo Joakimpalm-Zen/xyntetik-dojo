@@ -1063,7 +1063,7 @@ def agy_hook_cli(stdin, out):
 
 # ---------------------------------------------------------------- CLI
 
-USAGE = """usage: dojo panes | send <pane> <text...> | send <pane> - (text on stdin) | read <pane> [lines] | state <pane> | watch <pane> | label [text...] | relay <words...> | hook | install | audit [--pane P] [--since WHEN]
+USAGE = """usage: dojo --version | panes | send <pane> <text...> | send <pane> - (text on stdin) | read <pane> [lines] | state <pane> | watch <pane> | label [text...] | relay <words...> | hook | install | audit [--pane P] [--since WHEN]
 
 Typed messages:
   dojo send <deshi-pane> --new-task <text or ->
@@ -1079,6 +1079,10 @@ Typed messages:
 def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
     if argv in (["help"], ["--help"], ["send", "--help"]):
         out.write(USAGE + "\n")
+        return 0
+    # Asked of each command of a release by its checks; needs no Dojo to be running.
+    if argv == ["--version"]:
+        out.write("dojo %s\n" % VERSION)
         return 0
     if not argv:
         err.write(USAGE + "\n")
