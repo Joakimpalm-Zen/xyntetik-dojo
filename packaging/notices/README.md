@@ -1,6 +1,6 @@
 # Release notices
 
-`THIRD-PARTY-NOTICES` covers every pin, including transitive dependencies and packages used on only one platform. Identical texts appear once under all corresponding names. The app carries this file in Contents/Resources. The Ubuntu package includes it at the end of its copyright file. Use the same verified file in share/doc when building the planned command-line archive.
+`THIRD-PARTY-NOTICES` covers the Swift pins and the union of Rust dependencies linked on the release targets, including transitive dependencies. Identical texts appear once under all corresponding names. The app carries this file in Contents/Resources. The Ubuntu package includes it at the end of its copyright file. Use the same verified file in share/doc when building the planned command-line archive.
 
 When updating Swift dependencies, review the upstream license and notice files at the exact locked revisions. Add the source and revision to `catalog.json`, with each upstream filename mapped to the corresponding text in this repository. A new source or revision without a reviewed license stops the build. Run `python3 tools/notices.py --write --checkouts .build/checkouts` after the Swift build, then commit the lock, any new texts, the catalog and the generated file together. The check compares the upstream files after normalizing surrounding whitespace.
 
@@ -11,6 +11,10 @@ A second Swift package uses the same catalog keys. Run `python3 tools/notices.py
 ## Cargo review
 
 The [policy](cargo-licenses.json) lists accepted grants and the explicit choice for each disjunction. Every part of an AND applies. The generator understands the forms in this lock, including the older slash spelling of OR. It stops on a new choice, an unsupported form, a missing grant or text, or a source other than a checksum-pinned crates.io archive. A choice applies only to the exact expression. The notices retain alternate texts and nested attributions too.
+
+Cargo resolves each program on x86_64 Linux, arm64 Linux and arm64 macOS. For each target, `cargo tree --locked --offline` with `-e normal,no-proc-macro` gives the linked set. A second pass with `-e normal,build` also includes the build tools. Both passes use the default features of the release builds. The generator prints each omitted registry pin and whether it is build-only or absent from every release build. A failure on any target stops the check. A linked crate still needs a reviewed license and text even if it ships on just one target.
+
+The toolchain supplies the Rust standard library notice in `share/doc/rust/COPYRIGHT-library.html` under `rustc --print sysroot`. The catalog carries the full notice with whitespace normalized like the other texts. Each program record names the compiler version and the notice digest. Identical notices appear once in the distribution.
 
 ### Items for release review
 
@@ -23,14 +27,14 @@ The [policy](cargo-licenses.json) lists accepted grants and the explicit choice 
 | Unicode-3.0 | ICU4X and related data and support crates, plus unicode-ident | Carry the data permissions. unicode-ident also requires a code license, here MIT. regex-syntax carries a separate Unicode data notice. |
 | CDLA-Permissive-2.0 | webpki-roots 1.0.12 | Carry the [data agreement](https://cdla.dev/permissive-2-0/) with the root certificates. |
 
-The other selections are MIT, Apache-2.0, ISC and BSD-3-Clause. Review the catalog diff, including embedded third-party notices, whenever dependencies change. The text checks catch omissions and substitutions. They cannot establish legal compliance or find every license embedded in source comments.
+This review list also covers historical pins outside the current release targets. The other selections are MIT, Apache-2.0, ISC and BSD-3-Clause. Review the catalog diff, including embedded third-party notices, whenever dependencies change. The text checks catch omissions and substitutions. They cannot establish legal compliance or find every license embedded in source comments.
 
 ### Updating the catalog
 
-Run from the repository root with Python 3.11 or later. Fetch for all targets so platform-specific dependencies are available.
+Run from the repository root with Python 3.11 or later and the Rust version pinned in CI. Fetch for each program so all platform-specific dependencies are available.
 
 ```sh
-cargo fetch --locked --manifest-path deshi/Cargo.toml
+for manifest in */Cargo.toml; do cargo fetch --locked --manifest-path "$manifest"; done
 python3 tools/notices.py --update-crates
 git diff -- packaging/notices
 git status --short packaging/notices
@@ -38,6 +42,8 @@ python3 tools/notices.py --write
 python3 tools/notices.py --check-crates
 ```
 
-The updater reads the archives in Cargo’s registry cache without unpacking them onto disk. It compares each SHA-256 with the lock, reads the manifest and collects license and notice files recursively. It normalizes line endings and trailing whitespace. The [catalog](cargo.json) records the source, version, checksum, declared expression, selection and file digests. Check new texts and remove obsolete unreferenced texts when updating the lock. Commit the lock, catalog, texts and generated notices together. A local workspace package has no external source.
+The updater reads the archives in Cargo’s registry cache without unpacking them onto disk. It compares each SHA-256 with the lock, reads the manifest and collects license and notice files recursively. It normalizes line endings and trailing whitespace. The [catalog](cargo.json) records the source, version, checksum, declared expression, selection and file digests. Programs share the catalog. Check new texts and remove obsolete records and unreferenced texts when updating a lock. Commit the lock, target record, catalog, texts and generated notices together.
 
-Ordinary packaging verifies the checked-in selections and text digests offline. The Linux Cargo job also regenerates the expected catalog in memory from the archives and checks every file against it. To review a separate lock before bringing in a component, pass `--cargo-lock PATH` with `--check-crates` or `--update-crates`. Only a lock at `deshi/Cargo.lock` adds these crates to the distribution.
+Each top-level component with a Cargo manifest or lock needs both. The filename in `cargo-targets/` is the SHA-256 of the manifest bytes, a zero byte and the lock bytes. The record contains the registry pins per target. Local package names and paths are excluded. Ordinary packaging verifies the checked-in selections and text digests offline without Cargo. The Linux Cargo job also resolves every target again, compares the library notice with the toolchain and checks each linked pin against its archive.
+
+To review a separate program, pass `--cargo-lock PATH` with `--check-crates` or `--update-crates`. Repeat the option for multiple programs. Cargo needs the corresponding project and manifest. Only the programs present in the checkout contribute to the generated distribution file.

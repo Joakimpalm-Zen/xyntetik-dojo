@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import re
+import subprocess
 import tarfile
 
 BASE = Path("packaging/notices")
@@ -60,13 +61,14 @@ def select(policy, expression):
         if len(alternatives) > 1:
             if len(groups) > 1 and not grouped:
                 raise ValueError(f"unreviewed compound license choice: {expression}")
-            choice = policy["choices"].get(group)
+            decision = policy["decisions"].get(expression)
+            choice = decision["choose"] if decision else policy["choices"].get(group)
             if choice not in alternatives:
                 raise ValueError(f"unresolved license choice for {expression}")
         if choice not in policy["accepted"] or choice not in MARKS:
             raise ValueError(f"license not accepted: {choice}")
         selected.append(choice)
-    return " AND ".join(selected)
+    return " AND ".join(dict.fromkeys(selected))
 
 
 def check_texts(selected, files):
@@ -125,12 +127,97 @@ def read_pin(cache, name, version, key, policy, base):
     return entry, files
 
 
+TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin")
+
+
+def tree(lock, target, edges):
+    import tomllib
+    if lock.name != "Cargo.lock":
+        raise ValueError("use the Cargo.lock next to the program manifest")
+    local, registry = set(), set()
+    for package in tomllib.loads(lock.read_text())["package"]:
+        names = registry if "source" in package else local
+        names.add(f"{package['name']}@{package['version']}")
+    if local & registry:
+        raise ValueError("ambiguous local and registry package identity")
+    output = subprocess.check_output([
+        "cargo", "tree", "--manifest-path", "Cargo.toml", "--locked", "--offline",
+        "--target", target, "-e", edges,
+        "--prefix", "none", "--no-dedupe", "--format", "{p}", "--color", "never",
+    ], cwd=lock.parent, text=True)
+    names = set()
+    for line in output.splitlines():
+        # A local path or proc-macro annotation may precede the dedup marker.
+        match = re.fullmatch(r"([\w-]+) v([\w.+-]+)(?: \(.*\))?", line.removesuffix(" (*)"))
+        if not match:
+            raise ValueError(f"{target}: unexpected cargo tree output")
+        names.add("@".join(match.groups()))
+    if not names.intersection(local):
+        raise ValueError(f"{target}: cargo tree did not resolve a local program")
+    return names - local
+
+
+def resolve(lock, packages):
+    linked, built = {}, set()
+    known = {f"{name}@{version}" for name, version, _ in packages}
+    for target in TARGETS:
+        shipped = tree(lock, target, "normal,no-proc-macro")
+        all_build = tree(lock, target, "normal,build")
+        unknown = (shipped | all_build) - known
+        if unknown:
+            raise ValueError(f"{target}: unknown package(s) {sorted(unknown)}")
+        if not shipped <= all_build:
+            raise ValueError(f"{target}: inconsistent cargo tree results")
+        linked[target] = sorted(shipped)
+        built.update(all_build)
+    for pin in sorted(known.difference(*linked.values())):
+        reason = ("build only (including procedural macros)" if pin in built
+                  else "outside release builds (other targets or tests)")
+        print(f"Omitted {pin}: {reason}")
+    return linked
+
+
+def rust_library(lock):
+    def rustc(*args):
+        return subprocess.check_output(["rustc", *args], cwd=lock.parent, text=True).strip()
+
+    version = rustc("--version").split()[1]
+    path = Path(rustc("--print", "sysroot")) / "share/doc/rust/COPYRIGHT-library.html"
+    text = path.read_text(encoding="utf-8")
+    if "Copyright notices for The Rust Standard Library" not in text:
+        raise ValueError("missing Rust standard library notice")
+    return version, ("\n".join(line.rstrip() for line in text.strip().splitlines()) + "\n").encode()
+
+
+def record_path(base, lock):
+    # Swift packaging has neither Cargo nor a registry cache. Bind the
+    # offline record to both inputs and re-resolve them in the Cargo job.
+    manifest = lock.with_name("Cargo.toml")
+    key = digest(manifest.read_bytes() + b"\0" + lock.read_bytes())
+    return base / "cargo-targets" / (key + ".json")
+
+
+def linked_pins(packages, targets):
+    if set(targets) != set(TARGETS) or any(not isinstance(p, list) for p in targets.values()):
+        raise ValueError("incomplete release target set")
+    wanted = set().union(*targets.values())
+    result = [p for p in packages if f"{p[0]}@{p[1]}" in wanted]
+    if len(result) != len(wanted):
+        raise ValueError("target set differs from Cargo.lock")
+    return result
+
+
 def sync(root, lock, cache, update):
     base = root / BASE
     policy = json.loads((base / "cargo-licenses.json").read_text())
+    packages = sorted(pins(lock))
+    targets = resolve(lock, packages)
+    rust_version, library = rust_library(lock)
+    record = record_path(base, lock)
+    snapshot = dict(targets=targets, rust=rust_version, library=digest(library))
     entries = {}
-    texts = {}
-    for name, version, key in sorted(pins(lock)):
+    texts = {snapshot["library"]: library}
+    for name, version, key in linked_pins(packages, targets):
         try:
             entry, files = read_pin(cache, name, version, key, policy, base)
         except (ValueError, KeyError, tarfile.TarError) as error:
@@ -143,21 +230,45 @@ def sync(root, lock, cache, update):
         (base / "cargo").mkdir(exist_ok=True)
         for sha, data in texts.items():
             (base / "cargo" / (sha + ".txt")).write_bytes(data)
-        catalog.write_text(json.dumps(entries, indent=2, sort_keys=True) + "\n")
-    if json.loads(catalog.read_text()) != entries:
+        existing = json.loads(catalog.read_text()) if catalog.exists() else {}
+        existing.update(entries)
+        catalog.write_text(json.dumps(existing, indent=2, sort_keys=True) + "\n")
+        record.parent.mkdir(exist_ok=True)
+        record.write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n")
+    if not record.is_file() or json.loads(record.read_text()) != snapshot:
+        raise ValueError("Cargo target sets or Rust standard library differ from the recorded inputs")
+    actual = json.loads(catalog.read_text())
+    if any(actual.get(key) != value for key, value in entries.items()):
         raise ValueError("Cargo catalog differs from the locked registry archives")
     for sha, data in texts.items():
         if (base / "cargo" / (sha + ".txt")).read_bytes() != data:
             raise ValueError(f"Cargo license text differs from registry: {sha}")
 
 
-def reviewed(root, lock):
+def reviewed(root, locks):
     base = root / BASE
-    packages = sorted(pins(lock))
+    packages = set()
+    libraries = set()
+    for lock in locks:
+        locked = sorted(pins(lock))
+        record = record_path(base, lock)
+        if not record.is_file():
+            raise ValueError("missing Cargo target resolution, run --update-crates")
+        snapshot = json.loads(record.read_text())
+        packages.update(linked_pins(locked, snapshot["targets"]))
+        libraries.add((snapshot["rust"], snapshot["library"]))
+    for version, sha in sorted(libraries):
+        label = f"Rust standard library {version}"
+        if not re.fullmatch("[a-f0-9]{64}", sha):
+            raise ValueError(f"{label}: invalid library digest")
+        data = (base / "cargo" / (sha + ".txt")).read_bytes()
+        if not data.strip() or digest(data) != sha:
+            raise ValueError(f"{label}: wrong library notice digest")
+        yield label, label, {"COPYRIGHT-library.html": data.decode()}
     catalog = base / "cargo.json"
     entries = json.loads(catalog.read_text()) if catalog.exists() else {}
     policy = json.loads((base / "cargo-licenses.json").read_text())
-    for name, version, key in packages:
+    for name, version, key in sorted(packages):
         if key not in entries:
             raise ValueError(f"no Cargo catalog entry for {name} {version}")
         entry = entries[key]
