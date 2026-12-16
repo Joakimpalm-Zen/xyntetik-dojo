@@ -10,7 +10,7 @@ SIGN := $(shell security find-identity -v -p codesigning 2>/dev/null | grep -q '
 # sandbox cannot start inside Homebrew's.
 SWIFT_BUILD_FLAGS ?=
 
-.PHONY: build test contracts icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-install linux-deb
+.PHONY: build test contracts upgrade-checks icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-install linux-deb
 
 hooks:
 	git config core.hooksPath .githooks
@@ -34,6 +34,12 @@ test:
 #   make contracts BOCKA=/path/to/bocka DESHI=/path/to/deshi
 contracts:
 	DOJO_CONTRACT_REQUIRED=1 DOJO_CONTRACT_BOCKA="$(BOCKA)" DOJO_CONTRACT_DESHI="$(DESHI)" swift test --filter ContractTests
+
+# What an older build of a program left is met by the newer one: a plan, a saved session.
+#   make upgrade-checks BOCKA=/new/bocka OLD_BOCKA=/older/bocka DESHI=/new/deshi OLD_DESHI=/older/deshi
+upgrade-checks:
+	DOJO_CONTRACT_REQUIRED=1 DOJO_CONTRACT_BOCKA="$(BOCKA)" DOJO_UPGRADE_OLD_BOCKA="$(OLD_BOCKA)" \
+	  DOJO_CONTRACT_DESHI="$(DESHI)" DOJO_UPGRADE_OLD_DESHI="$(OLD_DESHI)" swift test --filter UpgradeTests
 
 # The app icon: the Ensō from packaging/make-icon.swift, rendered at every size and packed into an icns.
 build/AppIcon.icns: packaging/make-icon.swift
