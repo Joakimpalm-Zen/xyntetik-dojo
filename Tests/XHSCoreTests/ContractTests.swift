@@ -42,6 +42,24 @@ import Testing
         var all: String { out + err }
     }
 
+    /// Starts a process. A file written a moment ago, such as the relay's small program here, can be
+    /// "busy" while a process another test started still holds it open on its way to becoming its own
+    /// program: that one error is waited out, every other one is thrown at once.
+    private static func start(_ process: Process) throws {
+        for attempt in 0... {
+            do {
+                return try process.run()
+            } catch let error as NSError where attempt < 40 && Self.isBusy(error) {
+                usleep(25_000)
+            }
+        }
+    }
+
+    private static func isBusy(_ error: NSError) -> Bool {
+        if error.domain == NSPOSIXErrorDomain { return error.code == Int(ETXTBSY) }
+        return (error.userInfo[NSUnderlyingErrorKey] as? NSError).map(isBusy) ?? false
+    }
+
     /// Runs a program to its end without holding the main actor, which the bus answers on.
     private func run(_ program: String, _ arguments: [String], _ environment: [String: String]) async throws -> Ran {
         let process = Process()
@@ -52,7 +70,7 @@ import Testing
         process.standardOutput = out
         process.standardError = err
         process.standardInput = FileHandle.nullDevice
-        try process.run()
+        try Self.start(process)
         return await withCheckedContinuation { continuation in
             DispatchQueue.global().async {
                 // Both pipes are read to their ends before the wait, so a long answer cannot fill one.
@@ -92,11 +110,12 @@ import Testing
         defer { try? fm.removeItem(at: root) }
         let bin = root.appendingPathComponent("bin")
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        // Links, as an install makes them, and not copies: a program this process has just written can be
+        // "busy" for a moment when another test starts a process of its own, and then cannot be run.
         let bocka = bin.appendingPathComponent("bocka").path
-        try fm.copyItem(atPath: builtBocka, toPath: bocka)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bocka)
+        try fm.createSymbolicLink(atPath: bocka, withDestinationPath: builtBocka)
         // Bocka is the relay when it is called by this name.
-        try fm.createSymbolicLink(atPath: bin.appendingPathComponent("bocka-relay").path, withDestinationPath: "bocka")
+        try fm.createSymbolicLink(atPath: bin.appendingPathComponent("bocka-relay").path, withDestinationPath: builtBocka)
         // The `dojo` command is the tool script called by that name.
         let tools = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("tools/dojo-mcp.py").path
@@ -127,6 +146,11 @@ import Testing
         let relayConfig = root.appendingPathComponent("relay")
         try (relayProgram + "\n").write(to: relayConfig, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: relayConfig.path)
+
+        // The relay's program is run once here first, where a busy file is waited out: the bus runs it
+        // without waiting, as it should.
+        let direct = try await run(relayProgram, ["show", "T1"], ["PATH": path, "HOME": root.path, "RELAY_PANE": "worker"])
+        #expect(direct.code == 0 && direct.out.contains("title: One"), "\(direct.all)")
 
         // The bus, with no window: two panes, served over loopback HTTP as the app serves it.
         let bus = Bus()
