@@ -1211,6 +1211,10 @@ static void watcher_add_tree(BockaWatcher *w, const char *dir_path, int depth) {
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
+        // Register folders on the window thread. Skip ordinary item files
+        // before allocating paths or issuing a separate lookup for each.
+        // Some filesystems give no type, so keep the lstat fallback.
+        if (ent->d_type != DT_DIR && ent->d_type != DT_UNKNOWN) continue;
         char *sub = g_build_filename(dir_path, ent->d_name, NULL);
         struct stat st;
         if (lstat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
