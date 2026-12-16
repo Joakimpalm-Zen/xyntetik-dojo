@@ -10,7 +10,7 @@ SIGN := $(shell security find-identity -v -p codesigning 2>/dev/null | grep -q '
 # sandbox cannot start inside Homebrew's.
 SWIFT_BUILD_FLAGS ?=
 
-.PHONY: build test contracts upgrade-checks icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-install linux-deb
+.PHONY: build test test-all contracts upgrade-checks icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-install linux-deb
 
 hooks:
 	git config core.hooksPath .githooks
@@ -28,6 +28,14 @@ test:
 	sh tools/test_remote_setup.sh
 	python3 tools/check-hygiene.py --self-test
 	python3 tools/check-hygiene.py --files
+
+# All three suites and the interfaces between their commands. No installation needed.
+test-all:
+	$(MAKE) test
+	$(MAKE) -C bocka test
+	cd deshi && python3 scripts/test.py --all-targets && cargo build --locked --bin deshi
+	cd deshi && CARGO_NET_OFFLINE=true scripts/verify-pi-parity.sh --offline
+	$(MAKE) contracts BOCKA="$(CURDIR)/bocka/.build/release/bocka" DESHI="$(CURDIR)/deshi/target/debug/deshi"
 
 # The suite's own programs against a bus with no window: what one of them sends, another must take.
 # Name the built programs; a missing one fails here, where in `make test` the check says it skipped.

@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 PUBLIC = "Joakimpalm-Zen/xyntetik-dojo"
-JOBS = {"ci", "linux", "bocka-linux", "deshi-linux", "deb"}
+JOBS = {"ci", "linux", "bocka-linux", "deshi-linux", "deb", "contracts"}
 
 
 def select(paths, present, public, full):
@@ -38,6 +38,7 @@ def select(paths, present, public, full):
         package = True
     wanted = {"linux": "dojo" in components, "bocka-linux": "bocka" in components,
               "deshi-linux": "deshi" in components, "deb": package,
+              "contracts": bool(components) and {"bocka", "deshi"} <= present,
               "ci": public and bool(components & {"dojo", "bocka"})}
     return {name: str(flag).lower() for name, flag in wanted.items()}
 
