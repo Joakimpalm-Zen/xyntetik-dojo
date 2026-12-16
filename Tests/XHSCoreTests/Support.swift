@@ -95,6 +95,11 @@ func body(_ object: [String: Any]) -> Data {
 
 let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
+/// Every line of a bus record, oldest first, whatever days it runs over.
+@MainActor func recordLines(in folder: URL) throws -> [String] {
+    try BusRecord.files(in: folder).flatMap { try String(contentsOf: $0, encoding: .utf8).split(separator: "\n").map(String.init) }
+}
+
 /// A clock for a bus record that passes midnight UTC after `lines` lines. The record has a file per day, so a
 /// test that reads one file works all day and fails at midnight.
 @MainActor func midnight(after lines: Int) -> () -> Date {

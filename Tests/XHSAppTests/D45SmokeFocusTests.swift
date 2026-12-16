@@ -255,9 +255,10 @@ import Testing
         // Existing real writer appends after the test run and maintains an unbroken hash chain.
         ownerClock += 1
         ownerWriter.append(["op": "read", "from": "owner", "pane": "worker", "lines": 1])
-        let rawLines = try String(contentsOf: auditFile, encoding: .utf8)
-            .split(separator: "\n", omittingEmptySubsequences: true)
-            .map(String.init)
+        #expect(BusRecord.files(in: auditDir).count == 2, "the day has changed")
+        let rawLines = try BusRecord.files(in: auditDir).flatMap {
+            try String(contentsOf: $0, encoding: .utf8).split(separator: "\n").map(String.init)
+        }
         #expect(rawLines.count == 3)
         for index in rawLines.indices {
             let obj = try #require(
