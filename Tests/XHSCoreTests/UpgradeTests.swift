@@ -80,7 +80,7 @@ import Testing
         let work = root.appendingPathComponent("work")
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
         let model = try await SuitePrograms.startModelServer(in: root, path: Self.path)
-        defer { model.process.terminate() }
+        defer { model.server.stop() }
         #expect(model.port != 8080)
         let environment = ["PATH": Self.path, "HOME": root.path, "DOJO_RUNNER_URL": "http://127.0.0.1:\(model.port)/v1"]
         func requests() -> [String] {

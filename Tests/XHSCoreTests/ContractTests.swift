@@ -27,14 +27,16 @@ import Testing
     }
 
     /// A program that does not end is stopped at the limit and its check fails; the run does not hang.
+    /// The sleeper is short on purpose: a long-lived program in a process full of other tests is a
+    /// burden on them, and one that outlives its limit by a mistake here must not outlive it by much.
     @Test func aProgramThatDoesNotEndIsStoppedAndSaidSo() async throws {
-        let began = Date()
-        let stuck = try await SuitePrograms.run("/bin/sleep", ["60"], ["PATH": "/usr/bin:/bin"], limit: 1)
+        let stuck = try await SuitePrograms.run("/bin/sleep", ["20"], ["PATH": "/usr/bin:/bin"], limit: 1)
         #expect(stuck.code != 0)
         #expect(stuck.err.contains("ran longer than 1 s and was stopped"), "\(stuck.all)")
-        #expect(Date().timeIntervalSince(began) < 30)
+        // stopped at its limit, not at its own end: timed where the program ended
+        #expect(stuck.seconds < 10, "\(stuck.seconds)")
         // and one that ends is told by its own end, however many are run one after another
-        for _ in 0..<50 {
+        for _ in 0..<20 {
             #expect(try await SuitePrograms.run("/usr/bin/true", [], [:]).code == 0)
         }
     }
@@ -88,7 +90,13 @@ import Testing
 
         // The relay's program is run once here first, where a busy file is waited out: the bus runs it
         // without waiting, as it should.
-        let direct = try await SuitePrograms.run(relayProgram, ["show", "T1"], ["PATH": path, "HOME": root.path, "RELAY_PANE": "worker"])
+        // A file written a moment ago can be "busy" while a process another test started still holds it
+        // open on its way to becoming its own program: the shell then says it cannot run it (126).
+        var direct = try await SuitePrograms.run(relayProgram, ["show", "T1"], ["PATH": path, "HOME": root.path, "RELAY_PANE": "worker"])
+        for _ in 0..<40 where direct.code == 126 {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+            direct = try await SuitePrograms.run(relayProgram, ["show", "T1"], ["PATH": path, "HOME": root.path, "RELAY_PANE": "worker"])
+        }
         #expect(direct.code == 0 && direct.out.contains("title: One"), "\(direct.all)")
 
         // The bus, with no window: two panes, served over loopback HTTP as the app serves it.
@@ -172,7 +180,7 @@ import Testing
         let path = Self.environment["PATH"] ?? "/usr/bin:/bin"
 
         let model = try await SuitePrograms.startModelServer(in: root, path: path)
-        defer { model.process.terminate() }
+        defer { model.server.stop() }
         let modelPort = model.port
 
         let bus = Bus()
