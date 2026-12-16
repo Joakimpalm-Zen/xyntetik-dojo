@@ -329,7 +329,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "allTab", "pane", "close", "issue"] {
+        for what in ["planTab", "allTab", "pane", "paneClose", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
