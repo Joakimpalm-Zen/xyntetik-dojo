@@ -47,7 +47,9 @@ def gate(needs):
     if set(flags) != JOBS or not all(v in ("true", "false") for v in flags.values()):
         return ["Missing or invalid job selection"]
     expected = {"changes": "success", "hygiene": "success"}
-    expected.update({key: "success" if value == "true" else "skipped" for key, value in flags.items()})
+    # The hosted Mac reports separately. Its selection still has to be valid.
+    expected.update({key: "success" if value == "true" else "skipped"
+                     for key, value in flags.items() if key != "ci"})
     if set(needs) != set(expected):
         return ["Gate dependencies do not match the job list"]
     return [f"{job} expected {result}, got {needs[job].get('result')}"
