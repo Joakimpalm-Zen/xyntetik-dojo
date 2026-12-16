@@ -24,7 +24,7 @@ enum SidebarBuilder {
             Gtk.append(container, btn)
         }
 
-        addNav("Ready", icon: "ready", count: model.ready.pickOrder.count, entry: .ready)
+        addNav("Ready", icon: "ready", count: model.ready.priority.count + model.ready.reviewed.count, entry: .ready)
         addNav("In progress", icon: "inProgress", count: model.claims.count, entry: .inProgress)
         addNav("Needs you", icon: "needsYou", count: model.requests.count, entry: .needsYou)
 
@@ -43,16 +43,16 @@ enum SidebarBuilder {
         }
         Gtk.append(container, projHeader)
 
-        for project in model.store.projects {
-            let reviewed = model.store.reviewedCount(project: project.id)
+        for project in model.lists.projects {
+            let counts = model.lists.totals(for: project.id)
             let row = Gtk.hbox(spacing: 6)
             let lbl = Gtk.label(project.title, ellipsize: true)
             gtk_widget_set_hexpand(lbl, 1)
             Gtk.append(row, lbl)
-            Gtk.append(row, Gtk.label("\(model.store.openCount(project: project.id))", classes: ["bocka-muted"]))
+            Gtk.append(row, Gtk.label("\(counts.open)", classes: ["bocka-muted"]))
 
             let pid = project.id
-            let btn = sidebarRowButton(row, selected: model.sidebar == .project(pid), tooltip: "Reviewed \(reviewed.reviewed) of \(reviewed.total)") {
+            let btn = sidebarRowButton(row, selected: model.sidebar == .project(pid), tooltip: "Reviewed \(counts.reviewed) of \(counts.total)") {
                 model.selectSidebar(.project(pid))
             }
             if model.isEditable {
@@ -67,14 +67,14 @@ enum SidebarBuilder {
         }
 
         // Completed mirror
-        let finished = model.store.projects.filter { model.store.closedCount(project: $0.id) > 0 }
+        let finished = model.lists.projects.filter { model.lists.totals(for: $0.id).closed > 0 }
         if !finished.isEmpty {
             let hdr = Gtk.label("Completed", classes: ["bocka-section-header"])
             Gtk.setMargins(hdr, top: 12, bottom: 2, start: 8, end: 4)
             Gtk.append(container, hdr)
             for project in finished {
-                let done = model.store.doneCount(project: project.id)
-                let closed = model.store.closedCount(project: project.id)
+                let done = model.lists.totals(for: project.id).done
+                let closed = model.lists.totals(for: project.id).closed
                 let row = Gtk.hbox(spacing: 6)
                 let lbl = Gtk.label(project.title, ellipsize: true)
                 gtk_widget_set_hexpand(lbl, 1)
@@ -136,7 +136,7 @@ enum ContentBuilder {
                       parentWindow: UnsafeMutablePointer<GtkWindow>?) {
         bocka_box_clear(host)
 
-        if model.store.projects.isEmpty {
+        if model.lists.projects.isEmpty {
             Gtk.append(host, buildNoProjects(model: model))
         } else if let note = model.selectedNote, !model.isSearching {
             Gtk.append(host, buildNoteView(note: note, model: model, parentWindow: parentWindow))
