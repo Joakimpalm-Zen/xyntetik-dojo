@@ -47,7 +47,9 @@ targets += [
     .target(name: "CDojoUI", dependencies: ["CVte"]),
     .executableTarget(
         name: "XHSLinux",
-        dependencies: ["XHSCore", "CDojoUI", .product(name: "SwiftTerm", package: "SwiftTerm")]
+        dependencies: ["XHSCore", "CDojoUI", .product(name: "SwiftTerm", package: "SwiftTerm"),
+                       // The plan's part of the window: Bocka's own widgets, from its package beside this one.
+                       .product(name: "BockaGTK", package: "bocka")]
     ),
 ]
 #endif
@@ -59,6 +61,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.1"),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
+        .package(path: "bocka"),
     ],
     targets: targets,
     swiftLanguageModes: [.v5]

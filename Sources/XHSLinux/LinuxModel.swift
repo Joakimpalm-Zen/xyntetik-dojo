@@ -1,3 +1,4 @@
+import BockaGTK
 import CDojoUI
 import Foundation
 import XHSCore
@@ -43,6 +44,14 @@ final class LinuxModel {
     /// A launch proof with no person at the screen (DOJO_SMOKE=1): a state folder of its own, no tools
     /// copied, one shell pane, and the app quits by itself.
     let smoke: Bool
+    /// A smoke that a check drives with real clicks and keys (DOJO_SMOKE_DRIVEN=1, with DOJO_SMOKE=1):
+    /// the same state folder of its own and no tools copied, but no routine of its own. It opens one
+    /// shell pane and stays up; its sessions count as running, so that closing asks as it does for a
+    /// person; and it writes what it shows to the file DOJO_TEST_STATE names.
+    let driven: Bool
+    private let drivenState: String?
+    private var drivenWritten = Data()
+    private var drivenTimer: DispatchSourceTimer?
     let state: StatePaths
     private let loginShell: String
     private(set) var items: [Item] = []
@@ -97,6 +106,8 @@ final class LinuxModel {
     init() {
         let env = ProcessInfo.processInfo.environment
         smoke = env["DOJO_SMOKE"] == "1"
+        driven = smoke && env["DOJO_SMOKE_DRIVEN"] == "1"
+        drivenState = driven ? env["DOJO_TEST_STATE"].flatMap { $0.isEmpty ? nil : $0 } : nil
         let home = FileManager.default.homeDirectoryForCurrentUser
         let root = smoke
             ? FileManager.default.temporaryDirectory.appendingPathComponent("dojo-smoke-\(UUID().uuidString)")
@@ -129,6 +140,23 @@ final class LinuxModel {
         callbacks.saved = { ctx, reopen in
             guard let ctx else { return }
             MainActor.assumeIsolated { reopen != 0 ? LinuxModel.from(ctx).reopenLast() : LinuxModel.from(ctx).dismissLastPanes() }
+        }
+        callbacks.plan_shown = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).plan?.takeFocus() }
+        }
+        callbacks.may_close = { ctx in
+            guard let ctx else { return 1 }
+            return MainActor.assumeIsolated {
+                let model = LinuxModel.from(ctx)
+                // An edit in the plan that is not saved: the window stays, shows the plan, and says why.
+                if let app = model.app, model.plan?.unsavedEdits != nil {
+                    dojo_app_show_plan(app)
+                    model.problem = LinuxModel.unsavedPlanEdit
+                    return 0
+                }
+                return 1
+            }
         }
         callbacks.closing = { ctx in
             guard let ctx else { return 1 }
@@ -182,9 +210,28 @@ final class LinuxModel {
         Unmanaged<LinuxModel>.fromOpaque(ctx).takeUnretainedValue()
     }
 
+    /// The plan's part of the window, made by Bocka's package: nil in a smoke, unless it names a plan.
+    private var plan: BockaPlanPart?
+    /// What the window says when it stays open for an edit in the plan. It is taken away again once the
+    /// edit is saved or cancelled: the line has no button of its own, and it is no longer true.
+    private static let unsavedPlanEdit = "An edit in the plan is not saved. Save it or cancel it, then close the window."
+
+    /// Puts the plan on its tab. The plan is the one `bocka use` chose, as in Bocka's own window. A
+    /// smoke shows none, since the plan a person chose is theirs and not a test's, unless
+    /// DOJO_SMOKE_PLAN names a folder to show.
+    private func addPlan(_ app: OpaquePointer) {
+        let named = ProcessInfo.processInfo.environment["DOJO_SMOKE_PLAN"].flatMap { $0.isEmpty ? nil : $0 }
+        guard !smoke || named != nil, let window = dojo_app_window(app) else { return }
+        let plan = BockaPlanPart(window: window, plan: smoke ? named : nil)
+        self.plan = plan
+        // The widgets are Bocka's, made through its own way to GTK: they cross as pointers without a type.
+        dojo_app_set_plan(app, plan.bar, plan.content)
+    }
+
     /// The window is up: the tools, the lists, the bus and its server, as `AppModel.init` on the Mac.
     private func activated(_ app: OpaquePointer) {
         self.app = app
+        addPlan(app)
         showProblem()
         // The tools come first, so the recent lists are read from the right folder.
         if !smoke, let trouble = ToolInstall.copy() { problem = trouble }
@@ -220,6 +267,7 @@ final class LinuxModel {
                 guard let self else { return }
                 self.bus.tick()
                 self.ticks += 1
+                if self.problem == LinuxModel.unsavedPlanEdit, self.plan?.unsavedEdits == nil { self.problem = "" }
                 if self.ticks % 5 == 0 {
                     self.fillRunnerHeader()
                     self.refreshOutside()
@@ -228,7 +276,43 @@ final class LinuxModel {
         }
         timer.resume()
         self.timer = timer
-        if smoke { runSmoke() }
+        if driven { runDriven() } else if smoke { runSmoke() }
+    }
+
+    /// One shell pane, and the window's state written ten times a second for the check that drives it.
+    private func runDriven() {
+        if let trouble = addPane(kind: .shell, host: "", name: "driven") {
+            print("DOJO_SMOKE failed: \(trouble)")
+            exit(1)
+        }
+        guard drivenState != nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
+        timer.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.writeDrivenState() } }
+        timer.resume()
+        drivenTimer = timer
+    }
+
+    private func writeDrivenState() {
+        guard let app, let drivenState else { return }
+        var places: [String: [Double]] = [:]
+        for what in ["planTab", "allTab", "pane", "close"] {
+            var x = 0.0, y = 0.0
+            if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
+        }
+        let state: [String: Any] = [
+            "shown": dojo_app_shows_plan(app) != 0 ? "plan" : "panes",
+            "panes": items.count,
+            "live": livePanes,
+            "problem": problem,
+            "windows": Int(dojo_app_test_windows()),
+            "unsavedInThePlan": plan?.unsavedEdits ?? "",
+            "paneText": String((items.first?.pane.screenText() ?? "").suffix(400)),
+            "where": places,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]), data != drivenWritten else { return }
+        drivenWritten = data
+        try? data.write(to: URL(fileURLWithPath: drivenState), options: .atomic)
     }
 
     private func showProblem() {
@@ -829,7 +913,7 @@ final class LinuxModel {
 
     /// Panes whose harness is still running, for the quit confirmation. A smoke is never asked.
     private var livePanes: Int {
-        smoke ? 0 : items.filter { bus.info($0.name)?.state != .exited }.count
+        smoke && !driven ? 0 : items.filter { bus.info($0.name)?.state != .exited }.count
     }
 
     /// Swaps two panes' places in the grid.
@@ -860,6 +944,9 @@ final class LinuxModel {
 
     /// Quitting, and the end of a smoke. The list stays: this is what the next launch offers to reopen.
     private func closeAll() {
+        // The plan remembers the last look, and what the owner changed in the last seconds still goes out.
+        plan?.leave()
+        plan = nil
         timer?.cancel()
         timer = nil
         if let app, !smoke {
@@ -1166,6 +1253,7 @@ final class LinuxModel {
             }
             let env = ProcessInfo.processInfo.environment
             picture(env["SHOT"], of: "shot") { dojo_app_screenshot(app, $0) == 1 } then: { [self] in
+                provePlan(env["PLAN_SHOT"]) { [self] in
                 // The picker opens and closes; with PICKER=file.png a picture of it is written in between.
                 dojo_app_open_picker(app)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
@@ -1186,6 +1274,26 @@ final class LinuxModel {
                         }
                     }
                 }
+                }
+            }
+        }
+    }
+
+    /// With a plan in the window (DOJO_SMOKE_PLAN): its tab shows the plan and no pane, a picture of it is
+    /// written with PLAN_SHOT=file.png, and All brings the panes back. Without a plan, nothing.
+    private func provePlan(_ shot: String?, then done: @escaping () -> Void) {
+        func fail(_ why: String) -> Never {
+            print("DOJO_SMOKE failed: \(why)")
+            finish(1)
+        }
+        guard let app, plan != nil else { return done() }
+        dojo_app_show_plan(app)
+        guard dojo_app_shows_plan(app) != 0, dojo_app_shows_one(app) == 0 else { fail("the plan's tab did not show the plan") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+            picture(shot, of: "plan") { dojo_app_screenshot(app, $0) == 1 } then: { [self] in
+                dojo_app_show_all(app)
+                guard dojo_app_shows_plan(app) == 0, dojo_app_shows_one(app) == 0 else { fail("All did not bring the panes back from the plan") }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { done() }
             }
         }
     }

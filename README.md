@@ -52,6 +52,8 @@ Dojo runs on macOS and on Ubuntu. The steps for [Ubuntu](#install-ubuntu) follow
 
 This repository also contains [Bocka](bocka/README.md) for managing a shared plan and [Deshi](deshi/README.md) for local coding. Both commands build independently. From the repository root, run `swift build --package-path bocka -c release --product bocka` or `cargo build --manifest-path deshi/Cargo.toml --release --locked`. The binaries are `bocka/.build/release/bocka` and `deshi/target/release/deshi`.
 
+On Linux, open **Bocka** in the tab strip or press **Alt+B** to work on the plan selected with `bocka use`. **Alt+1** returns to the pane grid. If you have an unsaved edit in the plan, save or cancel it before closing Dojo.
+
 Run `make test-all` to test the three components and their interfaces. The offline parity check uses Pi 1.7.0. The suite uses temporary plans and sessions, and a stand-in model server.
 
 ### macOS

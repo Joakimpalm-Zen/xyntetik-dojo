@@ -122,6 +122,7 @@ jobs:
           key: dojo-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift', '.swift-version') }}
       - run: make linux
       - run: make linux-test linux-paste-test
+      - run: make linux-plan-check REQUIRED=1
 
   bocka-linux:
     needs: changes
