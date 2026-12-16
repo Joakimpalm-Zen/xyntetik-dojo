@@ -328,19 +328,36 @@ private final class Counter: @unchecked Sendable {
             ("own-group", 1.0, ownGroup + "\n"),
         ]
         func gone(_ pid: pid_t) -> Bool { kill(pid, 0) == -1 && errno == ESRCH }
-        for (way, limit, script) in ways {
-            let pids = folder.appendingPathComponent(way).path
-            let began = Date()
-            let out = await run(try Rig(script: script), [pids], timeout: limit)
-            #expect(out.timedOut, "\(way): code=\(out.code) stderr=\(out.stderr.debugDescription)")
-            #expect(Date().timeIntervalSince(began) < wellBeforeTheProgramWouldEnd, "\(way)")
-            let written = (try? String(contentsOfFile: pids, encoding: .utf8)) ?? ""
-            let started = written.split(separator: "\n").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
-            #expect(started.count == 2, "\(way): \(written.debugDescription) stderr=\(out.stderr.debugDescription)")
-            defer { for pid in started where !gone(pid) { kill(pid, SIGKILL) } }
-            let until = Date().addingTimeInterval(3)
-            while Date() < until, !started.allSatisfy(gone) { try await Task.sleep(nanoseconds: 50_000_000) }
-            #expect(started.allSatisfy(gone), "\(way): \(started.map { "\($0) \(gone($0) ? "gone" : "still there")" })")
+        for (way, shortest, script) in ways {
+            // The limit is one the program has reached with its child started, and no shorter. Half a
+            // second is that on most machines. On one where much runs at once the shell had not written
+            // a line by then: the relay ended it at its limit, on time, and there was no child yet to ask
+            // about. That is the limit doing its work and says nothing of children, so the way is tried
+            // again with twice the time, up to eight seconds, until the program got that far.
+            var limit = shortest
+            var checked = false
+            while !checked {
+                let pids = folder.appendingPathComponent("\(way)-\(limit)").path
+                let began = Date()
+                let out = await run(try Rig(script: script), [pids], timeout: limit)
+                #expect(out.timedOut, "\(way): code=\(out.code) stderr=\(out.stderr.debugDescription)")
+                #expect(Date().timeIntervalSince(began) < limit + wellBeforeTheProgramWouldEnd, "\(way)")
+                let written = (try? String(contentsOfFile: pids, encoding: .utf8)) ?? ""
+                let started = written.split(separator: "\n").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
+                defer { for pid in started where !gone(pid) { kill(pid, SIGKILL) } }
+                if started.count < 2, limit < 8 {
+                    // whatever it did start is ended like the rest, checked or not
+                    let until = Date().addingTimeInterval(3)
+                    while Date() < until, !started.allSatisfy(gone) { try await Task.sleep(nanoseconds: 50_000_000) }
+                    limit *= 2
+                    continue
+                }
+                checked = true
+                #expect(started.count == 2, "\(way), with \(limit) s: \(written.debugDescription) stderr=\(out.stderr.debugDescription)")
+                let until = Date().addingTimeInterval(3)
+                while Date() < until, !started.allSatisfy(gone) { try await Task.sleep(nanoseconds: 50_000_000) }
+                #expect(started.allSatisfy(gone), "\(way): \(started.map { "\($0) \(gone($0) ? "gone" : "still there")" })")
+            }
         }
     }
 
@@ -349,11 +366,25 @@ private final class Counter: @unchecked Sendable {
     @Test func aProgramPastItsTimeGetsTermBeforeKill() async throws {
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent("relay-term-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: marker) }
-        let script = "#!/bin/sh\ntrap 'echo caught > \"$1\"; exit 0' TERM\nsleep 40 &\nwait\n"
-        let out = await run(try Rig(script: script), [marker.path], timeout: 0.5)
-        #expect(out.timedOut)
-        let text = (try? String(contentsOf: marker, encoding: .utf8)) ?? ""
-        #expect(text == "caught\n", "program did not get SIGTERM before SIGKILL: \(text.debugDescription)")
+        // The program says when it is ready to be told, and the limit is one it has reached ready: a
+        // shell that had not yet set its trap when the limit came says nothing about the order of the
+        // two signals. Tried with twice the time, up to eight seconds, until it was ready.
+        let script = "#!/bin/sh\ntrap 'echo caught > \"$1\"; exit 0' TERM\n: > \"$1.ready\"\nsleep 40 &\nwait\n"
+        var limit = 0.5
+        while true {
+            try? FileManager.default.removeItem(atPath: marker.path + ".ready")
+            let out = await run(try Rig(script: script), [marker.path], timeout: limit)
+            #expect(out.timedOut)
+            let ready = FileManager.default.fileExists(atPath: marker.path + ".ready")
+            if !ready, limit < 8 {
+                limit *= 2
+                continue
+            }
+            try? FileManager.default.removeItem(atPath: marker.path + ".ready")
+            let text = (try? String(contentsOf: marker, encoding: .utf8)) ?? ""
+            #expect(text == "caught\n", "program did not get SIGTERM before SIGKILL, with \(limit) s: \(text.debugDescription)")
+            break
+        }
     }
 
     @Test func outputIsCapped() async throws {
@@ -484,7 +515,7 @@ private final class Counter: @unchecked Sendable {
 
 /// The whole path, over loopback HTTP, as the app wires it.
 @Suite @MainActor struct RelayOverHTTPTests {
-    private func served(_ bus: Bus) async throws -> BusServer {
+    private func servedApart(_ bus: Bus) async throws -> BusServer {
         let server = try BusServer(port: 0) { path, token, body in bus.handle(path: path, token: token, body: body) }
         server.deferred = { path, token, body, reply in bus.relay(path: path, token: token, body: body, reply: reply) }
         let started: Error? = await withCheckedContinuation { c in server.start { c.resume(returning: $0) } }
@@ -501,11 +532,16 @@ private final class Counter: @unchecked Sendable {
         return ((response as! HTTPURLResponse).statusCode, String(decoding: data, as: UTF8.self))
     }
 
-    @Test func withNoConfigRelayAnswersAsAnyUnknownOperationDoes() async throws {
+    @Test func withNoConfigRelayAnswersAsAnyUnknownOperationDoes() async {
+        await #expect(processExitsWith: .success) { try await RelayOverHTTPTests().withNoConfigRelayAnswersAsAnyUnknownOperationDoesApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    func withNoConfigRelayAnswersAsAnyUnknownOperationDoesApart() async throws {
         let bus = Bus()
         let token = bus.add(name: "a", kind: .claude, io: MockIO())
         bus.relayConfig = URL(fileURLWithPath: "/no/such/relay")
-        let server = try await served(bus)
+        let server = try await servedApart(bus)
         defer { server.stop() }
         let relay = try await post(server, "relay", ["args": ["x"]], token: token)
         let unknown = try await post(server, "frobnicate", ["args": ["x"]], token: token)
@@ -513,14 +549,19 @@ private final class Counter: @unchecked Sendable {
         #expect(relay.1.replacingOccurrences(of: "relay", with: "frobnicate") == unknown.1)
     }
 
-    @Test func aConfiguredRelayRunsAndTheBusStaysFreeMeanwhile() async throws {
+    @Test func aConfiguredRelayRunsAndTheBusStaysFreeMeanwhile() async {
+        await #expect(processExitsWith: .success) { try await RelayOverHTTPTests().aConfiguredRelayRunsAndTheBusStaysFreeMeanwhileApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    func aConfiguredRelayRunsAndTheBusStaysFreeMeanwhileApart() async throws {
         let gate = RelayGate()
         defer { gate.remove() }
         let rig = try Rig(script: gate.script)
         let bus = Bus()
         let token = bus.add(name: "a", kind: .claude, io: MockIO())
         bus.relayConfig = rig.config
-        let server = try await served(bus)
+        let server = try await servedApart(bus)
         defer { server.stop() }
         let relayAnswered = Flag()
         let slow = Task { @MainActor in

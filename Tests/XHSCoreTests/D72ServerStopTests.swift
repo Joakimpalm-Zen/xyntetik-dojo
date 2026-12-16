@@ -10,7 +10,12 @@ import Testing
 @Suite struct D72ServerStopTests {
     @MainActor final class Held { var reply: (@MainActor (Int, Data) -> Void)? }
 
-    @Test @MainActor func stoppingWithARequestStillOpenEndsItsConnection() async throws {
+    @Test func stoppingWithARequestStillOpenEndsItsConnection() async {
+        await #expect(processExitsWith: .success) { try await D72ServerStopTests().stoppingWithARequestStillOpenEndsItsConnectionApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    @MainActor func stoppingWithARequestStillOpenEndsItsConnectionApart() async throws {
         let held = Held()
         var server: BusServer? = try BusServer(port: 0) { _, _, _ in (200, Data("{}".utf8)) }
         server?.deferred = { _, _, _, reply in held.reply = reply; return true }

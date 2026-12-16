@@ -56,7 +56,12 @@ import Testing
         return url.path
     }
 
-    @Test func aConfirmationDialogPutsThePaneAtPromptAndTheAnswerTakesItBack() async throws {
+    @Test func aConfirmationDialogPutsThePaneAtPromptAndTheAnswerTakesItBack() async {
+        await #expect(processExitsWith: .success) { try await AgyStatusLineTests().aConfirmationDialogPutsThePaneAtPromptAndTheAnswerTakesItBackApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    func aConfirmationDialogPutsThePaneAtPromptAndTheAnswerTakesItBackApart() async throws {
         let bus = Bus()
         let token = bus.add(name: "agy-1", kind: .agy, io: MockIO(kind: .agy))
         let server = try BusServer(port: 0) { path, token, body in bus.handle(path: path, token: token, body: body) }
@@ -97,7 +102,12 @@ import Testing
     /// Live on 2026-11-16: an agy run as a tool inside a Claude pane reported into that pane. Both ends now:
     /// that agy has no DOJO_HARNESS, so it tells the bus nothing; and the bus refuses agy's events for a pane
     /// of another kind, should they come, and records the refusal. The agy pane itself is as before.
-    @Test func anAgyInsideAClaudePaneMovesNothing() async throws {
+    @Test func anAgyInsideAClaudePaneMovesNothing() async {
+        await #expect(processExitsWith: .success) { try await AgyStatusLineTests().anAgyInsideAClaudePaneMovesNothingApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    func anAgyInsideAClaudePaneMovesNothingApart() async throws {
         let bus = Bus()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agy-refused-\(UUID().uuidString)")
         bus.record = BusRecord(directory: folder)
@@ -141,7 +151,12 @@ import Testing
 
     /// An agy that does not send the field: no prompt from the status line. The composer guard, which
     /// types only into a composer it can see, keeps the bus out of the dialog (D35.1).
-    @Test func anAgyWithoutTheFieldLeavesTheDialogToTheScreen() async throws {
+    @Test func anAgyWithoutTheFieldLeavesTheDialogToTheScreen() async {
+        await #expect(processExitsWith: .success) { try await AgyStatusLineTests().anAgyWithoutTheFieldLeavesTheDialogToTheScreenApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    func anAgyWithoutTheFieldLeavesTheDialogToTheScreenApart() async throws {
         let bus = Bus()
         let token = bus.add(name: "agy-1", kind: .agy, io: MockIO(kind: .agy))
         let server = try BusServer(port: 0) { path, token, body in bus.handle(path: path, token: token, body: body) }

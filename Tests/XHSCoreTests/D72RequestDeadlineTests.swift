@@ -51,7 +51,7 @@ import Testing
         }
     }
 
-    @MainActor private func server() async throws -> BusServer {
+    @MainActor private func serverApart() async throws -> BusServer {
         let server = try BusServer(port: 0) { _, _, _ in (200, Data("{}".utf8)) }
         server.requestDeadline = 0.5
         let started: Error? = await withCheckedContinuation { c in server.start { c.resume(returning: $0) } }
@@ -59,8 +59,13 @@ import Testing
         return server
     }
 
-    @Test @MainActor func aConnectionThatSendsNothingIsClosedAfterTheDeadline() async throws {
-        let server = try await server()
+    @Test func aConnectionThatSendsNothingIsClosedAfterTheDeadline() async {
+        await #expect(processExitsWith: .success) { try await D72RequestDeadlineTests().aConnectionThatSendsNothingIsClosedAfterTheDeadlineApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    @MainActor func aConnectionThatSendsNothingIsClosedAfterTheDeadlineApart() async throws {
+        let server = try await serverApart()
         defer { server.stop() }
         let fd = try connect(try #require(server.port))
         defer { close(fd) }
@@ -69,8 +74,13 @@ import Testing
         #expect(got.text.isEmpty)
     }
 
-    @Test @MainActor func halfARequestIsClosedAfterTheDeadlineToo() async throws {
-        let server = try await server()
+    @Test func halfARequestIsClosedAfterTheDeadlineToo() async {
+        await #expect(processExitsWith: .success) { try await D72RequestDeadlineTests().halfARequestIsClosedAfterTheDeadlineTooApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    @MainActor func halfARequestIsClosedAfterTheDeadlineTooApart() async throws {
+        let server = try await serverApart()
         defer { server.stop() }
         let fd = try connect(try #require(server.port))
         defer { close(fd) }
@@ -81,8 +91,13 @@ import Testing
     }
 
     /// MUST KEEP: a whole request is answered, however long its answer takes to come (a relayed program).
-    @Test @MainActor func aWholeRequestIsAnsweredAfterTheDeadline() async throws {
-        let server = try await server()
+    @Test func aWholeRequestIsAnsweredAfterTheDeadline() async {
+        await #expect(processExitsWith: .success) { try await D72RequestDeadlineTests().aWholeRequestIsAnsweredAfterTheDeadlineApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    @MainActor func aWholeRequestIsAnsweredAfterTheDeadlineApart() async throws {
+        let server = try await serverApart()
         defer { server.stop() }
         server.deferred = { _, _, _, reply in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { MainActor.assumeIsolated { reply(200, Data(#"{"late":true}"#.utf8)) } }

@@ -41,7 +41,12 @@ import Testing
         }
     }
 
-    @Test func theSuitesProgramsHoldTheirContractsOverARealBus() async throws {
+    @Test func theSuitesProgramsHoldTheirContractsOverARealBus() async {
+        await #expect(processExitsWith: .success) { try await ContractTests().theSuitesProgramsHoldTheirContractsOverARealBusApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    func theSuitesProgramsHoldTheirContractsOverARealBusApart() async throws {
         guard let builtBocka = SuitePrograms.program("DOJO_CONTRACT_BOCKA", "bocka") else { return }
 
         // A folder of this test's own: the programs as an install puts them, a plan, and Bocka's
@@ -171,7 +176,12 @@ import Testing
 
     /// 4. Deshi runs one turn as a pane of the bus against a stand-in model server. The bus must hear
     ///    of it as it hears of any harness: the session starting, the turn running, the turn ending.
-    @Test func deshiTellsTheBusOfItsTurn() async throws {
+    @Test func deshiTellsTheBusOfItsTurn() async {
+        await #expect(processExitsWith: .success) { try await ContractTests().deshiTellsTheBusOfItsTurnApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    func deshiTellsTheBusOfItsTurnApart() async throws {
         guard let deshi = SuitePrograms.program("DOJO_CONTRACT_DESHI", "deshi") else { return }
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("dojo-contract-\(UUID().uuidString)")
@@ -221,7 +231,12 @@ import Testing
     ///    as JSON on its standard input, in the harness's own words; the bus must end up knowing the
     ///    pane's state. The events have the shapes the harnesses send, with made-up values: they are
     ///    not recordings of a session. No built program is needed, so this part always runs.
-    @Test func theHookScriptMovesAPanesStateAsEachHarnessCallsIt() async throws {
+    @Test func theHookScriptMovesAPanesStateAsEachHarnessCallsIt() async {
+        await #expect(processExitsWith: .success) { try await ContractTests().theHookScriptMovesAPanesStateAsEachHarnessCallsItApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    func theHookScriptMovesAPanesStateAsEachHarnessCallsItApart() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("dojo-contract-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: root) }
