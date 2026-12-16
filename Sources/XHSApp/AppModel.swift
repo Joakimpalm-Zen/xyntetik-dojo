@@ -66,7 +66,12 @@ final class AppModel: NSObject, ObservableObject {
 
     @Published private(set) var items: [Item] = []
     /// The tab shown: nil for the overview (every agent pane in the grid), else one pane filling the window.
-    @Published private(set) var selectedTab: ObjectIdentifier?
+    /// What the window shows: every pane together, or one pane on its own tab.
+    @Published private(set) var shown: Shown<ObjectIdentifier> = .all
+    /// The tabs before the panes' own. All is the only one yet.
+    static let fixedTabs: [Shown<ObjectIdentifier>] = [.all]
+    /// The strip of tabs, in its order.
+    var tabStrip: [Shown<ObjectIdentifier>] { TabOrder.strip(AppModel.fixedTabs, panes: agents.map(\.id)) }
     /// Problems the owner should see (bus port taken, tools not installed).
     @Published private(set) var problem = ""
     /// Bumped on every bus change so headers redraw.
@@ -225,8 +230,13 @@ final class AppModel: NSObject, ObservableObject {
 
     /// Shows a pane's tab, or the overview for nil, and gives that pane the keys.
     func show(tab id: ObjectIdentifier?) {
-        selectedTab = id.flatMap { id in agents.contains { $0.id == id } ? id : nil }
-        let focus = selectedTab.flatMap { id in agents.first { $0.id == id }?.view }
+        show(id.map { Shown.pane($0) } ?? Shown.all)
+    }
+
+    /// Shows a tab of the strip and gives its pane the keys. A tab the strip does not have shows All.
+    func show(_ tab: Shown<ObjectIdentifier>) {
+        shown = tabStrip.contains(tab) ? tab : .all
+        let focus = shown.pane.flatMap { id in agents.first { $0.id == id }?.view }
             ?? agents.first { $0.view.window?.firstResponder === $0.view }?.view
         if let focus { give(keys: focus) }
     }
@@ -289,7 +299,7 @@ final class AppModel: NSObject, ObservableObject {
     private func attend(_ name: String, _ attention: Attention) {
         guard let item = items.first(where: { $0.name == name }) else { return }
         if !Seen.viewed(active: ownerInFront, keys: focusedPane, pane: item.id) { unseen.insert(item.id) }
-        guard Seen.notifies(active: ownerInFront, shown: selectedTab, pane: item.id) else { return }
+        guard Seen.notifies(active: ownerInFront, shown: shown, pane: item.id) else { return }
         if smoke || policy == .test { smokeNotified.append("\(name) \(attention.rawValue)") } else { notifier.post(pane: name, attention) }
     }
 
@@ -314,8 +324,7 @@ final class AppModel: NSObject, ObservableObject {
 
     /// The next tab (Cmd-Shift-]) or the previous (Cmd-Shift-[), through the overview.
     func stepTab(_ step: Int) {
-        let ids = agents.map(\.id)
-        show(tab: step > 0 ? TabOrder.next(after: selectedTab, in: ids) : TabOrder.previous(before: selectedTab, in: ids))
+        show(TabOrder.step(step > 0 ? 1 : -1, from: shown, in: tabStrip))
     }
 
     /// This Mac's Runner pane that is starting or serving, if any: the newest, since a stopped one may still be open.
@@ -615,7 +624,7 @@ final class AppModel: NSObject, ObservableObject {
         items.removeAll { $0.name == name }
         syncPowerHold()
         // Its tab goes with it; the overview shows what is left.
-        if selectedTab == item.id { selectedTab = nil }
+        if shown == .pane(item.id) { shown = .all }
         // The keys go to the pane in its place, or the next key would reach no pane at all.
         if hadKeys, let place, let heir = TabOrder.heir(of: place, among: agents.count) { focused = agents[heir].view }
         if let focused { give(keys: focused) }
@@ -1198,7 +1207,7 @@ final class AppModel: NSObject, ObservableObject {
         let dims = items.first(where: { $0.name == name })?.view.terminalDimensions
         let font = items.first(where: { $0.name == name })?.view.font
         failIfSeen()
-        let tab = selectedTab == nil ? "the overview" : "its own tab"
+        let tab = shown.pane == nil ? "the overview" : "its own tab"
         print("DOJO_SMOKE ok: pane \(name) echoed the typed line \(location) in \(tab), the bus answered on 127.0.0.1:\(port), terminal \(dims?.cols ?? 0)x\(dims?.rows ?? 0), font \(font?.fontName ?? "none") \(font?.pointSize ?? 0)")
         // DOJO_SMOKE_SHOT=<file.png>: a picture of the overview with both panes, for a look at the chrome.
         if let shot = ProcessInfo.processInfo.environment["DOJO_SMOKE_SHOT"], !shot.isEmpty {

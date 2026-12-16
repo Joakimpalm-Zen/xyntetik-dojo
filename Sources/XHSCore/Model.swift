@@ -254,7 +254,39 @@ public enum Seen {
     public static func notifies<T: Equatable>(active: Bool, shown: T?, pane: T) -> Bool {
         !active || (shown != nil && shown != pane)
     }
+
+    /// The same, asked of what the window shows.
+    public static func notifies<T: Equatable>(active: Bool, shown: Shown<T>, pane: T) -> Bool {
+        !active || !shown.shows(pane)
+    }
 }
+
+/// What the window shows: the plan, the Runner, every pane together, or one pane on its own.
+/// The strip of tabs holds them in this order: Bocka, Runner, All, then a tab for each pane.
+public enum Shown<Pane: Equatable>: Equatable {
+    case bocka
+    case runner
+    case all
+    case pane(Pane)
+
+    /// The pane that fills the window, when one does.
+    public var pane: Pane? {
+        if case .pane(let pane) = self { return pane }
+        return nil
+    }
+
+    /// Whether a pane can be seen: with All every pane is, on a pane's own tab only that one, and on
+    /// the plan's or the Runner's tab none.
+    public func shows(_ pane: Pane) -> Bool {
+        switch self {
+        case .all: return true
+        case .pane(let shown): return shown == pane
+        case .bocka, .runner: return false
+        }
+    }
+}
+
+extension Shown: Sendable where Pane: Sendable {}
 
 public enum PaneNames {
     /// First free name of the form kind-N.
@@ -587,6 +619,19 @@ public enum TabOrder {
     public static func previous<T: Equatable>(before current: T?, in panes: [T]) -> T? {
         guard let current, let i = panes.firstIndex(of: current) else { return panes.last }
         return i > 0 ? panes[i - 1] : nil
+    }
+
+    /// The strip in its order: the tabs the app has before the panes, then one for each pane.
+    public static func strip<T>(_ fixed: [Shown<T>], panes: [T]) -> [Shown<T>] {
+        fixed + panes.map { .pane($0) }
+    }
+
+    /// The tab `step` places on from `current`, round the strip. A tab that is no longer in the strip
+    /// counts as All, as a closed pane's tab leaves the overview behind.
+    public static func step<T>(_ step: Int, from current: Shown<T>, in strip: [Shown<T>]) -> Shown<T> {
+        guard !strip.isEmpty else { return .all }
+        let now = strip.firstIndex(of: current) ?? strip.firstIndex(of: .all) ?? 0
+        return strip[((now + step) % strip.count + strip.count) % strip.count]
     }
 
     /// Which of the `remaining` panes takes the keys when the pane at `index` closes.
