@@ -37,7 +37,37 @@ import Testing
         #expect(stuck.seconds < 10, "\(stuck.seconds)")
         // and one that ends is told by its own end, however many are run one after another
         for _ in 0..<20 {
+            #if canImport(Darwin)
+            // AN EXPERIMENT, not for merging: on macOS these twenty starts go through the core's
+            // launcher WITHOUT the sh in between: the program is started as it is. Everything else is
+            // as on main. The question is which part of starting programs through the launcher slows
+            // the second process of the Mac app's smoke test, which begins at this moment.
+            #expect(await Self.startedWithTheLauncherAlone("/usr/bin/true") == 0)
+            #else
             #expect(try await SuitePrograms.run("/usr/bin/true", [], [:]).code == 0)
+            #endif
+        }
+        // the experiment's helper, run once on every platform so that it is built and tried everywhere
+        #expect(await Self.startedWithTheLauncherAlone("/usr/bin/true") == 0)
+    }
+
+    /// The launcher and nothing around it: no sh, the same threads to read the two pipes.
+    static func startedWithTheLauncherAlone(_ program: String) async -> Int32 {
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                guard let child = try? Launcher.Detached(spawning: program, [], environment: [:], captureErrors: true) else {
+                    return continuation.resume(returning: -1)
+                }
+                let done = DispatchSemaphore(value: 0)
+                Thread.detachNewThread {
+                    _ = child.errorOutput?.readDataToEndOfFile()
+                    done.signal()
+                }
+                _ = child.output.readDataToEndOfFile()
+                done.wait()
+                child.outputEnded()
+                continuation.resume(returning: child.exitCode(timeout: .now() + 10) ?? -1)
+            }
         }
     }
 
