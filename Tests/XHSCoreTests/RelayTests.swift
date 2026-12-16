@@ -18,17 +18,12 @@ private final class Rig {
 
     init(script: String = "#!/bin/sh\nprintf '%s|' \"$RELAY_PANE\" \"$@\"\n") throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        // Written through a descriptor of the rig's own that closes on exec. Foundation's atomic write
-        // opens its file without that, so a process a test beside this one starts in that instant keeps the
-        // file open for writing for as long as it lives, and Linux runs no file that is open for writing
-        // ("Text file busy"): for as long as that process lived, however often the test asked again.
-        let fd = open(program.path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o755)
-        guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
-        let bytes = Array(script.utf8)
-        let written = bytes.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
-        close(fd)
-        guard written == bytes.count else { throw CocoaError(.fileWriteUnknown) }
-        chmod(program.path, 0o755)
+        // Written by a child process (`writeProgram`), so that this process never has the program open for
+        // writing. Linux runs no file that is open for writing ("Text file busy"), and a process that a
+        // test beside this one starts carries every open file of this process until it has become its
+        // own program. A descriptor that closes on exec made that an instant and not the process's life;
+        // the tests that start the program without asking again still met the instant now and then.
+        try writeProgram(program, script)
         try (program.path + "\n").write(to: config, atomically: true, encoding: .utf8)
         chmod(config.path, 0o644)
     }

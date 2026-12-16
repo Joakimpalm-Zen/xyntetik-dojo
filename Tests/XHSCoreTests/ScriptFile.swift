@@ -5,8 +5,13 @@ import Testing
 /// Writes a script that a test is about to run. A child process makes the file, so that this process, and so any
 /// program another thread is starting from it, never has the script open for writing (see `ScriptFileTests`).
 func writeScript(_ url: URL, _ body: String) throws {
+    try writeProgram(url, "#!/bin/sh\n" + body + "\n")
+}
+
+/// The same for a program given whole, its first line included: one that names another shell, say.
+func writeProgram(_ url: URL, _ text: String) throws {
     let draft = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-draft-\(UUID().uuidString)")
-    try Data(("#!/bin/sh\n" + body + "\n").utf8).write(to: draft)
+    try Data(text.utf8).write(to: draft)
     defer { try? FileManager.default.removeItem(at: draft) }
     guard let child = Launcher.Detached("/bin/sh", ["-c", "cat \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", draft.path, url.path]) else {
         throw CocoaError(.executableLoad)
