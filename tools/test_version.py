@@ -81,6 +81,15 @@ class VersionTests(unittest.TestCase):
         self.assertIn("needs: [build, verify]", flow)
         self.assertNotIn("--clobber", flow)
 
+    def test_upgrade_uses_the_previous_package_and_checks_user_data(self):
+        root = Path(HERE).parent
+        flow = (root / ".github/workflows/release.yml").read_text()
+        self.assertIn("dpkg --compare-versions", flow)
+        self.assertIn("sha256sum --check previous.sha256", flow)
+        self.assertIn("cmp /tmp/before.toml", flow)
+        self.assertIn("dpkg-query -W", flow)
+        self.assertIn("test -x /usr/bin/bocka-relay", flow)
+
     def test_set_writes_every_place_and_nothing_else(self):
         root = self.tree(plan="0.1.0", worker="0.1.0", lock="0.1.0")
         status, text = self.said(version.write, "0.4.0", root)

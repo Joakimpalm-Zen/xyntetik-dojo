@@ -69,6 +69,35 @@ jobs:
           test -d /tmp/plan
           SHELL
 
+      - name: Upgrade the previous desktop package and retain its configuration
+        run: |
+          curl -fsSL --retry 3 -o previous.deb https://github.com/Joakimpalm-Zen/xyntetik-dojo/releases/download/v0.3.1/xyntetik-dojo_amd64.deb
+          echo 'eb2bd9022f6bc266eaa95b89284d093243b75723a66d4799796e8ba4d04b40cb  previous.deb' > previous.sha256
+          sha256sum --check previous.sha256
+          docker run --rm -i -v "$PWD:/artifacts:ro" ubuntu:24.04 bash -eu <<'SHELL'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends /artifacts/previous.deb python3
+          old=$(dpkg-query -W -f='${Version}' xyntetik-dojo)
+          new=$(dpkg-deb -f /artifacts/xyntetik-dojo_amd64.deb Version)
+          dpkg --compare-versions "$new" gt "$old"
+          mkdir -p "$HOME/.dojo" "$HOME/.codex"
+          cp /usr/lib/xyntetik-dojo/tools/dojo-mcp.py "$HOME/.dojo/"
+          python3 "$HOME/.dojo/dojo-mcp.py" install
+          cp "$HOME/.codex/config.toml" /tmp/before.toml
+          printf '%s\n' /usr/bin/bocka-relay > "$HOME/.dojo/relay"
+          apt-get install -y --no-install-recommends /artifacts/xyntetik-dojo_amd64.deb
+          test "$(dpkg-query -W -f='${Version}' xyntetik-dojo)" = "$new"
+          grep -qx /usr/bin/bocka-relay "$HOME/.dojo/relay"
+          cp /usr/lib/xyntetik-dojo/tools/dojo-mcp.py "$HOME/.dojo/new-shim"
+          mv "$HOME/.dojo/new-shim" "$HOME/.dojo/dojo-mcp.py"
+          /usr/bin/dojo install
+          cmp /tmp/before.toml "$HOME/.codex/config.toml"
+          test "$("$HOME/.dojo/bin/dojo" --version)" = "dojo $new"
+          test "$(bocka --version)" = "bocka $new"
+          test "$(deshi --version)" = "deshi $new"
+          SHELL
+
   publish:
     needs: [build, verify]
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'Joakimpalm-Zen/xyntetik-dojo'
