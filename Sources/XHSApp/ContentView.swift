@@ -1,4 +1,5 @@
 import AppKit
+import BockaUI
 import SwiftUI
 import UniformTypeIdentifiers
 import XHSCore
@@ -30,7 +31,14 @@ struct ContentView: View {
             }
             // Agents fill the grid; Runner, the local model server, lives in a strip along the bottom.
             let agents = model.agents
-            if agents.isEmpty {
+            // With a plan there are always two tabs to choose between; without one, none until a pane opens.
+            if !agents.isEmpty || model.plan != nil { TabStrip(agents: agents) }
+            UsageStrip(agents: agents)
+            if model.shown == .bocka, let plan = model.plan {
+                // The plan's own view, from Bocka's package: its bar, its lists and the open item. While
+                // another tab is shown it is not in the window, and nothing in the window is the plan's.
+                BockaHost.PlanView(model: plan)
+            } else if agents.isEmpty {
                 VStack(spacing: 14) {
                     EnsoMark().frame(width: 96, height: 96)
                     Wordmark(size: 26)
@@ -43,15 +51,11 @@ struct ContentView: View {
                         .padding(.top, 10)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+            } else if let selected = agents.first(where: { model.shown == .pane($0.id) }) {
                 // The overview tab is the grid; every pane has a tab of its own that fills the window.
-                TabStrip(agents: agents)
-                UsageStrip(agents: agents)
-                if let selected = agents.first(where: { model.shown == .pane($0.id) }) {
-                    PaneCell(item: selected).id(selected.id).padding(Theme.paneGap)
-                } else {
-                    PaneGrid(items: agents)
-                }
+                PaneCell(item: selected).id(selected.id).padding(Theme.paneGap)
+            } else {
+                PaneGrid(items: agents)
             }
             // One strip per Runner pane: this Mac's, and one per host that runs one (D12). Each has its own
             // identity, so a replacement Runner gets a fresh strip (and its log open).
@@ -172,7 +176,8 @@ struct RunnerStrip: View {
     }
 }
 
-/// The tabs above the panes: All (the grid, with the pane count) and one per pane with its state dot and name.
+/// The tabs above the panes: the plan's when there is one, All (the grid, with the pane count) and one per
+/// pane with its state dot and name.
 struct TabStrip: View {
     @EnvironmentObject private var model: AppModel
     let agents: [AppModel.Item]
@@ -180,6 +185,13 @@ struct TabStrip: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 5) {
+                // The plan's tab, first in the strip.
+                if model.plan != nil {
+                    TabButton(selected: model.shown == .bocka, action: { model.show(.bocka) }) {
+                        Text("Bocka").bold()
+                    }
+                    .help("The plan (Cmd-B)")
+                }
                 TabButton(selected: model.shown == .all, action: { model.show(.all) }) {
                     EnsoMark().frame(width: 12, height: 12)
                     Text("All").bold()

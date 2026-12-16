@@ -52,7 +52,7 @@ Dojo runs on macOS and on Ubuntu. The steps for [Ubuntu](#install-ubuntu) follow
 
 This repository also contains [Bocka](bocka/README.md) for managing a shared plan and [Deshi](deshi/README.md) for local coding. Both commands build independently. From the repository root, run `swift build --package-path bocka -c release --product bocka` or `cargo build --manifest-path deshi/Cargo.toml --release --locked`. The binaries are `bocka/.build/release/bocka` and `deshi/target/release/deshi`.
 
-On Linux, open **Bocka** in the tab strip or press **Alt+B** to work on the plan selected with `bocka use`. **Alt+1** returns to the pane grid. If you have an unsaved edit in the plan, save or cancel it before closing Dojo.
+Open **Bocka** in the tab strip to work on the plan selected with `bocka use`. You can also choose a plan from that tab. On macOS press **Command+B** for the plan and **Command+1** for the pane grid. On Linux use **Alt+B** and **Alt+1**. Dojo checks for unsaved plan edits before it asks about closing running sessions.
 
 Run `make test-all` to test the three components and their interfaces. The offline parity check uses Pi 1.7.0. The suite uses temporary plans and sessions, and a stand-in model server.
 
@@ -67,7 +67,9 @@ xyntetik-dojo    # opens the app
 
 Homebrew builds the app from this source on your Mac, which takes a few minutes, and keeps it in its own folder. `brew upgrade xyntetik-dojo` gets a newer version; macOS then asks again for the Desktop, Documents and the local network, because each build is signed on your Mac.
 
-Or build it yourself, which puts the app in /Applications:
+For a source build, use the Command Line Tools and Python 3.11 or newer. The build reads the dependency locks with Python’s `tomllib`. Check `python3 --version` in the same shell you use to build.
+
+To install the app in /Applications from source, run
 
 ```sh
 git clone https://github.com/Joakimpalm-Zen/xyntetik-dojo.git
@@ -77,7 +79,7 @@ make install    # builds the app and puts it in /Applications; make run opens it
 
 Or let the agent you already have do it. Paste this into Claude Code, Codex, Antigravity or pi:
 
-> Install Xyntetik Dojo on this Mac: clone https://github.com/Joakimpalm-Zen/xyntetik-dojo.git, run `make install` in it (it needs the Command Line Tools and python3; tell me if either is missing), then open /Applications/XyntetikDojo.app and tell me what it asked for on first run.
+> Install Dojo on this Mac. Check for the Command Line Tools and Python 3.11 or newer. Tell me if either is missing. Clone https://github.com/Joakimpalm-Zen/xyntetik-dojo.git and run `make install` in it. Then open /Applications/XyntetikDojo.app and tell me what it asked for on first run.
 
 <a id="install-ubuntu"></a>
 ### Ubuntu

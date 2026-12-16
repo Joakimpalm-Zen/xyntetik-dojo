@@ -1,4 +1,5 @@
 import AppKit
+import BockaUI
 import SwiftUI
 
 @main
@@ -27,6 +28,10 @@ struct XHSApp: App {
             }
             // The tabs: All on Cmd-1, the first eight panes on Cmd-2 to Cmd-9, and the step keys Terminal.app uses.
             CommandMenu("Tabs") {
+                // The plan's tab is first in the strip and has a key of its own: Command-1 stays All.
+                if model.plan != nil {
+                    Button("Bocka") { model.show(.bocka) }.keyboardShortcut("b", modifiers: .command)
+                }
                 Button("All") { model.show(tab: nil) }.keyboardShortcut("1", modifiers: .command)
                 ForEach(Array(model.agents.prefix(8).enumerated()), id: \.element.id) { i, item in
                     Button(item.name) { model.show(tab: item.id) }
@@ -35,6 +40,11 @@ struct XHSApp: App {
                 Divider()
                 Button("Next Tab") { model.stepTab(1) }.keyboardShortcut("]", modifiers: [.command, .shift])
                 Button("Previous Tab") { model.stepTab(-1) }.keyboardShortcut("[", modifiers: [.command, .shift])
+            }
+            // The plan's commands as one menu with no keys: Command-N, Command-1, 2, 3 and the standard
+            // New, Undo and Paste stay Dojo's. The plan's own keys work while the focus is in the plan.
+            if let plan = model.plan {
+                BockaHost.PlanMenu(model: plan)
             }
         }
     }
@@ -64,6 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 AppModel.shared.watchFocus(of: window)
             }
             let model = AppModel.shared
+            // The plan's keys: they act only while the focus stands in the plan's part of the window.
+            if let plan = model.plan { BockaHost.installKeys(plan) }
             if model.smoke {
                 model.runSmoke()
             } else {
@@ -82,6 +94,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Cmd-W or Cmd-Q with sessions running ends every one of them, so it asks first.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
+            // First whether the window may go at all: with an edit in the plan that is not saved the
+            // plan is shown and asks, and on a no nothing is ending, so the sessions are not asked about.
+            if let plan = AppModel.shared.plan, BockaHost.unsavedEdits(plan) != nil {
+                AppModel.shared.show(.bocka)
+                if !BockaHost.mayLeave(plan) { return .terminateCancel }
+            }
             let live = AppModel.shared.livePanes
             guard live > 0, !AppModel.shared.smoke else { return .terminateNow }
             let alert = NSAlert()
@@ -94,6 +112,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { AppModel.shared.closeAll() }
+        MainActor.assumeIsolated {
+            // The plan's last look is remembered and what was changed in the last seconds still goes out.
+            if let plan = AppModel.shared.plan { BockaHost.leave(plan) }
+            AppModel.shared.closeAll()
+        }
     }
 }

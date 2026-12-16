@@ -32,7 +32,9 @@ products.append(.executable(name: "XyntetikDojo", targets: ["XHSApp"]))
 targets += [
     .executableTarget(
         name: "XHSApp",
-        dependencies: ["XHSCore", .product(name: "SwiftTerm", package: "SwiftTerm")]
+        dependencies: ["XHSCore", .product(name: "SwiftTerm", package: "SwiftTerm"),
+                       // The plan's part of the window: Bocka's own views, from its package beside this one.
+                       .product(name: "BockaUI", package: "bocka")]
     ),
     // Fixtures: bytes recorded from real harnesses, which the tests read by path (D38)
     .testTarget(name: "XHSAppTests", dependencies: ["XHSApp"], exclude: ["Fixtures"], swiftSettings: testSettings),

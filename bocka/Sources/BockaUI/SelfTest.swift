@@ -171,6 +171,7 @@ final class SelfTest {
         links()
         lists()
         keys()
+        clicks()
         counters()
         unsavedEdits()
         conflictCopies()
@@ -182,6 +183,7 @@ final class SelfTest {
         pushes()
         liveLink()
         brokenStores()
+        planKeepsItsPlace()
         walkARealCopy()
     }
 
@@ -590,6 +592,61 @@ final class SelfTest {
     /// Reports a sheet without showing one: AppKit would pull a real sheet onto a screen.
     private final class SheetedWindow: NSWindow {
         override var attachedSheet: NSWindow? { self }
+    }
+
+    /// The window's search field, found as AppKit has it: in the toolbar here, in the plan's own bar in another app.
+    private func searchField(in window: NSWindow) -> NSTextField? {
+        func find(_ view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.placeholderString == "ID, title or text" { return field }
+            for child in view.subviews {
+                if let found = find(child) { return found }
+            }
+            return nil
+        }
+        return (window.contentView?.superview ?? window.contentView).flatMap(find)
+    }
+
+    /// A place in the plan's part of the window where a press lands on no text field.
+    private func placeOffAnyField(in window: NSWindow) -> NSPoint? {
+        guard let (_, frame) = PlanEvents.area(model) else { return nil }
+        for across in [0.5, 0.35, 0.65, 0.2, 0.8] {
+            for up in [0.5, 0.3, 0.7, 0.15, 0.85] {
+                let point = NSPoint(x: frame.minX + frame.width * across, y: frame.minY + frame.height * up)
+                if !KeyMonitor.isTextField(KeyMonitor.hit(point, in: window)) { return point }
+            }
+        }
+        return nil
+    }
+
+    /// A press in the plan on no field takes the keys from the field that had them, so the next letter
+    /// is the plan's. The press is handed to the real handler, as the keys are; it is posted nowhere.
+    private func clicks() {
+        step("with the keys in the search field a letter is the field's", { [self] in press("d") ? "the plan took a letter typed into a field" : nil }) { [self] in
+            model.message = nil
+            model.jump(to: "T1.3")
+            guard let window, let field = searchField(in: window) else { throw SelfTestProblem("the window has no search field") }
+            window.makeFirstResponder(field)
+            if !(window.firstResponder is NSText) { throw SelfTestProblem("the search field did not take the keys") }
+        }
+        step("a press on the field leaves the keys with it", { [self] in
+            window?.firstResponder is NSText ? nil : "the keys left the field"
+        }) { [self] in
+            guard let window, let field = searchField(in: window) else { throw SelfTestProblem("the window has no search field") }
+            let middle = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+            if KeyMonitor.pressed(at: middle, in: window, model: model) { throw SelfTestProblem("a press on a field took the keys from it") }
+        }
+        step("a press in the plan on no field takes the keys, and the next letter is the plan's", { [self] in
+            if window?.firstResponder is NSText { return "the field still has the keys" }
+            return press("d") && item("T1.3")?.status == .done ? nil : "the letter after the press did not reach the plan"
+        }) { [self] in
+            guard let window, let place = placeOffAnyField(in: window) else { throw SelfTestProblem("no place in the plan without a field") }
+            if !KeyMonitor.pressed(at: place, in: window, model: model) { throw SelfTestProblem("the press did not take the keys") }
+        }
+        step("and back", check(self.item("T1.3")?.status == .open && self.model.selectedItem == "T1.2", "not put back")) { [self] in
+            model.undo()
+            model.message = nil
+            model.jump(to: "T1.2")
+        }
     }
 
     private func keys() {
@@ -1494,6 +1551,39 @@ final class SelfTest {
 
     /// `--selftest-walk <dir>`: draw every item and note of a store, read only. For a scratch copy of
     /// a real plan, because the odd cases in real text are ones nobody thought to write down.
+    /// One page gives way to another, and the window still knows where the plan is. Each page's content
+    /// tells the model its place as it comes into the window and takes the word back as it leaves; the
+    /// new one can be in before the old one is out, and the old one once took back the new one's word.
+    /// In another app a plan with no place takes no key, so there this was a plan that could not be
+    /// used; here it shows as the place being unknown. On a plan of its own, so nothing else is disturbed.
+    private func planKeepsItsPlace() {
+        let again = root.appendingPathComponent("again")
+        func placeIsKnown() -> String? {
+            guard let window = model.planWindow else { return "the plan has no window" }
+            guard let area = model.planArea else { return "the window does not know where the plan is" }
+            return area.window === window ? nil : "the plan's place is a view that is not in its window"
+        }
+        step("a plan of its own is opened, and the window knows where it is", { [self] in
+            model.hasStore ? placeIsKnown() : "the plan did not open"
+        }) { [self] in
+            model.message = nil
+            try StoreFolder.create(at: again, name: "Again")
+            model.open(again, remember: false)
+        }
+        step("back at the first page", check(!self.model.hasStore, "the plan is still open")) { self.model.closeStore() }
+        step("the plan again: the page that left did not take its place away", { [self] in
+            model.hasStore ? placeIsKnown() : "the plan did not open"
+        }) { [self] in
+            model.open(again, remember: false)
+        }
+        step("and a third time, by way of the first page", { [self] in
+            model.hasStore ? placeIsKnown() : "the plan did not open"
+        }) { [self] in
+            model.closeStore()
+            model.open(again, remember: false)
+        }
+    }
+
     private func walkARealCopy() {
         let arguments = ProcessInfo.processInfo.arguments
         guard let flag = arguments.firstIndex(of: "--selftest-walk"), flag + 1 < arguments.count else { return }

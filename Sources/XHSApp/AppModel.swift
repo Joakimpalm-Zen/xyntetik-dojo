@@ -1,4 +1,5 @@
 import AppKit
+import BockaUI
 import SwiftTerm
 import XHSCore
 
@@ -68,10 +69,15 @@ final class AppModel: NSObject, ObservableObject {
     /// The tab shown: nil for the overview (every agent pane in the grid), else one pane filling the window.
     /// What the window shows: every pane together, or one pane on its own tab.
     @Published private(set) var shown: Shown<ObjectIdentifier> = .all
-    /// The tabs before the panes' own. All is the only one yet.
-    static let fixedTabs: [Shown<ObjectIdentifier>] = [.all]
+    /// The plan's part of the window, made by Bocka's package: its own model, which this one only
+    /// holds. The plan is the one `bocka use` chose, as in Bocka's own window. Nil in a test's model
+    /// and in a smoke, since the plan a person chose is theirs and not a test's, unless a smoke names a
+    /// folder to show (DOJO_SMOKE_PLAN).
+    let plan: BockaUI.AppModel?
+    /// The tabs before the panes' own: the plan's when there is a plan, then All.
+    var fixedTabs: [Shown<ObjectIdentifier>] { plan == nil ? [.all] : [.bocka, .all] }
     /// The strip of tabs, in its order.
-    var tabStrip: [Shown<ObjectIdentifier>] { TabOrder.strip(AppModel.fixedTabs, panes: agents.map(\.id)) }
+    var tabStrip: [Shown<ObjectIdentifier>] { TabOrder.strip(fixedTabs, panes: agents.map(\.id)) }
     /// Problems the owner should see (bus port taken, tools not installed).
     @Published private(set) var problem = ""
     /// Bumped on every bus change so headers redraw.
@@ -163,6 +169,12 @@ final class AppModel: NSObject, ObservableObject {
         port = wanted.flatMap { (1...65535).contains($0) ? $0 : nil } ?? Launcher.defaultPort
         self.smoke = smoke
         self.policy = policy
+        if case .app = policy {
+            let named = env["DOJO_SMOKE_PLAN"].flatMap { $0.isEmpty ? nil : $0 }
+            plan = smoke ? named.map { BockaUI.AppModel(plan: $0) } : BockaUI.AppModel(plan: nil)
+        } else {
+            plan = nil
+        }
         self.state = StatePaths(root: stateRoot)
         self.live = LiveState(url: self.state.liveFile)
         loginShell = AppModel.userShell()
@@ -236,8 +248,16 @@ final class AppModel: NSObject, ObservableObject {
     /// Shows a tab of the strip and gives its pane the keys. A tab the strip does not have shows All.
     func show(_ tab: Shown<ObjectIdentifier>) {
         shown = tabStrip.contains(tab) ? tab : .all
+        if shown == .bocka {
+            // The keys leave the panes: with nothing that is shown holding them, they are the plan's
+            // (its own rule), until a click gives them to something.
+            mainWindow?.makeFirstResponder(nil)
+            return
+        }
+        // Coming back from the plan's tab no pane holds the keys: the one that had them takes them again.
         let focus = shown.pane.flatMap { id in agents.first { $0.id == id }?.view }
             ?? agents.first { $0.view.window?.firstResponder === $0.view }?.view
+            ?? keyPane
         if let focus { give(keys: focus) }
     }
 
