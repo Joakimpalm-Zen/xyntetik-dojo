@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import XHSCore
 
 /// What the checks of the suite's own programs share: finding a built program in the environment,
 /// running one as a process, and a stand-in for a model server.
@@ -34,75 +35,53 @@ enum SuitePrograms {
         var all: String { out + err }
     }
 
-    /// Starts a process. A file written a moment ago, such as the relay's small program or the stand-in
-    /// server's script, can be "busy" while a process another test started still holds it open on its
-    /// way to becoming its own program: that one error is waited out, every other one is thrown at once.
-    static func start(_ process: Process) throws {
-        for attempt in 0... {
-            do {
-                return try process.run()
-            } catch let error as NSError where attempt < 40 && isBusy(error) {
-                usleep(25_000)
-            }
-        }
-    }
-
-    private static func isBusy(_ error: NSError) -> Bool {
-        if error.domain == NSPOSIXErrorDomain { return error.code == Int(ETXTBSY) }
-        return (error.userInfo[NSUnderlyingErrorKey] as? NSError).map(isBusy) ?? false
-    }
-
     /// Runs a program to its end without holding the main actor, which a bus in the test answers on.
     ///
-    /// The process says itself when it has ended, through its termination handler. Waiting for it with
-    /// `waitUntilExit` on another thread than the one that started it can miss the end on macOS and
-    /// never return. A program that runs longer than `limit` is stopped, and the result says so: a
-    /// stuck program fails its check and does not hang the run.
+    /// Started with the core's own launcher and not with Foundation's `Process`. That one crashed here,
+    /// inside its `run()`, when programs were started from this helper while other tests ran (once under
+    /// load, and once on a hosted runner with none), and on macOS its `waitUntilExit` can miss a
+    /// program's end when asked from another thread than the one that started it. The launcher starts
+    /// the program in a session of its own with every other open file closed, notices its end on a
+    /// thread of its own, and can end it and all it started.
+    ///
+    /// The launcher gives a program no folder and no input of its own, so a one-line `sh` changes to
+    /// the folder first and becomes the program. A program that runs longer than `limit` is stopped, and
+    /// the result says so: a stuck program fails its check and does not hang the run.
     static func run(_ program: String, _ arguments: [String], _ environment: [String: String], in directory: URL? = nil,
                     limit: TimeInterval = 120) async throws -> Ran {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: program)
-        process.arguments = arguments
-        process.environment = environment
-        if let directory { process.currentDirectoryURL = directory }
-        let out = Pipe(), err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
-        process.standardInput = FileHandle.nullDevice
-        let exited = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in exited.signal() }
         let began = Date()
-        try start(process)
-        let pid = process.processIdentifier
+        let child = try Launcher.Detached(spawning: "/bin/sh", ["-c", #"cd "$1" || exit 97; shift; exec "$@""#, "sh",
+                                                               directory?.path ?? ".", program] + arguments,
+                                          environment: environment, captureErrors: true)
         // Threads of this helper's own, not the shared dispatch queues: on a busy machine those queues
         // can be held for a long time by other tests, and a limit that waits for one of them is no limit.
-        // The reads below end when the program does, so ending the program is what a time limit is.
         let stopped = Flag()
         let over = DispatchSemaphore(value: 0)
         Thread.detachNewThread {
             if over.wait(timeout: .now() + limit) == .timedOut {
                 stopped.set()
-                kill(pid, SIGKILL)
+                child.stop()
             }
         }
         return await withCheckedContinuation { continuation in
             Thread.detachNewThread {
-                // Both pipes are read to their ends before the wait, so a long answer cannot fill one.
+                // Both pipes are read to their ends, so a long answer cannot fill one.
                 nonisolated(unsafe) var errData = Data()
                 let done = DispatchSemaphore(value: 0)
                 Thread.detachNewThread {
-                    errData = err.fileHandleForReading.readDataToEndOfFile()
+                    errData = child.errorOutput?.readDataToEndOfFile() ?? Data()
                     done.signal()
                 }
-                let outData = out.fileHandleForReading.readDataToEndOfFile()
+                let outData = child.output.readDataToEndOfFile()
                 done.wait()
-                let ended = exited.wait(timeout: .now() + 10) == .success
+                child.outputEnded()
+                let code = child.exitCode(timeout: .now() + 10)
                 over.signal()
                 let seconds = Date().timeIntervalSince(began)
                 var said = String(decoding: errData, as: UTF8.self)
                 if stopped.isSet { said += "\n\(program) ran longer than \(Int(limit)) s and was stopped" }
-                if !ended { said += "\n\(program) closed its output and was not seen to end" }
-                continuation.resume(returning: Ran(code: stopped.isSet || !ended ? -1 : process.terminationStatus,
+                if code == nil { said += "\n\(program) closed its output and was not seen to end" }
+                continuation.resume(returning: Ran(code: stopped.isSet ? -1 : code ?? -1,
                                                    out: String(decoding: outData, as: UTF8.self), err: said, seconds: seconds))
             }
         }
@@ -153,26 +132,19 @@ enum SuitePrograms {
 
     """#
 
-    /// Starts the stand-in server in `folder`. The caller ends the process. `requests` is the file its
-    /// chat requests are written to, a line each.
-    static func startModelServer(in folder: URL, path: String) async throws -> (process: Process, port: Int, requests: URL) {
+    /// Starts the stand-in server in `folder`. The caller stops it. `requests` is the file its chat
+    /// requests are written to, a line each.
+    static func startModelServer(in folder: URL, path: String) async throws -> (server: Launcher.Detached, port: Int, requests: URL) {
         let script = folder.appendingPathComponent("model-server.py")
         try modelServer.write(to: script, atomically: true, encoding: .utf8)
         let requests = folder.appendingPathComponent("model-requests.jsonl")
         FileManager.default.createFile(atPath: requests.path, contents: nil)
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", script.path, requests.path]
-        process.environment = ["PATH": path]
-        let said = Pipe()
-        process.standardOutput = said
-        process.standardError = FileHandle.nullDevice
-        try start(process)
+        let server = try Launcher.Detached(spawning: "/usr/bin/env", ["python3", script.path, requests.path], environment: ["PATH": path])
         let first: String = await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
+            Thread.detachNewThread {
                 var line = Data()
                 while !line.contains(0x0A) {
-                    let more = said.fileHandleForReading.availableData
+                    let more = server.output.availableData
                     if more.isEmpty { break }
                     line.append(more)
                 }
@@ -180,9 +152,9 @@ enum SuitePrograms {
             }
         }
         guard let port = Int(first.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            process.terminate()
+            server.stop()
             throw CocoaError(.fileReadUnknown, userInfo: [NSLocalizedDescriptionKey: "the stand-in model server said: \(first)"])
         }
-        return (process, port, requests)
+        return (server, port, requests)
     }
 }

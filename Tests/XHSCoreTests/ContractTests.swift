@@ -90,7 +90,13 @@ import Testing
 
         // The relay's program is run once here first, where a busy file is waited out: the bus runs it
         // without waiting, as it should.
-        let direct = try await SuitePrograms.run(relayProgram, ["show", "T1"], ["PATH": path, "HOME": root.path, "RELAY_PANE": "worker"])
+        // A file written a moment ago can be "busy" while a process another test started still holds it
+        // open on its way to becoming its own program: the shell then says it cannot run it (126).
+        var direct = try await SuitePrograms.run(relayProgram, ["show", "T1"], ["PATH": path, "HOME": root.path, "RELAY_PANE": "worker"])
+        for _ in 0..<40 where direct.code == 126 {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+            direct = try await SuitePrograms.run(relayProgram, ["show", "T1"], ["PATH": path, "HOME": root.path, "RELAY_PANE": "worker"])
+        }
         #expect(direct.code == 0 && direct.out.contains("title: One"), "\(direct.all)")
 
         // The bus, with no window: two panes, served over loopback HTTP as the app serves it.
@@ -174,7 +180,7 @@ import Testing
         let path = Self.environment["PATH"] ?? "/usr/bin:/bin"
 
         let model = try await SuitePrograms.startModelServer(in: root, path: path)
-        defer { model.process.terminate() }
+        defer { model.server.stop() }
         let modelPort = model.port
 
         let bus = Bus()
