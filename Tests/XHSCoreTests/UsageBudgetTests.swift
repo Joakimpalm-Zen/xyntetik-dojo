@@ -109,6 +109,8 @@ import Testing
         #expect(low?.tone == .low)
         #expect(low?.reset == "Tue 00:00")
         r.io.screen = screen(0)
+            .replacingOccurrences(of: "week 0%", with: "week\n0%")
+            .replacingOccurrences(of: "Tue 00:00", with: "Tue\n00:00")
         let result = r.send("work")
         #expect(result["delivered"] as? Bool == false)
         #expect((result["note"] as? String)?.contains("weekly until Tue 00:00") == true)
