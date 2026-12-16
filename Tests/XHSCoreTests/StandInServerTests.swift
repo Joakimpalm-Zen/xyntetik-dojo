@@ -21,9 +21,10 @@ import Testing
         return folder
     }
 
-    /// Whether the program is gone within five seconds: no process, or one that only waits to be reaped.
+    /// Whether the program is gone within the suite's fifteen seconds, which is no measure of speed: no
+    /// process, or one that only waits to be reaped.
     private func gone(_ pid: pid_t) async -> Bool {
-        for _ in 0..<100 {
+        for _ in 0..<300 {
             if kill(pid, 0) != 0 { return true }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
@@ -94,6 +95,6 @@ import Testing
         let left = !(await gone(server))
         // not left behind by this test either, whatever it found
         if left { kill(server, SIGKILL) }
-        #expect(!left, "the stand-in server was still running five seconds after the process that started it had ended")
+        #expect(!left, "the stand-in server was still running fifteen seconds after the process that started it had ended")
     }
 }

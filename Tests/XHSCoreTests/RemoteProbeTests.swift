@@ -109,10 +109,11 @@ import Testing
             let sleeper = child.pid
             child.ifStillThere(after: 0.5) { $0.stop() }
             let began = Date()
-            while kill(sleeper, 0) == 0, Date().timeIntervalSince(began) < 5 { Thread.sleep(forTimeInterval: 0.05) }
+            // the suite's bound, well before the sleeper's own end at thirty seconds: not a measure of speed
+            while kill(sleeper, 0) == 0, Date().timeIntervalSince(began) < wellBeforeTheProgramWouldEnd { Thread.sleep(forTimeInterval: 0.05) }
             if kill(sleeper, 0) == 0 {
                 // Said, and the status left at 0: a failed exit test gives its caller nothing to read.
-                fputs("the sleeper was still there five seconds after a limit of half a second\n", stderr)
+                fputs("the sleeper was still there fifteen seconds after a limit of half a second\n", stderr)
                 kill(sleeper, SIGKILL)
             }
             exit(0)
@@ -145,11 +146,11 @@ import Testing
         for (how, pid) in [("at once", try atOnce()), ("after reading", try afterReading()), ("after reading and waiting", try afterWaiting())] {
             // kill with no signal finds an ended program for as long as nobody has reaped it
             var there = true
-            for _ in 0..<100 where there {
+            for _ in 0..<300 where there {
                 try await Task.sleep(nanoseconds: 50_000_000)
                 there = kill(pid, 0) == 0
             }
-            #expect(!there, "the program let go \(how) was still in the process table five seconds later")
+            #expect(!there, "the program let go \(how) was still in the process table fifteen seconds later")
         }
     }
 

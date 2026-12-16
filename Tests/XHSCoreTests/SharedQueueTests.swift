@@ -12,6 +12,12 @@ import Testing
 /// Each test takes every thread of the shared queue first, in a process of its own since that starves
 /// whatever else runs there, and then asks, from a thread that is not one of the queue's.
 ///
+/// The queue is held for half a minute, and what is asked must be answered within the suite's fifteen
+/// seconds for something that must happen well before it would matter: an answer in that time came
+/// while the queue was still taken, which is the whole claim. How fast it came is no part of it. A
+/// bound of four seconds here was once missed at 4.12 on a busy machine, by the time a tool takes to
+/// start and not by anything of the bus.
+///
 /// Not tested here, and why: the two questions asked before a pane starts (which shell a host has,
 /// whether a program lists a flag) read their answers on threads of their own too, but they are
 /// async functions, and on Linux the language starts every async function on this same pool of
@@ -65,12 +71,11 @@ import Testing
             let path = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"
             let began = Date()
             let asked = try? TestProgram.run(dojo, ["panes"], environment: ["PATH": path, "HOME": root.path, "DOJO_PORT": String(bus.port),
-                                                                           "DOJO_PANE": "worker", "DOJO_TOKEN": bus.token], limit: 8)
+                                                                           "DOJO_PANE": "worker", "DOJO_TOKEN": bus.token],
+                                             limit: wellBeforeTheProgramWouldEnd)
             let seconds = Date().timeIntervalSince(began)
             if asked?.status != 0 || asked?.text.contains("helper") != true {
                 fputs("dojo panes got no answer from the bus in \(Int(seconds)) s: status \(asked?.status ?? -9), \(asked?.said ?? "")\n", stderr)
-            } else if seconds > 4 {
-                fputs("dojo panes was answered after \(seconds) s\n", stderr)
             }
             exit(0)
         }
@@ -83,12 +88,9 @@ import Testing
         let result = await #expect(processExitsWith: .success, observing: [\.standardErrorContent]) {
             SharedQueueTests.takeTheSharedQueue()
             let answered = DispatchSemaphore(value: 0)
-            let began = Date()
-            Relay.run(program: "/bin/sh", words: ["-c", "echo ran"], pane: "p", timeout: 5) { _ in answered.signal() }
-            if answered.wait(timeout: .now() + 4) != .success {
-                fputs("the relay's program had not answered four seconds after it was asked for\n", stderr)
-            } else if Date().timeIntervalSince(began) > 2 {
-                fputs("the relay's program answered after \(Date().timeIntervalSince(began)) s\n", stderr)
+            Relay.run(program: "/bin/sh", words: ["-c", "echo ran"], pane: "p", timeout: 20) { _ in answered.signal() }
+            if answered.wait(timeout: .now() + wellBeforeTheProgramWouldEnd) != .success {
+                fputs("the relay's program had not answered \(Int(wellBeforeTheProgramWouldEnd)) seconds after it was asked for\n", stderr)
             }
             exit(0)
         }
