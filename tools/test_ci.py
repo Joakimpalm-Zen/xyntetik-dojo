@@ -1,3 +1,4 @@
+from pathlib import Path
 import unittest
 
 from ci import gate, select
@@ -42,9 +43,26 @@ class Gate(unittest.TestCase):
     def setUp(self):
         self.flags = select(["tools/x"], set(), True, False)
         self.needs = {name: {"result": "success" if value == "true" else "skipped"}
-                      for name, value in self.flags.items()}
+                      for name, value in self.flags.items() if name != "ci"}
         self.needs["changes"] = {"result": "success", "outputs": self.flags}
         self.needs["hygiene"] = {"result": "success"}
+
+    def test_mac_runs_independently_for_swift(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        gate_job = workflow.split("\n  gate:\n", 1)[1]
+        needs = gate_job.split("    needs: [", 1)[1].split("]", 1)[0]
+        self.assertEqual({job.strip() for job in needs.split(",")}, set(self.needs))
+        flags = select(["Sources/App.swift"], set(), True, False)
+        self.assertEqual(flags["ci"], "true")
+        self.needs["changes"]["outputs"] = flags
+        self.assertEqual(gate(self.needs), [])
+
+    def test_docs_only_still_require_the_selector_and_hygiene(self):
+        self.needs["changes"]["outputs"] = select(["README.md"], set(), True, False)
+        self.needs["linux"]["result"] = "skipped"
+        self.assertEqual(gate(self.needs), [])
+        for name in ("changes", "hygiene"):
+            self.assertTrue(gate({**self.needs, name: dict(self.needs[name], result="failure")}))
 
     def test_only_exact_match_passes(self):
         self.assertEqual(gate(self.needs), [])
@@ -57,7 +75,11 @@ class Gate(unittest.TestCase):
             self.assertTrue(gate({k: v for k, v in self.needs.items() if k != name}), name)
 
     def test_missing_or_invalid_outputs_never_authorize_a_skip(self):
-        self.flags["deb"] = ""
-        self.assertTrue(gate(self.needs))
-        del self.flags["deb"]
-        self.assertTrue(gate(self.needs))
+        for name in ("deb", "ci"):
+            with self.subTest(name=name):
+                original = self.flags[name]
+                self.flags[name] = ""
+                self.assertTrue(gate(self.needs))
+                del self.flags[name]
+                self.assertTrue(gate(self.needs))
+                self.flags[name] = original

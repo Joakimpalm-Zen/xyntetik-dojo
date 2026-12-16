@@ -184,12 +184,12 @@ jobs:
 
   gate:
     if: always()
-    needs: [changes, hygiene, ci, linux, bocka-linux, deshi-linux, deb]
+    needs: [changes, hygiene, linux, bocka-linux, deshi-linux, deb]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: require every requested job to have passed
+      - name: require the selector, hygiene and selected Ubuntu jobs
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 tools/ci.py gate
