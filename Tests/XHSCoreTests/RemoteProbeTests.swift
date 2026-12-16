@@ -71,6 +71,27 @@ import Testing
         #expect(said.isEmpty, "\(said)")
     }
 
+    /// The limit still ends a program that nobody holds any more. The limit itself does not hold the
+    /// program; while the program runs, the thread that waits for its end does: it is started with the
+    /// program and keeps it until the program has ended. So a caller that lets go at once, without
+    /// reading and without waiting, still has its program ended when the time is up, and no program is
+    /// left running with nobody to end it.
+    @Test func theLimitEndsAProgramNobodyHolds() async throws {
+        func startAndLetGo() throws -> pid_t {
+            let child = try Launcher.Detached(spawning: "/bin/sleep", ["30"])
+            child.ifStillThere(after: 0.5) { $0.stop() }
+            return child.pid
+        }
+        let sleeper = try startAndLetGo()
+        #expect(kill(sleeper, 0) == 0, "the sleeper runs")
+        var gone = false
+        for _ in 0..<200 where !gone {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            gone = kill(sleeper, 0) != 0
+        }
+        #expect(gone, "the sleeper was still there ten seconds after a limit of half a second")
+    }
+
     private func standIn(_ body: String) throws -> String {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-ssh-\(UUID().uuidString)")
         try writeScript(file, body)
