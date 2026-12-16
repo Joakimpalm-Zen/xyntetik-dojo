@@ -95,6 +95,21 @@ func body(_ object: [String: Any]) -> Data {
 
 let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
+/// Every line of a bus record, oldest first, whatever days it runs over.
+@MainActor func recordLines(in folder: URL) throws -> [String] {
+    try BusRecord.files(in: folder).flatMap { try String(contentsOf: $0, encoding: .utf8).split(separator: "\n").map(String.init) }
+}
+
+/// A clock for a bus record that passes midnight UTC after `lines` lines. The record has a file per day, so a
+/// test that reads one file works all day and fails at midnight.
+@MainActor func midnight(after lines: Int) -> () -> Date {
+    var written = 0
+    return {
+        defer { written += 1 }
+        return Date(timeIntervalSince1970: 1_793_059_199 + (written < lines ? 0 : 1))   // 2026-10-26 23:59:59Z, then the 27th
+    }
+}
+
 /// The argv a POSIX shell builds from a command line (without a leading "exec").
 /// The words of the harness command in the line a host's login shell reads: what follows the last `exec`,
 /// after the folder change and, for a pane that reports hooks, its check of the way to the bus (D35.2).

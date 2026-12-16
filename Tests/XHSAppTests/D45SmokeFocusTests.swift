@@ -178,7 +178,10 @@ import Testing
         }
 
         let auditDir = sentinelDojo.appendingPathComponent("audit")
+        // The record has a file per day: the last line below is written after midnight UTC, whenever this runs.
+        var ownerClock = Date(timeIntervalSince1970: 1_793_059_199)   // 2026-10-26 23:59:59Z
         let ownerWriter = BusRecord(directory: auditDir)
+        ownerWriter.now = { ownerClock }
         ownerWriter.append(["op": "panes", "from": "owner"])
         ownerWriter.append(["op": "send", "from": "owner", "pane": "worker", "text": "keep"])
         let auditFilesBefore = BusRecord.files(in: auditDir)
@@ -250,10 +253,12 @@ import Testing
         #expect(!auditText.contains("p1") && !auditText.contains("p2"))
 
         // Existing real writer appends after the test run and maintains an unbroken hash chain.
+        ownerClock += 1
         ownerWriter.append(["op": "read", "from": "owner", "pane": "worker", "lines": 1])
-        let rawLines = try String(contentsOf: auditFile, encoding: .utf8)
-            .split(separator: "\n", omittingEmptySubsequences: true)
-            .map(String.init)
+        #expect(BusRecord.files(in: auditDir).count == 2, "the day has changed")
+        let rawLines = try BusRecord.files(in: auditDir).flatMap {
+            try String(contentsOf: $0, encoding: .utf8).split(separator: "\n").map(String.init)
+        }
         #expect(rawLines.count == 3)
         for index in rawLines.indices {
             let obj = try #require(
