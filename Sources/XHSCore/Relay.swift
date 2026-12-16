@@ -132,7 +132,9 @@ public enum Relay {
     /// The same, telling a test how many times the run looked at the pipes and the program (`looked`).
     static func run(program: String, words: [String], pane: String, timeout: TimeInterval,
                     looked: (@Sendable (Int) -> Void)?, finish: @escaping @Sendable (Outcome) -> Void) {
-        DispatchQueue.global().async {
+        // A thread of the run's own, and not a block on the shared queue, which runs when one of that
+        // queue's threads is free: with all of them taken the relay's program did not start.
+        Thread.detachNewThread {
             let environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(), "RELAY_PANE": pane]
             let child: Launcher.Detached
             do {
