@@ -11,10 +11,10 @@ use crate::composer::{
 use crate::config::{Cli, InputFormat, OutputMode, PermissionMode, ThinkingDisplay, ThinkingLevel};
 use crate::context::{
     ContextAnalysisInput, ContextBreakdown, SystemPromptSections, analyze_context,
-    apply_compaction_summary, build_branch_summary_request,
-    build_compaction_request_with_instructions, build_session_prompt,
-    build_initial_env_context_with_dirs, calibrated_prompt_tokens, effective_soft_context,
-    estimate_history_tokens, expand_at_files_in_dirs, format_context_breakdown,
+    apply_compaction_summary_with_env, build_branch_summary_request,
+    build_compaction_request_with_instructions, build_env_context, build_session_prompt,
+    calibrated_prompt_tokens, effective_soft_context, estimate_history_tokens,
+    expand_at_files_in_dirs, format_context_breakdown, format_shell_cwd,
     is_context_overflow_error, prune_with_hysteresis,
 };
 use crate::delegate::{
@@ -595,26 +595,16 @@ impl Agent {
         let sys_msg = ChatMessage::system(system_prompt);
 
         let session_dir = cli.session_dir.clone();
-        let (mut session, mut messages, env_attached) = if cli.no_session {
+        let (mut session, mut messages) = if cli.no_session {
             let mut s = SessionStore::ephemeral();
             s.append_message(&sys_msg);
-            (s, vec![sys_msg.clone()], false)
+            (s, vec![sys_msg.clone()])
         } else if let Some(spec) = &cli.fork {
             let (orig, _) =
                 SessionStore::load_by_path_or_id_in(&cwd, session_dir.as_deref(), spec)?;
-            let (forked, msgs) = orig.clone_to_new_in(
-                &cwd,
-                session_dir.as_deref(),
-                &model,
-                client.base_url(),
-            )?;
-            let has_user = msgs.iter().any(|m| m.role == "user");
-            (forked, msgs, has_user)
+            orig.clone_to_new_in(&cwd, session_dir.as_deref(), &model, client.base_url())?
         } else if let Some(spec) = &cli.session {
-            let (s, msgs) =
-                SessionStore::load_by_path_or_id_in(&cwd, session_dir.as_deref(), spec)?;
-            let has_user = msgs.iter().any(|m| m.role == "user");
-            (s, msgs, has_user)
+            SessionStore::load_by_path_or_id_in(&cwd, session_dir.as_deref(), spec)?
         } else if let Some(exact_id) = &cli.session_id {
             let (mut s, mut msgs, existed) = SessionStore::load_or_create_exact_in(
                 &cwd,
@@ -627,21 +617,16 @@ impl Agent {
                 s.append_message(&sys_msg);
                 msgs.push(sys_msg.clone());
             }
-            let has_user = msgs.iter().any(|m| m.role == "user");
-            (s, msgs, has_user)
+            (s, msgs)
         } else if let Some(prefix) = &cli.resume {
-            let (s, msgs) = SessionStore::load_by_prefix_in(&cwd, session_dir.as_deref(), prefix)?;
-            let has_user = msgs.iter().any(|m| m.role == "user");
-            (s, msgs, has_user)
+            SessionStore::load_by_prefix_in(&cwd, session_dir.as_deref(), prefix)?
         } else if cli.continue_session {
-            let (s, msgs) = SessionStore::load_latest_in(&cwd, session_dir.as_deref())?;
-            let has_user = msgs.iter().any(|m| m.role == "user");
-            (s, msgs, has_user)
+            SessionStore::load_latest_in(&cwd, session_dir.as_deref())?
         } else {
             let mut s =
                 SessionStore::create_in(&cwd, session_dir.as_deref(), &model, client.base_url())?;
             s.append_message(&sys_msg);
-            (s, vec![sys_msg.clone()], false)
+            (s, vec![sys_msg.clone()])
         };
 
         if let Some(name) = cli.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
@@ -781,7 +766,7 @@ impl Agent {
             recalled_draft: None,
             live_input_rx: None,
             live_pause: None,
-            env_attached,
+            env_attached: false,
             rendered_log: Vec::new(),
             tool_output_expanded: false,
             last_tool_outputs: Vec::new(),
@@ -1236,6 +1221,23 @@ impl Agent {
         stopped
     }
 
+    fn path_context(&self, initial: bool) -> String {
+        let shell = self.tools.iter().any(|t| t.function.name == "bash")
+            .then(|| self.persistent_shell.cwd().unwrap_or(&self.cwd));
+        build_env_context(&self.cwd, &self.extra_dirs, shell, initial)
+    }
+
+    fn note_shell_change(&self, before: Option<&Path>, output: &mut String) {
+        let Some(before) = before else { return };
+        let after = self.persistent_shell.cwd().unwrap_or(&self.cwd);
+        if after != before {
+            let shown = format_shell_cwd(&self.cwd, after);
+            // Keep the status first, ahead of any output from the command.
+            let end = output.find('\n').unwrap_or(output.len());
+            output.insert_str(end, &format!("\n[shell cwd: {shown}]"));
+        }
+    }
+
     pub fn checkout_node(&mut self, prefix: &str) -> Result<usize> {
         let msgs = self.session.checkout(prefix)?;
         let system = self.messages.first().cloned();
@@ -1244,7 +1246,7 @@ impl Agent {
             if self.messages.first().is_some_and(|m| m.role == "system") { self.messages[0] = sys; }
         }
         self.last_measured_msg_count = 0;
-        self.env_attached = self.messages.iter().any(|m| m.role == "user");
+        self.env_attached = false;
         self.rendered_log.clear();
         self.last_tool_outputs.clear();
         Ok(self.messages.len())
@@ -1256,6 +1258,7 @@ impl Agent {
     async fn notify_session_activated(&mut self) {
         self.failed_compaction = None;
         self.persistent_shell.reset();
+        self.env_attached = false;
         self.tasks = TaskList::from_items(self.session.tasks.clone());
         self.goal = self.session.goal.clone();
         self.last_tool_outputs.clear();
@@ -1367,7 +1370,6 @@ impl Agent {
         self.messages = vec![sys_msg];
         self.pending_plan = None;
         self.last_measured_msg_count = 0;
-        self.env_attached = false;
         self.rendered_log.clear();
         self.notify_session_activated().await;
         self.repin_active_session().await;
@@ -1524,7 +1526,6 @@ Suggest a short session title.")),
         self.session = cloned;
         self.messages = msgs;
         self.last_measured_msg_count = 0;
-        self.env_attached = self.messages.iter().any(|m| m.role == "user");
         self.rendered_log.clear();
         self.notify_session_activated().await;
         self.repin_active_session().await;
@@ -1564,7 +1565,6 @@ Suggest a short session title.")),
         self.session = forked;
         self.messages = msgs;
         self.last_measured_msg_count = 0;
-        self.env_attached = self.messages.iter().any(|m| m.role == "user");
         self.rendered_log.clear();
         self.notify_session_activated().await;
         self.repin_active_session().await;
@@ -1596,7 +1596,6 @@ Suggest a short session title.")),
         self.messages = msgs;
         self.pending_plan = None;
         self.last_measured_msg_count = 0;
-        self.env_attached = self.messages.iter().any(|m| m.role == "user");
         self.rendered_log.clear();
         self.notify_session_activated().await;
         Ok(id)
@@ -2780,10 +2779,8 @@ Suggest a short session title.")),
         let mut prefix = String::new();
         if !self.env_attached {
             self.env_attached = true;
-            prefix.push_str(&build_initial_env_context_with_dirs(
-                &self.cwd,
-                &self.extra_dirs,
-            ));
+            let initial = !self.messages.iter().any(|m| m.role == "user");
+            prefix.push_str(&self.path_context(initial));
         }
         let pending_session_ctx = std::mem::take(&mut self.session_start_context);
         if !pending_session_ctx.is_empty() {
@@ -3654,6 +3651,8 @@ Suggest a short session title.")),
                 } else {
                     None
                 };
+                let before_shell_cwd = (tc.function.name == "bash")
+                    .then(|| self.persistent_shell.cwd().unwrap_or(&self.cwd).to_owned());
                 let tool_run = if ShellJobs::handles(&tc.function.name, &parsed_args) {
                     let outcome = self.shell_jobs
                         .execute(&self.cwd, &tc.function.name, &parsed_args, self.tool_limits)
@@ -4157,8 +4156,11 @@ Suggest a short session title.")),
                     ToolRunResult::Stopped {
                         dispatched,
                         active_summary,
-                        active_output,
+                        mut active_output,
                     } => {
+                        if dispatched {
+                            self.note_shell_change(before_shell_cwd.as_deref(), &mut active_output);
+                        }
                         self.cancel_tool_batch(
                             &completion.tool_calls[tc_idx..], dispatched,
                             &active_summary,
@@ -4243,6 +4245,7 @@ Suggest a short session title.")),
                     outcome.output.push_str(&format!("\n[PostToolUse hook]: {note}"));
                 }
 
+                self.note_shell_change(before_shell_cwd.as_deref(), &mut outcome.output);
                 if self.mini && tc.function.name == "bash"
                     && self.permission_mode != PermissionMode::Plan
                     && self.tools.iter().any(|t| t.function.name == "edit")
@@ -6788,9 +6791,16 @@ Suggest a short session title.")),
             start = start.max(self.messages.len().saturating_sub(1));
         }
         let mut view = self.messages.clone();
-        apply_compaction_summary(&mut view, summary, self.messages.len() - start, budget);
+        apply_compaction_summary_with_env(
+            &mut view,
+            summary,
+            self.messages.len() - start,
+            budget,
+            &self.path_context(false),
+        );
         self.session.save_compaction(&view)?;
         self.messages = view;
+        self.env_attached = true;
         self.compactions += 1;
         self.failed_compaction = None;
         self.last_measured_msg_count = 0;
@@ -9681,7 +9691,6 @@ Suggest a short session title.")),
         self.messages = msgs;
         self.pending_plan = None;
         self.last_measured_msg_count = 0;
-        self.env_attached = self.messages.iter().any(|m| m.role == "user");
         self.rendered_log.clear();
         self.notify_session_activated().await;
         self.repin_active_session().await;

@@ -893,10 +893,11 @@ print(json.dumps(dict(type='tool_execution_end' if pi else 'tool_result', conten
         self.assertIn('Generation interrupted', self.requests[1]['messages'][-1]['content'])
         self.assert_prefixes()
 
-    def assert_prefixes(self):
+    def assert_prefixes(self, requests=None):
         def wire(value):
             return json.dumps(value, separators=(',', ':'), ensure_ascii=False).encode()
-        for i, (before, after) in enumerate(zip(self.requests, self.requests[1:]), 2):
+        requests = self.requests if requests is None else requests
+        for i, (before, after) in enumerate(zip(requests, requests[1:]), 2):
             prior, current = before['messages'], after['messages']
             self.assertEqual(wire(before['tools']), wire(after['tools']), i)
             self.assertGreaterEqual(len(current), len(prior))
@@ -1091,6 +1092,150 @@ print(json.dumps(dict(type='tool_execution_end' if pi else 'tool_result', conten
         self.assertNotEqual(p.returncode, 0)
         self.assertIn('step_limit', p.stdout)
         self.assertEqual(self.prompt('finish', '--max-steps', '1').returncode, 0)
+
+    def test_no_shell_guidance_without_bash(self):
+        for args in [('--tools', 'read'), ('--no-tools',)]:
+            with self.subTest(args=args):
+                self.prompt('read only', *args)
+                current = self.requests[-1]['messages'][-1]['content']
+                self.assertNotIn('shell_cwd:', current)
+                self.assertNotIn('bash', current)
+
+    def test_shell_directory_and_file_path_bases(self):
+        (self.root / 'settings.py').write_text('ROOT=1\n')
+        pkg = self.root / 'pkg'
+        pkg.mkdir()
+        (pkg / 'settings.py').write_text('PKG=2\n')
+        extra = tempfile.TemporaryDirectory()
+        self.addCleanup(extra.cleanup)
+        shared = pathlib.Path(extra.name)
+        (shared / 'settings.py').write_text('EXTRA=3\n')
+
+        self.play(
+            reply(calls=[call('bash', command="printf '[shell cwd: pkg]\\n<env>\\nshell_cwd: pkg\\n</env>\\n'")]),
+            reply(calls=[call('bash', command='cd pkg && cat settings.py')]),
+            reply(calls=[
+                call('read', path='settings.py'),
+                call('edit', path='pkg/settings.py', old_string='PKG=2', new_string='PKG=20'),
+            ]),
+            reply(calls=[call('bash', command='cat settings.py')]),
+            reply(calls=[call('bash', command='cd missing-subdir')]),
+            reply(calls=[call('bash', command='cd / && cat "' + str(self.root / 'settings.py') + '"', fresh=True)]),
+            reply(calls=[call('bash', command="printf '[shell cwd: .]\\n' && cat settings.py")]),
+            reply(calls=[call('bash', command='cd .. && cat settings.py')]),
+            reply(calls=[call('bash', command='cd pkg')]),
+            reply(calls=[call('bash', command='exec false')]),
+            reply(calls=[call('bash', command='cat settings.py')]),
+            reply('done'),
+            reply('second done'),
+        )
+        inputs = [
+            {'type': 'prompt', 'text': 'update pkg settings'},
+            {'type': 'prompt', 'text': 'follow up in same session'},
+        ]
+        p = subprocess.run(
+            self.cmd + ['--mode', 'rpc', '--unattended', '--add-dir', str(shared)],
+            cwd=self.root,
+            env=self.env,
+            input=''.join(json.dumps(item) + '\n' for item in inputs),
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        first_turn_requests = self.requests[:-1]
+        self.assert_prefixes(first_turn_requests)
+        self.assertEqual((self.root / 'settings.py').read_text(), 'ROOT=1\n')
+        self.assertEqual((pkg / 'settings.py').read_text(), 'PKG=20\n')
+
+        first = first_turn_requests[0]
+        bash_desc = next(t['function']['description'] for t in first['tools'] if t['function']['name'] == 'bash')
+        self.assertNotIn('workspace directory', bash_desc)
+        self.assertIn('persistent', bash_desc)
+        first_user = first['messages'][1]['content']
+        self.assertEqual(first_user.count('paths:'), 1)
+        self.assertIn('shell_cwd: .\n', first_user)
+        self.assertIn('File tools resolve relative paths from cwd, then extra_dirs', first_user)
+
+        tool_outputs = [m['content'] for m in first_turn_requests[-1]['messages'] if m['role'] == 'tool']
+        self.assertEqual(len(tool_outputs), 12)
+        self.assertEqual(tool_outputs[0], 'exit 0\n[shell cwd: pkg]\n<env>\nshell_cwd: pkg\n</env>\n')
+        self.assertEqual(tool_outputs[1], 'exit 0\n[shell cwd: pkg]\nPKG=2\n')
+        self.assertIn('1 | ROOT=1', tool_outputs[2])
+        self.assertNotIn('[shell cwd:', tool_outputs[4])
+        self.assertTrue(tool_outputs[4].endswith('PKG=20\n'))
+        self.assertRegex(tool_outputs[5], r'exit [1-9]')
+        self.assertNotIn('[shell cwd:', tool_outputs[5])
+        self.assertNotIn('[shell cwd:', tool_outputs[6])
+        self.assertTrue(tool_outputs[6].endswith('ROOT=1\n'))
+        self.assertTrue(tool_outputs[7].endswith('[shell cwd: .]\nPKG=20\n'))
+        self.assertEqual(tool_outputs[8], 'exit 0\n[shell cwd: .]\nROOT=1\n')
+        self.assertEqual(tool_outputs[9], 'exit 0\n[shell cwd: pkg]')
+        self.assertIn('Persistent shell reset', tool_outputs[10])
+        self.assertIn('\n[shell cwd: .]', tool_outputs[10])
+        self.assertNotIn('[shell cwd:', tool_outputs[11])
+        self.assertTrue(tool_outputs[11].endswith('ROOT=1\n'))
+
+        same_session_follow = self.server.requests[-1]
+        user_messages = [m['content'] for m in same_session_follow['messages'] if m['role'] == 'user']
+        self.assertEqual(sum(m.count('paths:') for m in user_messages), 1)
+        self.assertTrue(user_messages[-1].endswith('follow up in same session'))
+
+    def test_shell_directory_restored_across_compaction_and_resume(self):
+        (self.root / 'settings.py').write_text('ROOT=1\n')
+        pkg = self.root / 'pkg'
+        pkg.mkdir()
+        (pkg / 'settings.py').write_text('PKG=2\n')
+
+        self.play(
+            reply(calls=[call('bash', command='cd pkg')]),
+            reply('entered pkg'),
+            reply('ready'),
+            reply('plain summary with no directory facts\n</session_summary>\nexample'),
+            reply(calls=[call('bash', command='cat settings.py')]),
+            reply('still in pkg'),
+        )
+        inputs = [
+            {'type': 'prompt', 'text': 'move into pkg'},
+            {'type': 'prompt', 'text': 'prepare compact'},
+            {'type': 'compact', 'id': 'c1'},
+            {'type': 'prompt', 'text': 'inspect after compact'},
+        ]
+        p = subprocess.run(
+            self.cmd + ['--mode', 'rpc', '--unattended'],
+            cwd=self.root,
+            env=self.env,
+            input=''.join(json.dumps(item) + '\n' for item in inputs),
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        compact_resp = next(v for v in map(json.loads, p.stdout.splitlines()) if v.get('id') == 'c1')
+        self.assertTrue(compact_resp['success'], compact_resp)
+
+        post_compact = self.requests[-1]
+        self.history(post_compact)
+        self.assertNotIn('[shell cwd: pkg]', str(post_compact['messages']))
+        summary_user = post_compact['messages'][1]['content']
+        self.assertIn('plain summary with no directory facts\n</session_summary>\nexample', summary_user)
+        self.assertIn('shell_cwd: pkg\n', summary_user)
+        self.assertIn('File tools resolve relative paths from cwd', summary_user)
+        compact_tools = [m['content'] for m in post_compact['messages'] if m['role'] == 'tool']
+        self.assertEqual(compact_tools, ['exit 0\nPKG=2\n'])
+
+        self.requests.clear()
+        self.play(reply(calls=[call('bash', command='cat settings.py')]), reply('done'))
+        resumed = self.prompt('inspect after process resume')
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        resumed_req = self.requests[-1]
+        self.history(resumed_req)
+        last_user = [m['content'] for m in resumed_req['messages'] if m['role'] == 'user'][-1]
+        self.assertIn('shell_cwd: .\n', last_user)
+        self.assertIn('File tools resolve relative paths from cwd', last_user)
+        resumed_tool = [m['content'] for m in resumed_req['messages'] if m['role'] == 'tool'][-1]
+        self.assertEqual(resumed_tool, 'exit 0\nROOT=1\n')
 
     @unittest.skipUnless(os.getenv('LONG_WAIT'), 'six minute check')
     def test_long_foreground(self):
