@@ -144,11 +144,11 @@ static const char *STYLE =
     ".dojo-words { color: #514D45; }"
     ".dojo-note { color: #8C3A21; font-size: 0.88em; }"
     ".dojo-state { font-size: 0.88em; }"
-    ".state-starting { color: #514D45; }"
-    ".state-running { color: #2A47BC; }"
-    ".state-idle { color: #0B5E54; }"
-    ".state-prompt { color: #8C3A21; }"
-    ".state-exited { color: #8C3A21; }"
+    ".dojo-state.state-starting { color: #514D45; }"
+    ".dojo-state.state-running { color: #2A47BC; }"
+    ".dojo-state.state-idle { color: #0B5E54; }"
+    ".dojo-state.state-prompt { color: #8C3A21; }"
+    ".dojo-state.state-exited { color: #8C3A21; }"
     ".dojo-pane vte-terminal { padding: 2px 8px 4px 8px; }"
     ".dojo-strip-line { padding: 3px 8px; background: #E1DBC5; }"
     ".dojo-strip-line button { min-height: 0; min-width: 0; padding: 1px 3px; color: #514D45; }"
@@ -161,9 +161,11 @@ static const char *STYLE =
     ".dojo-bar { padding: 6px 10px; background: #FF7A5C; color: #16232A; }"
     ".dojo-saved { padding: 6px 10px; background: #E1DBC5; }"
     "window.dojo-sheet { background: #E1DBC5; }"
-    "window.dojo entry { background: #FFFFFF; color: #16232A; border-radius: 6px; }"
-    "window.dojo entry:focus-within { outline-color: #14A08F; }"
-    "window.dojo checkbutton { color: #16232A; }"
+    // The entries and the check boxes Dojo makes itself, by a class each carries: a rule for every
+    // entry under the window would also style a part of the window that is not Dojo's own.
+    "entry.dojo-entry { background: #FFFFFF; color: #16232A; border-radius: 6px; }"
+    "entry.dojo-entry:focus-within { outline-color: #14A08F; }"
+    "checkbutton.dojo-check { color: #16232A; }"
     ".dojo-card { background: #E8E3CD; border: 1px solid #C5BEA5; border-radius: 8px; padding: 12px; }"
     ".dojo-headline { font-weight: bold; font-size: 1.08em; color: #16232A; }"
     ".dojo-caption { font-size: 0.88em; color: #514D45; }"
@@ -811,6 +813,7 @@ static void on_name_menu(GtkGestureClick *gesture, int presses, double x, double
             for (char **other = others; *other; other++) {
                 if (!**other) continue;
                 GtkWidget *box = gtk_check_button_new_with_label(*other);
+                gtk_widget_add_css_class(box, "dojo-check");
                 gtk_check_button_set_active(GTK_CHECK_BUTTON(box), g_strv_contains((const char *const *)reads, *other));
                 g_object_set_data_full(G_OBJECT(box), "dojo-other", g_strdup(*other), g_free);
                 g_signal_connect(box, "toggled", G_CALLBACK(on_menu_read_toggled), pane);
@@ -1083,6 +1086,7 @@ static void build_cell(DojoPane *pane) {
     gtk_widget_add_controller(pane->name, GTK_EVENT_CONTROLLER(menu_click));
 
     pane->name_entry = gtk_entry_new();
+    gtk_widget_add_css_class(pane->name_entry, "dojo-entry");
     gtk_widget_add_css_class(pane->name_entry, "dojo-name-entry");
     gtk_editable_set_width_chars(GTK_EDITABLE(pane->name_entry), 20);
     gtk_widget_set_visible(pane->name_entry, FALSE);
@@ -1621,6 +1625,7 @@ static GtkWidget *field_label(const char *text) {
 
 static GtkWidget *field_entry(const char *placeholder) {
     GtkWidget *entry = gtk_entry_new();
+    gtk_widget_add_css_class(entry, "dojo-entry");
     gtk_entry_set_placeholder_text(GTK_ENTRY(entry), placeholder);
     gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
     gtk_widget_set_hexpand(entry, TRUE);
@@ -1716,6 +1721,8 @@ void dojo_app_open_picker(DojoApp *app) {
     picker->name = field_entry("claude-1");
     picker->unrestricted = gtk_check_button_new_with_label("Skip permission prompts");
     picker->unattended = gtk_check_button_new_with_label("Unattended worker (auto tools, refuse prompts)");
+    gtk_widget_add_css_class(picker->unrestricted, "dojo-check");
+    gtk_widget_add_css_class(picker->unattended, "dojo-check");
     g_signal_connect(picker->unattended, "toggled", G_CALLBACK(picker_worker_toggled), picker);
     picker->choose = quiet_button("Choose");
     g_signal_connect(picker->choose, "clicked", G_CALLBACK(picker_choose_folder), picker);
