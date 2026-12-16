@@ -60,6 +60,20 @@ public struct UsageBudget: Equatable, Sendable {
         return response == "■ You've hit your usage limit."
     }
 
+    /// The patterns of the reader below, each built once. A pattern written where it is used is parsed
+    /// and built again every time that line runs, and the bus reads every agent pane's usage line once a
+    /// second on the main thread: written inside the reader and its loops, building them was four
+    /// fifths of the reading. A pattern is not changed by being used, so one of each serves every read.
+    private enum Pattern {
+        nonisolated(unsafe) static let codexField = #/(5h|weekly) (100|[1-9]?[0-9])% left/#
+        nonisolated(unsafe) static let fiveHours =
+            #/Usage: 5h (?:(<1|100|[1-9]?[0-9])% left|n/a)(?:, resets at (?:((?:[01][0-9]|2[0-3]):[0-5][0-9])|n/a))?/#
+        nonisolated(unsafe) static let week = #/week (<1|100|[1-9]?[0-9])% left/#
+        nonisolated(unsafe) static let weekWithCountdown = #/wk (100|[1-9]?[0-9])% left \(resets ((?:[0-9]{1,2}[dhm]){1,3})\)/#
+        nonisolated(unsafe) static let sevenDays =
+            #/7d (100|[1-9]?[0-9])% left ↻((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:[01][0-9]|2[0-3]):[0-5][0-9])/#
+    }
+
     /// Read whole fields from the footer of a recognized composer. No screen
     /// text other than strictly formatted times and numbers leaves this reader.
     static func read(kind: HarnessKind, lines: [String], footer: [String]) -> UsageBudget? {
@@ -69,7 +83,7 @@ public struct UsageBudget: Equatable, Sendable {
             switch kind {
             case .codex:
                 for field in row.components(separatedBy: " · ") {
-                    guard let m = field.wholeMatch(of: #/(5h|weekly) (100|[1-9]?[0-9])% left/#) else { continue }
+                    guard let m = field.wholeMatch(of: Pattern.codexField) else { continue }
                     if m.1 == "5h" { budget.fiveLeft = Int(m.2) }
                     else { budget.weekLeft = Int(m.2) }
                 }
@@ -77,24 +91,23 @@ public struct UsageBudget: Equatable, Sendable {
                 let fields = row.components(separatedBy: " | ")
                 if let usage = fields.first, usage.hasPrefix("Usage: 5h ") {
                     let parts = usage.components(separatedBy: " · ")
-                    let five = #/Usage: 5h (?:(<1|100|[1-9]?[0-9])% left|n/a)(?:, resets at (?:((?:[01][0-9]|2[0-3]):[0-5][0-9])|n/a))?/#
-                    guard let m = parts[0].wholeMatch(of: five) else { continue }
+                    guard let m = parts[0].wholeMatch(of: Pattern.fiveHours) else { continue }
                     budget.fiveLeft = m.1.flatMap { Int($0) }
                     budget.fiveBelowOne = m.1 == "<1"
                     budget.fiveReset = m.2.map(String.init)
-                    if parts.count == 2, let week = parts[1].wholeMatch(of: #/week (<1|100|[1-9]?[0-9])% left/#) {
+                    if parts.count == 2, let week = parts[1].wholeMatch(of: Pattern.week) {
                         budget.weekLeft = Int(week.1)
                         budget.weekBelowOne = week.1 == "<1"
                     }
                 } else if kind == .claude {
                     for field in fields {
-                        if let m = field.wholeMatch(of: #/wk (100|[1-9]?[0-9])% left \(resets ((?:[0-9]{1,2}[dhm]){1,3})\)/#) {
+                        if let m = field.wholeMatch(of: Pattern.weekWithCountdown) {
                             budget.weekLeft = Int(m.1)
                             budget.weekReset = String(m.2)
                         }
                     }
                     for field in row.components(separatedBy: "  ") {
-                        if let m = field.wholeMatch(of: #/7d (100|[1-9]?[0-9])% left ↻((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:[01][0-9]|2[0-3]):[0-5][0-9])/#) {
+                        if let m = field.wholeMatch(of: Pattern.sevenDays) {
                             budget.weekLeft = Int(m.1)
                             budget.weekReset = String(m.2)
                         }
@@ -124,6 +137,9 @@ struct UsageHold {
         }
     }
 
+    /// Built once, as the reader's patterns are and for the same reason.
+    nonisolated(unsafe) private static let countdownPart = #/([0-9]+)([dhm])/#
+
     private var five = Window()
     private var week = Window()
 
@@ -141,7 +157,7 @@ struct UsageHold {
     private static func deadline(_ reset: String, now: Date) -> Date? {
         if !reset.contains(":") {
             var seconds = 0
-            for part in reset.matches(of: #/([0-9]+)([dhm])/#) {
+            for part in reset.matches(of: UsageHold.countdownPart) {
                 guard let count = Int(part.1) else { return nil }
                 seconds += count * (part.2 == "d" ? 86400 : part.2 == "h" ? 3600 : 60)
             }

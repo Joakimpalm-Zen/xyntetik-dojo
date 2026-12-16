@@ -535,6 +535,9 @@ public struct RunnerLocalOverride: Equatable, Sendable {
 
     /// Why tools/runner-start.sh would refuse this override, or nil. The checks are that script's (`serve_local`),
     /// and OverrideVerdictTests holds the two together.
+    /// NAME=VALUE, built once: the note is read again every few seconds while the app runs.
+    private static let namedValue = try! NSRegularExpression(pattern: "^[A-Za-z_][A-Za-z0-9_]*=")
+
     private static func trouble(_ text: String) -> String? {
         var file = "", args = "", env = ""
         for line in lines(of: text) where !line.isEmpty && !line.hasPrefix("#") {
@@ -553,7 +556,7 @@ public struct RunnerLocalOverride: Equatable, Sendable {
         if !FileManager.default.fileExists(atPath: file, isDirectory: &folder) || folder.boolValue { return "it names \(file), which is not there" }
         let ours = ["-m", "--model", "-hf", "--hf", "--serve", "--port", "--tray"]
         if let word = words(args).first(where: ours.contains) { return "args may not set \(word)" }
-        for pair in words(env) where pair.range(of: "^[A-Za-z_][A-Za-z0-9_]*=", options: .regularExpression) == nil {
+        for pair in words(env) where namedValue.firstMatch(in: pair, range: NSRange(pair.startIndex..., in: pair)) == nil {
             return "env '\(pair)' is not NAME=VALUE"
         }
         return nil
