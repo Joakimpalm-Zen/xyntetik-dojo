@@ -187,11 +187,19 @@ private final class Counter: @unchecked Sendable {
         #expect(out.code == 3 && out.stderr == "nope\n" && !out.timedOut, "code \(out.code), stderr \(out.stderr)")
     }
 
+    /// The program gets the three variables the relay gives it and nothing of this process's own. What
+    /// it has is read back whole, so nothing is set in this process to look for: a test that changes
+    /// the process's environment changes it for every test running beside it.
     @Test func theEnvironmentIsMinimal() async throws {
-        setenv("RELAY_TEST_SECRET", "leak", 1)
-        defer { unsetenv("RELAY_TEST_SECRET") }
-        let out = await run(try Rig(script: "#!/bin/sh\necho \"[$RELAY_TEST_SECRET][$DOJO_TOKEN]\"\n"), ["x"])
-        #expect(out.stdout == "[][]\n", "code \(out.code), stderr \(out.stderr)")
+        let out = await run(try Rig(script: "#!/bin/sh\n/usr/bin/env\n"), ["x"], pane: "p")
+        let names = Set(out.stdout.split(separator: "\n").compactMap { $0.split(separator: "=", maxSplits: 1).first.map(String.init) })
+        // the relay's three, and what a shell notes for itself as it starts
+        let given: Set = ["PATH", "HOME", "RELAY_PANE"], shells: Set = ["PWD", "OLDPWD", "SHLVL", "_"]
+        #expect(names.isSuperset(of: given), "code \(out.code), stderr \(out.stderr), has \(names.sorted())")
+        #expect(names.subtracting(given).subtracting(shells).isEmpty, "more than the relay gives: \(names.subtracting(given).subtracting(shells).sorted())")
+        // and this process does have more than that to leak, or the line above would say nothing
+        let own = Set(ProcessInfo.processInfo.environment.keys)
+        #expect(!own.subtracting(given).subtracting(shells).isEmpty, "this process has nothing else in its environment")
     }
 
     /// D72: the output of a program that ran and ended is its answer, however busy the app is. The reading
