@@ -492,9 +492,10 @@ public enum Launcher {
 
     /// Runs the probe. When the host does not answer it (an unknown host key under BatchMode, a password
     /// prompt, no route), the shell is assumed POSIX and `note` says so, for the pane to show first.
-    public static func probeRemoteShell(host: String) async -> (shell: RemoteShell, bash: String?, note: String?) {
+    /// `ssh` is for a test.
+    public static func probeRemoteShell(host: String, ssh: String = "/usr/bin/ssh") async -> (shell: RemoteShell, bash: String?, note: String?) {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        process.executableURL = URL(fileURLWithPath: ssh)
         process.arguments = probeWords(host: host).dropFirst().compactMap { if case .literal(let s) = $0 { return s } else { return nil } }
         process.standardInput = FileHandle.nullDevice
         let out = Pipe(), err = Pipe()
