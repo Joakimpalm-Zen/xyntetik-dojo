@@ -145,12 +145,12 @@ import Testing
             guard let child = Launcher.Detached(local, shell, environment: environment, errors: errors.path, qos: QOS_CLASS_UTILITY) else {
                 throw CocoaError(.executableLoad)
             }
-            let stuck = DispatchWorkItem { child.stop() }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: stuck)
+            // A limit that does not hold the shell once it has ended. A work item on a queue did, also
+            // after it was cancelled: every case kept its pipe open for the thirty seconds.
+            child.ifStillThere(after: 30) { $0.stop() }
             _ = child.output.readDataToEndOfFile()
             child.outputEnded()
             lastStatus = child.exitCode()
-            stuck.cancel()
             lastErrors = (try? String(contentsOf: errors, encoding: .utf8)) ?? ""
             guard let folder = fm.contents(atPath: seen.path + ".folder"), let argv = fm.contents(atPath: seen.path + ".argv"),
                   let env = fm.contents(atPath: seen.path + ".env") else { return nil }
