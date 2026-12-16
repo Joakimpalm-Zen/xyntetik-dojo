@@ -665,6 +665,18 @@ public enum Launcher {
             Thread.detachNewThread { [self] in watch() }
         }
 
+        /// Letting go counts as saying that the output has ended: a program that has ended and was not
+        /// yet reaped is reaped here, so that none stays in the process table because its caller read the
+        /// answer and left without a word. This runs only once the program has ended: until then the
+        /// thread that waits for its end holds this object. Nothing else can reach an object that is
+        /// being let go, so the lock is not taken.
+        deinit {
+            guard !reaped else { return }
+            var status: Int32 = 0
+            waitpid(pid, &status, 0)  // it has ended: this does not wait
+            gone.signal()
+        }
+
         private static func closingPipe() -> (read: Int32, write: Int32)? {
             var fds: [Int32] = [-1, -1]
             guard pipe(&fds) == 0 else { return nil }
