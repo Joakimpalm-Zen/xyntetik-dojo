@@ -1,0 +1,38 @@
+[package]
+name = "xyntetik-deshi"
+version = "0.1.0"
+edition = "2024"
+description = "Deshi, a Dojo-native Rust coding agent for local models via Xyntetik Runner and vLLM"
+license = "Apache-2.0"
+repository = "https://github.com/Joakimpalm-Zen/xyntetik-deshi"
+
+[[bin]]
+name = "deshi"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+dirs = "6"
+futures-util = "0.3"
+globset = "0.4"
+html2text = "0.17"
+ignore = "0.4"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+rustyline = "15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "2"
+tempfile = "3"
+toml = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "time", "io-util", "sync", "net"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

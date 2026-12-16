@@ -1,0 +1,14 @@
+--- a/src/completion.c
++++ b/src/completion.c
+@@ -4867,6 +4867,11 @@
+         }
+         if (g->repeat_json)
+             sb_fmt(&c, ",\"repeated_tool_calls\":%s", g->repeat_json);
++        if (e->think_budget > 0)
++            sb_fmt(&c, ",\"reasoning_budget\":{\"max_tokens\":%d,\"tokens\":%d,\"forced_close\":%s}",
++                   e->think_budget, e->think_tokens, e->think_forced ? "true" : "false");
++        if (e->loop_guard)
++            sb_fmt(&c, ",\"loop_guard\":{\"interventions\":%d}", e->loop_hits);
+         diag_json(&c, &prep->diag);
+         sb_lit(&c, "}");
+         sb_lit(&c, "}");

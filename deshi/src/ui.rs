@@ -1,0 +1,1368 @@
+use crate::config::{PermissionMode, ThinkingDisplay, ThinkingLevel};
+use crate::telemetry::{SessionMetrics, TurnMetrics, estimate_tokens};
+use similar::{ChangeTag, TextDiff};
+use std::io::{self, Write};
+use std::time::Instant;
+
+const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+pub fn stdin_is_tty() -> bool {
+    #[cfg(unix)]
+    unsafe {
+        libc::isatty(libc::STDIN_FILENO) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+pub fn stdout_is_tty() -> bool {
+    #[cfg(unix)]
+    unsafe {
+        libc::isatty(libc::STDOUT_FILENO) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+pub fn terminal_columns() -> usize {
+    #[cfg(unix)]
+    unsafe {
+        let mut ws: libc::winsize = std::mem::zeroed();
+        if libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0 {
+            return ws.ws_col as usize;
+        }
+    }
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&c| c > 0)
+        .unwrap_or(80)
+}
+
+/// RAII guard that suppresses terminal input echo while the model or tools are running,
+/// so stray keypresses, backspaces (`^H`), and arrow keys never bleed into streaming output.
+/// Keeps `ISIG` enabled so `Ctrl+C` still cancels generation immediately.
+pub struct TerminalEchoGuard {
+    #[cfg(unix)]
+    saved: Option<libc::termios>,
+}
+
+impl TerminalEchoGuard {
+    pub fn acquire() -> Self {
+        #[cfg(unix)]
+        unsafe {
+            if libc::isatty(libc::STDIN_FILENO) == 0 {
+                return Self { saved: None };
+            }
+            let mut orig: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(libc::STDIN_FILENO, &mut orig) != 0 {
+                return Self { saved: None };
+            }
+            let mut quiet = orig;
+            quiet.c_lflag &= !(libc::ECHO | libc::ECHOE | libc::ECHOK | libc::ECHONL);
+            let _ = libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &quiet);
+            Self { saved: Some(orig) }
+        }
+        #[cfg(not(unix))]
+        {
+            Self {}
+        }
+    }
+}
+
+impl Drop for TerminalEchoGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(orig) = self.saved {
+            unsafe {
+                let _ = libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &orig);
+            }
+        }
+    }
+}
+
+/// Truncates an ANSI-styled single-line string to at most `max_cols` visible characters,
+/// preserving escape sequences and resetting styles if truncated.
+pub fn truncate_ansi(s: &str, max_cols: usize) -> String {
+    if max_cols == 0 {
+        return String::new();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut visible = 0usize;
+    let mut in_escape = false;
+    let mut saw_escape = false;
+    let mut truncated = false;
+
+    for ch in s.chars() {
+        if in_escape {
+            out.push(ch);
+            if ch.is_ascii_alphabetic() {
+                in_escape = false;
+            }
+            continue;
+        }
+        if ch == '\x1b' {
+            in_escape = true;
+            saw_escape = true;
+            out.push(ch);
+            continue;
+        }
+        if visible + 1 >= max_cols {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+        visible += 1;
+    }
+    if truncated {
+        out.push('…');
+    }
+    if saw_escape {
+        out.push_str("\x1b[0m");
+    }
+    out
+}
+
+/// Live phase spinner shown while prefilling, preparing tool arguments, or running slow tools.
+pub struct PhaseSpinner {
+    theme: Theme,
+    tty: bool,
+    enabled: bool,
+    active: bool,
+    label: String,
+    started_at: Instant,
+    tick: usize,
+}
+
+impl PhaseSpinner {
+    pub fn new(theme: Theme, enabled: bool) -> Self {
+        Self {
+            theme,
+            tty: enabled && stdout_is_tty(),
+            enabled: false,
+            active: false,
+            label: String::new(),
+            started_at: Instant::now(),
+            tick: 0,
+        }
+    }
+
+    /// Starts (or switches to) a named phase and draws frame 0 immediately so there is zero delay.
+    pub fn start(&mut self, label: impl Into<String>) {
+        if !self.tty {
+            return;
+        }
+        self.label = label.into();
+        self.started_at = Instant::now();
+        self.tick = 0;
+        self.enabled = true;
+        self.tick();
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn tick(&mut self) {
+        if !self.enabled || !self.tty {
+            return;
+        }
+        self.active = true;
+        let secs = self.started_at.elapsed().as_secs_f64();
+        let spin = SPINNER[self.tick % SPINNER.len()];
+        self.tick = self.tick.wrapping_add(1);
+        print!(
+            "\r\x1b[2K{} {} {}",
+            self.theme.magenta(spin),
+            self.theme.cyan(&format!("{}…", self.label)),
+            self.theme.dim(&format!("({secs:.1}s)"))
+        );
+        let _ = io::stdout().flush();
+    }
+
+    pub fn stop(&mut self) {
+        if self.active {
+            self.active = false;
+            print!("\r\x1b[2K");
+            let _ = io::stdout().flush();
+        }
+        self.enabled = false;
+    }
+}
+
+pub fn format_token_count(n: u64) -> String {
+    fmt_k(n)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Theme {
+    pub color: bool,
+}
+
+impl Theme {
+    pub fn new(color: bool) -> Self {
+        Self { color }
+    }
+
+    pub fn dim(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[2m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn italic_dim(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[2;3m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn bold(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[1m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn cyan(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[36m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn green(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[32m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn yellow(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[33m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn red(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[31m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn blue(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[34m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn dim_blue(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[2;34m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn bold_blue(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[1;34m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn bold_cyan(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[1;36m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn bold_green(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[1;32m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn bold_yellow(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[1;33m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn bold_red(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[1;31m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn magenta(&self, s: &str) -> String {
+        if self.color {
+            format!("\x1b[35m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+}
+
+/// Echoes a user prompt into the conversation stream in unmistakable bold blue so
+/// user turns are easy to spot when scanning through tool output and assistant prose.
+pub fn print_user_prompt(theme: Theme, prompt: &str) {
+    println!();
+    for (idx, line) in prompt.lines().enumerate() {
+        let prefix = if idx == 0 { "❯ " } else { "  " };
+        println!("{}", theme.bold_blue(&format!("{prefix}{line}")));
+    }
+}
+
+/// Manages inline encapsulation of a model's streaming thinking/reasoning channel.
+pub struct ThinkingRenderer {
+    display: ThinkingDisplay,
+    theme: Theme,
+    active: bool,
+    closed: bool,
+    started_at: Option<Instant>,
+    chars: usize,
+    tick: usize,
+    last_render: Option<Instant>,
+}
+
+impl ThinkingRenderer {
+    pub fn new(display: ThinkingDisplay, theme: Theme) -> Self {
+        Self {
+            display,
+            theme,
+            active: false,
+            closed: false,
+            started_at: None,
+            chars: 0,
+            tick: 0,
+            last_render: None,
+        }
+    }
+
+    pub fn push(&mut self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        if !self.active {
+            self.active = true;
+            self.started_at = Some(Instant::now());
+            if self.display == ThinkingDisplay::Expanded {
+                println!("{} {}", self.theme.magenta("┌─"), self.theme.dim("thinking"));
+            }
+        }
+        self.chars += delta.len();
+
+        match self.display {
+            ThinkingDisplay::Hidden => {}
+            ThinkingDisplay::Expanded => {
+                print!("{}", self.theme.italic_dim(delta));
+                let _ = io::stdout().flush();
+            }
+            ThinkingDisplay::Collapsed => {
+                let should_draw = self
+                    .last_render
+                    .map(|t| t.elapsed().as_millis() >= 80)
+                    .unwrap_or(true);
+                if should_draw {
+                    let secs = self
+                        .started_at
+                        .map(|t| t.elapsed().as_secs_f64())
+                        .unwrap_or(0.0);
+                    let tok = estimate_tokens(self.chars);
+                    let spin = SPINNER[self.tick % SPINNER.len()];
+                    self.tick = self.tick.wrapping_add(1);
+                    self.last_render = Some(Instant::now());
+                    let tail = format!("thinking… ~{tok} tok ({secs:.1}s)");
+                    print!(
+                        "\r\x1b[2K{} {}",
+                        self.theme.magenta(spin),
+                        self.theme.italic_dim(&tail)
+                    );
+                    let _ = io::stdout().flush();
+                }
+            }
+        }
+    }
+
+    pub fn close(&mut self) {
+        if !self.active || self.closed {
+            return;
+        }
+        self.closed = true;
+        let secs = self
+            .started_at
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        let tok = estimate_tokens(self.chars);
+
+        match self.display {
+            ThinkingDisplay::Hidden => {}
+            ThinkingDisplay::Collapsed => {
+                let summary = format!("Thought for {secs:.1}s (~{tok} tok)");
+                println!(
+                    "\r\x1b[2K{} {}",
+                    self.theme.magenta("◈"),
+                    self.theme.italic_dim(&summary)
+                );
+            }
+            ThinkingDisplay::Expanded => {
+                let footer = format!("thought {secs:.1}s (~{tok} tok)");
+                println!(
+                    "\n{} {}",
+                    self.theme.magenta("└─"),
+                    self.theme.dim(&footer)
+                );
+            }
+        }
+    }
+
+    pub fn chars(&self) -> usize {
+        self.chars
+    }
+}
+
+/// Live token-by-token inline markdown streamer (zero alternate-screen hijack so Dojo
+/// scrollback and `dojo read` stay clean, while tokens appear immediately on screen).
+pub struct MarkdownStreamer {
+    theme: Theme,
+    at_line_start: bool,
+    prefix_buf: String,
+    in_code_block: bool,
+    in_fence_header: bool,
+    fence_lang: String,
+    in_heading: bool,
+    in_bold: bool,
+    in_inline_code: bool,
+    pending_star: bool,
+    printed_any: bool,
+    ended_with_newline: bool,
+}
+
+impl MarkdownStreamer {
+    pub fn new(theme: Theme) -> Self {
+        Self {
+            theme,
+            at_line_start: true,
+            prefix_buf: String::new(),
+            in_code_block: false,
+            in_fence_header: false,
+            fence_lang: String::new(),
+            in_heading: false,
+            in_bold: false,
+            in_inline_code: false,
+            pending_star: false,
+            printed_any: false,
+            ended_with_newline: true,
+        }
+    }
+
+    pub fn push(&mut self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        self.printed_any = true;
+        if !self.theme.color {
+            print!("{delta}");
+            self.ended_with_newline = delta.ends_with('\n');
+            let _ = io::stdout().flush();
+            return;
+        }
+
+        for ch in delta.chars() {
+            self.push_char(ch);
+        }
+        let _ = io::stdout().flush();
+    }
+
+    fn push_char(&mut self, ch: char) {
+        if self.in_fence_header {
+            if ch == '\n' {
+                self.in_fence_header = false;
+                let lang = self.fence_lang.trim().to_string();
+                self.fence_lang.clear();
+                if !self.in_code_block {
+                    self.in_code_block = true;
+                    let hdr = if lang.is_empty() {
+                        self.theme.dim("┌── code")
+                    } else {
+                        self.theme.dim(&format!("┌── {lang}"))
+                    };
+                    println!("{hdr}");
+                } else {
+                    self.in_code_block = false;
+                    println!("{}", self.theme.dim("└──"));
+                }
+                self.at_line_start = true;
+                self.ended_with_newline = true;
+            } else {
+                self.fence_lang.push(ch);
+            }
+            return;
+        }
+
+        if self.at_line_start {
+            if ch == '\n' {
+                let buf = std::mem::take(&mut self.prefix_buf);
+                if self.in_code_block {
+                    println!("{} {}", self.theme.dim("│"), self.theme.cyan(&buf));
+                } else {
+                    println!("{buf}");
+                }
+                self.ended_with_newline = true;
+                return;
+            }
+
+            self.prefix_buf.push(ch);
+            let trimmed = self.prefix_buf.trim_start();
+
+            // Check for code fence start/end: ```
+            if trimmed == "```" {
+                self.prefix_buf.clear();
+                self.at_line_start = false;
+                self.in_fence_header = true;
+                return;
+            }
+            // Could still become ``` if every non-leading-space char is ` and len < 3
+            if !trimmed.is_empty() && trimmed.chars().all(|c| c == '`') && trimmed.len() < 3 {
+                return;
+            }
+            // If inside a code block and didn't match ```, emit code line prefix immediately
+            if self.in_code_block {
+                let buf = std::mem::take(&mut self.prefix_buf);
+                self.at_line_start = false;
+                print!("{} \x1b[36m{buf}", self.theme.dim("│"));
+                self.ended_with_newline = false;
+                return;
+            }
+            // Check for markdown headings: `# `, `## `, `### `
+            if trimmed == "# " || trimmed == "## " || trimmed == "### " {
+                let buf = std::mem::take(&mut self.prefix_buf);
+                self.at_line_start = false;
+                self.in_heading = true;
+                print!("\x1b[1;36m{buf}");
+                self.ended_with_newline = false;
+                return;
+            }
+            if !trimmed.is_empty() && trimmed.chars().all(|c| c == '#') && trimmed.len() <= 3 {
+                return;
+            }
+            // Leading spaces alone: keep buffering up to 3 spaces in case of indented fence
+            if trimmed.is_empty() && self.prefix_buf.len() <= 3 {
+                return;
+            }
+
+            // Flush the buffered prefix and stream this normal line immediately.
+            let buf = std::mem::take(&mut self.prefix_buf);
+            self.at_line_start = false;
+            for bch in buf.chars() {
+                self.emit_inline_char(bch);
+            }
+            return;
+        }
+
+        if ch == '\n' {
+            if self.pending_star {
+                print!("*");
+                self.pending_star = false;
+            }
+            if self.in_code_block || self.in_heading || self.in_bold || self.in_inline_code {
+                print!("\x1b[0m");
+            }
+            self.in_heading = false;
+            self.in_bold = false;
+            self.in_inline_code = false;
+            println!();
+            self.at_line_start = true;
+            self.ended_with_newline = true;
+            return;
+        }
+
+        if self.in_code_block || self.in_heading {
+            print!("{ch}");
+            self.ended_with_newline = false;
+            return;
+        }
+
+        self.emit_inline_char(ch);
+    }
+
+    fn emit_inline_char(&mut self, ch: char) {
+        if self.pending_star {
+            self.pending_star = false;
+            if ch == '*' && !self.in_inline_code {
+                self.in_bold = !self.in_bold;
+                if self.in_bold {
+                    print!("\x1b[1m");
+                } else {
+                    print!("\x1b[0m");
+                }
+                self.ended_with_newline = false;
+                return;
+            } else {
+                print!("*");
+            }
+        }
+
+        if ch == '`' {
+            self.in_inline_code = !self.in_inline_code;
+            if self.in_inline_code {
+                print!("\x1b[36m");
+            } else {
+                print!("\x1b[0m");
+                if self.in_bold {
+                    print!("\x1b[1m");
+                }
+            }
+            self.ended_with_newline = false;
+            return;
+        }
+
+        if ch == '*' && !self.in_inline_code {
+            self.pending_star = true;
+            return;
+        }
+
+        print!("{ch}");
+        self.ended_with_newline = false;
+    }
+
+    pub fn finish(&mut self) {
+        if !self.theme.color {
+            if self.printed_any && !self.ended_with_newline {
+                println!();
+                self.ended_with_newline = true;
+            }
+            return;
+        }
+        if self.in_fence_header {
+            self.in_fence_header = false;
+            let lang = std::mem::take(&mut self.fence_lang);
+            if !self.in_code_block {
+                self.in_code_block = true;
+                let hdr = if lang.trim().is_empty() {
+                    self.theme.dim("┌── code")
+                } else {
+                    self.theme.dim(&format!("┌── {}", lang.trim()))
+                };
+                println!("{hdr}");
+            } else {
+                self.in_code_block = false;
+                println!("{}", self.theme.dim("└──"));
+            }
+            self.ended_with_newline = true;
+        }
+        if !self.prefix_buf.is_empty() {
+            let buf = std::mem::take(&mut self.prefix_buf);
+            if self.in_code_block {
+                print!("{} \x1b[36m{buf}\x1b[0m", self.theme.dim("│"));
+            } else {
+                for ch in buf.chars() {
+                    self.emit_inline_char(ch);
+                }
+            }
+            self.ended_with_newline = false;
+        }
+        if self.pending_star {
+            print!("*");
+            self.pending_star = false;
+            self.ended_with_newline = false;
+        }
+        if self.in_heading || self.in_bold || self.in_inline_code || self.in_code_block {
+            print!("\x1b[0m");
+        }
+        self.in_heading = false;
+        self.in_bold = false;
+        self.in_inline_code = false;
+        if self.printed_any && !self.ended_with_newline {
+            println!();
+            self.ended_with_newline = true;
+        }
+        if self.in_code_block {
+            self.in_code_block = false;
+            println!("{}", self.theme.dim("└──"));
+        }
+        let _ = io::stdout().flush();
+    }
+}
+
+pub struct BannerInfo<'a> {
+    pub model: &'a str,
+    pub base_url: &'a str,
+    pub is_runner: bool,
+    pub ctx_window: u32,
+    pub mode: PermissionMode,
+    pub think: ThinkingDisplay,
+    pub session_id: &'a str,
+    pub context_files: &'a [String],
+    pub extra_dirs: &'a [std::path::PathBuf],
+    pub pinned_tokens: Option<u64>,
+    pub dojo_bus: bool,
+    pub hooks_count: usize,
+    pub mcp_tools: usize,
+    pub skills_count: usize,
+}
+
+pub fn print_banner(theme: Theme, info: &BannerInfo<'_>) {
+    let backend = if info.is_runner {
+        theme.green("Xyntetik Runner")
+    } else {
+        theme.cyan("OpenAI/vLLM")
+    };
+    println!(
+        "{} {} {}",
+        theme.bold_blue("deshi"),
+        theme.dim(&format!("v{}", env!("CARGO_PKG_VERSION"))),
+        theme.dim(&format!("({backend})"))
+    );
+    println!(
+        "{}",
+        theme.dim(&format!(
+            "model: {}  ctx: {}  mode: {}  thinking: {}  session: {}",
+            info.model,
+            info.ctx_window,
+            info.mode.as_str(),
+            info.think.as_str(),
+            info.session_id
+        ))
+    );
+
+    let mut extras = Vec::new();
+    if !info.context_files.is_empty() {
+        extras.push(format!("context: {}", info.context_files.join(", ")));
+    }
+    if let Some(tok) = info.pinned_tokens {
+        extras.push(format!("kv-pinned: {tok} tok"));
+    }
+    if info.dojo_bus {
+        extras.push("dojo-bus: connected".into());
+    }
+    if info.hooks_count > 0 {
+        extras.push(format!("hooks: {}", info.hooks_count));
+    }
+    if info.mcp_tools > 0 {
+        extras.push(format!("mcp-tools: {}", info.mcp_tools));
+    }
+    if info.skills_count > 0 {
+        extras.push(format!("skills: {}", info.skills_count));
+    }
+    if !extras.is_empty() {
+        println!("{}", theme.dim(&extras.join("  ·  ")));
+    }
+    if !info.extra_dirs.is_empty() {
+        let dirs_str = info
+            .extra_dirs
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!("{}", theme.dim(&format!("extra dirs: {dirs_str}")));
+    }
+
+    println!(
+        "{}",
+        theme.dim(&format!(
+            "server: {}  (/help for commands, /stats for telemetry, @file to attach, Ctrl+D to exit)",
+            info.base_url
+        ))
+    );
+    println!();
+}
+
+pub fn print_tool_call(theme: Theme, name: &str, summary: &str) {
+    println!(
+        "{} {} {}",
+        theme.cyan("●"),
+        theme.bold_cyan(name),
+        theme.dim(summary)
+    );
+}
+
+pub fn print_tool_result_preview(theme: Theme, ok: bool, summary: &str) {
+    let badge = if ok {
+        theme.bold_green("✓")
+    } else {
+        theme.bold_red("✗")
+    };
+    println!("  {badge} {}", theme.dim(summary));
+}
+
+pub fn print_tool_result_expanded(theme: Theme, output: &str) {
+    const MAX_EXPANDED_LINES: usize = 80;
+    let lines: Vec<&str> = output.lines().collect();
+    for line in lines.iter().take(MAX_EXPANDED_LINES) {
+        println!("    {}", theme.dim(&format!("│ {line}")));
+    }
+    if lines.len() > MAX_EXPANDED_LINES {
+        println!(
+            "    {}",
+            theme.dim(&format!(
+                "│ … ({} more line(s))",
+                lines.len() - MAX_EXPANDED_LINES
+            ))
+        );
+    }
+}
+
+pub fn render_unified_diff(theme: Theme, path: &str, old: &str, new: &str) -> String {
+    let diff = TextDiff::from_lines(old, new);
+    let mut out = String::new();
+    let mut shown = 0usize;
+    const MAX_DIFF_LINES: usize = 60;
+
+    out.push_str(&format!("  {}\n", theme.dim(&format!("--- {path}"))));
+    for hunk in diff.unified_diff().context_radius(2).iter_hunks() {
+        out.push_str(&format!("  {}\n", theme.cyan(&format!("{}", hunk.header()))));
+        for change in hunk.iter_changes() {
+            if shown >= MAX_DIFF_LINES {
+                out.push_str(&format!("  {}\n", theme.dim("... (diff truncated)")));
+                return out;
+            }
+            let raw = change.value().trim_end_matches('\n');
+            let line = match change.tag() {
+                ChangeTag::Delete => theme.red(&format!("-{raw}")),
+                ChangeTag::Insert => theme.green(&format!("+{raw}")),
+                ChangeTag::Equal => theme.dim(&format!(" {raw}")),
+            };
+            out.push_str(&format!("  {line}\n"));
+            shown += 1;
+        }
+    }
+    out
+}
+
+pub fn format_turn_footer(
+    theme: Theme,
+    t: &TurnMetrics,
+    ctx_window: u32,
+    soft_ctx: u32,
+) -> String {
+    format_turn_footer_with_width(theme, t, ctx_window, soft_ctx, terminal_columns())
+}
+
+pub fn format_turn_footer_with_width(
+    theme: Theme,
+    t: &TurnMetrics,
+    ctx_window: u32,
+    soft_ctx: u32,
+    max_cols: usize,
+) -> String {
+    let mut parts = Vec::new();
+    parts.push(format!("{:.1} tok/s", t.decode_tok_s));
+    if t.prefill_tok_s > 0.0 {
+        parts.push(format!("prefill {:.0} tok/s", t.prefill_tok_s));
+    }
+    if t.prompt_tokens > 0 {
+        let reuse = t
+            .prompt_reuse
+            .as_deref()
+            .filter(|s| *s != "none")
+            .map(|s| format!(" · {s}"))
+            .unwrap_or_default();
+        let win = ctx_window.max(1);
+        let pct = (t.prompt_tokens as f64 / win as f64) * 100.0;
+        let cap_label = if soft_ctx < ((ctx_window as f64) * 0.80) as u32 {
+            format!(
+                "{}/{} [soft {}]",
+                fmt_k(t.prompt_tokens),
+                fmt_k(ctx_window as u64),
+                fmt_k(soft_ctx as u64)
+            )
+        } else {
+            format!("{}/{}", fmt_k(t.prompt_tokens), fmt_k(ctx_window as u64))
+        };
+        parts.push(format!(
+            "ctx {cap_label} ({pct:.0}%, {:.0}% cached{reuse})",
+            t.cache_hit_pct()
+        ));
+    }
+    if t.reasoning_tokens > 0 {
+        parts.push(format!(
+            "thought {} / out {} tok",
+            t.reasoning_tokens,
+            t.visible_tokens()
+        ));
+    } else if t.completion_tokens > 0 {
+        parts.push(format!("out {} tok", t.completion_tokens));
+    }
+    if let Some(ttft) = t.first_visible_seconds {
+        parts.push(format!("ttft {:.2}s", ttft));
+    }
+    if t.wait_seconds >= 0.2 {
+        parts.push(format!("wait {:.1}s", t.wait_seconds));
+    }
+
+    let stats_plain = parts.join(" · ");
+
+    let mut warns = Vec::new();
+    if t.paging_detected {
+        warns.push("paging!");
+    }
+    if t.reasoning_forced_close {
+        warns.push("reasoning-budget-closed");
+    }
+    if t.loop_guard_interventions > 0 {
+        warns.push("loop-guard");
+    }
+    if t.closure_synthesized {
+        warns.push("closure-synthesized");
+    }
+    if t.repeated_tool_calls {
+        warns.push("repeated-tool-call");
+    }
+    match t.prompt_reuse.as_deref() {
+        Some("mismatch") => warns.push("kv-prefix-mismatch"),
+        Some("recurrent_reset") => warns.push("recurrent-reset"),
+        Some("rope_set") => warns.push("rope-reset"),
+        _ => {}
+    }
+
+    let warn_plain = if warns.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", warns.join(", "))
+    };
+    let content_width = stats_plain.chars().count() + warn_plain.chars().count();
+
+    let mut inner_styled = theme.dim(&stats_plain);
+    if !warn_plain.is_empty() {
+        inner_styled.push(' ');
+        inner_styled.push_str(&theme.yellow(&format!("[{}]", warns.join(", "))));
+    }
+
+    // Box geometry: `│ ` (2) + inner_w + ` │` (2) = inner_w + 4 total columns.
+    // Top border:   `╭─ stats ` (9) + dashes + `╮` (1) = inner_w + 4 -> dashes = inner_w - 6.
+    let max_inner = max_cols.saturating_sub(5).max(12);
+    let inner_w = content_width.min(max_inner).max(12);
+    let body = if content_width > inner_w {
+        truncate_ansi(&inner_styled, inner_w)
+    } else {
+        format!("{inner_styled}{}", " ".repeat(inner_w - content_width))
+    };
+
+    let top_dashes = "─".repeat(inner_w.saturating_sub(6));
+    let bot_dashes = "─".repeat(inner_w + 2);
+    let top = theme.dim(&format!("╭─ stats {top_dashes}╮"));
+    let mid = format!("{} {body} {}", theme.dim("│"), theme.dim("│"));
+    let bot = theme.dim(&format!("╰{bot_dashes}╯"));
+    format!("{top}\n{mid}\n{bot}")
+}
+
+pub struct StatusLineInfo<'a> {
+    pub model: &'a str,
+    pub ctx_tokens: u64,
+    pub soft_ctx: u32,
+    pub ctx_window: u32,
+    pub avg_decode_tok_s: f64,
+    pub cache_hit_pct: f64,
+    pub total_tokens: u64,
+    pub thinking_tokens: u64,
+    pub mode: PermissionMode,
+    pub think: ThinkingDisplay,
+    pub thinking_level: Option<ThinkingLevel>,
+    pub pinned: bool,
+    pub mcp_active: usize,
+}
+
+/// Compact inline statusline printed above the interactive prompt so CTX, speed,
+/// cache hit %, thinking tokens, mode, and KV-pin state are always visible at a glance.
+pub fn format_statusline(theme: Theme, info: &StatusLineInfo<'_>) -> String {
+    let win = info.ctx_window.max(1) as f64;
+    let pct = (info.ctx_tokens as f64 / win) * 100.0;
+    let ctx_raw = if info.soft_ctx < ((info.ctx_window as f64) * 0.80) as u32 {
+        format!(
+            "ctx {}/{} ({:.0}%, soft {})",
+            fmt_k(info.ctx_tokens),
+            fmt_k(info.ctx_window as u64),
+            pct,
+            fmt_k(info.soft_ctx as u64)
+        )
+    } else {
+        format!(
+            "ctx {}/{} ({:.0}%)",
+            fmt_k(info.ctx_tokens),
+            fmt_k(info.ctx_window as u64),
+            pct
+        )
+    };
+    let ctx_colored = if pct >= 85.0 {
+        theme.bold_red(&ctx_raw)
+    } else if pct >= 65.0 {
+        theme.yellow(&ctx_raw)
+    } else {
+        theme.dim(&ctx_raw)
+    };
+
+    let mut segs = vec![theme.bold_cyan(info.model), ctx_colored];
+    if info.avg_decode_tok_s > 0.0 {
+        segs.push(theme.dim(&format!("{:.1} tok/s", info.avg_decode_tok_s)));
+    }
+    if info.total_tokens > 0 {
+        segs.push(theme.dim(&format!(
+            "{} tok ({} think · {:.0}% cached)",
+            fmt_k(info.total_tokens),
+            fmt_k(info.thinking_tokens),
+            info.cache_hit_pct
+        )));
+    }
+    let mode_label = format!("mode:{}", info.mode.as_str());
+    let mode_colored = match info.mode {
+        PermissionMode::Plan => theme.blue(&mode_label),
+        PermissionMode::Manual => theme.yellow(&mode_label),
+        PermissionMode::AcceptEdits | PermissionMode::AutoReview => theme.cyan(&mode_label),
+        PermissionMode::Auto => theme.green(&mode_label),
+    };
+    segs.push(mode_colored);
+    if let Some(level) = info.thinking_level {
+        let label = format!("thinking:{}", level.as_str());
+        let colored = match level {
+            ThinkingLevel::Off | ThinkingLevel::Minimal => theme.dim(&label),
+            ThinkingLevel::Low | ThinkingLevel::Medium => theme.cyan(&label),
+            ThinkingLevel::High | ThinkingLevel::Xhigh | ThinkingLevel::Max => theme.yellow(&label),
+        };
+        segs.push(colored);
+    }
+    segs.push(theme.dim(&format!("think:{}", info.think.as_str())));
+    if info.pinned {
+        segs.push(theme.green("kv-pin"));
+    }
+    if info.mcp_active > 0 {
+        segs.push(theme.dim(&format!("mcp:{}", info.mcp_active)));
+    }
+    segs.join(&theme.dim(" · "))
+}
+
+fn fmt_k(n: u64) -> String {
+    if n >= 10_000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else if n >= 1_000 {
+        format!("{:.2}k", n as f64 / 1000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+pub fn format_session_summary(
+    theme: Theme,
+    model: &str,
+    session_id: &str,
+    m: &SessionMetrics,
+    ctx_window: u32,
+) -> String {
+    let mut s = String::new();
+    s.push('\n');
+    s.push_str(&format!(
+        "{}\n",
+        theme.bold("── Session Summary ─────────────────────────────────────────────")
+    ));
+    s.push_str(&format!(
+        "  model:     {}  {}\n",
+        theme.cyan(model),
+        theme.dim(&format!("(session {session_id})"))
+    ));
+    let turn_word = if m.turns == 1 { "turn" } else { "turns" };
+    let tool_word = if m.tool_calls == 1 {
+        "tool call"
+    } else {
+        "tool calls"
+    };
+    s.push_str(&format!(
+        "  activity:  {} {turn_word} · {} {tool_word}\n",
+        m.turns, m.tool_calls
+    ));
+
+    let prefill_str = if m.avg_prefill_tok_s() > 0.0 {
+        format!("  ·  prefill {:.0} tok/s", m.avg_prefill_tok_s())
+    } else {
+        String::new()
+    };
+    s.push_str(&format!(
+        "  speed:     {}{}\n",
+        theme.green(&format!("{:.1} tok/s decode", m.avg_decode_tok_s())),
+        theme.dim(&prefill_str)
+    ));
+
+    let ctx_pct = (m.last_prompt_tokens as f64 / ctx_window.max(1) as f64) * 100.0;
+    s.push_str(&format!(
+        "  tokens:    {} total  ({} prompt: {} cached [{:.0}%] + {} eval · {} out: {} thinking + {} visible)\n",
+        theme.bold(&m.total_tokens().to_string()),
+        m.prompt_tokens,
+        m.cached_tokens,
+        m.cache_hit_pct(),
+        m.eval_tokens,
+        m.completion_tokens,
+        m.reasoning_tokens,
+        m.visible_tokens()
+    ));
+    s.push_str(&format!(
+        "  context:   {}/{} ({:.0}% on last turn)\n",
+        m.last_prompt_tokens, ctx_window, ctx_pct
+    ));
+    let model_s = m.generation_seconds + m.prefill_seconds;
+    let total_s = (m.wall_seconds + m.tool_seconds).max(model_s + m.tool_seconds);
+    s.push_str(&format!(
+        "  time:      {model_s:.1}s model  ·  {:.1}s tools  ·  {total_s:.1}s total\n",
+        m.tool_seconds
+    ));
+
+    let mut notes = Vec::new();
+    if m.spec_drafted > 0 {
+        let rate = (m.spec_accepted as f64 / m.spec_drafted as f64) * 100.0;
+        notes.push(format!(
+            "speculative {}/{} ({:.0}%)",
+            m.spec_accepted, m.spec_drafted, rate
+        ));
+    }
+    if m.loop_guard_interventions > 0 {
+        notes.push(format!("loop-guard ×{}", m.loop_guard_interventions));
+    }
+    if m.reasoning_forced_closes > 0 {
+        notes.push(format!("reasoning-cap ×{}", m.reasoning_forced_closes));
+    }
+    if m.closure_events > 0 {
+        notes.push(format!("closure-guard ×{}", m.closure_events));
+    }
+    if !notes.is_empty() {
+        s.push_str(&format!("  runner:    {}\n", theme.magenta(&notes.join(" · "))));
+    }
+    s.push_str(&format!(
+        "{}\n",
+        theme.dim("────────────────────────────────────────────────────────────────")
+    ));
+    s
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approval {
+    AllowOnce,
+    AllowScope,
+    AllowSession,
+    Deny,
+}
+
+pub fn prompt_permission(
+    theme: Theme,
+    tool: &str,
+    detail: &str,
+    scope_label: Option<&str>,
+    closure_warning: bool,
+) -> Approval {
+    if closure_warning {
+        println!(
+            "  {}",
+            theme.yellow(
+                "⚠ Runner synthesized truncated tool arguments (closure); review carefully!"
+            )
+        );
+    }
+    let allow_scope = scope_label.is_some() && !closure_warning;
+    let choices = match scope_label {
+        Some(sc) if !closure_warning => {
+            if let Some(description) = crate::tools::describe_bash_scope(sc) {
+                println!("  {}", theme.yellow(&description));
+                format!("[y] once / [s] remember scope / [a] always {tool} / [n] deny:")
+            } else {
+                format!("[y] once / [s] {sc} / [a] always {tool} / [n] deny:")
+            }
+        }
+        _ => "[y/a(lways)/n]:".to_string(),
+    };
+    print!(
+        "  {} {} {} {} ",
+        theme.bold_yellow("?"),
+        theme.bold_yellow(&format!("Allow {tool}")),
+        detail,
+        theme.yellow(&choices)
+    );
+    let _ = io::stdout().flush();
+
+    #[cfg(unix)]
+    if stdin_is_tty() {
+        return read_permission_key_tty(theme, allow_scope);
+    }
+
+    let mut input = String::new();
+    if io::stdin().read_line(&mut input).is_err() {
+        return Approval::Deny;
+    }
+    match input.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" => Approval::AllowOnce,
+        "s" | "scope" if allow_scope => Approval::AllowScope,
+        "a" | "always" => Approval::AllowSession,
+        _ => Approval::Deny,
+    }
+}
+
+#[cfg(unix)]
+fn read_permission_key_tty(theme: Theme, allow_scope: bool) -> Approval {
+    struct RawKeyGuard(libc::termios);
+    impl Drop for RawKeyGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.0);
+            }
+        }
+    }
+
+    unsafe {
+        // Drop any stale typeahead typed while the model was generating.
+        let _ = libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+        let mut orig: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(libc::STDIN_FILENO, &mut orig) != 0 {
+            return Approval::Deny;
+        }
+        let mut raw = orig;
+        raw.c_lflag &=
+            !(libc::ICANON | libc::ECHO | libc::ECHOE | libc::ECHOK | libc::ECHONL | libc::ISIG);
+        raw.c_cc[libc::VMIN] = 1;
+        raw.c_cc[libc::VTIME] = 0;
+        if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) != 0 {
+            return Approval::Deny;
+        }
+        let _guard = RawKeyGuard(orig);
+
+        loop {
+            let mut b: u8 = 0;
+            let n = libc::read(libc::STDIN_FILENO, &mut b as *mut u8 as *mut libc::c_void, 1);
+            if n <= 0 {
+                println!("{}", theme.red("no"));
+                return Approval::Deny;
+            }
+            match b {
+                b'y' | b'Y' => {
+                    println!("{}", theme.bold_green("yes"));
+                    return Approval::AllowOnce;
+                }
+                b's' | b'S' if allow_scope => {
+                    println!("{}", theme.bold_green("scope"));
+                    return Approval::AllowScope;
+                }
+                b'a' | b'A' => {
+                    println!("{}", theme.bold_green("always"));
+                    return Approval::AllowSession;
+                }
+                b'n' | b'N' | b'\r' | b'\n' | 0x03 | 0x04 => {
+                    println!("{}", theme.bold_red("no"));
+                    return Approval::Deny;
+                }
+                0x1b => {
+                    // Check if an ANSI escape sequence (e.g. arrow key `\x1b[A`) follows within 30ms.
+                    let mut pfd = libc::pollfd {
+                        fd: libc::STDIN_FILENO,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    if libc::poll(&mut pfd, 1, 30) > 0 && (pfd.revents & libc::POLLIN) != 0 {
+                        // Drain remaining bytes of the escape sequence silently.
+                        let mut junk = [0u8; 16];
+                        while libc::poll(&mut pfd, 1, 10) > 0 && (pfd.revents & libc::POLLIN) != 0 {
+                            let r = libc::read(
+                                libc::STDIN_FILENO,
+                                junk.as_mut_ptr() as *mut libc::c_void,
+                                junk.len(),
+                            );
+                            if r <= 0 {
+                                break;
+                            }
+                        }
+                    } else {
+                        // Standalone Escape key cancels/denies.
+                        println!("{}", theme.red("no"));
+                        return Approval::Deny;
+                    }
+                }
+                _ => {
+                    // Ignore Backspace (`0x08`/`0x7f`) and unrelated keys cleanly.
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_ansi_preserves_escapes_and_limits_visible_width() {
+        let styled = "\x1b[36mn1-128.gguf\x1b[0m · \x1b[2mctx 3.84k/41.0k\x1b[0m";
+        let short = truncate_ansi(styled, 15);
+        assert!(short.contains("\x1b[36m"));
+        assert!(short.ends_with("…\x1b[0m"));
+        // Strip ANSI escapes and verify visible width <= 15
+        let mut vis = 0usize;
+        let mut esc = false;
+        for ch in short.chars() {
+            if esc {
+                if ch.is_ascii_alphabetic() {
+                    esc = false;
+                }
+            } else if ch == '\x1b' {
+                esc = true;
+            } else {
+                vis += 1;
+            }
+        }
+        assert_eq!(vis, 15);
+    }
+
+    #[test]
+    fn turn_footer_renders_aligned_stats_box() {
+        let m = TurnMetrics {
+            decode_tok_s: 42.3,
+            prefill_tok_s: 235.0,
+            prompt_tokens: 3970,
+            completion_tokens: 129,
+            reasoning_tokens: 56,
+            first_visible_seconds: Some(1.42),
+            ..Default::default()
+        };
+        let boxed = format_turn_footer_with_width(Theme::new(false), &m, 167_936, 142_745, 160);
+        let lines: Vec<&str> = boxed.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("╭─ stats "));
+        assert!(lines[0].ends_with('╮'));
+        assert!(lines[1].starts_with("│ "));
+        assert!(lines[1].ends_with(" │"));
+        assert!(lines[2].starts_with('╰'));
+        assert!(lines[2].ends_with('╯'));
+        let w0 = lines[0].chars().count();
+        let w1 = lines[1].chars().count();
+        let w2 = lines[2].chars().count();
+        assert_eq!(w0, w1);
+        assert_eq!(w1, w2);
+
+        // Narrow terminal truncates cleanly while preserving exact right-edge alignment.
+        let narrow = format_turn_footer_with_width(Theme::new(false), &m, 167_936, 142_745, 50);
+        let nlines: Vec<&str> = narrow.lines().collect();
+        assert_eq!(nlines.len(), 3);
+        assert!(nlines[1].contains('…'));
+        assert_eq!(nlines[0].chars().count(), nlines[1].chars().count());
+        assert_eq!(nlines[1].chars().count(), nlines[2].chars().count());
+    }
+}

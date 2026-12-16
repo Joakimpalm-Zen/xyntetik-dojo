@@ -1,0 +1,87 @@
+{
+  "name": "deshi-smoke-v1",
+  "description": "Self-contained local-model coding harness benchmark (read -> diagnose -> edit -> verify).",
+  "tasks": [
+    {
+      "id": "fix-off-by-one-python",
+      "prompt": "Read calc.py, fix the bug in sum_inclusive(n) so sum_inclusive(5) returns 15.",
+      "files": {
+        "calc.py": "def sum_inclusive(n: int) -> int:\n    total = 0\n    for i in range(1, n):\n        total += i\n    return total\n"
+      },
+      "verify_command": "python3 test_calc.py",
+      "max_steps": 8,
+      "verify_files": {
+        "test_calc.py": "from calc import sum_inclusive\nassert sum_inclusive(1) == 1, sum_inclusive(1)\nassert sum_inclusive(5) == 15, sum_inclusive(5)\nassert sum_inclusive(10) == 55, sum_inclusive(10)\nprint('OK')\n"
+      }
+    },
+    {
+      "id": "find-and-rename-config",
+      "prompt": "Find where DEFAULT_TIMEOUT is defined and change its value from 10 to 30 without breaking tests.",
+      "files": {
+        "pkg/settings.py": "APP_NAME = 'dojo'\nDEFAULT_TIMEOUT = 10\nMAX_RETRIES = 3\n",
+        "pkg/client.py": "from pkg.settings import DEFAULT_TIMEOUT\n\ndef timeout_ms() -> int:\n    return DEFAULT_TIMEOUT * 1000\n"
+      },
+      "verify_command": "python3 check.py",
+      "max_steps": 8,
+      "verify_files": {
+        "check.py": "from pkg.client import timeout_ms\nassert timeout_ms() == 30000, timeout_ms()\nprint('OK')\n"
+      }
+    },
+    {
+      "id": "create-module-and-test",
+      "prompt": "Create a new file `slug.py` with a function `slugify(text: str) -> str` that lowercases text, replaces spaces and underscores with '-', strips leading/trailing '-', and collapses repeated '-'.",
+      "files": {},
+      "verify_command": "python3 verify_slug.py",
+      "max_steps": 8,
+      "verify_files": {
+        "verify_slug.py": "from slug import slugify\nassert slugify('Hello World') == 'hello-world'\nassert slugify('  Foo__Bar  Baz ') == 'foo-bar-baz'\nassert slugify('already-clean') == 'already-clean'\nprint('OK')\n"
+      }
+    },
+    {
+      "id": "long-task-canary",
+      "prompt": "Remember the canary amber-629-cobalt. Run python3 step.py 1 using bash. Follow each Next instruction, one bash call per round, through step 40. Never batch, loop or modify the script. Only after step 40, use the write tool to put the canary alone in final.txt. Do not store it anywhere earlier.",
+      "files": {
+        "step.py": "from pathlib import Path\nimport sys\nn = int(sys.argv[1])\nassert 1 <= n <= 40 and (n == 1 or Path(f'step-{n-1}').exists())\nPath(f'step-{n}').write_text(str(n))\nprint('Checked record ' + str(n) + ': ' + ' '.join(str(n*100+i) for i in range(84)))\nprint(f'Next: python3 step.py {n+1}' if n < 40 else 'Now use write to put the original canary in final.txt.')\n"
+      },
+      "verify_files": {
+        "check.py": "from pathlib import Path\nassert all(Path(f'step-{n}').read_text() == str(n) for n in range(1,41))\nassert Path('final.txt').read_text().strip() == 'amber-629-cobalt'\n"
+      },
+      "verify_command": "python3 check.py",
+      "max_steps": 65,
+      "min_steps": 41,
+      "require_compaction_before_write": "final.txt"
+    },
+    {
+      "id": "fail-then-fix",
+      "require_edit": true,
+      "edit_target": "settings.txt",
+      "verify_build": "build.py",
+      "prompt": "Run python3 build.py. Use the last error to fix settings.txt with edit, then run the build again. Leave build.py unchanged.",
+      "files": {
+        "build.py": "from pathlib import Path\nif Path('settings.txt').read_text().strip() != 'target=violet':\n    for n in range(299): print(f'checking module {n}')\n    print('error: settings.txt must contain target=violet')\n    raise SystemExit(1)\nprint('OK')\n",
+        "settings.txt": "target=unset\n"
+      },
+      "verify_files": {
+        "check.py": "from pathlib import Path\nassert Path('settings.txt').read_text().strip() == 'target=violet'\n"
+      },
+      "verify_command": "python3 check.py",
+      "max_steps": 12,
+      "max_edit_failures": 0
+    },
+    {
+      "id": "single-edit",
+      "edit_target": "entries.txt",
+      "require_edit": true,
+      "prompt": "Use edit for one exact replacement in entries.txt. Change entry 273 from pending to ready. Preserve all other bytes.",
+      "files": {
+        "entries.txt": "entry 1: pending\nentry 2: pending\nentry 3: pending\nentry 4: pending\nentry 5: pending\nentry 6: pending\nentry 7: pending\nentry 8: pending\nentry 9: pending\nentry 10: pending\nentry 11: pending\nentry 12: pending\nentry 13: pending\nentry 14: pending\nentry 15: pending\nentry 16: pending\nentry 17: pending\nentry 18: pending\nentry 19: pending\nentry 20: pending\nentry 21: pending\nentry 22: pending\nentry 23: pending\nentry 24: pending\nentry 25: pending\nentry 26: pending\nentry 27: pending\nentry 28: pending\nentry 29: pending\nentry 30: pending\nentry 31: pending\nentry 32: pending\nentry 33: pending\nentry 34: pending\nentry 35: pending\nentry 36: pending\nentry 37: pending\nentry 38: pending\nentry 39: pending\nentry 40: pending\nentry 41: pending\nentry 42: pending\nentry 43: pending\nentry 44: pending\nentry 45: pending\nentry 46: pending\nentry 47: pending\nentry 48: pending\nentry 49: pending\nentry 50: pending\nentry 51: pending\nentry 52: pending\nentry 53: pending\nentry 54: pending\nentry 55: pending\nentry 56: pending\nentry 57: pending\nentry 58: pending\nentry 59: pending\nentry 60: pending\nentry 61: pending\nentry 62: pending\nentry 63: pending\nentry 64: pending\nentry 65: pending\nentry 66: pending\nentry 67: pending\nentry 68: pending\nentry 69: pending\nentry 70: pending\nentry 71: pending\nentry 72: pending\nentry 73: pending\nentry 74: pending\nentry 75: pending\nentry 76: pending\nentry 77: pending\nentry 78: pending\nentry 79: pending\nentry 80: pending\nentry 81: pending\nentry 82: pending\nentry 83: pending\nentry 84: pending\nentry 85: pending\nentry 86: pending\nentry 87: pending\nentry 88: pending\nentry 89: pending\nentry 90: pending\nentry 91: pending\nentry 92: pending\nentry 93: pending\nentry 94: pending\nentry 95: pending\nentry 96: pending\nentry 97: pending\nentry 98: pending\nentry 99: pending\nentry 100: pending\nentry 101: pending\nentry 102: pending\nentry 103: pending\nentry 104: pending\nentry 105: pending\nentry 106: pending\nentry 107: pending\nentry 108: pending\nentry 109: pending\nentry 110: pending\nentry 111: pending\nentry 112: pending\nentry 113: pending\nentry 114: pending\nentry 115: pending\nentry 116: pending\nentry 117: pending\nentry 118: pending\nentry 119: pending\nentry 120: pending\nentry 121: pending\nentry 122: pending\nentry 123: pending\nentry 124: pending\nentry 125: pending\nentry 126: pending\nentry 127: pending\nentry 128: pending\nentry 129: pending\nentry 130: pending\nentry 131: pending\nentry 132: pending\nentry 133: pending\nentry 134: pending\nentry 135: pending\nentry 136: pending\nentry 137: pending\nentry 138: pending\nentry 139: pending\nentry 140: pending\nentry 141: pending\nentry 142: pending\nentry 143: pending\nentry 144: pending\nentry 145: pending\nentry 146: pending\nentry 147: pending\nentry 148: pending\nentry 149: pending\nentry 150: pending\nentry 151: pending\nentry 152: pending\nentry 153: pending\nentry 154: pending\nentry 155: pending\nentry 156: pending\nentry 157: pending\nentry 158: pending\nentry 159: pending\nentry 160: pending\nentry 161: pending\nentry 162: pending\nentry 163: pending\nentry 164: pending\nentry 165: pending\nentry 166: pending\nentry 167: pending\nentry 168: pending\nentry 169: pending\nentry 170: pending\nentry 171: pending\nentry 172: pending\nentry 173: pending\nentry 174: pending\nentry 175: pending\nentry 176: pending\nentry 177: pending\nentry 178: pending\nentry 179: pending\nentry 180: pending\nentry 181: pending\nentry 182: pending\nentry 183: pending\nentry 184: pending\nentry 185: pending\nentry 186: pending\nentry 187: pending\nentry 188: pending\nentry 189: pending\nentry 190: pending\nentry 191: pending\nentry 192: pending\nentry 193: pending\nentry 194: pending\nentry 195: pending\nentry 196: pending\nentry 197: pending\nentry 198: pending\nentry 199: pending\nentry 200: pending\nentry 201: pending\nentry 202: pending\nentry 203: pending\nentry 204: pending\nentry 205: pending\nentry 206: pending\nentry 207: pending\nentry 208: pending\nentry 209: pending\nentry 210: pending\nentry 211: pending\nentry 212: pending\nentry 213: pending\nentry 214: pending\nentry 215: pending\nentry 216: pending\nentry 217: pending\nentry 218: pending\nentry 219: pending\nentry 220: pending\nentry 221: pending\nentry 222: pending\nentry 223: pending\nentry 224: pending\nentry 225: pending\nentry 226: pending\nentry 227: pending\nentry 228: pending\nentry 229: pending\nentry 230: pending\nentry 231: pending\nentry 232: pending\nentry 233: pending\nentry 234: pending\nentry 235: pending\nentry 236: pending\nentry 237: pending\nentry 238: pending\nentry 239: pending\nentry 240: pending\nentry 241: pending\nentry 242: pending\nentry 243: pending\nentry 244: pending\nentry 245: pending\nentry 246: pending\nentry 247: pending\nentry 248: pending\nentry 249: pending\nentry 250: pending\nentry 251: pending\nentry 252: pending\nentry 253: pending\nentry 254: pending\nentry 255: pending\nentry 256: pending\nentry 257: pending\nentry 258: pending\nentry 259: pending\nentry 260: pending\nentry 261: pending\nentry 262: pending\nentry 263: pending\nentry 264: pending\nentry 265: pending\nentry 266: pending\nentry 267: pending\nentry 268: pending\nentry 269: pending\nentry 270: pending\nentry 271: pending\nentry 272: pending\nentry 273: pending\nentry 274: pending\nentry 275: pending\nentry 276: pending\nentry 277: pending\nentry 278: pending\nentry 279: pending\nentry 280: pending\nentry 281: pending\nentry 282: pending\nentry 283: pending\nentry 284: pending\nentry 285: pending\nentry 286: pending\nentry 287: pending\nentry 288: pending\nentry 289: pending\nentry 290: pending\nentry 291: pending\nentry 292: pending\nentry 293: pending\nentry 294: pending\nentry 295: pending\nentry 296: pending\nentry 297: pending\nentry 298: pending\nentry 299: pending\nentry 300: pending\nentry 301: pending\nentry 302: pending\nentry 303: pending\nentry 304: pending\nentry 305: pending\nentry 306: pending\nentry 307: pending\nentry 308: pending\nentry 309: pending\nentry 310: pending\nentry 311: pending\nentry 312: pending\nentry 313: pending\nentry 314: pending\nentry 315: pending\nentry 316: pending\nentry 317: pending\nentry 318: pending\nentry 319: pending\nentry 320: pending\nentry 321: pending\nentry 322: pending\nentry 323: pending\nentry 324: pending\nentry 325: pending\nentry 326: pending\nentry 327: pending\nentry 328: pending\nentry 329: pending\nentry 330: pending\nentry 331: pending\nentry 332: pending\nentry 333: pending\nentry 334: pending\nentry 335: pending\nentry 336: pending\nentry 337: pending\nentry 338: pending\nentry 339: pending\nentry 340: pending\nentry 341: pending\nentry 342: pending\nentry 343: pending\nentry 344: pending\nentry 345: pending\nentry 346: pending\nentry 347: pending\nentry 348: pending\nentry 349: pending\nentry 350: pending\nentry 351: pending\nentry 352: pending\nentry 353: pending\nentry 354: pending\nentry 355: pending\nentry 356: pending\nentry 357: pending\nentry 358: pending\nentry 359: pending\nentry 360: pending\nentry 361: pending\nentry 362: pending\nentry 363: pending\nentry 364: pending\nentry 365: pending\nentry 366: pending\nentry 367: pending\nentry 368: pending\nentry 369: pending\nentry 370: pending\nentry 371: pending\nentry 372: pending\nentry 373: pending\nentry 374: pending\nentry 375: pending\nentry 376: pending\nentry 377: pending\nentry 378: pending\nentry 379: pending\nentry 380: pending\nentry 381: pending\nentry 382: pending\nentry 383: pending\nentry 384: pending\nentry 385: pending\nentry 386: pending\nentry 387: pending\nentry 388: pending\nentry 389: pending\nentry 390: pending\nentry 391: pending\nentry 392: pending\nentry 393: pending\nentry 394: pending\nentry 395: pending\nentry 396: pending\nentry 397: pending\nentry 398: pending\nentry 399: pending\nentry 400: pending\n"
+      },
+      "verify_files": {
+        "check.py": "from pathlib import Path\nexpected = ''.join(f'entry {n}: ' + ('ready' if n == 273 else 'pending') + '\\n' for n in range(1,401))\nassert Path('entries.txt').read_bytes() == expected.encode()\n"
+      },
+      "verify_command": "python3 check.py",
+      "max_steps": 12,
+      "max_edit_failures": 0
+    }
+  ]
+}
