@@ -81,7 +81,12 @@ import Testing
 
 @MainActor
 @Suite struct BusServerTests {
-    @Test func servesTheBusOverLoopbackHTTP() async throws {
+    @Test func servesTheBusOverLoopbackHTTP() async {
+        await #expect(processExitsWith: .success) { try await BusServerTests().servesTheBusOverLoopbackHTTPApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    func servesTheBusOverLoopbackHTTPApart() async throws {
         let bus = Bus()
         bus.submitDelay = 0
         let io = MockIO()

@@ -28,7 +28,7 @@ import Testing
     @MainActor static var kept: [Any] = []
 
     /// A bus with two panes, served on a port of its own: the port and the first pane's token.
-    static func servedBus() async -> (port: UInt16, token: String)? {
+    static func servedBusApart() async -> (port: UInt16, token: String)? {
         await withCheckedContinuation { continuation in
             Task { @MainActor in
                 let bus = Bus()
@@ -57,7 +57,7 @@ import Testing
                 .appendingPathComponent("tools/dojo-mcp.py").path
             let dojo = root.appendingPathComponent("dojo").path
             try? fm.createSymbolicLink(atPath: dojo, withDestinationPath: tool)
-            guard let bus = await SharedQueueTests.servedBus() else {
+            guard let bus = await SharedQueueTests.servedBusApart() else {
                 fputs("the bus did not start\n", stderr)
                 exit(0)
             }

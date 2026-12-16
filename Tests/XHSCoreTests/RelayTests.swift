@@ -484,7 +484,7 @@ private final class Counter: @unchecked Sendable {
 
 /// The whole path, over loopback HTTP, as the app wires it.
 @Suite @MainActor struct RelayOverHTTPTests {
-    private func served(_ bus: Bus) async throws -> BusServer {
+    private func servedApart(_ bus: Bus) async throws -> BusServer {
         let server = try BusServer(port: 0) { path, token, body in bus.handle(path: path, token: token, body: body) }
         server.deferred = { path, token, body, reply in bus.relay(path: path, token: token, body: body, reply: reply) }
         let started: Error? = await withCheckedContinuation { c in server.start { c.resume(returning: $0) } }
@@ -501,11 +501,16 @@ private final class Counter: @unchecked Sendable {
         return ((response as! HTTPURLResponse).statusCode, String(decoding: data, as: UTF8.self))
     }
 
-    @Test func withNoConfigRelayAnswersAsAnyUnknownOperationDoes() async throws {
+    @Test func withNoConfigRelayAnswersAsAnyUnknownOperationDoes() async {
+        await #expect(processExitsWith: .success) { try await RelayOverHTTPTests().withNoConfigRelayAnswersAsAnyUnknownOperationDoesApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    func withNoConfigRelayAnswersAsAnyUnknownOperationDoesApart() async throws {
         let bus = Bus()
         let token = bus.add(name: "a", kind: .claude, io: MockIO())
         bus.relayConfig = URL(fileURLWithPath: "/no/such/relay")
-        let server = try await served(bus)
+        let server = try await servedApart(bus)
         defer { server.stop() }
         let relay = try await post(server, "relay", ["args": ["x"]], token: token)
         let unknown = try await post(server, "frobnicate", ["args": ["x"]], token: token)
@@ -513,14 +518,19 @@ private final class Counter: @unchecked Sendable {
         #expect(relay.1.replacingOccurrences(of: "relay", with: "frobnicate") == unknown.1)
     }
 
-    @Test func aConfiguredRelayRunsAndTheBusStaysFreeMeanwhile() async throws {
+    @Test func aConfiguredRelayRunsAndTheBusStaysFreeMeanwhile() async {
+        await #expect(processExitsWith: .success) { try await RelayOverHTTPTests().aConfiguredRelayRunsAndTheBusStaysFreeMeanwhileApart() }
+    }
+
+    /// Run in a process of its own, by the test above.
+    func aConfiguredRelayRunsAndTheBusStaysFreeMeanwhileApart() async throws {
         let gate = RelayGate()
         defer { gate.remove() }
         let rig = try Rig(script: gate.script)
         let bus = Bus()
         let token = bus.add(name: "a", kind: .claude, io: MockIO())
         bus.relayConfig = rig.config
-        let server = try await served(bus)
+        let server = try await servedApart(bus)
         defer { server.stop() }
         let relayAnswered = Flag()
         let slow = Task { @MainActor in
