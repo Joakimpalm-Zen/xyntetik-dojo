@@ -95,4 +95,42 @@ import Testing
         let said = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
         #expect(said.isEmpty, "\(said)")
     }
+
+    /// The product's sources use the shared queue only where this list says so, with the reason.
+    ///
+    /// The shared queue's threads are also the ones the language runs async functions on, on Linux. They
+    /// are taken only when code of ours waits on one of them: for a program to end, for a pipe to be
+    /// read, for a socket to take an answer. So nothing in the product may hand such work to the shared
+    /// queue, under any of its names: the plain one, a quality-of-service class of it, or the call that
+    /// spreads a loop over it. What may stay is listed here, a file and how many uses, each with why
+    /// nothing a pane waits for is behind it. A new use fails this test until it is moved to a thread of
+    /// its own or added here with its reason.
+    @Test func theProductUsesTheSharedQueueOnlyWhereThisListSaysSo() throws {
+        let allowed: [String: (uses: Int, why: String)] = [
+            "XHSCore/Bus.swift": (1, "the read of the plan's claims for the labels on panes: nothing waits for it, one read at a time"),
+            "XHSApp/ToolInstall.swift": (1, "the install of the tools at the Mac app's start: once, and nothing waits for it"),
+            "XHSLinux/ToolInstall.swift": (1, "the install of the tools at the Ubuntu app's start: once, and nothing waits for it"),
+        ]
+        // put together here so that this file does not hold the names it looks for
+        let names = ["DispatchQueue" + ".global", "DispatchQueue" + ".concurrentPerform", "dispatch_get_global" + "_queue"]
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        var found: [String: [Int]] = [:]
+        let walker = try #require(FileManager.default.enumerator(atPath: sources.path))
+        for case let file as String in walker where file.hasSuffix(".swift") || file.hasSuffix(".c") || file.hasSuffix(".m") || file.hasSuffix(".h") {
+            let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            for (number, line) in text.components(separatedBy: "\n").enumerated() {
+                let code = line.components(separatedBy: "//").first ?? ""
+                if names.contains(where: code.contains) { found[file, default: []].append(number + 1) }
+            }
+        }
+        for (file, lines) in found.sorted(by: { $0.key < $1.key }) {
+            let may = allowed[file]?.uses ?? 0
+            #expect(lines.count <= may, "\(file) uses the shared queue at line \(lines.map(String.init).joined(separator: ", ")); \(may) such use is listed for it. Give the work a thread of its own, or list it here with why nothing a pane waits for is behind it.")
+        }
+        // and the list holds nothing that is no longer there
+        for (file, entry) in allowed {
+            #expect(found[file]?.count == entry.uses, "\(file) is listed with \(entry.uses) use of the shared queue (\(entry.why)) and has \(found[file]?.count ?? 0)")
+        }
+    }
 }
