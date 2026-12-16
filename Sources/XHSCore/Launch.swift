@@ -492,21 +492,28 @@ public enum Launcher {
 
     /// Runs the probe. When the host does not answer it (an unknown host key under BatchMode, a password
     /// prompt, no route), the shell is assumed POSIX and `note` says so, for the pane to show first.
-    public static func probeRemoteShell(host: String) async -> (shell: RemoteShell, bash: String?, note: String?) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        process.arguments = probeWords(host: host).dropFirst().compactMap { if case .literal(let s) = $0 { return s } else { return nil } }
-        process.standardInput = FileHandle.nullDevice
-        let out = Pipe(), err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
-        do { try process.run() } catch { return (.posix, nil, probeNote(error: "\(error)")) }
+    /// No answer in `timeout` seconds is taken the same way, and ssh is ended then: a host that takes the
+    /// connection and goes silent must not hold the pane back for good. `ssh` is for a test.
+    public static func probeRemoteShell(host: String, ssh: String = "/usr/bin/ssh",
+                                        timeout: TimeInterval = 20) async -> (shell: RemoteShell, bash: String?, note: String?) {
+        let words = probeWords(host: host).dropFirst().compactMap { if case .literal(let s) = $0 { return s } else { return nil } }
+        let child: Detached
+        do { child = try Detached(spawning: ssh, words, captureErrors: true) } catch { return (.posix, nil, probeNote(error: "\(error)")) }
+        // Detached, and not a Process: its end is noticed on any thread. Process.waitUntilExit, off the thread that
+        // started the program, misses the end now and then on macOS, and the pane then never started.
         let (output, errors, status): (String, String, Int32) = await withCheckedContinuation { continuation in
+            let answer = Once(continuation)
             DispatchQueue.global().async {
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                let errData = err.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                continuation.resume(returning: (String(decoding: data, as: UTF8.self), String(decoding: errData, as: UTF8.self), process.terminationStatus))
+                let data = child.output.readDataToEndOfFile()
+                let errData = child.errorOutput?.readDataToEndOfFile() ?? Data()
+                child.outputEnded()
+                let status = child.exitCode()
+                answer.give((String(decoding: data, as: UTF8.self), String(decoding: errData, as: UTF8.self), status))
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                // Answered first, so that this is the answer, and not how the ended ssh looks.
+                answer.give(("", "no answer in \(Int(timeout.rounded(.up))) seconds", -1))
+                child.stop()
             }
         }
         if status != 0 { return (.posix, nil, probeNote(error: errors)) }
@@ -788,13 +795,13 @@ public enum Launcher {
     }
 
     /// Resumes a continuation with the first answer of two that race.
-    private final class Once: @unchecked Sendable {
+    private final class Once<Answer: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
-        private var continuation: CheckedContinuation<Bool, Never>?
+        private var continuation: CheckedContinuation<Answer, Never>?
 
-        init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
+        init(_ continuation: CheckedContinuation<Answer, Never>) { self.continuation = continuation }
 
-        func give(_ answer: Bool) {
+        func give(_ answer: Answer) {
             lock.lock()
             let waiting = continuation
             continuation = nil
