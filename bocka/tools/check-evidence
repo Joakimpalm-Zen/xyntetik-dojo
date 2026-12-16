@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Check the evidence recorded on done items against GitHub.
+
+Bocka records what proves an item done (pr:633, commit:b3e87703, ...) but never reads git or
+GitHub itself. This script sits beside it: it reads the plan through `bocka list --json` and asks
+GitHub through `gh` whether each pr: is merged and each commit: exists on the default branch.
+A commit that exists but is not on the default branch is a warning, not a failure: an experiment
+kept unmerged on purpose is proved by one.
+
+usage: tools/check-evidence [--item ID ...] [--project P] [--repos FILE] [--json]
+
+A word names its repository (pr:<repo>#633, commit:<repo>@<sha>), or the item's single `repos`
+entry does, or its project does, through your map of projects to repositories. The map is yours
+and is kept outside the repository: `evidence-repos` in Bocka's config folder, ~/.config/bocka
+unless BOCKA_CONFIG_DIR moves it. tools/evidence-repos.example shows its lines. test:, file: and
+none are not GitHub's to check and are listed as skipped. Exit 0 when nothing failed (warnings
+included), 1 when something failed, 2 when the check itself could not run.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def run(cmd):
+    """(exit code, stdout, stderr) of a command, never raising for a missing tool."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True)
+    except FileNotFoundError:
+        return 127, "", f"{cmd[0]} not found"
+    return p.returncode, p.stdout, p.stderr
+
+
+def default_repo_map():
+    """The person's own map, in the folder where Bocka keeps the rest of its config."""
+    config = os.environ.get("BOCKA_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".config", "bocka")
+    return os.path.join(config, "evidence-repos")
+
+
+def load_repo_map(path):
+    """project=owner/repo lines; # starts a comment."""
+    owner, projects = None, {}
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            key, _, value = line.partition("=")
+            key, value = key.strip(), value.strip()
+            if key == "owner":
+                owner = value
+            elif key and value:
+                projects[key] = value
+    return owner, projects
+
+
+def qualify(repo, owner):
+    return repo if "/" in repo or not owner else f"{owner}/{repo}"
+
+
+def parse_word(word):
+    """(kind, repo or None, value) of one evidence word."""
+    kind, _, value = word.partition(":")
+    repo = None
+    if kind == "pr" and "#" in value:
+        repo, _, value = value.rpartition("#")
+    elif kind == "commit" and "@" in value:
+        repo, _, value = value.rpartition("@")
+    return kind, repo or None, value
+
+
+class GitHub:
+    def __init__(self):
+        self.default_branch = {}
+
+    def pr(self, repo, number):
+        code, out, err = run(["gh", "pr", "view", number, "-R", repo, "--json", "state,mergedAt,mergeCommit"])
+        if code != 0:
+            return False, f"not found in {repo}: {err.strip().splitlines()[-1] if err.strip() else 'gh failed'}"
+        data = json.loads(out)
+        state = data.get("state")
+        if state == "MERGED":
+            sha = ((data.get("mergeCommit") or {}).get("oid") or "")[:8]
+            return True, f"merged {str(data.get('mergedAt', ''))[:10]} as {sha} in {repo}"
+        if state == "OPEN":
+            return False, f"still open in {repo}, not merged"
+        return False, f"closed without a merge in {repo}"
+
+    def exists(self, repo, sha):
+        code, out, _ = run(["gh", "api", f"repos/{repo}/commits/{sha}", "--jq", ".sha"])
+        return out.strip() if code == 0 and out.strip() else None
+
+    def commit(self, repo, sha, others=()):
+        """(verdict, detail): ok on the default branch, warn elsewhere, fail when absent."""
+        full = self.exists(repo, sha)
+        if not full:
+            for other in others:
+                if other != repo and self.exists(other, sha):
+                    name = other.split("/")[-1]
+                    return "fail", f"not in {repo}; it is in {other}: write commit:{name}@{sha}"
+            return "fail", f"no such commit in {repo}"
+        if repo not in self.default_branch:
+            code, out, _ = run(["gh", "api", f"repos/{repo}", "--jq", ".default_branch"])
+            self.default_branch[repo] = out.strip() if code == 0 and out.strip() else None
+        branch = self.default_branch[repo]
+        if not branch:
+            return "fail", f"{full[:8]} exists in {repo}, but its default branch could not be read"
+        code, out, _ = run(["gh", "api", f"repos/{repo}/compare/{branch}...{full}", "--jq", ".status"])
+        status = out.strip()
+        if code == 0 and status in ("behind", "identical"):
+            return "ok", f"{full[:8]} is on {branch} in {repo}"
+        if code == 0:
+            return "warn", f"{full[:8]} exists in {repo} but is not on {branch} ({status}): right for an unmerged experiment, wrong for shipped work"
+        return "fail", f"{full[:8]} exists in {repo}, but comparing it with {branch} failed"
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="check-evidence", description="Check recorded evidence against GitHub.")
+    ap.add_argument("--item", action="append", default=[], help="check only this item (repeatable)")
+    ap.add_argument("--project", help="check only this project's items")
+    ap.add_argument("--repos", help="project-to-repository map (default: evidence-repos in Bocka's config folder)")
+    ap.add_argument("--json", action="store_true", help="one JSON object on stdout")
+    args = ap.parse_args(argv)
+
+    repos = args.repos or default_repo_map()
+    try:
+        owner, projects = load_repo_map(repos)
+    except FileNotFoundError:
+        example = os.path.join(HERE, "evidence-repos.example")
+        how = "" if args.repos else f" Copy {example} there and put in your account and repositories."
+        print(f"check-evidence: no repository map at {repos}.{how}", file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f"check-evidence: cannot read the repository map {repos}: {e.strerror}", file=sys.stderr)
+        return 2
+    cmd = ["bocka", "list", "--json"] + (["--project", args.project] if args.project else [])
+    code, out, err = run(cmd)
+    if code != 0:
+        print(f"check-evidence: `{' '.join(cmd)}` failed: {err.strip()}", file=sys.stderr)
+        return 2
+    items = json.loads(out).get("items", [])
+    if args.item:
+        wanted = set(args.item)
+        items = [i for i in items if i.get("id") in wanted]
+        missing = wanted - {i.get("id") for i in items}
+        if missing:
+            print(f"check-evidence: no such item: {', '.join(sorted(missing))}", file=sys.stderr)
+            return 2
+    gh = GitHub()
+    results = []
+    for item in items:
+        for word in item.get("evidence") or []:
+            kind, repo, value = parse_word(word)
+            row = {"item": item["id"], "evidence": word}
+            if kind not in ("pr", "commit"):
+                row.update(verdict="skipped", detail="not on GitHub" if kind != "none" else "no proof recorded")
+                results.append(row)
+                continue
+            if repo is None:
+                own = item.get("repos") or []
+                repo = own[0] if len(own) == 1 else projects.get(item.get("project", ""))
+            if repo is None:
+                row.update(verdict="fail", detail="no repository: name it in the word, the item's repos, or the map")
+                results.append(row)
+                continue
+            repo = qualify(repo, owner)
+            if kind == "pr":
+                holds, detail = gh.pr(repo, value)
+                verdict = "ok" if holds else "fail"
+            else:
+                verdict, detail = gh.commit(repo, value, [qualify(r, owner) for r in projects.values()])
+            row.update(verdict=verdict, detail=detail)
+            results.append(row)
+
+    failed = [r for r in results if r["verdict"] == "fail"]
+    warned = [r for r in results if r["verdict"] == "warn"]
+    checked = [r for r in results if r["verdict"] != "skipped"]
+    if args.json:
+        json.dump({"checked": len(checked), "failed": len(failed), "warned": len(warned), "results": results},
+                  sys.stdout, indent=1)
+        print()
+    else:
+        for r in results:
+            print(f"{r['verdict']:<7} {r['item']:<12} {r['evidence']:<28} {r['detail']}")
+        print(f"{len(checked)} checked, {len(failed)} failed, {len(warned)} warned, "
+              f"{len(results) - len(checked)} skipped")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

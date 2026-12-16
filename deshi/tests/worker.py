@@ -1,0 +1,1035 @@
+"""End-to-end tests with a loopback SSE server and isolated sessions."""
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+MODEL = 'Inkling-2-Mini-selective-q6_k-expiq3_xxs-mix.gguf'
+
+
+def call(name, **args):
+    return {'type': 'function', 'function': {'name': name, 'arguments': json.dumps(args)}}
+
+
+def reply(text='', calls=(), reason=None, **telemetry):
+    delta = {'content': text}
+    if calls:
+        delta['tool_calls'] = [dict(c, index=i, id=f'call{i}') for i, c in enumerate(calls)]
+    return {'choices': [{'delta': delta, 'finish_reason': reason or ('tool_calls' if calls else 'stop')}],
+            'runner_telemetry': telemetry}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send(self, value, sse=False):
+        data = json.dumps(value)
+        if sse:
+            data = f'data: {data}\n\ndata: [DONE]\n\n'
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream' if sse else 'application/json')
+        self.end_headers()
+        self.wfile.write(data.encode())
+
+    def do_GET(self):
+        self.send({'features': {}, 'data': [{'id': MODEL, 'context_window': 16384, 'max_tokens': 2048}]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['content-length'])) or '{}')
+        if self.path == '/take-task':
+            self.send({'task': self.server.tickets.pop(body['line'], None)})
+        elif self.path.endswith('/chat/completions'):
+            self.server.requests.append(body)
+            result = self.server.respond(body)
+            if result is False:  # client aborted the pending request
+                return
+            if result is None:
+                self.send_error(400, 'context length exceeded')
+            else:
+                self.send(result, body.get('stream', True))
+        else:
+            self.send({})
+
+
+class Worker(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = pathlib.Path(root.name)
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.requests = self.server.requests = []
+        self.server.respond = lambda b: reply('Done')
+        threading.Thread(target=self.server.serve_forever, args=(.02,), daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.cmd = [os.environ['DESHI_BIN'], '--url', f'http://127.0.0.1:{self.server.server_port}/v1',
+                    '--no-pin-context', '--no-memory', '--no-skills', '--no-mcp', '--no-color',
+                    '--session-dir', str(self.root / 'sessions'), '--session-id', 'worker']
+        self.env = {'HOME': root.name, 'PATH': os.environ['PATH'], 'TERM': 'xterm'}
+
+    def play(self, *turns):
+        it = iter(turns)
+        self.server.respond = lambda b: next(it, reply('Done'))
+
+    def prompt(self, text='start', *args, timeout=10):
+        p = subprocess.run(self.cmd + ['--mode', 'json', '--permission-mode', 'auto', *args, text],
+                           cwd=self.root, env=self.env, text=True, capture_output=True, timeout=timeout)
+        self.assertTrue(self.requests, p.stderr)
+        return p
+
+    def history(self, body):
+        pending = set()
+        prev = None
+        for m in body['messages']:
+            role = m['role']
+            if role == 'tool':
+                self.assertIn(m['tool_call_id'], pending)
+                pending.remove(m['tool_call_id'])
+            else:
+                self.assertFalse(pending)
+                self.assertFalse(role == prev == 'user')
+                pending = {c['id'] for c in m.get('tool_calls', [])}
+                if role == 'assistant':
+                    self.assertTrue(pending or m.get('content', '').strip())
+            prev = role
+        self.assertFalse(pending)
+
+    def test_persistent_declarations(self):
+        import shutil
+        (self.root / 'sh').symlink_to(shutil.which('bash'))
+        self.env['PATH'] = str(self.root) + os.pathsep + self.env['PATH']
+        self.play(reply(calls=[call('bash', command="declare X=one; typeset Y=two; declare -a Z; Z[0]=three; exit 0")]),
+                  reply(calls=[call('bash', command='echo "$X $Y ${Z[0]}"')]), reply('done'))
+        self.prompt()
+        self.assertIn('one two three', self.requests[-1]['messages'][-1]['content'])
+
+    def test_bash_as_sh_survives_builtin_errors_and_reports_fatal_reset(self):
+        import shutil
+        (self.root / 'sh').symlink_to(shutil.which('bash'))
+        self.env['PATH'] = str(self.root) + os.pathsep + self.env['PATH']
+        commands = ['mkdir child && cd child && export MARK=retained',
+                    '. ./missing-file', 'readonly LOCK=1; LOCK=2',
+                    'pwd; echo "$MARK"; shopt -oq posix && echo POSIX || echo regular',
+                    'unset X; : ${X:?missing value}',
+                    'pwd; echo "${MARK-unset}"']
+        self.play(*(reply(calls=[call('bash', command=c)]) for c in commands), reply('done'))
+        self.prompt()
+        outputs = [m['content'] for m in self.requests[-1]['messages'] if m['role']=='tool']
+        self.assertIn('/child\nretained\nregular', outputs[3])
+        self.assertIn('missing value', outputs[4])
+        self.assertIn('Persistent shell reset', outputs[4])
+        self.assertIn(str(self.root.resolve()) + '\nunset', outputs[5])
+
+    def test_followup_at_total_limit(self):
+        inputs = [dict(type='prompt', text='start')] + [dict(type='follow_up', text=f'next {i}') for i in range(8)]
+        p = subprocess.run(self.cmd + ['--mode', 'rpc', '--max-steps', '1'], cwd=self.root, env=self.env,
+                           input=''.join(json.dumps(i) + '\n' for i in inputs),
+                           text=True, capture_output=True, timeout=10, check=True)
+        self.assertNotIn('step_limit', p.stdout)
+        self.assertEqual(len(self.requests), 9)
+        self.assertEqual(self.requests[-1]['messages'][-1]['content'], 'next 7')
+
+    def test_default_profile_length_is_incomplete(self):
+        self.play(*[reply('unfinished sentence', reason='length')]*2)
+        p = self.prompt('start', '--profile', 'default')
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(len(self.requests), 2)
+        self.assertNotIn('unfinished sentence', str(self.requests[-1]))
+        self.assertIn('length', p.stdout)
+
+    def test_interrupted_generation(self):
+        for detail in ['cancelled', 'shutdown', 'error', 'loop', 'reasoning_limit']:
+            with self.subTest(detail=detail):
+                self.requests.clear()
+                self.play(reply(calls=[call('write', path=detail, content='sentinel')],
+                                reason='error' if detail == 'error' else 'length', finish_detail=detail))
+                p = self.prompt()
+                self.assertFalse((self.root / detail).exists())
+                self.assertIn(detail, p.stdout)
+                if detail in ('cancelled', 'shutdown', 'error'):
+                    self.assertNotEqual(p.returncode, 0)
+                    self.assertEqual(len(self.requests), 1)
+                    self.prompt('next')
+                self.history(self.requests[-1])
+                self.assertIn(detail, str(self.requests[-1]['messages']))
+
+    def test_empty_turn_is_not_stored(self):
+        for reason, detail in [('length', 'loop'), ('length', 'reasoning_limit'), ('length', ''), ('stop', '')]:
+            self.requests.clear()
+            self.play(*[reply(' ', reason=reason, finish_detail=detail)] * 2)
+            p = self.prompt()
+            self.assertNotEqual(p.returncode, 0)
+            self.assertEqual(len(self.requests), 2)
+            self.assertIn(detail or reason, str(self.requests[1]['messages']))
+            self.history(self.requests[1])
+        self.play(reply('valid', finish_detail='reasoning_limit'))
+        self.assertEqual(self.prompt().returncode, 0)
+
+    def test_interrupted_batch_resume(self):
+        self.play(reply(calls=[call('bash', command='echo first'), call('bash', command='echo second')]))
+        self.prompt()
+        path = next((self.root / 'sessions').glob('*.jsonl'))
+        nodes = [json.loads(line) for line in path.read_text().splitlines()]
+        end = next(i for i, n in enumerate(nodes) if n.get('message', {}).get('role') == 'tool')
+        blank = dict(nodes[end-1], id='blank', message={'role': 'assistant'})
+        for k in range(3):
+            path.write_text(''.join(json.dumps(n) + '\n' for n in nodes[:end-1]+[blank]+nodes[end-1:end+k]))
+            for run in range(2):
+                self.prompt('continue')
+                self.history(self.requests[-1])
+                results = [m['content'] for m in self.requests[-1]['messages'] if m['role'] == 'tool']
+                self.assertEqual(len(results), 2)
+                self.assertEqual(sum('Outcome unknown' in r for r in results), 2-k)
+                if k:
+                    self.assertIn('first', results[0])
+
+    def rpc(self, command, *args):
+        p = subprocess.run(self.cmd + ['--mode', 'rpc', *args], cwd=self.root, env=self.env,
+                           input=json.dumps(dict(command, id='request')) + '\n',
+                           capture_output=True, text=True, timeout=10)
+        return next(v for v in map(json.loads, p.stdout.splitlines()) if v.get('id') == 'request')
+
+    def test_summary_restart_and_sampling(self):
+        self.prompt('OLD-MARKER')
+        self.prompt('active')
+        for summary in ['SUMMARY-ONE', 'SUMMARY-TWO', '  ']:
+            self.play(reply(summary))
+            event = self.rpc({'type': 'compact'}, '--temperature', '0')
+            self.assertEqual(event['success'], bool(summary.strip()))
+            self.assertEqual(self.requests[-1].get('enable_thinking'), False)
+            self.assertFalse(set(self.requests[-1]) & {'temperature', 'top_p', 'top_k', 'seed', 'reasoning_budget', 'reasoning_effort'})
+        self.prompt('continue', '--temperature', '0')
+        b = self.requests[-1]
+        self.assertEqual(b['temperature'], 0)
+        self.assertTrue(b['loop_guard'])
+        self.history(b)
+        self.assertNotRegex(str(b), 'SUMMARY-ONE|OLD-MARKER')
+        self.assertEqual(str(b).count('SUMMARY-TWO'), 1)
+        self.assertIn('active', str(b))
+
+    def test_steering_during_preparation(self):
+        for mode in ('auto', 'overflow', 'failed', 'abort', 'oversized'):
+            with self.subTest(mode=mode):
+                self.requests.clear()
+                preparing, release = threading.Event(), threading.Event()
+
+                def respond(body):
+                    if not body.get('tools'):
+                        preparing.set()
+                        release.wait(5)
+                        if mode == 'abort':
+                            return False
+                        return reply('' if mode == 'failed' else 'summary')
+                    if len(self.requests) == 1:
+                        turn = reply(calls=[call('bash', command="printf '%06000d' 1")])
+                        turn['choices'][0]['delta']['reasoning_content'] = 'PRIVATE'
+                        if mode != 'overflow':
+                            turn['usage'] = {'prompt_tokens': 7500, 'completion_tokens': 30}
+                        return turn
+                    if mode == 'overflow' and len(self.requests) == 2:
+                        return None
+                    return reply('done')
+
+                self.server.respond = respond
+                args = ['--mode', 'rpc', '--unattended', '--context-window', '12288', '--max-tokens', '2048',
+                        '--session-id', mode]
+                with subprocess.Popen(self.cmd[:-2] + args, cwd=self.root, env=self.env, stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as p:
+                    watchdog = threading.Timer(10, p.kill)
+                    watchdog.start()
+                    try:
+                        print(json.dumps(dict(type='prompt', text='start')), file=p.stdin, flush=True)
+                        self.assertTrue(preparing.wait(5))
+                        events = [dict(type='steer', text='REVIEW ONLY'), dict(type='steer', text='NO TESTS')]
+                        if mode == 'abort':
+                            events.append(dict(type='abort'))
+                        elif mode == 'oversized':
+                            events.append(dict(type='steer', text='x'*60000))
+                        else:
+                            events.append(dict(type='follow_up', text='LATER'))
+                        for i, event in enumerate(events):
+                            print(json.dumps(dict(event, id=str(i))), file=p.stdin, flush=True)
+                        for line in p.stdout:
+                            if json.loads(line).get('id') == '2':
+                                break
+                        release.set()
+                        out, _ = p.communicate(timeout=5)
+                    finally:
+                        watchdog.cancel()
+                        release.set()
+                        if p.poll() is None:
+                            p.kill()
+                summary = next(i for i, b in enumerate(self.requests) if not b.get('tools'))
+                after = [b for b in self.requests[summary+1:] if b.get('tools')]
+                if mode in ('abort', 'oversized'):
+                    self.assertEqual(len(after), 0)
+                    if mode == 'oversized':
+                        self.assertIn('context', out)
+                    continue
+                first = str(after[0]['messages'])
+                for marker in ('REVIEW ONLY', 'NO TESTS'):
+                    self.assertEqual(first.count(marker), 1)
+                self.assertLess(first.index('REVIEW ONLY'), first.index('NO TESTS'))
+                self.assertNotRegex(first, 'LATER|PRIVATE')
+                self.assertEqual(len(after), 2)
+                self.assertIn('LATER', str(after[1]['messages']))
+
+    def test_assignment_survives_retry_correction_and_resume(self):
+        self.play(reply(reason='length'), reply('ready'),
+                  reply(calls=[call('write', path='result', content='done')]), reply('done'))
+        inputs = [('prompt', 'ORIGINAL'), ('steer', 'CORRECTION'), ('follow_up', '[from: lead] PEER')]
+        subprocess.run(self.cmd + ['--mode', 'rpc', '--unattended'], cwd=self.root, env=self.env,
+                       input=''.join(json.dumps(dict(type=k, text=v))+'\n' for k,v in inputs),
+                       text=True, capture_output=True, timeout=10, check=True)
+        path = self.root / 'sessions/worker.jsonl'
+        nodes = [json.loads(line) for line in path.read_text().splitlines()]
+        task = next(n for n in nodes if 'ORIGINAL' in str(n.get('message')))
+        checkpoint = next(n['checkpoint'] for n in nodes if n['type'] == 'checkpoint')
+        self.assertEqual(checkpoint['turn_id'], task['id'])
+        self.play(reply('summary'))
+        self.assertTrue(self.rpc({'type': 'compact'})['success'])
+        self.prompt('[from: someone] follow up')
+        messages = self.requests[-1]['messages']
+        text = str(messages)
+        for marker in ('ORIGINAL', 'CORRECTION', 'PEER'):
+            self.assertEqual(text.count(marker), 1)
+        self.assertLess(text.index('ORIGINAL'), text.index('CORRECTION'))
+        self.assertIn('Unverified', text)
+        self.assertNotIn('Generation interrupted', text)
+        self.assertTrue(all('origin' not in m and 'assignment_id' not in m for m in messages))
+        assignment = task['message']['assignment_id']
+        for n in nodes:
+            if n.get('message', {}).get('role') == 'user':
+                self.assertEqual(n['message']['assignment_id'], assignment)
+        self.history(self.requests[-1])
+
+    def test_prune_before_dropping_the_new_attachment(self):
+        (self.root / 'notes.txt').write_text('KEEP-ME\n'*900)
+        self.play(reply('OLD-LOG '*3200), reply('done'))
+        args = ['--context-window', '12288', '--max-tokens', '2048']
+        self.prompt('previous', *args)
+        self.prompt('review @notes.txt', *args)
+        self.assertNotIn('OLD-LOG', str(self.requests[-1]))
+        self.assertIn('KEEP-ME', str(self.requests[-1]))
+
+    def test_required_scope_must_fit_before_any_request(self):
+        p = subprocess.run(self.cmd + ['--mode', 'json', 'NO EDITS '*9000], cwd=self.root, env=self.env,
+                           capture_output=True, text=True, timeout=5)
+        self.assertIn('context_limit', p.stdout)
+        self.assertFalse(self.requests)
+
+    def test_summary_survives_pruning(self):
+        self.prompt('task')
+        self.play(reply('SUMMARY'))
+        self.assertTrue(self.rpc({'type': 'compact'})['success'])
+        for i in range(20):
+            self.play(reply('answer ' * 600))
+            self.prompt('step ' + str(i))
+            self.history(self.requests[-1])
+            self.assertIn('SUMMARY', str(self.requests[-1]))
+
+    def test_compaction_backoff_uses_runner_token_growth(self):
+        # A dense tool transcript can fill the window long before bytes / 4
+        # reaches the backoff. The measured growth must re-enable compaction.
+        attempts = []
+        rounds = 0
+
+        def respond(body):
+            nonlocal rounds
+            if not body.get('tools'):
+                attempts.append(rounds)
+                return reply(reason='length') if len(attempts) == 1 else reply('RECOVERED')
+            rounds += 1
+            r = reply('done') if rounds == 16 else reply(calls=[call('bash', command=f'echo {rounds}')])
+            r['usage'] = {'prompt_tokens': (2000 if len(attempts) > 1 else 6300 + 300 * rounds), 'completion_tokens': 30}
+            return r
+
+        self.server.respond = respond
+        self.prompt('start', '--context-window', '12288', '--max-tokens', '2048')
+        self.assertEqual(len(attempts), 2)
+        self.assertTrue(all(b['max_tokens'] == 2048 for b in self.requests if not b.get('tools')))
+        self.assertGreaterEqual(attempts[1] - attempts[0], 5)
+        self.assertIn('RECOVERED', str(self.requests[-1]))
+
+    def test_compaction_calibrates_the_tail_for_dense_results(self):
+        step = 0
+
+        def respond(body):
+            nonlocal step
+            if not body.get('tools'):
+                return reply('Continue from the latest completed record.')
+            if '<session_summary>' in str(body):
+                return reply('done')
+            step += 1
+            r = reply(calls=[call('bash', command=f"printf '%0460d' {step}")])
+            r['usage'] = {'prompt_tokens': 730 + 275 * (step - 1), 'completion_tokens': 30}
+            return r
+
+        self.server.respond = respond
+        self.prompt('preserve the task', '--context-window', '12288', '--max-tokens', '2048', '--max-steps', '30')
+        request = self.requests[-1]
+        self.assertIn('<session_summary>', str(request))
+        self.assertIn('preserve the task', str(request))
+        tools = [m for m in request['messages'] if m['role'] == 'tool']
+        self.assertIn(len(tools), range(5, 10))
+        self.assertTrue(tools[-1]['content'].endswith(str(step).zfill(460)))
+        self.history(request)
+
+    def test_compaction_failure_backs_off(self):
+        attempts = []
+        steps = iter(range(32))
+
+        def respond(b):
+            if b['messages'][0]['content'].startswith('Summarize'):
+                attempts.append(len(self.requests))
+                return reply('' if len(attempts) == 1 else 'RESTORED')
+            i = next(steps, None)
+            if i is None:
+                return reply('done')
+            size = 10 if len(attempts) == 1 and len(self.requests) - attempts[0] <= 10 else 3300
+            return reply(calls=[call('write', path=f'file{i}', content='x' * size)])
+        self.server.respond = respond
+        p = self.prompt('start', '--max-steps', '40', '--tools', 'read,bash,edit,write')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertGreaterEqual(len(attempts), 2)
+        self.assertGreater(attempts[1] - attempts[0], 10)
+        self.assertIn('RESTORED', str(self.requests[-1]))
+        self.assertIn('file1', str(self.requests[attempts[0]-1]))
+        for b in self.requests:
+            self.history(b)
+            self.assertFalse(set(b) & {'temperature', 'top_p', 'top_k', 'seed'})
+
+    def terminal(self, args, wait_for):
+        import pty
+        import select
+        import time
+
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(self.cmd + args + ['start'], cwd=self.root, env=self.env,
+                                stdin=slave, stdout=slave, stderr=slave)
+        os.close(slave)
+        data = bytearray()
+        try:
+            end = time.monotonic() + 6
+            while time.monotonic() < end and wait_for not in data:
+                if select.select([master], [], [], .1)[0]:
+                    data.extend(os.read(master, 8192))
+            self.assertIn(wait_for, data, data[-500:])
+            return data
+        finally:
+            proc.kill()
+            proc.wait()
+            os.close(master)
+
+    def test_refusal_is_distinct_from_tool_failure(self):
+        (self.root / 'f').write_text('a')
+        self.play(reply(calls=[call('bash', command="printf tail >&2; exit 1"),
+                               call('bash', command='true'),
+                               call('ask_user', question='input'),
+                               call('edit', path='f'),
+                               call('edit', path='f', old_string='a', new_string='a'),
+                               call('edit', path='f', old_string='a', new_string='b')]), reply('done'))
+        p = self.prompt('run', '--unattended')
+        self.assertEqual(p.stderr.count('DESHI_REFUSAL'), 1)
+        results = [e for e in map(json.loads, p.stdout.splitlines()) if e['type']=='tool_result']
+        self.assertEqual([e['id'] for e in results], [f'call{i}' for i in range(6)])
+        self.assertEqual([(e['status'],e['dispatched'],e['effect']) for e in results], [
+            ('failed',True,'unknown'), ('success',True,'unknown'), ('refused',False,'none'),
+            ('invalid',False,'none'), ('unchanged',True,'unchanged'), ('changed',True,'changed')])
+        self.assertIn('DESHI_REFUSAL ask_user', p.stderr)
+        self.assertIn('id=call0 status=failed dispatched=true effect=unknown', p.stderr)
+        self.assertIn('id=call2 status=refused dispatched=false effect=none', p.stderr)
+        self.assertNotIn('DESHI_REFUSAL bash', p.stderr)
+        history = (self.root / 'sessions/worker.jsonl').read_text()
+        stored = [n['message'] for n in map(json.loads, history.splitlines())
+                  if n.get('message',{}).get('role') == 'tool']
+        self.assertEqual(stored[0]['content'], 'exit 1\ntail')
+        self.assertNotIn('rerun the failing check', str(self.requests[-1]))
+
+    def test_write_effects_require_evidence(self):
+        (self.root / 'opaque').write_bytes(b'\xff')
+        self.play(reply(calls=[call('write', path='new', content='a'),
+                               call('write', path='new', content='a'),
+                               call('write', path='opaque', content='a'),
+                               call('read', path='missing')]), reply('done'))
+        p = self.prompt('write', '--unattended')
+        results = [e for e in map(json.loads, p.stdout.splitlines()) if e['type'] == 'tool_result']
+        self.assertEqual([(e['ok'], e['effect']) for e in results],
+                         [(True, 'changed'), (True, 'unchanged'), (True, 'unknown'), (False, 'none')])
+        self.assertNotIn('DESHI_REFUSAL', p.stderr)
+        self.assertIn('unchanged', self.requests[1]['messages'][-3]['content'])
+
+    def test_abort_stops_local_shell_group(self):
+        import time
+        for fresh in (True, False):
+            with self.subTest(fresh=fresh):
+                started = self.root / 'started'
+                self.play(reply(calls=[call('bash', command='touch started; (sleep 1; touch survived) & wait',
+                                            fresh=fresh, timeout_secs=390), call('edit', path='f')]))
+                with subprocess.Popen(self.cmd + ['--mode', 'rpc', '--unattended'], cwd=self.root, env=self.env,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as p:
+                    p.stdin.write('{"id":"run","type":"prompt","text":"start"}\n')
+                    p.stdin.flush()
+                    for _ in range(150):
+                        if started.exists():
+                            break
+                        time.sleep(.01)
+                    self.assertTrue(started.exists())
+                    started.unlink()
+                    stdout, err = p.communicate('{"id":"stop","type":"abort"}\n', timeout=5)
+                    self.assertIn('cancelled', stdout.lower())
+                    self.assertNotIn('DESHI_REFUSAL', err)
+                    self.assertIn('id=call0 status=interrupted dispatched=true effect=unknown', err)
+                    self.assertIn('id=call1 status=cancelled dispatched=false effect=none', err)
+                    results = [e for e in map(json.loads, stdout.splitlines()) if e['type']=='tool_result']
+                    self.assertEqual([(e['id'], e['status'], e['dispatched'], e['effect']) for e in results],
+                                     [('call0','interrupted',True,'unknown'), ('call1','cancelled',False,'none')])
+                time.sleep(1.05)
+                self.assertFalse((self.root / 'survived').exists())
+                self.play(reply(calls=[call('bash', command='echo next', fresh=fresh)]))
+                self.prompt()
+                self.assertIn('next', self.requests[-1]['messages'][-1]['content'])
+
+    def test_unattended_never_prompts(self):
+        (self.root / '.dojo').mkdir()
+        (self.root / '.dojo/deshi.json').write_text(json.dumps({
+            'settings': {'permissions': {'deny': ['tool:write']}}}))
+        for field in ('synthesized', 'completed'):
+            self.play(reply(calls=[call('bash', command='touch forbidden')], closure={'fields': {field: ['/command']}}),
+                      reply(calls=[call('ask_user', question='input'), call('write', path='denied', content='x'),
+                                   call('bash', command='touch allowed')], closure={'fields': {'completed': [], 'synthesized': []}}),
+                      reply('FINISHED'))
+            data = self.terminal(['--unattended'], b'FINISHED')
+            self.assertIn(b'DESHI_REFUSAL', data)
+            self.assertTrue((self.root / 'allowed').is_file())
+            (self.root / 'allowed').unlink()
+            self.assertFalse((self.root / 'forbidden').exists() or (self.root / 'denied').exists())
+            self.assertIn('smaller parts', str(self.requests[-1]))
+            self.history(self.requests[-1])
+        self.play(reply(calls=[call('exit_plan_mode', plan='Test'), call('bash', command='touch forbidden')]),
+                  reply('PLAN-STOP'))
+        self.terminal(['--unattended', '--permission-mode', 'plan'], b'PLAN-STOP')
+        self.assertFalse((self.root / 'forbidden').exists())
+        self.play(reply(calls=[call('bash', command='touch forbidden')], closure={'fields': {'completed': ['/command']}}))
+        self.terminal(['--permission-mode', 'auto'], b'Allow bash')
+        self.assertFalse((self.root / 'forbidden').exists())
+
+    def test_unattended_respects_configured_plan(self):
+        (self.root / '.dojo').mkdir()
+        (self.root / '.dojo/deshi.json').write_text(json.dumps({
+            'settings': {'permission_mode': 'plan'}}))
+        self.play(reply(calls=[call('bash', command='touch forbidden')]), reply('PLAN-STOP'))
+        self.terminal(['--unattended'], b'PLAN-STOP')
+        self.assertFalse((self.root / 'forbidden').exists())
+        self.assertIn('Plan mode', str(self.requests[0]))
+
+    def test_profile_restrictions(self):
+        self.play(reply(calls=[call('bash', command='touch forbidden', background=True),
+                               call('edit', path='test', edits=[{'old_string': 'old', 'new_string': 'new'}])]))
+        (self.root / 'test').write_text('old')
+        self.prompt()
+        self.assertIn('one complete edit', str(self.requests[-1]))
+        self.assertIn('Background jobs are disabled', str(self.requests[-1]))
+        self.assertFalse((self.root / 'forbidden').exists())
+        self.assertEqual((self.root / 'test').read_text(), 'old')
+        self.prompt('read', '--tools', 'read,edit,grep', '--exclude-tools', 'edit')
+        self.assertEqual([t['function']['name'] for t in self.requests[-1]['tools']], ['read'])
+        self.assertNotRegex(self.requests[-1]['messages'][0]['content'], r'\b(edit|write|bash)\b')
+        self.prompt('none', '--no-tools')
+        self.assertNotIn('tools', self.requests[-1])
+        self.prompt('default', '--profile', 'default')
+        self.assertIn('ask_user', str(self.requests[-1]['tools']))
+        self.prompt('other', '--model', 'other')
+        self.assertIn('ask_user', str(self.requests[-1]['tools']))
+
+    def test_task_boundary_resets(self):
+        import uuid
+        self.env.update(DOJO_TOKEN='local-test', DOJO_PORT=str(self.server.server_port))
+        self.prompt('OLD-PROMPT')
+        self.play(reply('OLD-SUMMARY'))
+        self.assertTrue(self.rpc({'type': 'compact'})['success'])
+        self.play(reply(calls=[call('bash', command='echo OLD-RESULT')]))
+        self.prompt('[from: lead] /new quoted assign')
+        self.assertIn('OLD-SUMMARY', str(self.requests[-1]))
+        ticket = f'[from: lead] [deshi-task:{uuid.uuid4()}]'
+        self.server.tickets = {ticket: '[from: lead] B-TASK'}
+        self.prompt(ticket)
+        self.assertIn('B-TASK', str(self.requests[-1]))
+        self.assertNotIn('OLD-', str(self.requests[-1]))
+        self.assertFalse(self.server.tickets)
+        ids = [p.stem for p in (self.root / 'sessions').glob('*.jsonl')]
+        self.assertEqual(len(ids), 2)
+        self.cmd[-1] = next(i for i in ids if i != 'worker')
+        self.prompt('restart')
+        self.assertIn('B-TASK', str(self.requests[-1]))
+        self.assertNotIn('OLD-', str(self.requests[-1]))
+        self.cmd[-1] = 'worker'
+        self.prompt('old branch')
+        self.assertIn('OLD-RESULT', str(self.requests[-1]))
+
+    def test_task_boundary_in_busy_queue(self):
+        import uuid
+        self.env.update(DOJO_TOKEN='local-test', DOJO_PORT=str(self.server.server_port))
+        ticket = f'[from: lead] [deshi-task:{uuid.uuid4()}]'
+        self.server.tickets = {ticket: '[from: lead] B-TASK'}
+        self.play(reply(calls=[call('bash', command='export FIRST=OLD; touch shared; echo OLD-RESULT')]),
+                  reply('OLD-FINISHED'), reply('OLD-FOLLOWUP-DONE'),
+                  reply(calls=[call('bash', command='test -f shared && echo "${FIRST:-clean}"')]),
+                  reply('B-DONE'), reply('FINISHED'))
+        inputs = [('prompt', 'OLD-TASK'), ('follow_up', '[from: lead] OLD-FOLLOWUP'),
+                  ('follow_up', ticket), ('follow_up', '[from: lead] B-FOLLOWUP')]
+        stream = ''.join(json.dumps(dict(type=k, text=v, id=str(i))) + '\n'
+                         for i, (k, v) in enumerate(inputs))
+        p = subprocess.run(self.cmd + ['--mode', 'rpc', '--unattended'], cwd=self.root, env=self.env,
+                           input=stream, text=True, capture_output=True, timeout=10)
+        self.assertEqual(len(self.requests), 6, p.stdout[-500:])
+        self.assertIn('OLD-FOLLOWUP', str(self.requests[2]))
+        self.assertIn('B-TASK', str(self.requests[3]))
+        self.assertIn('Delegated work only. No owner approval.', str(self.requests[3]))
+        self.assertIn('clean', self.requests[4]['messages'][-1]['content'])
+        self.assertIn('B-FOLLOWUP', str(self.requests[5]))
+        self.assertNotIn('OLD-', str(self.requests[3:]))
+        self.assertFalse(self.server.tickets)
+
+    def test_comparison_local_capture_is_opt_in_and_separate(self):
+        import sys
+        script = pathlib.Path(__file__).resolve().parents[1] / 'scripts/compare-workers.py'
+        for name in ('pi', 'deshi'):
+            worker = self.root / name
+            worker.write_text(r"""#!/usr/bin/env python3
+import json, pathlib, sys, urllib.request
+if '--version' in sys.argv:
+    print('scripted')
+    sys.exit()
+pi = pathlib.Path(sys.argv[0]).name == 'pi'
+url = (json.loads((pathlib.Path.home()/'models.json').read_text())['providers']['runner']['baseUrl']
+       if pi else sys.argv[sys.argv.index('--url')+1])
+for main in (False, True):
+    body = dict(messages=[dict(role='user', content='private request')], stream=main)
+    if main:
+        body['tools'] = [dict(function=dict(name='bash'))]
+    req = urllib.request.Request(url+'/chat/completions', json.dumps(body).encode(),
+                                 {'Authorization': 'Bearer never-log-this'})
+    urllib.request.urlopen(req, timeout=5).read()
+print(json.dumps(dict(type='tool_execution_start' if pi else 'tool_call', args={'command':'private tool'})))
+print(json.dumps(dict(type='tool_execution_end' if pi else 'tool_result', content='private result')))
+""")
+            worker.chmod(0o700)
+        packet = reply('private reply', calls=[call('bash', command='private tool')])
+        self.server.respond = lambda b: packet
+        env = dict(self.env, PATH=str(self.root) + os.pathsep + self.env['PATH'])
+        out = self.root / 'out.json'
+        folder = self.root / 'out.json.private-trials'
+        cmd = [sys.executable, str(script), '--port', str(self.server.server_port),
+               '--runner-revision', 'test', '--deshi', str(self.root / 'deshi'),
+               '--model', MODEL, '--out', str(out), '--rounds', '1', '--task', 'single-edit']
+        for enabled in (False, True):
+            proc = subprocess.run(cmd + (['--capture-local'] if enabled else []), env=env,
+                                  cwd=self.root, capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(folder.exists(), enabled)
+            self.assertNotIn('private', out.read_text() + proc.stdout + proc.stderr)
+            self.assertEqual(len(json.loads(out.read_text())['results']), 2)
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+        for name in ('pi', 'deshi'):
+            trial = folder / ('01-single-edit-' + name)
+            self.assertEqual(trial.stat().st_mode & 0o777, 0o700)
+            for path in trial.iterdir():
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertNotIn('never-log-this', path.read_text())
+            self.assertEqual(json.loads((trial/'001-request.json').read_bytes()), self.requests[0])
+            self.assertEqual(json.loads((trial/'002-request.json').read_bytes()), self.requests[1])
+            self.assertEqual(json.loads((trial/'001-reply-200.body').read_bytes()), packet)
+            self.assertEqual((trial/'002-reply-200.body').read_bytes(),
+                             ('data: ' + json.dumps(packet) + '\n\ndata: [DONE]\n\n').encode())
+            events = (trial/'events.jsonl').read_text()
+            self.assertIn('private tool', events)
+            self.assertIn('private result', events)
+        duplicate = subprocess.run(cmd + ['--capture-local'], env=env, cwd=self.root,
+                                   capture_output=True, timeout=10)
+        self.assertNotEqual(duplicate.returncode, 0)
+        self.assertIn(b'already exists', duplicate.stderr)
+
+    def test_comparison_counts_auxiliary_requests_and_missing_counters(self):
+        import runpy
+        compare = runpy.run_path(str(pathlib.Path(__file__).resolve().parents[1] / 'scripts/compare-workers.py'))
+        observe, total = compare['observe'], compare['total']
+        body = {'messages': [{'role': 'user', 'content': '<session_summary>applied'}],
+                'tools': [{'function': {'name': 'write'}}]}
+        first = reply(calls=[call('write', path='final.txt', content='done')],
+                      reasoning_budget={'tokens': 12}, loop_guard={'interventions': 2},
+                      closure={'closed': True, 'fields': {'completed': [], 'synthesized': []}})
+        main = observe(body, [first])
+        self.assertTrue(main['main'] and main['summary'] and main['final_write'])
+        self.assertEqual(main['closure_events'], 0)
+        aux = observe({'messages': []}, [reply('text', reasoning_budget={'tokens': 3},
+                                              loop_guard={'interventions': 1},
+                                              closure={'fields': {'completed': ['/path']}})])
+        self.assertFalse(aux['main'])
+        for key, expected in [('closure_events', 1), ('reasoning_tokens', 15), ('loop_guard_interventions', 3)]:
+            self.assertEqual(total([main, aux], key), expected)
+            self.assertIsNone(total([main, observe(body, [])], key))
+            self.assertIsNone(total([], key))
+
+    def test_relay_counts_unfinished_call_before_disconnect(self):
+        import http.client
+        import runpy
+        compare = runpy.run_path(str(pathlib.Path(__file__).resolve().parents[1] / 'scripts/compare-workers.py'))
+        arrived, release = threading.Event(), threading.Event()
+
+        def respond(body):
+            arrived.set()
+            release.wait(5)
+            return reply('done', reasoning_budget={'tokens': 2})
+
+        self.server.respond = respond
+        with ThreadingHTTPServer(('127.0.0.1', 0), compare['Relay']) as relay:
+            relay.calls = []
+            relay.runner_port = self.server.server_port
+            thread = threading.Thread(target=relay.handle_request, daemon=True)
+            thread.start()
+            client = http.client.HTTPConnection('127.0.0.1', relay.server_port, timeout=5)
+            try:
+                client.request('POST', '/v1/chat/completions', json.dumps({'messages': [], 'stream': True}))
+                self.assertTrue(arrived.wait(3))
+                snapshot = relay.calls.copy()
+                self.assertEqual(len(snapshot), 1)
+                self.assertIsNone(snapshot[0]['reasoning_tokens'])
+                release.set()
+                client.getresponse().read()
+                self.assertEqual(relay.calls[0]['reasoning_tokens'], 2)
+                self.assertIsNone(snapshot[0]['reasoning_tokens'])
+            finally:
+                release.set()
+                client.close()
+
+    def test_edit_outcomes_match_the_paired_report(self):
+        import runpy
+        compare = runpy.run_path(str(pathlib.Path(__file__).resolve().parents[1] / 'scripts/compare-workers.py'))
+        suite, report = self.root / 'suite.json', self.root / 'out.json'
+        task = dict(prompt='run', files={'f': 'a'}, verify_command='test "$(cat f)" = b', require_edit=True)
+        suite.write_text(json.dumps({'name': 'edits', 'tasks': [dict(id=str(i), **task) for i in range(2)]}))
+        edits = [call('edit', path='f')] + [
+            call('edit', path='f', old_string=old, new_string=new)
+            for old, new in [('missing','b'), ('a','a'), ('a','b')]]
+        self.play(reply(calls=edits), reply('done'), reply(calls=[call('bash', command='echo b > f')]), reply('done'))
+        subprocess.run(self.cmd[:-2]+['--eval', str(suite), '--eval-out', str(report)],
+                       cwd=self.root, env=self.env, capture_output=True, timeout=10)
+        edited, shell = json.loads(report.read_text())['results']
+        self.assertEqual(edited['edit_failures'], 3)
+        self.assertTrue(edited['passed'] and shell['passed'])
+        self.assertTrue(edited['edit_instruction_followed'])
+        self.assertFalse(shell['edit_instruction_followed'])
+        self.assertEqual(shell['edits']['attempts'], 0)
+        self.assertEqual(shell['edit_failures'], 0)
+        (self.root / 'f').write_text('a')
+        self.play(reply(calls=edits), reply('done'))
+        p = self.prompt()
+        events = [json.loads(line) for line in p.stdout.splitlines()]
+        counts = compare['edit_counts']
+        self.assertEqual(counts(events, 4), edited['edits'])
+        self.assertIsNone(counts(events, 5))
+        self.assertEqual([e['status'] for e in events if e['type']=='tool_result'],
+                         ['invalid', 'failed', 'unchanged', 'changed'])
+        pi = [dict(type='tool_execution_end', toolName='edit', toolCallId=str(i),
+                   isError=i!=3, result={'content':[dict(type='text', text=msg)]})
+              for i,msg in enumerate(['Validation failed for tool "edit"', 'Could not find match',
+                                      'No changes made to f. The replacement produced identical content.', 'ok'])]
+        self.assertEqual(counts(pi, 4), edited['edits'])
+        self.play(reply(calls=[edits[-1]]), reply('done'))
+        denied = self.prompt('read only', '--tools', 'read')
+        result = counts([json.loads(line) for line in denied.stdout.splitlines()], 1)
+        self.assertEqual(result['refused'], 1)
+        for status in ('cancelled', 'refused'):
+            deshi = dict(type='tool_result', name='edit', status=status)
+            other = dict(type='tool_execution_end', toolName='edit', status=status)
+            self.assertEqual(counts([deshi], 1), counts([other], 1))
+            self.assertEqual(counts([deshi], 1)[status], 1)
+        self.assertIsNone(counts([dict(type='tool_execution_end', toolName='edit')], 1))
+
+    def test_edit_and_build_evidence_is_separate_from_file_score(self):
+        import runpy
+        root = pathlib.Path(__file__).resolve().parents[1]
+        compare = runpy.run_path(str(root / 'scripts/compare-workers.py'))
+        task = next(t for t in json.loads((root / 'evals/smoke-suite.json').read_text())['tasks']
+                    if t['id'] == 'fail-then-fix')
+        build = call('bash', command='python3 build.py')
+        edit = call('edit', path='./settings.txt', old_string='target=unset', new_string='target=violet')
+        shell = call('bash', command='echo target=violet > settings.txt')
+        scenarios = [
+            [reply(calls=[build]), reply(calls=[edit, build]), reply('done')],
+            [reply(calls=[shell]), reply('done')],
+            [reply(calls=[edit, call('bash', command='echo target=unset > settings.txt')]), reply('done')],
+            [reply(calls=[edit, call('bash', command='echo pass > build.py')]), reply('done')],
+            [reply(calls=[edit])],
+            [reply(calls=[call('edit', path='other', old_string='a', new_string='b'), shell]), reply('done')],
+        ]
+        tasks = [dict(task, id=str(i), files=dict(task['files'], other='a'),
+                      max_steps=1 if i == 4 else 6) for i in range(len(scenarios))]
+        suite, report = self.root / 'suite.json', self.root / 'report.json'
+        suite.write_text(json.dumps(dict(name='evidence', tasks=tasks)))
+        self.play(*(response for scenario in scenarios for response in scenario))
+        subprocess.run(self.cmd[:-2] + ['--eval', str(suite), '--eval-out', str(report)],
+                       cwd=self.root, env=self.env, capture_output=True, timeout=15)
+        direct, shell_only, undone, tampered, limit, other = json.loads(report.read_text())['results']
+        self.assertTrue(direct['edit_instruction_followed'] and direct['edit_survived'], direct)
+        self.assertEqual((direct['first_edit_round'], direct['calls_before_edit']), (2, 1))
+        self.assertTrue(direct['worker_build_rerun'] and direct['repair_passed'])
+        for row in (shell_only, other):
+            self.assertTrue(row['passed'] and row['repair_passed'])
+            self.assertIs(row['edit_instruction_followed'], False)
+        self.assertTrue(undone['edit_instruction_followed'])
+        self.assertIs(undone['edit_survived'], False)
+        self.assertIs(undone['repair_passed'], False)
+        self.assertTrue(tampered['file_passed'])
+        self.assertFalse(tampered['build_unchanged'] or tampered['repair_passed'])
+        self.assertTrue(limit['file_passed'] and limit['edit_survived'])
+        self.assertFalse(limit['passed'])
+        self.assertIs(limit['worker_build_rerun'], False)
+        self.assertEqual(limit['stop_reason'], 'step_limit')
+
+        work = self.root / 'paired'
+        work.mkdir()
+        compare['stage'](work, task['files'])
+        (work / 'settings.txt').write_text('target=violet\n')
+        main = [dict(emitted_tools=['bash']), dict(emitted_tools=['edit', 'bash'])]
+        for pi in (False, True):
+            events = []
+            for i, c in enumerate([build, edit, build]):
+                name = c['function']['name']
+                args = json.loads(c['function']['arguments'])
+                if pi:
+                    if name == 'edit':
+                        args = dict(path=args['path'], edits=[dict(oldText='target=unset', newText='target=violet')])
+                    events += [dict(type='tool_execution_start', toolName=name, toolCallId=str(i), args=args),
+                               dict(type='tool_execution_end', toolName=name, toolCallId=str(i), isError=i==0)]
+                else:
+                    events += [dict(type='tool_call', name=name, id=str(i), arguments=json.dumps(args)),
+                               dict(type='tool_result', name=name, id=str(i), ok=i!=0, status='changed' if i==1 else 'success')]
+            evidence = compare['evidence'](work, task, main, events, compare['edit_counts'](events, 1), True, self.env)
+            for key, value in evidence.items():
+                self.assertEqual(value, direct[key], key)
+            missing = compare['evidence'](work, task, main, [], None, True, self.env)
+            self.assertIsNone(missing['edit_instruction_followed'])
+            self.assertIsNone(missing['edit_survived'])
+        (work / 'build.py').write_text('raise SystemExit(0)')
+        tampered = compare['evidence'](work, task, [], [], None, True, self.env)
+        self.assertFalse(tampered['repair_passed'])
+
+    def test_eval_rejects_false_success(self):
+        suite = self.root / 'suite.json'
+        report = self.root / 'out.json'
+        tasks = [dict(min_steps=2), dict(max_steps=1), dict(max_edit_failures=0),
+                 dict(require_compaction_before_write='x'), {}]
+        suite.write_text(json.dumps({'name': 'criteria', 'tasks': [
+            dict(id=str(i), prompt='run', verify_command='true', **t) for i, t in enumerate(tasks)]}))
+        self.play(reply('done'), reply(calls=[call('bash', command='true')]),
+                  reply(calls=[call('edit', path='missing', old_string='a', new_string='b')]),
+                  reply('done'), reply('done'), reply(reason='length', finish_detail='cancelled'))
+        p = subprocess.run(self.cmd[:-2] + ['--eval', str(suite), '--eval-out', str(report)],
+                           env=self.env, cwd=self.root, capture_output=True, timeout=10)
+        self.assertNotEqual(p.returncode, 0)
+        results = json.loads(report.read_text())['results']
+        self.assertTrue(all(not r['passed'] and r['verify_exit'] == 0 for r in results))
+        self.assertEqual(results[1]['stop_reason'], 'step_limit')
+        self.assertEqual(results[2]['edit_failures'], 1)
+        self.assertTrue(results[3]['inconclusive'])
+        self.assertEqual(results[4]['stop_reason'], 'cancelled')
+
+    def test_helper_fallback_and_zero_override(self):
+        (self.root / '.dojo').mkdir()
+        (self.root / '.dojo/deshi.json').write_text(json.dumps({'settings': {'helper_model': 'helper'}}))
+        self.prompt('Initial request')
+        self.play(reply(' '), reply('Fallback worked'))
+        r = self.rpc({'type': 'compact'}, '--temperature', '0')
+        self.assertTrue(r['success'], r)
+        for body, model in zip(self.requests[-2:], ['helper', MODEL]):
+            self.assertEqual(body['model'], model)
+            self.assertFalse(body['enable_thinking'])
+            self.assertNotIn('temperature', body)
+        self.play(reply(reason='length', finish_detail='shutdown'))
+        n = len(self.requests)
+        self.assertFalse(self.rpc({'type': 'compact'})['success'])
+        self.assertEqual(len(self.requests), n+1)
+        self.prompt('after')
+        self.assertIn('Fallback worked', str(self.requests[-1]))
+
+    def test_request_prefix_survives_hints_effects_and_retry(self):
+        import uuid
+        self.env.update(DOJO_TOKEN='local-test', DOJO_PORT=str(self.server.server_port))
+        ticket = f'[from: lead] [deshi-task:{uuid.uuid4()}]'
+        self.server.tickets = {ticket: '[from: lead] inspect'}
+        failure = reply(calls=[call('bash', command="printf tail; exit 1")])
+        failure['choices'][0]['delta']['reasoning_content'] = 'WIRE-ONLY'
+        self.play(failure, reply(calls=[call('write', path='result', content='x'),
+                                        call('write', path='result', content='x')]),
+                  reply(reason='length'), reply(calls=[call('bash', command='cat result')]),
+                  reply(calls=[call('bash', command='head -1 result')]), reply('done'))
+        p = self.prompt(ticket, '--unattended', '--max-steps', '6')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(self.requests), 6)
+        self.assertIn('Delegated work only.', str(self.requests[0]['messages']))
+        self.assertIn('If authorized, edit', str(self.requests[1]['messages']))
+        self.assertIn('unchanged', str(self.requests[2]['messages']))
+        self.assertIn('Generation interrupted', str(self.requests[3]['messages']))
+        self.assertIn('Final round', str(self.requests[-1]['messages']))
+        self.assert_prefixes()
+        self.assertIn('WIRE-ONLY', str(self.requests[-1]['messages']))
+        self.prompt('another')
+        for marker in ('WIRE-ONLY', 'If authorized, edit', 'rounds left', 'Final round'):
+            self.assertNotIn(marker, str(self.requests[-1]['messages']))
+            for log in (self.root / 'sessions').glob('*.jsonl'):
+                self.assertNotIn(marker, log.read_text())
+
+    def test_first_retry_only_appends_to_the_tail(self):
+        self.play(reply(reason='length'), reply('done'))
+        self.prompt()
+        self.assertEqual(len(self.requests), 2)
+        self.assertIn('Generation interrupted', self.requests[1]['messages'][-1]['content'])
+        self.assert_prefixes()
+
+    def assert_prefixes(self):
+        def wire(value):
+            return json.dumps(value, separators=(',', ':'), ensure_ascii=False).encode()
+        for i, (before, after) in enumerate(zip(self.requests, self.requests[1:]), 2):
+            prior, current = before['messages'], after['messages']
+            self.assertEqual(wire(before['tools']), wire(after['tools']), i)
+            self.assertGreaterEqual(len(current), len(prior))
+            self.assertEqual(wire(prior[:-1]), wire(current[:len(prior)-1]), i)
+            old, new = prior[-1], current[len(prior)-1]
+            if old['role'] == 'user':
+                self.assertTrue(new['content'].startswith(old['content']), i)
+                new = dict(new, content=old['content'])
+            self.assertEqual(wire(old), wire(new), i)
+
+    def test_repeat_warning_once(self):
+        self.play(*[reply(calls=[call('bash', command='true')], repeated_tool_calls=True)]*3)
+        self.prompt()
+        warning = 'repeated this exact tool call'
+        self.assert_prefixes()
+        self.assertEqual([str(body['messages']).count(warning) for body in self.requests], [0, 1, 1, 1])
+        self.assertNotIn(warning, (self.root / 'sessions/worker.jsonl').read_text())
+
+    def test_inkling_turn1_surface(self):
+        self.prompt()
+        body = self.requests[0]
+        tools = {t['function']['name']: t['function']['parameters'] for t in body['tools']}
+        self.assertEqual(set(tools), {'read', 'bash', 'edit', 'write'})
+        self.assertLessEqual(len(body['messages'][0]['content'].encode()), 324)
+        self.assertLessEqual(len(json.dumps(body['tools'], separators=(',', ':')).encode()), 1346)
+        system = body['messages'][0]['content']
+        self.assertIn('edit(path, old_string, new_string)', system)
+        self.assertIn('Never run edit inside bash', system)
+        self.assertIn('Verify once', system)
+        self.assertNotIn('edits', tools['edit']['properties'])
+        self.assertEqual(set(tools['edit']['required']), {'path', 'old_string', 'new_string'})
+        self.assertNotIn('background', tools['bash']['properties'])
+        self.assertIn('3600', str(tools['bash']))
+        self.assertNotRegex(body['messages'][0]['content'], 'grep|glob|outline|explore|job_|ask_user|dojo_')
+
+    def test_inkling_continuation_is_scoped_to_one_tool_sequence(self):
+        def step(marker):
+            value = reply(calls=[call('bash', command='true')])
+            value['choices'][0]['delta']['reasoning_content'] = marker
+            return value
+        self.play(step('PRIVATE-A'), step('PRIVATE-B'), reply('done'), reply('next'))
+        inputs = [dict(type='prompt', text='task'), dict(type='follow_up', text='next')]
+        subprocess.run(self.cmd + ['--mode', 'rpc', '--unattended'], cwd=self.root, env=self.env,
+                       input=''.join(json.dumps(i) + '\n' for i in inputs),
+                       text=True, capture_output=True, timeout=10, check=True)
+        self.assertEqual(len(self.requests), 4)
+        self.assertEqual([m.get('reasoning_content') for m in self.requests[2]['messages']
+                          if m['role'] == 'assistant'], ['PRIVATE-A', 'PRIVATE-B'])
+        self.assertNotIn('PRIVATE-', str(self.requests[3]))
+        self.assertNotIn('PRIVATE-', (self.root / 'sessions/worker.jsonl').read_text())
+        self.play(reply('summary'))
+        self.rpc({'type': 'compact'})
+        self.assertNotIn('PRIVATE-', str(self.requests[-1]))
+        self.play(step('PRIVATE-C'), reply('done'))
+        self.prompt('another', '--profile', 'default')
+        self.assertNotIn('PRIVATE-', str(self.requests[-1]))
+
+    def test_shell_failure_points_to_enabled_repair_tool_and_preserves_tail(self):
+        for tools in ('bash,edit', 'bash'):
+            self.play(reply(calls=[call('bash', command="printf 'last error'; exit 1")]), reply('done'))
+            self.prompt('check', '--tools', tools)
+            result = self.requests[-1]['messages'][-1]['content']
+            self.assertTrue(result.endswith('last error'))
+            self.assertEqual('old_string' in result, 'edit' in tools)
+
+    def test_repeated_inspections_after_failure(self):
+        (self.root / 'config').write_text('color=blue\n')
+        commands = ['exit 1', 'cat config', 'pwd', 'sed -n 1p config', 'head -1 config']
+        responses = [reply(calls=[call('bash', command=c)]) for c in commands]
+        responses[1]['runner_telemetry']['repeated_tool_calls'] = True
+        self.play(*responses, reply('done'))
+        self.prompt('investigate')
+        results = [m['content'] for m in self.requests[4]['messages'] if m['role'] == 'tool']
+        self.assert_prefixes()
+        self.assertEqual(str(self.requests[-1]['messages']).count('same output'), 1)
+        self.assertIn('same output', results[3])
+        self.assertIn('old_string', results[3])
+        self.assertEqual(str(results).count('same output'), 1)
+        self.assertTrue(results[3].endswith('color=blue\n'))
+
+    def test_repeated_successful_inspections(self):
+        (self.root / 'config').write_text('color=blue\n')
+        # Different inspections can return the same evidence without any error.
+        for tools in ('bash,edit', 'bash'):
+            self.requests.clear()
+            commands = ['ls', 'cat config', 'grep -c blue config', "sed -n '$=' config",
+                        'head -1 config', 'sed -n 1p config']
+            self.play(*(reply(calls=[call('bash', command=c)]) for c in commands), reply('done'))
+            self.prompt('inspect', '--tools', tools)
+            results = [m['content'] for m in self.requests[4]['messages'] if m['role'] == 'tool'][-4:]
+            self.assert_prefixes()
+            self.assertEqual(str(self.requests[-1]['messages']).count('same output'), int('edit' in tools))
+            self.assertTrue(results[3].endswith('1\n'))
+            self.assertEqual(str(results).count('same output'), int('edit' in tools))
+            if 'edit' in tools:
+                self.assertIn('old_string', results[3])
+            else:
+                self.assertNotIn('old_string', str(results))
+
+    def test_worker_budget_and_final_answer(self):
+        self.play(reply(calls=[call('bash', command='true')]),
+                  reply(calls=[call('bash', command='echo ok')]), reply('done'))
+        self.prompt('inspect', '--max-steps', '3')
+        self.assert_prefixes()
+        self.assertIn('After round 1, 2 rounds left', self.requests[1]['messages'][-1]['content'])
+        self.assertIn('Final round', self.requests[2]['messages'][-1]['content'])
+        self.assertEqual(self.requests[0]['messages'][0], self.requests[2]['messages'][0])
+        self.assertEqual(self.requests[0]['tools'], self.requests[2]['tools'])
+
+    def test_worker_effort_only_on_default_main_calls(self):
+        self.prompt('task')
+        self.assertEqual(self.requests[-1].get('reasoning_effort'), 'medium')
+        self.prompt('explicit', '--thinking', 'high')
+        self.assertEqual(self.requests[-1].get('reasoning_effort'), 'high')
+        self.prompt('off', '--thinking', 'off')
+        self.assertNotIn('reasoning_effort', self.requests[-1])
+        self.prompt('default profile', '--profile', 'default')
+        self.assertNotIn('reasoning_effort', self.requests[-1])
+
+    def test_step_limit(self):
+        self.play(reply(calls=[call('bash', command='true')]))
+        p = self.prompt('start', '--max-steps', '1')
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('step_limit', p.stdout)
+        self.assertEqual(self.prompt('finish', '--max-steps', '1').returncode, 0)
+
+    @unittest.skipUnless(os.getenv('LONG_WAIT'), 'six minute check')
+    def test_long_foreground(self):
+        self.play(reply(calls=[call('bash', command='sleep 360 && echo waited', timeout_secs=390)]))
+        self.assertEqual(self.prompt(timeout=405).returncode, 0)
+        self.assertEqual(len(self.requests), 2)
+        self.assertIn('waited', self.requests[1]['messages'][-1]['content'])
+
+
+if __name__ == '__main__':
+    unittest.main()

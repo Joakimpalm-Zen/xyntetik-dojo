@@ -10,24 +10,24 @@ class Changes(unittest.TestCase):
 
     def test_components_and_docs(self):
         self.assertEqual(self.jobs("README.md", "docs/manual", "other/guide.md"), set())
-        self.assertEqual(self.jobs("Sources/a.swift", "Tests/a", "tools/readme.md"), {"ci", "linux"})
-        self.assertEqual(self.jobs("bocka/README.md"), {"ci", "bocka-linux"})
-        self.assertEqual(self.jobs("deshi/a.rs"), {"deshi-linux"})
+        self.assertEqual(self.jobs("Sources/a.swift", "Tests/a", "tools/readme.md"), {"ci", "linux", "contracts"})
+        self.assertEqual(self.jobs("bocka/README.md"), {"ci", "bocka-linux", "contracts"})
+        self.assertEqual(self.jobs("deshi/a.rs"), {"deshi-linux", "contracts"})
         self.assertEqual(self.jobs("bocka/test", "deshi/test", "Sources/x", public=False),
-                         {"linux", "bocka-linux", "deshi-linux"})
-        self.assertEqual(self.jobs("Sources/a", "docs/a"), {"ci", "linux"})
+                         {"linux", "bocka-linux", "deshi-linux", "contracts"})
+        self.assertEqual(self.jobs("Sources/a", "docs/a"), {"ci", "linux", "contracts"})
 
     def test_packaging(self):
         for path in ("packaging/linux/a", "Package.resolved", "Package.swift", "tools/dojo-mcp.py",
                      "THIRD-PARTY-NOTICES"):
-            self.assertEqual(self.jobs(path), {"ci", "linux", "deb"}, path)
-        self.assertEqual(self.jobs("deshi/Cargo.lock"), {"deshi-linux", "deb"})
-        self.assertEqual(self.jobs("bocka/packaging/a"), {"ci", "bocka-linux", "deb"})
+            self.assertEqual(self.jobs(path), {"ci", "linux", "deb", "contracts"}, path)
+        self.assertEqual(self.jobs("deshi/Cargo.lock"), {"deshi-linux", "deb", "contracts"})
+        self.assertEqual(self.jobs("bocka/packaging/a"), {"ci", "bocka-linux", "deb", "contracts"})
 
     def test_cargo_notices_are_compared_with_the_registry_after_import(self):
         for path in ("packaging/notices/cargo.json", "packaging/notices/cargo-licenses.json",
                      "packaging/notices/cargo/123.txt", "tools/notices.py", "tools/cargo_notices.py"):
-            self.assertEqual(self.jobs(path), {"ci", "linux", "deb", "deshi-linux"}, path)
+            self.assertEqual(self.jobs(path), {"ci", "linux", "deb", "deshi-linux", "contracts"}, path)
             self.assertEqual(self.jobs(path, present=()), {"ci", "linux", "deb"}, path)
 
     def test_full_runs_and_missing_components(self):
@@ -36,7 +36,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.jobs("Makefile", present=()), {"ci", "linux", "deb"})
         self.assertEqual(self.jobs("deshi/src/main.rs", present=()), {"ci", "linux", "deb"})
         self.assertEqual(select(["README.md"], {"deshi"}, False, True),
-                         {"ci": "false", "linux": "true", "deb": "true", "bocka-linux": "false", "deshi-linux": "true"})
+                         {"ci": "false", "linux": "true", "deb": "true", "bocka-linux": "false", "deshi-linux": "true", "contracts": "false"})
 
 
 class Gate(unittest.TestCase):
@@ -46,6 +46,20 @@ class Gate(unittest.TestCase):
                       for name, value in self.flags.items() if name != "ci"}
         self.needs["changes"] = {"result": "success", "outputs": self.flags}
         self.needs["hygiene"] = {"result": "success"}
+
+    def test_contracts_use_the_built_components_and_must_pass(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        self.assertIn("make contracts BOCKA=", workflow)
+        self.assertIn("python3 scripts/test.py --all-targets", workflow)
+        for path in ("Sources/Core.swift", "bocka/Makefile", "deshi/Cargo.toml"):
+            flags = select([path], {"bocka", "deshi"}, False, False)
+            self.assertEqual(flags["contracts"], "true")
+            needs = {job: {"result": "success" if value == "true" else "skipped"}
+                     for job, value in flags.items() if job != "ci"}
+            needs.update(changes={"result": "success", "outputs": flags}, hygiene={"result": "success"})
+            self.assertEqual(gate(needs), [])
+            for result in ("cancelled", "failure", "skipped"):
+                self.assertTrue(gate({**needs, "contracts": {"result": result}}))
 
     def test_mac_runs_independently_for_swift(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()

@@ -1,0 +1,9 @@
+Xyntetik Deshi
+
+The diagnostic patch in evals/runner-stream-telemetry.patch includes
+context from src/completion.c in Xyntetik Runner at revision
+e9033499e22744260e2d948b90a721d7a60a34e9. The patch adds counters
+for reasoning and loop detection.
+
+Xyntetik Runner
+Licensed under the Apache License, Version 2.0 (LICENSE).
