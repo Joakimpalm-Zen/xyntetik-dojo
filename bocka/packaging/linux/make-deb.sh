@@ -48,7 +48,7 @@ LAUNCHER
 cat > "$pkg/usr/share/doc/xyntetik-bocka/copyright" <<'COPYRIGHT'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: Xyntetik Bocka
-Source: https://github.com/Joakimpalm-Zen/xyntetik-bocka
+Source: https://github.com/Joakimpalm-Zen/xyntetik-dojo
 
 Files: *
 Copyright: Joakim Palm
@@ -70,12 +70,12 @@ cat > "$pkg/DEBIAN/control" <<CONTROL
 Package: xyntetik-bocka
 Version: $version
 Architecture: $arch
-Maintainer: Joakimpalm-Zen <https://github.com/Joakimpalm-Zen/xyntetik-bocka/issues>
+Maintainer: Joakimpalm-Zen <https://github.com/Joakimpalm-Zen/xyntetik-dojo/issues>
 Installed-Size: $size
 Depends: $libs
 Section: devel
 Priority: optional
-Homepage: https://github.com/Joakimpalm-Zen/xyntetik-bocka
+Homepage: https://github.com/Joakimpalm-Zen/xyntetik-dojo
 Description: One plan that you and your coding agents both work from
  Plain text files in a folder you choose, a native GTK 4 window for you and a
  bocka command for your coding agents, both reading and writing the same items.

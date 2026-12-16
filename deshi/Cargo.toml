@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Deshi, a Dojo-native Rust coding agent for local models via Xyntetik Runner and vLLM"
 license = "Apache-2.0"
-repository = "https://github.com/Joakimpalm-Zen/xyntetik-deshi"
+repository = "https://github.com/Joakimpalm-Zen/xyntetik-dojo"
 
 [[bin]]
 name = "deshi"

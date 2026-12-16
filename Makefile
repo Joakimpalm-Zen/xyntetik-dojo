@@ -31,7 +31,11 @@ test:
 
 # All three suites and the interfaces between their commands. No installation needed.
 test-all:
+ifeq ($(shell uname -s),Linux)
+	$(MAKE) linux-test linux-paste-test
+else
 	$(MAKE) test
+endif
 	$(MAKE) -C bocka test
 	cd deshi && python3 scripts/test.py --all-targets && cargo build --locked --bin deshi
 	cd deshi && CARGO_NET_OFFLINE=true scripts/verify-pi-parity.sh --offline

@@ -50,6 +50,10 @@ ever answers a prompt for you.
 
 Dojo runs on macOS and on Ubuntu. The steps for [Ubuntu](#install-ubuntu) follow the Mac's.
 
+This repository also contains [Bocka](bocka/README.md) for managing a shared plan and [Deshi](deshi/README.md) for local coding. Both commands build independently. From the repository root, run `swift build --package-path bocka -c release --product bocka` or `cargo build --manifest-path deshi/Cargo.toml --release --locked`. The binaries are `bocka/.build/release/bocka` and `deshi/target/release/deshi`.
+
+Run `make test-all` to test the three components and their interfaces. The offline parity check uses Pi 1.7.0. The suite uses temporary plans and sessions, and a stand-in model server.
+
 ### macOS
 
 One command with [Homebrew](https://brew.sh), on a Mac with the Command Line Tools (`xcode-select --install` once):
@@ -119,7 +123,7 @@ The same on Ubuntu as on a Mac: the panes, the tabs, the bus and the `dojo` comm
 
 ### Both
 
-You need macOS 14 or later, or Ubuntu as above; `python3` on every host that runs a harness; and the harness commands you use on your login shell's PATH. Install [Deshi](https://github.com/Joakimpalm-Zen/xyntetik-deshi) for local coding with Runner. Claude, Codex, and Antigravity need their own sign-ins. The first run copies a few small tools to `~/.dojo`, adds Codex's bus entry to `~/.codex/config.toml` once if you have Codex, and installs Dojo's agy plugin (the bus and its state hooks) if you have agy. [What it asks for, and why](docs/guide.md#first-run).
+You need macOS 14 or later, or Ubuntu as above; `python3` on every host that runs a harness; and the harness commands you use on your login shell's PATH. Build [Deshi](deshi/README.md) for local coding with Runner. Claude, Codex, and Antigravity need their own sign-ins. The first run copies a few small tools to `~/.dojo`, adds Codex's bus entry to `~/.codex/config.toml` once if you have Codex, and installs Dojo's agy plugin (the bus and its state hooks) if you have agy. [What it asks for, and why](docs/guide.md#first-run).
 
 <a id="adding-a-pane"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Add a pane
