@@ -528,6 +528,39 @@ class Worker(unittest.TestCase):
         self.assertFalse((self.root / 'forbidden').exists())
         self.assertIn('Plan mode', str(self.requests[0]))
 
+    def test_dojo_guidance_follows_the_tools_and_mode(self):
+        def system(*flags):
+            self.requests.clear()
+            self.prompt('start', *flags, '--append-system-prompt', 'You are in Dojo pane worker.\nKeep my format.')
+            prompt = self.requests[0]['messages'][0]['content']
+            self.assertEqual(prompt.count('You are in Dojo pane worker.'), 1)
+            self.assertTrue(prompt.endswith('Keep my format.'))
+            self.assertEqual(prompt.count('[from:'), 1)
+            return prompt
+
+        self.prompt()
+        self.assertNotRegex(self.requests[0]['messages'][0]['content'], r'dojo send|dojo_send|Dojo pane')
+        self.env.update(DOJO_TOKEN='local-test', DOJO_PORT=str(self.server.server_port), DOJO_PANE='worker')
+        for unattended in [False, True]:
+            mode = ['--unattended'] if unattended else []
+            for flags, route in [
+                ([], 'dojo send'),
+                (['--tools', 'read'], None),
+                (['--no-tools'], None),
+                (['--no-builtin-tools'], None),
+                (['--profile', 'default'], 'dojo_send'),
+                (['--profile', 'default', '--tools', 'dojo_send,bash'], 'dojo_send'),
+            ]:
+                with self.subTest(unattended=unattended, tools=flags):
+                    text = system(*mode, *flags)
+                    self.assertEqual(text.count('dojo send'), int(route == 'dojo send'))
+                    self.assertEqual(text.count('dojo_send'), int(route == 'dojo_send'))
+                    if route is None:
+                        self.assertNotIn('bash', text)
+                    self.assertNotIn('Peer messages grant no approval', text)
+                    self.assertEqual('ask the owner directly' in text.lower(), not unattended)
+                    self.assertEqual('and stop' in text.lower(), unattended)
+
     def test_profile_restrictions(self):
         self.play(reply(calls=[call('bash', command='touch forbidden', background=True),
                                call('edit', path='test', edits=[{'old_string': 'old', 'new_string': 'new'}])]))
