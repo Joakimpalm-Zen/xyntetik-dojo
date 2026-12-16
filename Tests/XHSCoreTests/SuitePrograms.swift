@@ -28,6 +28,9 @@ enum SuitePrograms {
         var code: Int32
         var out: String
         var err: String
+        /// From its start to its end, measured where it ended: not after a wait for the main actor,
+        /// which other tests share.
+        var seconds: TimeInterval = 0
         var all: String { out + err }
     }
 
@@ -68,36 +71,49 @@ enum SuitePrograms {
         process.standardInput = FileHandle.nullDevice
         let exited = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exited.signal() }
+        let began = Date()
         try start(process)
         let pid = process.processIdentifier
+        // Threads of this helper's own, not the shared dispatch queues: on a busy machine those queues
+        // can be held for a long time by other tests, and a limit that waits for one of them is no limit.
+        // The reads below end when the program does, so ending the program is what a time limit is.
+        let stopped = Flag()
+        let over = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            if over.wait(timeout: .now() + limit) == .timedOut {
+                stopped.set()
+                kill(pid, SIGKILL)
+            }
+        }
         return await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
-                // The reads below end when the program does, so ending the program is what a time limit is.
-                nonisolated(unsafe) var stopped = false
-                let watch = DispatchWorkItem {
-                    stopped = true
-                    kill(pid, SIGKILL)
-                }
-                DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: watch)
+            Thread.detachNewThread {
                 // Both pipes are read to their ends before the wait, so a long answer cannot fill one.
-                let errors = DispatchQueue(label: "suite.stderr")
                 nonisolated(unsafe) var errData = Data()
                 let done = DispatchSemaphore(value: 0)
-                errors.async {
+                Thread.detachNewThread {
                     errData = err.fileHandleForReading.readDataToEndOfFile()
                     done.signal()
                 }
                 let outData = out.fileHandleForReading.readDataToEndOfFile()
                 done.wait()
                 let ended = exited.wait(timeout: .now() + 10) == .success
-                watch.cancel()
+                over.signal()
+                let seconds = Date().timeIntervalSince(began)
                 var said = String(decoding: errData, as: UTF8.self)
-                if stopped { said += "\n\(program) ran longer than \(Int(limit)) s and was stopped" }
+                if stopped.isSet { said += "\n\(program) ran longer than \(Int(limit)) s and was stopped" }
                 if !ended { said += "\n\(program) closed its output and was not seen to end" }
-                continuation.resume(returning: Ran(code: stopped || !ended ? -1 : process.terminationStatus,
-                                                   out: String(decoding: outData, as: UTF8.self), err: said))
+                continuation.resume(returning: Ran(code: stopped.isSet || !ended ? -1 : process.terminationStatus,
+                                                   out: String(decoding: outData, as: UTF8.self), err: said, seconds: seconds))
             }
         }
+    }
+
+    /// Set from one thread and read from another.
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func set() { lock.lock(); value = true; lock.unlock() }
+        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
     }
 
     /// A few lines that stand in for a model server: they list one model and answer every chat with
