@@ -41,6 +41,12 @@ def verify_checkout(folder, key, files, root):
         raise ValueError(f"missing upstream text in {folder}")
 
 
+def program_locks(root):
+    # Each shipped Rust program has a top-level component directory.
+    return sorted(set(root.glob("*/Cargo.lock")) |
+                  {p.with_name("Cargo.lock") for p in root.glob("*/Cargo.toml")})
+
+
 def render(root=ROOT, checkouts=None):
     catalog = json.loads(CATALOG.read_text())
     headers = ["Xyntetik Dojo third-party notices", "Generated from the dependency locks by tools/notices.py.",
@@ -68,8 +74,10 @@ def render(root=ROOT, checkouts=None):
             add(source, f"{label}  {filename}")
         if name == "swift-crypto":
             add("LICENSE", "BoringSSL libcrypto bundled with Swift Crypto (The BoringSSL Authors)")
-    if (root / "deshi").is_dir():
-        for header, label, files in cargo_notices.reviewed(root, root / "deshi/Cargo.lock"):
+    locks = program_locks(root)
+    if locks:
+        headers[2] = "Includes locked Swift dependencies and Rust dependencies linked on any release target."
+        for header, label, files in cargo_notices.reviewed(root, locks):
             headers.append(header)
             for filename, text in files.items():
                 texts.setdefault(text.strip(), []).append(f"{label}  {filename}")
@@ -91,12 +99,16 @@ def main():
     mode.add_argument("--deb", type=Path)
     mode.add_argument("--update-crates", action="store_true", help="generate Cargo catalog and texts for review")
     mode.add_argument("--check-crates", action="store_true", help="compare with cargo fetch --locked archives")
-    parser.add_argument("--cargo-lock", type=Path, default=ROOT / "deshi/Cargo.lock")
+    parser.add_argument("--cargo-lock", type=Path, action="append", help="limit registry checks to these locks")
     parser.add_argument("--checkouts", type=Path)
     args = parser.parse_args()
     if args.update_crates or args.check_crates:
         home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
-        cargo_notices.sync(ROOT, args.cargo_lock, home / "registry/cache", args.update_crates)
+        locks = args.cargo_lock or program_locks(ROOT)
+        if not locks:
+            raise ValueError("no Cargo program found")
+        for lock in locks:
+            cargo_notices.sync(ROOT, lock, home / "registry/cache", args.update_crates)
         print("Cargo catalog matches the registry archives")
         if args.update_crates:
             return

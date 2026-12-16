@@ -21,5 +21,19 @@
     "Unlicense OR MIT": "MIT",
     "Unlicense/MIT": "MIT",
     "Zlib OR Apache-2.0 OR MIT": "MIT"
+  },
+  "decisions": {
+    "ISC AND (Apache-2.0 OR ISC)": {
+      "choose": "ISC",
+      "why": "aws-lc-rs already requires ISC. Use that grant for the alternative too."
+    },
+    "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)": {
+      "choose": "ISC",
+      "why": "aws-lc-sys already requires ISC. Select it in each alternative and keep the mandatory Apache-2.0, MIT and BSD-3-Clause texts."
+    },
+    "Apache-2.0/MIT": {
+      "choose": "MIT",
+      "why": "signal-hook supplies LICENSE-MIT. Apply the same choice as for the equivalent OR spelling."
+    }
   }
 }

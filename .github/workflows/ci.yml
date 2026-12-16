@@ -154,9 +154,11 @@ jobs:
           key: deshi-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('deshi/Cargo.lock') }}
       - run: npm install --global @earendil-works/pi-coding-agent@1.7.0
       - run: cargo test --locked --all-targets
-      - name: compare crate licenses with every locked archive, including other platforms
+      - name: verify Rust notices for the three release targets
         run: |
-          cargo fetch --locked
+          for manifest in ../*/Cargo.toml; do
+            cargo fetch --locked --manifest-path "$manifest"
+          done
           python3 ../tools/notices.py --check-crates
       - name: offline parity
         env:

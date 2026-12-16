@@ -1,11 +1,14 @@
 """Small registry archives exercise the same checks as cargo fetch."""
+from contextlib import redirect_stdout
 import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 import notices
 
@@ -27,6 +30,13 @@ class CargoNotices(unittest.TestCase):
         (self.root / notices.RUNTIME).write_text("runtime")
         self.lock = self.root / "deshi/Cargo.lock"
         self.lock.parent.mkdir()
+        (self.lock.parent / "Cargo.toml").write_text("[package]\nname='app'\n")
+        self.runtime = b"Rust library notice\n"
+        tree = mock.patch.object(cargo, "tree", return_value={"demo@1.0.0"})
+        library = mock.patch.object(cargo, "rust_library", return_value=("1.2.3", self.runtime))
+        self.tree, self.library = tree.start(), library.start()
+        self.addCleanup(tree.stop)
+        self.addCleanup(library.stop)
         self.archive = self.cache / "index/demo-1.0.0.crate"
         self.mit = (notices.ROOT / "packaging/notices/swiftterm.license").read_text()
         self.files = {"LICENSE-MIT": self.mit, "LICENSE-APACHE": (notices.ROOT / "LICENSE").read_text(),
@@ -50,7 +60,7 @@ class CargoNotices(unittest.TestCase):
 
     def test_round_trip_checks_the_archive_and_the_carried_text(self):
         self.crate()
-        with self.assertRaisesRegex(ValueError, "demo"):
+        with self.assertRaisesRegex(ValueError, "target resolution"):
             notices.render(self.root)
         self.check(True)
         self.check()
@@ -136,3 +146,146 @@ class CargoNotices(unittest.TestCase):
         self.assertEqual(catalog[key]["files"], {"LICENSE (upstream)": cargo.BOOST})
         path = notices.ROOT / cargo.BASE / "cargo" / (cargo.BOOST + ".txt")
         self.assertEqual(cargo.digest(path.read_bytes()), cargo.BOOST)
+
+    def test_only_linked_pins_need_text_and_all_release_targets_count(self):
+        self.crate()
+        with self.lock.open("a") as out:
+            for name in ("builder", "android"):
+                out.write(f'[[package]]\nname="{name}"\nversion="1"\nsource="{self.cargo.REGISTRY}"\n'
+                          f'checksum="{"0"*64}"\n')
+
+        def tree(lock, target, edges):
+            names = {"demo@1.0.0"} if target == "aarch64-apple-darwin" else set()
+            return names if edges == "normal,no-proc-macro" else names | {"builder@1"}
+
+        self.tree.side_effect = tree
+        log = io.StringIO()
+        with redirect_stdout(log):
+            self.check(True)
+        self.assertIn("builder@1: build", log.getvalue())
+        self.assertIn("android@1: outside", log.getvalue())
+        self.assertEqual(self.tree.call_count, 6)
+        self.assertEqual({call.args[1] for call in self.tree.call_args_list}, {
+            "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"})
+        self.check()
+        data = notices.render(self.root)
+        self.assertIn(b"demo 1.0.0", data)
+        record = next((self.base / "cargo-targets").glob("*.json"))
+        self.assertNotIn(str(self.root), record.read_text())
+        self.assertNotIn('"app"', record.read_text())
+        targets = json.loads(record.read_text())["targets"]
+        self.assertEqual(targets["aarch64-apple-darwin"], ["demo@1.0.0"])
+        self.assertEqual(targets["x86_64-unknown-linux-gnu"], [])
+        self.assertNotIn(b"builder", data)
+        self.assertNotIn(b"android", data)
+        self.tree.side_effect = None
+        self.tree.return_value = {"builder@1"}
+        with self.assertRaisesRegex(ValueError, "builder"):
+            self.check(True)
+
+    def test_missing_text_on_a_single_target_stops_the_update(self):
+        self.crate(files={})
+        self.tree.side_effect = lambda lock, target, edges: (
+            {"demo@1.0.0"} if target == "aarch64-unknown-linux-gnu" else set())
+        with self.assertRaisesRegex(ValueError, "demo.*missing license text"):
+            self.check(True)
+
+    def test_target_failure_and_unrecognized_output_stop_the_update(self):
+        self.crate()
+        self.tree.side_effect = subprocess.CalledProcessError(101, "cargo")
+        with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+            self.check(True)
+        self.tree.side_effect = None
+        self.tree.return_value = {"outside@1.0.0"}
+        with self.assertRaisesRegex(ValueError, "outside"):
+            self.check(True)
+
+    def test_manifest_and_target_results_are_verified(self):
+        self.crate()
+        self.check(True)
+        self.tree.return_value = set()
+        with self.assertRaisesRegex(ValueError, "target"):
+            self.check()
+        record = next((self.base / "cargo-targets").glob("*.json"))
+        snapshot = json.loads(record.read_text())
+        del snapshot["targets"]["aarch64-apple-darwin"]
+        record.write_text(json.dumps(snapshot))
+        with self.assertRaisesRegex(ValueError, "incomplete release target"):
+            notices.render(self.root)
+        (self.lock.parent / "Cargo.toml").write_text("[dependencies]\n")
+        with self.assertRaisesRegex(ValueError, "target"):
+            notices.render(self.root)
+
+    def test_runtime_is_pinned_shared_and_compared_with_the_toolchain(self):
+        self.crate()
+        self.check(True)
+        second = self.root / "other"
+        second.mkdir()
+        (second / "Cargo.lock").write_bytes(self.lock.read_bytes())
+        (second / "Cargo.toml").write_text("[package]\nname='other'\n")
+        self.cargo.sync(self.root, second / "Cargo.lock", self.cache, True)
+        data = notices.render(self.root)
+        self.assertIn(b"Rust standard library 1.2.3", data)
+        self.assertEqual(data.count(self.runtime.strip()), 1)
+        self.library.return_value = ("1.2.3", b"changed")
+        with self.assertRaisesRegex(ValueError, "library"):
+            self.check()
+        (self.base / "cargo" / (self.cargo.digest(self.runtime) + ".txt")).write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "library"):
+            notices.render(self.root)
+
+    def test_reviewed_compound_licenses_keep_mandatory_grants(self):
+        policy = json.loads((self.base / "cargo-licenses.json").read_text())
+        self.assertEqual(self.cargo.select(policy, "ISC AND (Apache-2.0 OR ISC)"), "ISC")
+        self.assertEqual(self.cargo.select(policy, "Apache-2.0/MIT"), "MIT")
+        expression = ("ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause "
+                      "AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)")
+        self.assertEqual(self.cargo.select(policy, expression), "ISC AND Apache-2.0 AND MIT AND BSD-3-Clause")
+        self.assertEqual(self.cargo.select(policy, "Apache-2.0 OR ISC OR MIT"), "MIT")
+        with self.assertRaisesRegex(ValueError, "choice"):
+            self.cargo.select(policy, "Apache-2.0 OR ISC OR MIT-0")
+
+
+class CargoTree(unittest.TestCase):
+    def test_runtime_comes_from_the_selected_toolchain(self):
+        import cargo_notices as cargo
+        with tempfile.TemporaryDirectory() as work, mock.patch("subprocess.check_output") as run:
+            lock = Path(work) / "Cargo.lock"
+            path = lock.parent / "share/doc/rust/COPYRIGHT-library.html"
+            path.parent.mkdir(parents=True)
+            text = "Copyright notices for The Rust Standard Library\nfull text"
+            path.write_text(text + "   \n")
+            run.side_effect = ["rustc 1.2.3 (build)", work] * 2
+            self.assertEqual(cargo.rust_library(lock), ("1.2.3", (text + "\n").encode()))
+            path.write_text("")
+            with self.assertRaisesRegex(ValueError, "library"):
+                cargo.rust_library(lock)
+
+    def test_local_package_cannot_hide_a_registry_pin(self):
+        import cargo_notices as cargo
+        with tempfile.TemporaryDirectory() as work, mock.patch("subprocess.check_output") as run:
+            lock = Path(work) / "Cargo.lock"
+            local = '[[package]]\nname="app"\nversion="1"\n'
+            lock.write_text(local + local + f'source="{cargo.REGISTRY}"\n')
+            run.return_value = "app v1 (/local/app)\napp v1\n"
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                cargo.tree(lock, "aarch64-apple-darwin", "normal,no-proc-macro")
+
+    def test_cargo_output_and_arguments(self):
+        import cargo_notices as cargo
+        with tempfile.TemporaryDirectory() as work:
+            lock = Path(work) / "Cargo.lock"
+            lock.write_text('[[package]]\nname="app"\nversion="1"\n')
+            with mock.patch("subprocess.check_output") as run:
+                run.return_value = "app v1 (/local/app)\ndemo v1.0\nhelper v1 (proc-macro)\ndemo v1.0 (*)\n"
+                self.assertEqual(cargo.tree(lock, "aarch64-apple-darwin", "normal,build"),
+                                 {"demo@1.0", "helper@1"})
+                args = run.call_args.args[0]
+                self.assertIn("--locked", args)
+                self.assertIn("--offline", args)
+                self.assertIn("aarch64-apple-darwin", args)
+                self.assertIn("normal,build", args)
+                for bad in ["", "demo v1.0\n", "app v1 (/local/app)\nunreadable\n"]:
+                    run.return_value = bad
+                    with self.assertRaises(ValueError):
+                        cargo.tree(lock, "aarch64-apple-darwin", "normal,build")
