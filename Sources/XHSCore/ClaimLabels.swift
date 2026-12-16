@@ -52,7 +52,7 @@ enum ClaimLabels {
     static func read(_ program: String, environment: [String: String], timeout: TimeInterval = 5) -> Snapshot? {
         guard let child = Launcher.Detached(program, ["active", "--json"],
                         environment: environment.filter { !$0.key.hasPrefix("DOJO_") }) else { return nil }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { child.stop() }
+        child.ifStillThere(after: timeout) { $0.stop() }
         var data = Data()
         do {
             while let part = try child.output.read(upToCount: 65536), !part.isEmpty {

@@ -30,6 +30,68 @@ import Testing
         #expect(ended.value == probes, "a probe did not come back within ten seconds, after \(ended.value) that did")
     }
 
+    /// A program that was started with a time limit keeps none of its files open once it has answered.
+    /// The limit was a block on a queue that held the program until the time ran out, also when the
+    /// program had ended at once: each probe kept its two pipes for twenty seconds, each look at the
+    /// plan's claims and each question to a login shell one pipe for five. Three thousand probes in two
+    /// seconds were six thousand open files in one process. In a process of its own, so that no other
+    /// test's files are counted.
+    @Test func aProgramThatHasAnsweredKeepsNoFileOpen() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardErrorContent]) {
+            func open() -> Int { (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? -1 }
+            func settled(from before: Int) async -> Int {
+                // the thread that read the last program may still be letting it go
+                var now = open()
+                for _ in 0..<100 where now > before + 4 {
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                    now = open()
+                }
+                return now
+            }
+            // once each first: the queues and threads these use open files of their own
+            _ = await Launcher.probeRemoteShell(host: "box", ssh: "/usr/bin/true")
+            _ = await Launcher.helpLists("x", command: "true", loginShell: "/bin/sh")
+            _ = ClaimLabels.read("/usr/bin/true", environment: [:])
+            var before = await settled(from: 0)
+            before = open()
+            for _ in 0..<60 { _ = await Launcher.probeRemoteShell(host: "box", ssh: "/usr/bin/true") }
+            let afterProbes = await settled(from: before)
+            for _ in 0..<60 { _ = await Launcher.helpLists("x", command: "true", loginShell: "/bin/sh") }
+            let afterShells = await settled(from: before)
+            for _ in 0..<60 { _ = ClaimLabels.read("/usr/bin/true", environment: [:]) }
+            let afterClaims = await settled(from: before)
+            guard afterProbes <= before + 4, afterShells <= before + 4, afterClaims <= before + 4 else {
+                // Said, and the status left at 0: a failed exit test gives its caller nothing to read.
+                fputs("open files: \(before) before, \(afterProbes) after 60 probes, \(afterShells) after 60 questions to a shell, \(afterClaims) after 60 looks at the claims\n", stderr)
+                exit(0)
+            }
+            exit(0)
+        }
+        let said = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)
+        #expect(said.isEmpty, "\(said)")
+    }
+
+    /// The limit still ends a program that nobody holds any more. The limit itself does not hold the
+    /// program; while the program runs, the thread that waits for its end does: it is started with the
+    /// program and keeps it until the program has ended. So a caller that lets go at once, without
+    /// reading and without waiting, still has its program ended when the time is up, and no program is
+    /// left running with nobody to end it.
+    @Test func theLimitEndsAProgramNobodyHolds() async throws {
+        func startAndLetGo() throws -> pid_t {
+            let child = try Launcher.Detached(spawning: "/bin/sleep", ["30"])
+            child.ifStillThere(after: 0.5) { $0.stop() }
+            return child.pid
+        }
+        let sleeper = try startAndLetGo()
+        #expect(kill(sleeper, 0) == 0, "the sleeper runs")
+        var gone = false
+        for _ in 0..<200 where !gone {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            gone = kill(sleeper, 0) != 0
+        }
+        #expect(gone, "the sleeper was still there ten seconds after a limit of half a second")
+    }
+
     private func standIn(_ body: String) throws -> String {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-ssh-\(UUID().uuidString)")
         try writeScript(file, body)

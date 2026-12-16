@@ -510,7 +510,7 @@ public enum Launcher {
                 let status = child.exitCode()
                 answer.give((String(decoding: data, as: UTF8.self), String(decoding: errData, as: UTF8.self), status))
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+            child.ifStillThere(after: timeout) { child in
                 // Answered first, so that this is the answer, and not how the ended ssh looks.
                 answer.give(("", "no answer in \(Int(timeout.rounded(.up))) seconds", -1))
                 child.stop()
@@ -544,7 +544,7 @@ public enum Launcher {
                 child.outputEnded()
                 answer.give(String(decoding: data, as: UTF8.self).contains(flag))
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+            child.ifStillThere(after: timeout) { child in
                 child.stop()
                 answer.give(false)
             }
@@ -677,6 +677,18 @@ public enum Launcher {
             exitedSignal.signal()
             reapWhenDone()
             lock.unlock()
+        }
+
+        /// A time limit: `act` runs after `seconds` if the program is still held by whoever reads it, and
+        /// is given the program to end. The wait itself does not hold the program. It once did, as a
+        /// block on a queue that kept the program until the time ran out: a program that had answered at
+        /// once and been let go still kept its pipes open for the whole limit, two files for twenty
+        /// seconds after every probe of a host. Whoever waits for the program's answer holds it for as
+        /// long as there is anything to end; when they are done, nothing is left for the limit to do.
+        func ifStillThere(after seconds: TimeInterval, _ act: @escaping @Sendable (Detached) -> Void) {
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [weak self] in
+                if let self { act(self) }
+            }
         }
 
         /// Waits until the program has ended (before it is reaped), up to `timeout`.
