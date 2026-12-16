@@ -60,7 +60,15 @@ enum SuitePrograms {
     /// one streamed word. Each chat request's body is added as a line to the file named as the first
     /// argument. Python, since the `dojo` command already needs it. Prints its port first.
     static let modelServer = #"""
-    import http.server, json, sys
+    import http.server, json, os, sys, threading, time
+
+    # This server ends when the process that started it is gone, whatever became of that process: it is
+    # told that process's number, and looks twice a second whether it is still its parent.
+    def end_with(starter):
+        while os.getppid() == starter:
+            time.sleep(0.5)
+        os._exit(0)
+    threading.Thread(target=end_with, args=(int(sys.argv[2]),), daemon=True).start()
 
     class Stand(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a): pass
@@ -93,14 +101,17 @@ enum SuitePrograms {
 
     """#
 
-    /// Starts the stand-in server in `folder`. The caller stops it. `requests` is the file its chat
+    /// Starts the stand-in server in `folder`. The caller stops it; if the caller's whole process ends
+    /// before it can, the server ends by itself within a second. `requests` is the file its chat
     /// requests are written to, a line each.
     static func startModelServer(in folder: URL, path: String) async throws -> (server: Launcher.Detached, port: Int, requests: URL) {
         let script = folder.appendingPathComponent("model-server.py")
         try modelServer.write(to: script, atomically: true, encoding: .utf8)
         let requests = folder.appendingPathComponent("model-requests.jsonl")
         FileManager.default.createFile(atPath: requests.path, contents: nil)
-        let server = try Launcher.Detached(spawning: "/usr/bin/env", ["python3", script.path, requests.path], environment: ["PATH": path])
+        let server = try Launcher.Detached(spawning: "/usr/bin/env", ["python3", script.path, requests.path,
+                                                                    "\(ProcessInfo.processInfo.processIdentifier)"],
+                                           environment: ["PATH": path])
         let first: String = await withCheckedContinuation { continuation in
             Thread.detachNewThread {
                 var line = Data()
