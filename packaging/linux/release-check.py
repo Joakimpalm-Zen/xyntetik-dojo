@@ -237,12 +237,14 @@ def archive(path, scratch):
 
 def package(path, version, scratch, required):
     fields = {}
-    for name in ("Package", "Version", "Depends", "Conflicts", "Replaces"):
+    for name in ("Package", "Version", "Depends", "Recommends", "Conflicts", "Replaces"):
         fields[name] = subprocess.run(["dpkg-deb", "--field", path, name], capture_output=True, text=True).stdout.strip()
     if fields["Package"] != "xyntetik-dojo" or fields["Version"] != version:
         failed("the package says it is %s %s; the archive is version %s" % (fields["Package"], fields["Version"], version))
     if "python3" not in [word.strip().split(" ")[0] for word in fields["Depends"].split(",")]:
         failed("the package does not ask for python3, which the dojo command needs: %s" % fields["Depends"])
+    if "ripgrep" not in [word.strip().split(" ")[0] for word in fields["Recommends"].split(",")]:
+        failed("the package no longer recommends ripgrep for the worker's rg searches")
     if fields["Conflicts"] != "xyntetik-bocka" or fields["Replaces"] != "xyntetik-bocka":
         failed("the package does not take the earlier plan package's place, which owns /usr/bin/bocka: Conflicts %r, Replaces %r"
                % (fields["Conflicts"], fields["Replaces"]))

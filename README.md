@@ -52,6 +52,8 @@ Dojo runs on macOS and on Ubuntu. The steps for [Ubuntu](#install-ubuntu) follow
 
 This repository also contains [Bocka](bocka/README.md) for managing a shared plan and [Deshi](deshi/README.md) for local coding. Both commands build independently. From the repository root, run `swift build --package-path bocka -c release --product bocka` or `cargo build --manifest-path deshi/Cargo.toml --release --locked`. The binaries are `bocka/.build/release/bocka` and `deshi/target/release/deshi`.
 
+The embedded plan and worker require the suite build (0.4.0 or later). Earlier packages contain the desktop alone. For a source build, put the `bocka` and `deshi` commands on your login shell's `PATH`. Install ripgrep for the small worker's `rg` searches. The Ubuntu package recommends it.
+
 Open **Bocka** in the tab strip to work on the plan selected with `bocka use`. You can also choose a plan from that tab. On macOS press **Command+B** for the plan and **Command+1** for the pane grid. On Linux use **Alt+B** and **Alt+1**. Dojo checks for unsaved plan edits before it asks about closing running sessions.
 
 To work on a Bocka item, select it, choose **Start Deshi** and confirm the local checkout. A matching recent checkout is suggested when the item or its project names a repository. The new pane uses normal permission prompts. Its item button takes you back to the original item while that plan is open. The session gets `BOCKA_STORE` and `BOCKA_ITEM`, so `bocka show "$BOCKA_ITEM"` reads the linked item. Starting the pane does not claim it.

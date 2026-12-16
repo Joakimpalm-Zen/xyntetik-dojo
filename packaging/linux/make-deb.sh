@@ -119,7 +119,7 @@ Architecture: $arch
 Maintainer: Joakimpalm-Zen <https://github.com/Joakimpalm-Zen/xyntetik-dojo/issues>
 Installed-Size: $size
 Depends: $libs, python3
-Recommends: git
+Recommends: git, ripgrep
 Conflicts: xyntetik-bocka
 Replaces: xyntetik-bocka
 Section: devel
