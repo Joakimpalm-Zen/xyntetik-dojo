@@ -10,7 +10,7 @@ SIGN := $(shell security find-identity -v -p codesigning 2>/dev/null | grep -q '
 # sandbox cannot start inside Homebrew's.
 SWIFT_BUILD_FLAGS ?=
 
-.PHONY: build test icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-install linux-deb
+.PHONY: build test contracts icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-install linux-deb
 
 hooks:
 	git config core.hooksPath .githooks
@@ -28,6 +28,12 @@ test:
 	sh tools/test_remote_setup.sh
 	python3 tools/check-hygiene.py --self-test
 	python3 tools/check-hygiene.py --files
+
+# The suite's own programs against a bus with no window: what one of them sends, another must take.
+# Name the built programs; a missing one fails here, where in `make test` the check says it skipped.
+#   make contracts BOCKA=/path/to/bocka DESHI=/path/to/deshi
+contracts:
+	DOJO_CONTRACT_REQUIRED=1 DOJO_CONTRACT_BOCKA="$(BOCKA)" DOJO_CONTRACT_DESHI="$(DESHI)" swift test --filter ContractTests
 
 # The app icon: the Ensō from packaging/make-icon.swift, rendered at every size and packed into an icns.
 build/AppIcon.icns: packaging/make-icon.swift
