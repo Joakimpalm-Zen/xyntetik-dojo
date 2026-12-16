@@ -96,13 +96,25 @@ import Testing
         let view1 = model.items.first(where: { $0.name == "p1" })!.view
 
         // Start the smoke click sequence immediately before SwiftUI has rendered `PaneGrid` -> `PaneCell`.
+        //
+        // The bound is the suite's fifteen seconds for something that must happen well before it would
+        // matter, and not a measure of speed. It was five, for all three waits of the routine together:
+        // the first draw of the grid, the swap, and the pane landing in its tab. This test also runs in
+        // a second process started for it (the contained run below), and there the first of those waits
+        // is that process's first SwiftUI draw, beside a first process that has just been let go of its
+        // main thread and ends dozens of tests at once. On hosted runners that whole second run took
+        // 1.6 to 3.8 seconds in twenty-five runs, 6.7 in one, and in two a window test before this one
+        // alone took 3.2 and 4.2: the five seconds were then spent before the last wait began.
         var failure: String?
+        let asked = Date()
         let ok = await model.runSmokeSwapTabClick(
             name: "p1",
             partner: "p2",
             typed: "",
-            deadline: Date().addingTimeInterval(5)
+            deadline: Date().addingTimeInterval(15)
         ) { failure = $0 }
+        // Said every time, so that a run's log shows how much of the bound was used.
+        print("D45 smoke: the routine took \(String(format: "%.2f", Date().timeIntervalSince(asked))) s of its 15")
 
         #expect(ok, "expected condition wait to complete cleanly, got: \(failure ?? "nil")")
         #expect(failure == nil)
@@ -240,6 +252,10 @@ import Testing
             }
         }
         #expect(status.code == 0, "contained child tests failed:\n\(status.output)")
+        // What the second process's smoke routine took, in this run's log too when it passes.
+        for line in status.output.split(separator: "\n") where line.contains("D45 smoke:") {
+            print("contained child: \(line)")
+        }
 
         for (name, bytes) in sentinels {
             let url = sentinelDojo.appendingPathComponent(name)
