@@ -41,6 +41,27 @@ import Testing
         #expect(refused.words.contains("limit"))
     }
 
+    @Test func aStatusLineMayWrapBetweenAnyTwoWords() throws {
+        let status = "Usage: 5h 23% left, resets at 17:30 · week 10% left ↻Tue 09:00"
+        let words = status.split(separator: " ")
+        for cut in 1..<words.count {
+            let rows = [words[..<cut].joined(separator: " "), words[cut...].joined(separator: " ") + " | Ctx: 12k / 200k"]
+            let value = try line(.agy, rows)
+            #expect(value.windows.map(\.amount) == ["23%", "10%"])
+            #expect(value.reset == "Tue 09:00")
+        }
+        let rows = ["Usage: 5h 23% left, resets at", "17:30 · week", "50% left | Ctx: 12k / 200k"]
+        #expect(try line(.claude, rows).windows.map(\.amount) == ["23%", "50%"])
+    }
+
+    @Test func unrelatedRowsCannotCompleteAUsageField() throws {
+        for rows in [["Usage: 5h 23% left | Ctx: 12k", "· week 0% left"],
+                     ["Usage: 5h 23% left", "another row", "· week 0% left"],
+                     ["Usage: 5h 23% left · week", "0% left in my plan"]] {
+            #expect(try line(.claude, rows).windows.map(\.amount) == ["23%", "?"])
+        }
+    }
+
     @Test func weeklyFieldCanWrapAtTheDivider() throws {
         for rows in [["Usage: 5h 23% left ·", "week 50% left"],
                      ["Usage: 5h 23% left", "· week 50% left"]] {

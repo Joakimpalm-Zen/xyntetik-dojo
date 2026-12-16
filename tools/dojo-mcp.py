@@ -886,23 +886,35 @@ def _left(bucket):
         return None
 
 
-def _reset_hhmm(bucket):
-    """The local time a quota bucket resets, from reset_time or else reset_in_seconds."""
+def _reset_label(bucket, *, weekly=False):
+    """Use local time and, for a weekly reset, the weekday understood by the bus."""
     import datetime as dt
-    value = bucket.get("reset_time") if isinstance(bucket, dict) else None
+    if not isinstance(bucket, dict):
+        return None
+    now = dt.datetime.now(dt.timezone.utc)
+    when = None
+    value = bucket.get("reset_time")
     if isinstance(value, str) and value.strip():
         try:
             when = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
             if when.tzinfo is None:
                 when = when.replace(tzinfo=dt.timezone.utc)
-            return when.astimezone().strftime("%H:%M")
         except ValueError:
             pass
-    try:
-        secs = float(bucket.get("reset_in_seconds")) if isinstance(bucket, dict) else None
-        return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=secs)).astimezone().strftime("%H:%M")
-    except (TypeError, ValueError, OverflowError):
+    if when is None:
+        try:
+            when = now + dt.timedelta(seconds=float(bucket.get("reset_in_seconds")))
+        except (TypeError, ValueError, OverflowError):
+            return None
+    # A stale weekly timestamp would otherwise hold work until the following week.
+    if not now <= when <= now + dt.timedelta(days=7):
         return None
+    local = when.astimezone()
+    clock = local.strftime("%H:%M")
+    if not weekly:
+        return clock
+    day = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[local.weekday()]
+    return day + " " + clock
 
 
 def agy_quota_group(data):
@@ -919,9 +931,12 @@ def agy_status_line(data):
     five, week = _get(data, "quota", group + "-5h"), _get(data, "quota", group + "-weekly")
     five_left = _left(five) if isinstance(five, dict) else None
     week_left = _left(week) if isinstance(week, dict) else None
-    reset = (_reset_hhmm(five) if isinstance(five, dict) else None) or "n/a"
+    reset = _reset_label(five) or "n/a"
     usage = "Usage: 5h %s, resets at %s · %s" % (five_left + " left" if five_left else "n/a", reset,
                                                   "week " + week_left + " left" if week_left else "week n/a")
+    week_reset = _reset_label(week, weekly=True)
+    if week_left and week_reset:
+        usage += " ↻" + week_reset
     size, pct = _get(data, "context_window", "context_window_size"), _get(data, "context_window", "used_percentage")
     try:
         used = _tokens(float(size) * float(pct) / 100) if size and pct is not None else None

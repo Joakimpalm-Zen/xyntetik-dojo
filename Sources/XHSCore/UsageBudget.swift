@@ -68,7 +68,8 @@ public struct UsageBudget: Equatable, Sendable {
         nonisolated(unsafe) static let codexField = #/(5h|weekly) (100|[1-9]?[0-9])% left/#
         nonisolated(unsafe) static let fiveHours =
             #/Usage: 5h (?:(<1|100|[1-9]?[0-9])% left|n/a)(?:, resets at (?:((?:[01][0-9]|2[0-3]):[0-5][0-9])|n/a))?/#
-        nonisolated(unsafe) static let week = #/week (<1|100|[1-9]?[0-9])% left/#
+        nonisolated(unsafe) static let week =
+            #/week (<1|100|[1-9]?[0-9])% left(?: ↻((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:[01][0-9]|2[0-3]):[0-5][0-9]))?/#
         nonisolated(unsafe) static let weekWithCountdown = #/wk (100|[1-9]?[0-9])% left \(resets ((?:[0-9]{1,2}[dhm]){1,3})\)/#
         nonisolated(unsafe) static let sevenDays =
             #/7d (100|[1-9]?[0-9])% left ↻((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:[01][0-9]|2[0-3]):[0-5][0-9])/#
@@ -88,27 +89,30 @@ public struct UsageBudget: Equatable, Sendable {
                     else { budget.weekLeft = Int(m.2) }
                 }
             case .claude, .agy:
-                let fields = row.components(separatedBy: " | ")
-                if let usage = fields.first, usage.hasPrefix("Usage: 5h ") {
-                    // A terminal can wrap the weekly field on either side of the separator.
-                    var joined = usage
-                    if index + 1 < footer.count {
-                        let next = footer[index + 1].trimmingCharacters(in: .whitespaces)
-                        if (usage.hasSuffix(" ·") && next.hasPrefix("week ")) || next.hasPrefix("· week ") {
-                            joined += " " + next.components(separatedBy: " | ")[0]
+                if row.hasPrefix("Usage:") {
+                    // The composer supplies at most four footer rows. Try each
+                    // contiguous prefix so a separate hint cannot hide a valid
+                    // reading. The context column always ends the usage fields.
+                    var joined = ""
+                    for part in footer[index...] {
+                        let columns = part.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+                        if !joined.isEmpty { joined += " " }
+                        joined += columns[0].trimmingCharacters(in: .whitespaces)
+                        let parts = joined.components(separatedBy: " · ")
+                        if let m = parts[0].wholeMatch(of: Pattern.fiveHours) {
+                            budget.fiveLeft = m.1.flatMap { Int($0) }
+                            budget.fiveBelowOne = m.1 == "<1"
+                            budget.fiveReset = m.2.map(String.init)
+                            if parts.count == 2, let week = parts[1].wholeMatch(of: Pattern.week) {
+                                budget.weekLeft = Int(week.1)
+                                budget.weekBelowOne = week.1 == "<1"
+                                budget.weekReset = week.2.map(String.init)
+                            }
                         }
-                    }
-                    let parts = joined.components(separatedBy: " · ")
-                    guard let m = parts[0].wholeMatch(of: Pattern.fiveHours) else { continue }
-                    budget.fiveLeft = m.1.flatMap { Int($0) }
-                    budget.fiveBelowOne = m.1 == "<1"
-                    budget.fiveReset = m.2.map(String.init)
-                    if parts.count == 2, let week = parts[1].wholeMatch(of: Pattern.week) {
-                        budget.weekLeft = Int(week.1)
-                        budget.weekBelowOne = week.1 == "<1"
+                        if columns.count > 1 { break }
                     }
                 } else if kind == .claude {
-                    for field in fields {
+                    for field in row.components(separatedBy: " | ") {
                         if let m = field.wholeMatch(of: Pattern.weekWithCountdown) {
                             budget.weekLeft = Int(m.1)
                             budget.weekReset = String(m.2)

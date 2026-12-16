@@ -97,6 +97,31 @@ import Testing
         #expect(r.bus.info("worker")?.usage?.exhausted == false)
     }
 
+    @Test func agyWeeklyResetReachesBothTheStripAndTheSender() {
+        let r = Rig(kind: .agy)
+        r.clock = monday(hour: 23, minute: 59, second: 58)
+        func screen(_ amount: Int) -> String {
+            AgyDeliveryTests.idle.replacingOccurrences(of: "week 90% left", with: "week \(amount)% left ↻Tue 00:00")
+        }
+        r.io.screen = screen(10)
+        r.bus.tick()
+        let low = UsageLine.of(.agy, r.bus.info("worker")?.usage)
+        #expect(low?.tone == .low)
+        #expect(low?.reset == "Tue 00:00")
+        r.io.screen = screen(0)
+            .replacingOccurrences(of: "week 0%", with: "week\n0%")
+            .replacingOccurrences(of: "Tue 00:00", with: "Tue\n00:00")
+        let result = r.send("work")
+        #expect(result["delivered"] as? Bool == false)
+        #expect((result["note"] as? String)?.contains("weekly until Tue 00:00") == true)
+        #expect((result["usage"] as? [String: Any])?["week_reset"] as? String == "Tue 00:00")
+        #expect(UsageLine.of(.agy, r.bus.info("worker")?.usage)?.reset == "Tue 00:00")
+        r.wait(1)
+        #expect(r.io.written.isEmpty)
+        r.wait(1)
+        #expect(r.enters == 1)
+    }
+
     @Test func aWeeklyLimitNeverBorrowsTheFiveHourReset() {
         let r = Rig(kind: .agy)
         r.io.screen = AgyDeliveryTests.idle.replacingOccurrences(of: "week 90%", with: "week 0%")
