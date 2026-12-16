@@ -198,6 +198,30 @@ def on_this_machine(dojo, cli, env, display, plan, folder, hands):
         if (after["query"], after["selected"], after["editing"], after["windows"]) != (before["query"], before["selected"], before["editing"], before["windows"]):
             failed("the plan took keys that were typed into a pane: before %s, after %s" % (before, after))
 
+        # With the last pane closed (zero panes open), Alt+B, Alt+1 and Ctrl+PageDown/PageUp still move
+        # between the plan and All, and keys pressed on the empty All view do not reach the hidden plan.
+        wait_for(ours, lambda s: s["live"] == 0, "the pane's program did not end after its answer")
+        hands.click(place(ours, "paneClose", "the pane has no close button"))
+        wait_for(ours, lambda s: s["panes"] == 0 and s["shown"] == "panes", "closing the last pane did not leave the empty window")
+        hands.press("b", held="Alt_L")
+        wait_for(ours, lambda s: s["shown"] == "plan", "Alt+B did not show the plan with no panes open")
+        hands.press("1", held="Control_L")
+        hands.click(place(plans, "row", "Ready showed no row"))
+        before_empty = wait_for(plans, lambda s: s["selected"] != "", "a click on a row opened no item with no panes open")
+        hands.press("1", held="Alt_L")
+        wait_for(ours, lambda s: s["shown"] == "panes", "Alt+1 did not leave the plan with no panes open", seconds=3)
+        hands.press("n", held="Control_L")
+        hands.type("d")
+        time.sleep(0.3)
+        after_empty = state(plans)
+        if (after_empty["ownChanges"], after_empty["selected"], after_empty["editing"], after_empty["windows"], after_empty["query"]) != (
+                before_empty["ownChanges"], before_empty["selected"], before_empty["editing"], before_empty["windows"], before_empty["query"]):
+            failed("the hidden plan took keys on the empty All view: before %s, after %s" % (before_empty, after_empty))
+        hands.press("Page_Down", held="Control_L")
+        wait_for(ours, lambda s: s["shown"] == "plan", "Ctrl+PageDown did not step to the plan with no panes open", seconds=3)
+        hands.press("Page_Up", held="Control_L")
+        wait_for(ours, lambda s: s["shown"] == "panes", "Ctrl+PageUp did not step from the plan to All with no panes open", seconds=3)
+
         close_unasked(hands, shown, ours)
         print("%s: Alt+B shows the plan and a row opens; the close button with an edit unsaved and a session running is "
               "refused for the edit alone and says why; after Cancel it asks about the session, and Escape keeps both; "

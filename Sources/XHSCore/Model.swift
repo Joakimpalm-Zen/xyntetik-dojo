@@ -158,15 +158,19 @@ public struct SavedPane: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let ticked = try c.decodeIfPresent(Bool.self, forKey: .unrestricted)
             ?? !(c.decodeIfPresent(Bool.self, forKey: .askFirst) ?? true)
+        // Validate individual fields here. Rebuilding the pane in load would
+        // require copying every optional field a second time.
+        let session = try c.decodeIfPresent(String.self, forKey: .session)
+        let readers = try c.decodeIfPresent([String].self, forKey: .mayRead) ?? []
         try self.init(kind: c.decode(HarnessKind.self, forKey: .kind),
                       host: c.decode(String.self, forKey: .host),
                       directory: c.decode(String.self, forKey: .directory),
                       name: c.decode(String.self, forKey: .name),
                       unrestricted: ticked,
                       unattended: c.decodeIfPresent(Bool.self, forKey: .unattended) ?? false,
-                      session: c.decodeIfPresent(String.self, forKey: .session),
+                      session: session.flatMap { SessionId.isValid($0) ? $0 : nil },
                       coordinator: c.decodeIfPresent(Bool.self, forKey: .coordinator) ?? false,
-                      mayRead: c.decodeIfPresent([String].self, forKey: .mayRead) ?? [],
+                      mayRead: readers.filter(PaneNames.isValid),
                       issue: c.decodeIfPresent(IssueLink.self, forKey: .issue))
     }
 
@@ -232,11 +236,7 @@ public enum SavedPanes {
     /// What can be trusted of the file: a pane with a bad name or host goes, a bad session id reopens fresh.
     public static func load(_ file: URL) -> [SavedPane] {
         guard let data = try? Data(contentsOf: file), let panes = try? JSONDecoder().decode([SavedPane].self, from: data) else { return [] }
-        return panes.filter { PaneNames.isValid($0.name) && ($0.host.isEmpty || Hosts.isValid($0.host)) }.map { pane in
-            let session = pane.session.flatMap { SessionId.isValid($0) ? $0 : nil }
-            return SavedPane(kind: pane.kind, host: pane.host, directory: pane.directory, name: pane.name, unrestricted: pane.unrestricted, unattended: pane.unattended, session: session,
-                             coordinator: pane.coordinator, mayRead: pane.mayRead.filter(PaneNames.isValid))
-        }
+        return panes.filter { PaneNames.isValid($0.name) && ($0.host.isEmpty || Hosts.isValid($0.host)) }
     }
 }
 

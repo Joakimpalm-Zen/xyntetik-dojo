@@ -571,6 +571,7 @@ static void show_tab(DojoApp *app, DojoPane *pane) {
         g_ptr_array_free(list, TRUE);
     }
     if (keys) gtk_widget_grab_focus(keys->term);
+    else if (app->window) gtk_window_set_focus(GTK_WINDOW(app->window), NULL);
 }
 
 // Shows the plan's tab. The keys go to the plan, which the app's other side sees to.
@@ -604,6 +605,12 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "pane") == 0) {
         GPtrArray *list = app->panes;
         if (list && list->len > 0) widget = ((DojoPane *)g_ptr_array_index(list, 0))->term;
+    } else if (g_strcmp0(what, "paneClose") == 0) {
+        GPtrArray *list = app->panes;
+        if (list && list->len > 0) {
+            DojoPane *first = g_ptr_array_index(list, 0);
+            if (first->header) widget = gtk_widget_get_last_child(first->header);
+        }
     } else if (g_strcmp0(what, "close") == 0) widget = test_find_class(app->window, "close");
     if (!widget || !gtk_widget_get_mapped(widget)) return 0;
     // A mapped control can still be waiting for its first allocation.
@@ -2040,7 +2047,7 @@ static gboolean on_window_key(GtkEventControllerKey *controller, guint keyval, g
     gboolean step = held == GDK_CONTROL_MASK && (keyval == GDK_KEY_Page_Down || keyval == GDK_KEY_Page_Up);
     if (!number && !step) return FALSE;
     GPtrArray *list = agents(app);
-    gboolean taken = list->len > 0;
+    gboolean taken = list->len > 0 || app->plan_tab != NULL;
     if (taken && number) {
         guint place = keyval - GDK_KEY_1;
         if (place == 0) show_tab(app, NULL);
