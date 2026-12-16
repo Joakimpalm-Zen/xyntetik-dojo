@@ -68,7 +68,8 @@ public struct UsageBudget: Equatable, Sendable {
         nonisolated(unsafe) static let codexField = #/(5h|weekly) (100|[1-9]?[0-9])% left/#
         nonisolated(unsafe) static let fiveHours =
             #/Usage: 5h (?:(<1|100|[1-9]?[0-9])% left|n/a)(?:, resets at (?:((?:[01][0-9]|2[0-3]):[0-5][0-9])|n/a))?/#
-        nonisolated(unsafe) static let week = #/week (<1|100|[1-9]?[0-9])% left/#
+        nonisolated(unsafe) static let week =
+            #/week (<1|100|[1-9]?[0-9])% left(?: ↻((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:[01][0-9]|2[0-3]):[0-5][0-9]))?/#
         nonisolated(unsafe) static let weekWithCountdown = #/wk (100|[1-9]?[0-9])% left \(resets ((?:[0-9]{1,2}[dhm]){1,3})\)/#
         nonisolated(unsafe) static let sevenDays =
             #/7d (100|[1-9]?[0-9])% left ↻((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:[01][0-9]|2[0-3]):[0-5][0-9])/#
@@ -106,6 +107,7 @@ public struct UsageBudget: Equatable, Sendable {
                     if parts.count == 2, let week = parts[1].wholeMatch(of: Pattern.week) {
                         budget.weekLeft = Int(week.1)
                         budget.weekBelowOne = week.1 == "<1"
+                        budget.weekReset = week.2.map(String.init)
                     }
                 } else if kind == .claude {
                     for field in fields {

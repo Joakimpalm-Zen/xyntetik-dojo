@@ -738,9 +738,24 @@ class AgyHookTest(unittest.TestCase):
         out = self.statusline(self.status(agent_state="idle"))
         self.assertEqual(out.count("\n"), 1)
         line = out.rstrip("\n")
-        self.assertRegex(line, r"^Usage: 5h 99% left, resets at \d\d:\d\d · week 99% left \| Ctx: 13k / 1000k \| "
+        self.assertRegex(line, r"^Usage: 5h 99% left, resets at \d\d:\d\d · week 99% left ↻[A-Z][a-z]{2} \d\d:\d\d \| Ctx: 13k / 1000k \| "
                                r"Model: Gemini 3.8 Flash \(High\) \| Thinking: HIGH$")
         self.assertNotIn("\x1b", out, "no colours")
+
+    def test_weekly_reset_uses_its_own_day_and_time(self):
+        env = dict(self.env, TZ="UTC")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        reset = (now + datetime.timedelta(days=2)).replace(hour=15, minute=42, second=0, microsecond=0)
+        day = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[reset.weekday()]
+        for source in [{"reset_time": reset.isoformat(), "reset_in_seconds": 10},
+                       {"reset_in_seconds": (reset - now).total_seconds()}]:
+            week = {"remaining_fraction": 0.0, **source}
+            out = self.statusline(self.status(quota={"gemini-weekly": week}), env=env)
+            self.assertIn(f"week 0% left ↻{day} 15:42 |", out)
+        for source in [{"reset_time": "bad"}, {"reset_in_seconds": -1}, {"reset_in_seconds": 8 * 86400}]:
+            week = {"remaining_fraction": 0.10, **source}
+            out = self.statusline(self.status(quota={"gemini-weekly": week}), env=env)
+            self.assertIn("week 10% left |", out)
 
     def test_only_zero_remaining_usage_displays_as_zero(self):
         for fraction, shown in [(0, "0%"), (0.004, "<1%"), (0.006, "<1%"), (0.01, "1%")]:
@@ -757,9 +772,9 @@ class AgyHookTest(unittest.TestCase):
                  "gemini-weekly": {"remaining_fraction": 0.067, "reset_in_seconds": 240220}}
         for name in ("Claude Opus 5.5 (High)", "GPT-OSS 120B (Medium)"):
             line = self.statusline(self.status(model={"id": name, "display_name": name, "effort": "high"}, quota=quota))
-            self.assertRegex(line, r"^Usage: 5h 79% left, resets at \d\d:\d\d · week 86% left \| ")
+            self.assertRegex(line, r"^Usage: 5h 79% left, resets at \d\d:\d\d · week 86% left ↻[A-Z][a-z]{2} \d\d:\d\d \| ")
         line = self.statusline(self.status(quota=quota))
-        self.assertRegex(line, r"^Usage: 5h 100% left, resets at \d\d:\d\d · week 7% left \| ")
+        self.assertRegex(line, r"^Usage: 5h 100% left, resets at \d\d:\d\d · week 7% left ↻[A-Z][a-z]{2} \d\d:\d\d \| ")
 
     def test_an_invalid_fraction_cannot_signal_exhaustion(self):
         for fraction in [-1, 2, "NaN"]:
