@@ -38,10 +38,19 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: suite
+      - name: Fetch the same Ubuntu 24.04 image for all package checks
+        run: |
+          digest=sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+          image="ubuntu@$digest"
+          if ! docker pull "$image"; then
+            image="mirror.gcr.io/library/ubuntu@$digest"
+            docker pull "$image"
+          fi
+          echo "UBUNTU_IMAGE=$image" >> "$GITHUB_ENV"
       - name: Check both downloads on clean Ubuntu
         run: |
           sha256sum -c SHA256SUMS
-          docker run --rm -i -v "$PWD:/artifacts:ro" ubuntu:24.04 bash -eu <<'SHELL'
+          docker run --rm -i -v "$PWD:/artifacts:ro" "$UBUNTU_IMAGE" bash -eu <<'SHELL'
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends python3
@@ -52,7 +61,7 @@ jobs:
           ./deshi --version
           test -x ./bocka-relay
           SHELL
-          docker run --rm -i -v "$PWD:/artifacts:ro" ubuntu:24.04 bash -eu <<'SHELL'
+          docker run --rm -i -v "$PWD:/artifacts:ro" "$UBUNTU_IMAGE" bash -eu <<'SHELL'
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends /artifacts/xyntetik-dojo_amd64.deb xvfb xauth dbus
@@ -74,7 +83,7 @@ jobs:
           curl -fsSL --retry 3 -o previous.deb https://github.com/Joakimpalm-Zen/xyntetik-dojo/releases/download/v0.3.1/xyntetik-dojo_amd64.deb
           echo 'eb2bd9022f6bc266eaa95b89284d093243b75723a66d4799796e8ba4d04b40cb  previous.deb' > previous.sha256
           sha256sum --check previous.sha256
-          docker run --rm -i -v "$PWD:/artifacts:ro" ubuntu:24.04 bash -eu <<'SHELL'
+          docker run --rm -i -v "$PWD:/artifacts:ro" "$UBUNTU_IMAGE" bash -eu <<'SHELL'
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends /artifacts/previous.deb python3
