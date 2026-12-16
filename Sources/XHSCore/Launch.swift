@@ -590,7 +590,7 @@ public enum Launcher {
 
         init(spawning executable: String, _ arguments: [String], environment: [String: String]? = nil, errors: String? = nil,
              captureErrors: Bool = false, qos: qos_class_t = QOS_CLASS_DEFAULT, beforeSpawn: (() -> Void)? = nil,
-             onExit: (@Sendable (pid_t) -> Void)? = nil) throws {
+             onExit: (@Sendable (pid_t) -> Void)? = nil, experimentWithoutASession: Bool = false) throws {
             self.onExit = onExit
             guard let outFds = Self.closingPipe() else { throw SpawnError(code: errno) }
             let errFds: (read: Int32, write: Int32)?
@@ -632,11 +632,14 @@ public enum Launcher {
             #endif
             posix_spawnattr_setsigmask(&attributes, &emptyMask)
             #if canImport(Darwin)
-            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT))
+            // AN EXPERIMENT, not for merging: a program started without a session of its own.
+            let session = experimentWithoutASession ? 0 : Int32(POSIX_SPAWN_SETSID)
+            posix_spawnattr_setflags(&attributes, Int16(session | Int32(POSIX_SPAWN_SETSIGMASK) | Int32(POSIX_SPAWN_CLOEXEC_DEFAULT)))
             posix_spawnattr_set_qos_class_np(&attributes, qos)
             #else
             // Linux has no close-by-default flag and no QoS classes: close every file from 3 up instead.
-            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK))
+            let session = experimentWithoutASession ? 0 : Int32(POSIX_SPAWN_SETSID)
+            posix_spawnattr_setflags(&attributes, Int16(session | Int32(POSIX_SPAWN_SETSIGMASK)))
             posix_spawn_file_actions_addclosefrom_np(&actions, 3)
             #endif
             let argv: [UnsafeMutablePointer<CChar>?] = ([executable] + arguments).map { strdup($0) } + [nil]

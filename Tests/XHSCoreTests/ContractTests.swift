@@ -37,7 +37,45 @@ import Testing
         #expect(stuck.seconds < 10, "\(stuck.seconds)")
         // and one that ends is told by its own end, however many are run one after another
         for _ in 0..<20 {
+            #if canImport(Darwin)
+            // AN EXPERIMENT, not for merging: on macOS these twenty starts go through the core's
+            // launcher with the sh in between, as on main, but WITHOUT a session of their own.
+            // Everything else is as on main. The question is which part of starting programs through
+            // the launcher slows the second process of the Mac app's smoke test, which begins now.
+            #expect(await Self.startedWithoutASession("/usr/bin/true") == 0)
+            #else
             #expect(try await SuitePrograms.run("/usr/bin/true", [], [:]).code == 0)
+            #endif
+        }
+        // the experiment's helper, run once on every platform so that it is built and tried everywhere
+        #expect(await Self.startedWithoutASession("/usr/bin/true") == 0)
+    }
+
+    /// As the suite checks start a program (a one-line sh that becomes the program, three threads),
+    /// in the session of this process and not one of its own.
+    static func startedWithoutASession(_ program: String) async -> Int32 {
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                guard let child = try? Launcher.Detached(spawning: "/bin/sh",
+                                                         ["-c", #"cd "$1" || exit 97; from="$2"; shift 2; exec "$@" < "$from""#, "sh",
+                                                          ".", "/dev/null", program],
+                                                         environment: [:], captureErrors: true, experimentWithoutASession: true) else {
+                    return continuation.resume(returning: -1)
+                }
+                let over = DispatchSemaphore(value: 0)
+                Thread.detachNewThread { _ = over.wait(timeout: .now() + 120) }
+                let done = DispatchSemaphore(value: 0)
+                Thread.detachNewThread {
+                    _ = child.errorOutput?.readDataToEndOfFile()
+                    done.signal()
+                }
+                _ = child.output.readDataToEndOfFile()
+                done.wait()
+                child.outputEnded()
+                let code = child.exitCode(timeout: .now() + 10) ?? -1
+                over.signal()
+                continuation.resume(returning: code)
+            }
         }
     }
 
