@@ -1,0 +1,9 @@
+# An example of the map tools/check-evidence reads: which GitHub repository a project's pr: and
+# commit: evidence lives in. Copy it to ~/.config/bocka/evidence-repos (BOCKA_CONFIG_DIR moves that
+# folder) and put in your own account and repositories. Your map stays there, outside any repository.
+#
+# A word that names its own repository (pr:<repo>#633, commit:<repo>@<sha>) or an item with a
+# single `repos` entry overrides this. A repo without an owner/ gets the owner below.
+owner = your-account
+W = your-website-repo
+M = your-app-repo
