@@ -128,16 +128,9 @@ func reachArgs(_ inner: String, home: String = "/home/tester") -> [String]? {
 func shellArgs(_ line: String, home: String = "/home/tester") -> [String] {
     var command = line
     if command.hasPrefix("exec ") { command.removeFirst(5) }
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/bin/sh")
-    process.arguments = ["-c", "set -- \(command); for a in \"$@\"; do printf '%s\\0' \"$a\"; done"]
-    process.environment = ["HOME": home, "PATH": "/usr/bin:/bin", "SHELL": "/bin/remote-shell"]
-    let pipe = Pipe()
-    process.standardOutput = pipe
-    try! process.run()
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    var parts = String(decoding: data, as: UTF8.self).components(separatedBy: "\0")
+    let ended = try! TestProgram.run("/bin/sh", ["-c", "set -- \(command); for a in \"$@\"; do printf '%s\\0' \"$a\"; done"],
+                                     environment: ["HOME": home, "PATH": "/usr/bin:/bin", "SHELL": "/bin/remote-shell"])
+    var parts = ended.text.components(separatedBy: "\0")
     parts.removeLast()
     return parts
 }

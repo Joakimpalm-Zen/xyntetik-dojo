@@ -114,15 +114,9 @@ import Testing
             sys.exit(subprocess.call(command))
         """#
         func run(_ body: String) throws -> (Int32, [String]) {
-            let process = Process(), pipe = Pipe()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = ["python3", "-c", harness, body] + args
-            process.environment = ["PATH": root.path + ":/usr/bin:/bin", "HOME": root.path]
-            process.standardOutput = pipe
-            try process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return (process.terminationStatus, String(decoding: data, as: UTF8.self).components(separatedBy: "\0"))
+            let ended = try TestProgram.run("/usr/bin/env", ["python3", "-c", harness, body] + args,
+                                            environment: ["PATH": root.path + ":/usr/bin:/bin", "HOME": root.path])
+            return (ended.status, ended.text.components(separatedBy: "\0"))
         }
         let (code, words) = try run(#"{"data":[{},{"id":"a $(echo b) 'c'"},{"id":"later"}]}"#)
         #expect(code == 0)

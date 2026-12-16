@@ -10,8 +10,7 @@ import Testing
     /// The script, then a stand-in for agy that writes a mark: what the pane would see before agy draws.
     static func run(rows: Int?, path: String = "/usr/bin:/bin", agy: [String] = ["/usr/bin/printf", "AGY-STARTED"]) throws
         -> (status: Int32, out: String) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        let arguments: [String]
         let command = ["/bin/sh", "-c", Launcher.agyFootStart, "sh"] + agy
         if let rows {
             // a pty of that size, as a pane's; python3 is on every test machine (the shim's tests need it)
@@ -35,19 +34,12 @@ import Testing
             sys.stdout.buffer.write(out)
             sys.exit(os.waitstatus_to_exitcode(status))
             """
-            process.arguments = ["python3", "-c", harness, String(rows)] + command
+            arguments = ["python3", "-c", harness, String(rows)] + command
         } else {
-            process.arguments = command
-            process.standardInput = FileHandle.nullDevice
+            arguments = command
         }
-        process.environment = ["PATH": path]
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        let ended = try TestProgram.run("/usr/bin/env", arguments, environment: ["PATH": path])
+        return (ended.status, ended.text)
     }
 
     @Test func aPaneOf45RowsGets44NewLinesAndThenAgy() throws {
