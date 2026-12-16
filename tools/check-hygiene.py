@@ -165,6 +165,11 @@ def check_files(paths):
 
 def check_text(path, text):
     problems = []
+    # Keep upstream author addresses in the generated distribution file
+    # and digest-named license copies. All other checks still apply.
+    carried = path == "THIRD-PARTY-NOTICES" or (
+        path.startswith("packaging/notices/cargo/") and
+        path == "packaging/notices/cargo/" + hashlib.sha256(text.encode()).hexdigest() + ".txt")
     prose = path.endswith(".md") or path.startswith("Sources/")
     comments = set(comment_lines(text)) if path.endswith((".swift", ".rs")) and EM_DASH in text else set()
     in_tests = False
@@ -178,6 +183,8 @@ def check_text(path, text):
         if private_name(line):
             problems.append(f"{path}:{n}: a private name")
         for pattern, what in PERSONAL:
+            if carried and what in ("a personal e-mail address", "an e-mail address"):
+                continue
             if pattern.search(line):
                 problems.append(f"{path}:{n}: {what}")
     return problems
@@ -185,6 +192,14 @@ def check_text(path, text):
 
 def self_test():
     ok = True
+    address = "author@acme.com"
+    carried = "packaging/notices/cargo/" + hashlib.sha256(address.encode()).hexdigest() + ".txt"
+    ok &= not check_text(carried, address)
+    ok &= not check_text("THIRD-PARTY-NOTICES", address)
+    ok &= bool(check_text("THIRD-PARTY-NOTICES", "/home/someone/work"))
+    ok &= bool(check_text(carried, address + " changed"))
+    ok &= bool(check_text("packaging/notices/cargo/extra.txt", address))
+    ok &= bool(check_text("packaging/notices/cargo.json", address))
     names = {hashlib.sha256(b"xyntetik-sample").hexdigest()}
     ok &= private_name("../Xyntetik-Sample/docs", names)
     ok &= not private_name("xyntetik-samples", names)

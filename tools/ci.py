@@ -25,6 +25,10 @@ def select(paths, present, public, full):
             continue
         else:
             full = True
+        if path in {"tools/notices.py", "tools/cargo_notices.py"} or path.startswith("packaging/notices/cargo"):
+            package = True
+            if "deshi" in present:
+                components.add("deshi")
         if (root == "packaging" or rest.startswith("packaging/") or
                 name.endswith((".lock", ".resolved", ".plist", "-lock.json", "-version")) or
                 name in {"VERSION", "Cargo.toml", "Package.swift", "THIRD-PARTY-NOTICES", "dojo-mcp.py", "notices.py"}):

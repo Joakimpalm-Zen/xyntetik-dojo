@@ -1,10 +1,13 @@
 """Generate and verify the release notices offline, using reviewed upstream texts."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+import cargo_notices
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "packaging/notices/catalog.json"
@@ -20,13 +23,6 @@ def dependencies(root):
         for pin in pins:
             state = pin["state"]
             yield (pin["identity"], state.get("version", ""), pin["location"] + "#" + state["revision"])
-    if (root / "deshi").is_dir():
-        import tomllib
-        with (root / "deshi/Cargo.lock").open("rb") as f:
-            for crate in tomllib.load(f)["package"]:
-                if "source" in crate:
-                    key = f'{crate["source"]}/{crate["name"]}@{crate["version"]}#{crate.get("checksum", "")}'
-                    yield crate["name"], crate["version"], key
 
 
 def normalized(path):
@@ -72,6 +68,11 @@ def render(root=ROOT, checkouts=None):
             add(source, f"{label}  {filename}")
         if name == "swift-crypto":
             add("LICENSE", "BoringSSL libcrypto bundled with Swift Crypto (The BoringSSL Authors)")
+    if (root / "deshi").is_dir():
+        for header, label, files in cargo_notices.reviewed(root, root / "deshi/Cargo.lock"):
+            headers.append(header)
+            for filename, text in files.items():
+                texts.setdefault(text.strip(), []).append(f"{label}  {filename}")
     add(RUNTIME, "Swift runtime (static Linux builds)")
     blocks = ["\n".join(headers)]
     for text, labels in texts.items():
@@ -88,8 +89,17 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--write", action="store_true")
     mode.add_argument("--deb", type=Path)
+    mode.add_argument("--update-crates", action="store_true", help="generate Cargo catalog and texts for review")
+    mode.add_argument("--check-crates", action="store_true", help="compare with cargo fetch --locked archives")
+    parser.add_argument("--cargo-lock", type=Path, default=ROOT / "deshi/Cargo.lock")
     parser.add_argument("--checkouts", type=Path)
     args = parser.parse_args()
+    if args.update_crates or args.check_crates:
+        home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+        cargo_notices.sync(ROOT, args.cargo_lock, home / "registry/cache", args.update_crates)
+        print("Cargo catalog matches the registry archives")
+        if args.update_crates:
+            return
     expected = render(checkouts=args.checkouts)
     if args.write:
         OUTPUT.write_bytes(expected)

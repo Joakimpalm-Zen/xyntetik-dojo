@@ -18,10 +18,16 @@ class Changes(unittest.TestCase):
 
     def test_packaging(self):
         for path in ("packaging/linux/a", "Package.resolved", "Package.swift", "tools/dojo-mcp.py",
-                     "tools/notices.py", "THIRD-PARTY-NOTICES"):
+                     "THIRD-PARTY-NOTICES"):
             self.assertEqual(self.jobs(path), {"ci", "linux", "deb"}, path)
         self.assertEqual(self.jobs("deshi/Cargo.lock"), {"deshi-linux", "deb"})
         self.assertEqual(self.jobs("bocka/packaging/a"), {"ci", "bocka-linux", "deb"})
+
+    def test_cargo_notices_are_compared_with_the_registry_after_import(self):
+        for path in ("packaging/notices/cargo.json", "packaging/notices/cargo-licenses.json",
+                     "packaging/notices/cargo/123.txt", "tools/notices.py", "tools/cargo_notices.py"):
+            self.assertEqual(self.jobs(path), {"ci", "linux", "deb", "deshi-linux"}, path)
+            self.assertEqual(self.jobs(path, present=()), {"ci", "linux", "deb"}, path)
 
     def test_full_runs_and_missing_components(self):
         for path in (".github/workflows/ci.yml", "Makefile", "unknown", ".github/actions/readme.md"):
