@@ -121,6 +121,38 @@ import Testing
         #expect(said.isEmpty, "\(said)")
     }
 
+    /// A program that has ended is reaped when its caller lets go, whatever the caller said or did not
+    /// say first. The launcher reaps a program once it has ended and its output has been said to have
+    /// ended, or it was stopped; a caller that read the answer and let go without a word left the ended
+    /// program in the process table for as long as this process ran. Letting go now counts as saying so.
+    /// Each way a caller can let go: at once, after reading, and after reading and waiting for the end.
+    @Test func aProgramThatIsLetGoIsReaped() async throws {
+        func atOnce() throws -> pid_t {
+            try Launcher.Detached(spawning: "/usr/bin/true", []).pid
+        }
+        func afterReading() throws -> pid_t {
+            let child = try Launcher.Detached(spawning: "/bin/echo", ["said"], captureErrors: true)
+            _ = child.output.readDataToEndOfFile()
+            _ = child.errorOutput?.readDataToEndOfFile()
+            return child.pid
+        }
+        func afterWaiting() throws -> pid_t {
+            let child = try Launcher.Detached(spawning: "/bin/echo", ["said"])
+            _ = child.output.readDataToEndOfFile()
+            #expect(child.waitForExit(timeout: .now() + 10))
+            return child.pid
+        }
+        for (how, pid) in [("at once", try atOnce()), ("after reading", try afterReading()), ("after reading and waiting", try afterWaiting())] {
+            // kill with no signal finds an ended program for as long as nobody has reaped it
+            var there = true
+            for _ in 0..<100 where there {
+                try await Task.sleep(nanoseconds: 50_000_000)
+                there = kill(pid, 0) == 0
+            }
+            #expect(!there, "the program let go \(how) was still in the process table five seconds later")
+        }
+    }
+
     private func standIn(_ body: String) throws -> String {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-ssh-\(UUID().uuidString)")
         try writeScript(file, body)
