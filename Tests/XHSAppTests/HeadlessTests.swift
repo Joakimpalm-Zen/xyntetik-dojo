@@ -68,10 +68,13 @@ import Testing
         #expect(leak(["HOME": "/tmp/h", "DOJO_RUNNER_HOME": "/Users/me/.dojo/runner"]) != nil)
     }
 
-    @Test func theRealHomeComesFromTheUserDatabaseAndNotTheEnvironment() {
-        setenv("HOME", "/tmp/elsewhere", 1)
-        defer { setenv("HOME", NSHomeDirectory(), 1) }
-        #expect(Headless.realHome != "/tmp/elsewhere")
-        #expect(Headless.realHome.hasPrefix("/"))
+    /// In a process of its own, where HOME is changed: changed here, it would be changed for every test
+    /// running beside this one, for as long as this one runs.
+    @Test func theRealHomeComesFromTheUserDatabaseAndNotTheEnvironment() async {
+        await #expect(processExitsWith: .success) {
+            setenv("HOME", "/tmp/elsewhere", 1)
+            let home = Headless.realHome
+            exit(home != "/tmp/elsewhere" && home.hasPrefix("/") ? 0 : 1)
+        }
     }
 }

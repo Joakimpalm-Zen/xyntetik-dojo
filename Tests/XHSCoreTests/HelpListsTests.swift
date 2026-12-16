@@ -29,10 +29,16 @@ import Testing
         let start = Date()
         #expect(!(await Launcher.helpLists("late", command: "sleep 10; echo late", loginShell: "/bin/sh", timeout: 1)))
         #expect(Date().timeIntervalSince(start) < 5, "the time limit still holds")
-        // the shell gets this process's environment, as it did
-        setenv("DOJO_HELPLISTS_TEST", "carried", 1)
-        #expect(await Launcher.helpLists("carried", command: #"echo "$DOJO_HELPLISTS_TEST""#, loginShell: "/bin/sh"))
-        unsetenv("DOJO_HELPLISTS_TEST")
+    }
+
+    /// The shell gets this process's environment, as it did. In a process of its own, where the variable
+    /// is set: set here, it would be set for every test running beside this one.
+    @Test func theShellGetsThisProcessesEnvironment() async {
+        await #expect(processExitsWith: .success) {
+            setenv("DOJO_HELPLISTS_TEST", "carried", 1)
+            let carried = await Launcher.helpLists("carried", command: #"echo "$DOJO_HELPLISTS_TEST""#, loginShell: "/bin/sh")
+            exit(carried ? 0 : 1)
+        }
     }
 
     #if canImport(Darwin)
