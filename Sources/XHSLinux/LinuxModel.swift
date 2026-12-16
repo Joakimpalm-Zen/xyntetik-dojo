@@ -328,7 +328,37 @@ final class LinuxModel {
         }
     }
 
+    private struct Budget: Equatable {
+        var name: String
+        var line: UsageLine
+    }
+    private var displayedBudgets: [Budget] = []
+
+    private func refreshUsage() {
+        guard let app else { return }
+        let budgets = items.compactMap { item -> Budget? in
+            let info = bus.info(item.name)
+            guard info?.state != .exited, let line = UsageLine.of(item.kind, info?.usage) else { return nil }
+            return Budget(name: item.name, line: line)
+        }
+        guard displayedBudgets != budgets else { return }
+        displayedBudgets = budgets
+        dojo_usage_clear(app)
+        for budget in budgets {
+            let line = budget.line
+            dojo_usage_pane(app, budget.name, "\(budget.name), \(line.words)")
+            if line.windows.isEmpty {
+                dojo_usage_field(app, "", line.tone == .out ? "usage limit reached" : "usage unknown", -1, line.tone == .out ? 1 : 0)
+            }
+            for window in line.windows {
+                dojo_usage_field(app, window.name, window.amount, window.left ?? -1, window.tone >= .low ? 1 : 0)
+            }
+            if let reset = line.reset { dojo_usage_field(app, "", "back \(reset)", -1, 1) }
+        }
+    }
+
     private func refreshHeaders() {
+        refreshUsage()
         for index in items.indices {
             let item = items[index]
             let info = bus.info(item.name)

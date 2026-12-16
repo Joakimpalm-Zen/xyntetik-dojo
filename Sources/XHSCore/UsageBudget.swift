@@ -79,7 +79,7 @@ public struct UsageBudget: Equatable, Sendable {
     static func read(kind: HarnessKind, lines: [String], footer: [String]) -> UsageBudget? {
         var budget = UsageBudget()
         if kind == .codex { budget.refused = refusal(lines) }
-        for row in footer {
+        for (index, row) in footer.enumerated() {
             switch kind {
             case .codex:
                 for field in row.components(separatedBy: " · ") {
@@ -90,7 +90,15 @@ public struct UsageBudget: Equatable, Sendable {
             case .claude, .agy:
                 let fields = row.components(separatedBy: " | ")
                 if let usage = fields.first, usage.hasPrefix("Usage: 5h ") {
-                    let parts = usage.components(separatedBy: " · ")
+                    // A terminal can wrap the weekly field on either side of the separator.
+                    var joined = usage
+                    if index + 1 < footer.count {
+                        let next = footer[index + 1].trimmingCharacters(in: .whitespaces)
+                        if (usage.hasSuffix(" ·") && next.hasPrefix("week ")) || next.hasPrefix("· week ") {
+                            joined += " " + next.components(separatedBy: " | ")[0]
+                        }
+                    }
+                    let parts = joined.components(separatedBy: " · ")
                     guard let m = parts[0].wholeMatch(of: Pattern.fiveHours) else { continue }
                     budget.fiveLeft = m.1.flatMap { Int($0) }
                     budget.fiveBelowOne = m.1 == "<1"

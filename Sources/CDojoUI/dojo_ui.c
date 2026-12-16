@@ -34,6 +34,8 @@ struct DojoApp {
     GtkWidget *rows;
     GtkWidget *tabs;
     GtkWidget *tabs_view;
+    GtkWidget *usage_view;
+    GtkWidget *usage;
     GtkWidget *all_tab;
     GtkWidget *all_count;
     GtkWidget *all_waiting;
@@ -125,6 +127,13 @@ static const char *STYLE =
     "  background: #D8D2BA; background-image: none; box-shadow: none; color: #16232A; }"
     ".dojo-tabs button:hover { background: #E1DBC5; }"
     ".dojo-tabs button:checked { background: #E8E3CD; border-color: #8F8770; }"
+    ".dojo-usage { padding: 4px 14px; background: #E8E3CD; color: #514D45; font-size: 0.88em;"
+    "  border-bottom: 1px solid #C5BEA5; }"
+    ".dojo-usage .amount { color: #16232A; }"
+    ".dojo-usage .low { color: #8C3A21; font-weight: bold; }"
+    ".dojo-usage progressbar trough { min-height: 6px; min-width: 34px; background: #C5BEA5; }"
+    ".dojo-usage progressbar progress { min-height: 6px; min-width: 0; background: #087B70; }"
+    ".dojo-usage progressbar.low progress { background: #C34D32; }"
     ".dojo-tab-name { font-family: monospace; }"
     ".dojo-tabs button:checked .dojo-tab-name { font-weight: bold; }"
     ".dojo-label { font-family: monospace; font-size: 0.88em; color: #16232A; background: #E8E3CD;"
@@ -2171,6 +2180,13 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_box_append(GTK_BOX(column), app->problem);
     gtk_box_append(GTK_BOX(column), app->saved_bar);
     gtk_box_append(GTK_BOX(column), app->tabs_view);
+    app->usage = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 18);
+    gtk_widget_add_css_class(app->usage, "dojo-usage");
+    app->usage_view = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(app->usage_view), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(app->usage_view), app->usage);
+    gtk_widget_set_visible(app->usage_view, FALSE);
+    gtk_box_append(GTK_BOX(column), app->usage_view);
     gtk_box_append(GTK_BOX(column), app->stack);
     gtk_box_append(GTK_BOX(column), app->strips);
     gtk_window_set_child(GTK_WINDOW(app->window), column);
@@ -2217,6 +2233,40 @@ int dojo_app_run(const char *application_id, int unique, int width, int height, 
 void dojo_app_quit(DojoApp *app) {
     if (app->size_timer) { g_source_remove(app->size_timer); app->size_timer = 0; }
     if (app->window) gtk_window_destroy(GTK_WINDOW(app->window));
+}
+
+void dojo_usage_clear(DojoApp *app) {
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(app->usage))) gtk_box_remove(GTK_BOX(app->usage), child);
+    gtk_widget_set_visible(app->usage_view, FALSE);
+}
+
+void dojo_usage_pane(DojoApp *app, const char *name, const char *summary) {
+    GtkWidget *pane = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+    gtk_widget_set_tooltip_text(pane, summary);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(pane), GTK_ACCESSIBLE_PROPERTY_LABEL, summary, -1);
+    GtkWidget *title = gtk_label_new(name);
+    gtk_widget_add_css_class(title, "dojo-tab-name");
+    gtk_box_append(GTK_BOX(pane), title);
+    gtk_box_append(GTK_BOX(app->usage), pane);
+    gtk_widget_set_visible(app->usage_view, TRUE);
+}
+
+void dojo_usage_field(DojoApp *app, const char *window, const char *amount, double fraction, int warn) {
+    GtkWidget *pane = gtk_widget_get_last_child(app->usage);
+    GtkWidget *field = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    if (*window) gtk_box_append(GTK_BOX(field), gtk_label_new(window));
+    if (fraction >= 0) {
+        GtkWidget *bar = gtk_progress_bar_new();
+        gtk_widget_set_valign(bar, GTK_ALIGN_CENTER);
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), fraction);
+        if (warn) gtk_widget_add_css_class(bar, "low");
+        gtk_box_append(GTK_BOX(field), bar);
+    }
+    GtkWidget *value = gtk_label_new(amount);
+    gtk_widget_add_css_class(value, warn ? "low" : "amount");
+    gtk_box_append(GTK_BOX(field), value);
+    gtk_box_append(GTK_BOX(pane), field);
 }
 
 void dojo_app_set_problem(DojoApp *app, const char *text) {

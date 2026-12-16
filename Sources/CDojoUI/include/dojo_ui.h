@@ -121,6 +121,11 @@ void dojo_app_set_painting(DojoApp *app, int paints);
 // The frames the window has rendered since it opened (its popovers' too), for the launch proof.
 unsigned long dojo_app_frames(DojoApp *app);
 // A line under the title bar for what the owner should see; empty hides it.
+// The horizontally scrollable row of live budgets. Labels are plain text.
+void dojo_usage_clear(DojoApp *app);
+void dojo_usage_pane(DojoApp *app, const char *name, const char *summary);
+void dojo_usage_field(DojoApp *app, const char *window, const char *amount, double fraction, int warn);
+
 void dojo_app_set_problem(DojoApp *app, const char *text);
 // The bar that offers the panes of the last run; empty hides it.
 void dojo_app_set_saved(DojoApp *app, const char *text);

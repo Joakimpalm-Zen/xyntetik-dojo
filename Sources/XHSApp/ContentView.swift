@@ -46,6 +46,7 @@ struct ContentView: View {
             } else {
                 // The overview tab is the grid; every pane has a tab of its own that fills the window.
                 TabStrip(agents: agents)
+                UsageStrip(agents: agents)
                 if let selected = agents.first(where: { model.shown == .pane($0.id) }) {
                     PaneCell(item: selected).id(selected.id).padding(Theme.paneGap)
                 } else {
@@ -205,6 +206,57 @@ struct TabStrip: View {
         .font(.callout)
         .background(Paper(tone: Theme.bg, density: 0.6))
         .overlay(alignment: .bottom) { Rectangle().fill(Color(Theme.rule)).frame(height: Theme.ruleWidth) }
+    }
+}
+
+struct UsageStrip: View {
+    @EnvironmentObject private var model: AppModel
+    let agents: [AppModel.Item]
+
+    private func ink(_ tone: UsageLine.Tone) -> Color {
+        tone >= .low ? Color(Theme.coralInk) : tone == .unknown ? Color(Theme.muted) : Color(Theme.ink)
+    }
+
+    var body: some View {
+        let lines = agents.compactMap { item -> (AppModel.Item, UsageLine)? in
+            let info = model.bus.info(item.name)
+            guard info?.state != .exited else { return nil }
+            return UsageLine.of(item.kind, info?.usage).map { (item, $0) }
+        }
+        if !lines.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 18) {
+                    ForEach(lines, id: \.0.id) { item, line in
+                        HStack(spacing: 7) {
+                            Text(item.name).font(.system(.caption, design: .monospaced)).foregroundStyle(Color(Theme.muted))
+                            if line.windows.isEmpty {
+                                Text(line.tone == .out ? "usage limit reached" : "usage unknown").foregroundStyle(ink(line.tone))
+                            }
+                            ForEach(line.windows, id: \.name) { window in
+                                HStack(spacing: 4) {
+                                    Text(window.name).foregroundStyle(Color(Theme.muted))
+                                    if let left = window.left {
+                                        ZStack(alignment: .leading) {
+                                            Capsule().strokeBorder(Color(Theme.line), lineWidth: 1)
+                                            Capsule().fill(Color(window.tone >= .low ? Theme.coral : Theme.teal)).frame(width: 34 * CGFloat(left))
+                                        }
+                                        .frame(width: 34, height: 6)
+                                    }
+                                    Text(window.amount).fontWeight(window.tone >= .low ? .bold : .medium).foregroundStyle(ink(window.tone))
+                                }
+                            }
+                            if let reset = line.reset, line.tone >= .low { Text("back \(reset)").foregroundStyle(Color(Theme.coralInk)) }
+                        }
+                        .help("\(item.name): \(line.words)")
+                        .accessibilityElement(children: .ignore).accessibilityLabel("\(item.name), \(line.words)")
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 5)
+            }
+            .font(.caption)
+            .background(Paper(tone: Theme.surface, density: 0.6))
+            .overlay(alignment: .bottom) { Rectangle().fill(Color(Theme.line)).frame(height: 1) }
+        }
     }
 }
 
