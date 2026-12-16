@@ -395,7 +395,9 @@ public final class BusServer {
         let fd = connection.fd
         connection.writing = true
         let bytes = [UInt8](HTTPRequest.response(status: status, body: body))
-        DispatchQueue.global().async {
+        // A thread of the answer's own, and not a block on the shared queue: such a block runs when one
+        // of that queue's threads is free, and with all of them taken no pane got an answer from the bus.
+        Thread.detachNewThread {
             var sent = 0
             var readable = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
             while sent < bytes.count {
