@@ -125,7 +125,7 @@ def close_unasked(hands, shown, ours):
         failed("the app ended with status %d when its window was closed" % status)
 
 
-def on_this_machine(dojo, env, display, plan, folder, hands):
+def on_this_machine(dojo, cli, env, display, plan, folder, hands):
     ours, plans = os.path.join(folder, "dojo.json"), os.path.join(folder, "plan.json")
     shown = start(dojo, env, display, plan, ours, plans)
     try:
@@ -162,6 +162,21 @@ def on_this_machine(dojo, env, display, plan, folder, hands):
         hands.click(place(plans, "cancel", "the editor has no Cancel button"))
         wait_for(ours, lambda s: s["unsavedInThePlan"] == "" and UNSAVED not in s["problem"],
                  "after Cancel the window still says an edit is unsaved")
+
+        # A question added by a worker while the plan is open appears in Needs you.
+        # Check the result through the command that wrote it, using the same scratch plan.
+        def command(*words):
+            return subprocess.check_output([cli, *words], text=True,
+                                           env=dict(env, BOCKA_STORE=plan))
+
+        command("set", "A2", "--as", "test", "owner_decision=Which version?", "owner_options=Use the draft :: Ready now | Wait")
+        hands.press("3", held="Control_L")
+        hands.click(place(plans, "answer", "Needs you did not show the new question"))
+        wait_for(plans, lambda s: "answer" not in s["where"], "the answered question was still offered")
+        answer = command("show", "A2")
+        if "Owner's answer" not in answer or "Use the draft (asked: Which version?)" not in answer:
+            failed("the command did not see the answer from the plan tab")
+        print("%s: the plan showed a new question and the command read back the answer" % NAME)
 
         # Nothing unsaved now, the session still running: the question about it.
         hands.click(place(ours, "close", "the window has no close button"))
@@ -298,7 +313,7 @@ def main():
             hands = Hands(display)
         except OSError as error:
             skipped("real clicks and keys cannot be sent here: %s" % error, required)
-        on_this_machine(dojo, env, display, plan, folder, hands)
+        on_this_machine(dojo, cli, env, display, plan, folder, hands)
         on_a_silent_host(dojo, cli, env, display, folder, hands)
         print("%s: ok" % NAME)
     finally:
