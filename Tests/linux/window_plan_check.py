@@ -96,11 +96,11 @@ def wait_for(path, what, said, seconds=15):
 
 
 def start(dojo, env, display, plan, ours, plans, more=None):
-    words = [dojo]
-    if shutil.which("dbus-run-session"):
-        words = ["dbus-run-session", "--"] + words
-    shown = subprocess.Popen(words, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    # Drive the actual window process. A wrapper terminated during cleanup can
+    # leave its private bus and desktop services holding file watches.
+    shown = subprocess.Popen([dojo], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              env=dict(env, DISPLAY=display, GDK_BACKEND="x11", GSK_RENDERER="cairo",
+                                      DBUS_SESSION_BUS_ADDRESS="disabled:", GTK_A11Y="none", GIO_USE_VFS="local",
                                       GTK_IM_MODULE="gtk-im-context-simple", DOJO_SMOKE="1", DOJO_SMOKE_DRIVEN="1",
                                       DOJO_SMOKE_PLAN=plan, DOJO_PORT=os.environ.get("DOJO_CHECK_PORT", "7793"),
                                       DOJO_TEST_STATE=ours, BOCKA_TEST_STATE=plans, BOCKA_TEST_WHERE="1", **(more or {})))

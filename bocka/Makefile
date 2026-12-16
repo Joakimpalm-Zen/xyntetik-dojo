@@ -49,7 +49,7 @@ test: build
 linux-window-check: build
 ifeq ($(HOST_OS),Linux)
 	$(CC) -ffunction-sections -ISources/CBockaGTK/include Tests/gtk/watcher_check.c Sources/CBockaGTK/bocka_gtk.c \
-	    -Wl,--gc-sections,--wrap=lstat,--wrap=readdir $$(pkg-config --cflags --libs gtk4) -lm -o .build/watcher-check
+	    -Wl,--gc-sections,--wrap=lstat,--wrap=readdir,--wrap=inotify_init1 $$(pkg-config --cflags --libs gtk4) -lm -o .build/watcher-check
 	.build/watcher-check
 endif
 	python3 Tests/gtk/window_thread_check.py $$(swift build -c release --show-bin-path) $(if $(REQUIRED),--required,)

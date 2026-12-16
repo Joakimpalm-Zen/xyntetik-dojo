@@ -1194,6 +1194,7 @@ struct BockaWatcher {
     int fd;
     guint fd_source;
     guint debounce_source;
+    guint retry_source;
     char *root;
     GHashTable *wd_to_path;
     void *ctx;
@@ -1203,10 +1204,19 @@ struct BockaWatcher {
 
 static const uint32_t WATCH_MASK = IN_CLOSE_WRITE | IN_MOVED_TO | IN_MOVED_FROM | IN_CREATE | IN_DELETE | IN_MODIFY;
 
+static gboolean watcher_retry(gpointer data);
+
+static void watcher_missing(BockaWatcher *w) {
+    if (!w->retry_source) w->retry_source = g_timeout_add_seconds(5, watcher_retry, w);
+}
+
 static void watcher_add_tree(BockaWatcher *w, const char *dir_path, int depth) {
     if (depth > 4) return;
     int wd = inotify_add_watch(w->fd, dir_path, WATCH_MASK);
-    if (wd < 0) return;
+    if (wd < 0) {
+        watcher_missing(w);
+        return;
+    }
     g_hash_table_replace(w->wd_to_path, GINT_TO_POINTER(wd), g_strdup(dir_path));
 
     DIR *d = opendir(dir_path);
@@ -1268,25 +1278,45 @@ static gboolean watcher_on_readable(gint fd, GIOCondition cond, gpointer user_da
     return G_SOURCE_CONTINUE;
 }
 
+static void watcher_start(BockaWatcher *w) {
+    if (w->fd < 0) {
+        w->fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+        if (w->fd < 0) {
+            watcher_missing(w);
+            return;
+        }
+        w->fd_source = g_unix_fd_add(w->fd, G_IO_IN, watcher_on_readable, w);
+    }
+    watcher_add_tree(w, w->root, 0);
+}
+
+// A full inotify quota must not freeze the inbox. Refresh through the normal
+// background reader while coverage is missing and once after it is restored.
+static gboolean watcher_retry(gpointer data) {
+    BockaWatcher *w = data;
+    w->retry_source = 0;
+    watcher_start(w);
+    if (w->on_change) w->on_change(w->ctx);
+    return G_SOURCE_REMOVE;
+}
+
 BockaWatcher *bocka_watcher_new(const char *root_path, void *ctx, BockaVoidFn on_change, BockaFreeFn free_ctx) {
     if (!root_path) return NULL;
-    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-    if (fd < 0) return NULL;
     BockaWatcher *w = g_new0(BockaWatcher, 1);
-    w->fd = fd;
+    w->fd = -1;
     w->root = g_strdup(root_path);
     w->wd_to_path = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
     w->ctx = ctx;
     w->on_change = on_change;
     w->free_ctx = free_ctx;
-    watcher_add_tree(w, root_path, 0);
-    w->fd_source = g_unix_fd_add(fd, G_IO_IN, watcher_on_readable, w);
+    watcher_start(w);
     return w;
 }
 
 void bocka_watcher_free(BockaWatcher *w) {
     if (!w) return;
     if (w->debounce_source) g_source_remove(w->debounce_source);
+    if (w->retry_source) g_source_remove(w->retry_source);
     if (w->fd_source) g_source_remove(w->fd_source);
     if (w->fd >= 0) close(w->fd);
     g_hash_table_destroy(w->wd_to_path);

@@ -2,6 +2,7 @@
 // and unknown types. Only the unknown entries need a separate lookup.
 #include "bocka_gtk.h"
 #include <dirent.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -21,6 +22,24 @@ int __wrap_lstat(const char *path, struct stat *info) {
     return __real_lstat(path, info);
 }
 
+static int unavailable, changes, released;
+int __real_inotify_init1(int);
+int __wrap_inotify_init1(int flags) {
+    if (!unavailable) return __real_inotify_init1(flags);
+    errno = EMFILE;
+    return -1;
+}
+
+static void changed(void *ctx) { ++changes; }
+static void release(void *ctx) { ++released; }
+
+static void advance_timer(BockaWatcher *watcher) {
+    GSource *source = g_main_context_find_source_by_user_data(NULL, watcher);
+    g_assert_nonnull(source);
+    g_source_set_ready_time(source, 0);
+    g_main_context_iteration(NULL, FALSE);
+}
+
 int main(void) {
     char *root = g_dir_make_tmp("watch-test-XXXXXX", NULL);
     g_assert_nonnull(root);
@@ -34,6 +53,32 @@ int main(void) {
     BockaWatcher *watcher = bocka_watcher_new(root, NULL, NULL, NULL);
     g_assert_nonnull(watcher);
     bocka_watcher_free(watcher);
+    g_assert_cmpint(file_checks, ==, 0);
+    g_assert_cmpint(unknown_checks, ==, 1);
+
+    // Exhausted instance quota must not leave the plan permanently stale.
+    unavailable = 1;
+    watcher = bocka_watcher_new(root, &changes, changed, release);
+    g_assert_nonnull(watcher);
+    advance_timer(watcher);
+    g_assert_cmpint(changes, ==, 1);
+    unavailable = 0;
+    advance_timer(watcher);
+    g_assert_cmpint(changes, ==, 2);
+    g_assert_cmpint(unknown_checks, ==, 2);
+    bocka_watcher_free(watcher);
+    g_assert_cmpint(released, ==, 1);
+
+    // Closing a plan while waiting must also cancel its pending refresh.
+    unavailable = 1;
+    watcher = bocka_watcher_new(root, &changes, changed, release);
+    g_assert_nonnull(watcher);
+    GSource *pending = g_source_ref(g_main_context_find_source_by_user_data(NULL, watcher));
+    bocka_watcher_free(watcher);
+    g_assert_true(g_source_is_destroyed(pending));
+    g_source_unref(pending);
+    g_assert_cmpint(released, ==, 2);
+
     for (int i = 0; i < 100; ++i) {
         char *path = g_strdup_printf("%s/%d.md", root, i);
         unlink(path);
@@ -43,6 +88,4 @@ int main(void) {
     rmdir(root);
     g_free(nested);
     g_free(root);
-    g_assert_cmpint(file_checks, ==, 0);
-    g_assert_cmpint(unknown_checks, ==, 1);
 }
