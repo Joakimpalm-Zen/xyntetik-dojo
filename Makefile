@@ -55,6 +55,7 @@ endif
 #   make contracts BOCKA=/path/to/bocka DESHI=/path/to/deshi
 contracts:
 	DOJO_CONTRACT_REQUIRED=1 DOJO_CONTRACT_BOCKA="$(BOCKA)" DOJO_CONTRACT_DESHI="$(DESHI)" swift test --filter ContractTests
+	DOJO_CONTRACT_BOCKA="$(BOCKA)" DESHI_BIN="$(DESHI)" python3 Tests/issue_worker.py
 
 # What an older build of a program left is met by the newer one: a plan, a saved session.
 #   make upgrade-checks BOCKA=/new/bocka OLD_BOCKA=/older/bocka DESHI=/new/deshi OLD_DESHI=/older/deshi

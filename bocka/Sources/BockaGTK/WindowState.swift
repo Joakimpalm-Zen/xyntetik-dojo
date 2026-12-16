@@ -81,6 +81,7 @@ final class WindowState {
         ("edit", "bocka-quiet", "Edit", 0),
         ("save", "bocka-primary", "Save", 0),
         ("cancel", "bocka-quiet", "Cancel", 0),
+        ("worker", "bocka-quiet", "Start Deshi", 0),
         ("answer", "bocka-answer-row-strong", "", 0),
     ]
 

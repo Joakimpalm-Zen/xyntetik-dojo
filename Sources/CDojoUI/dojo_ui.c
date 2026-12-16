@@ -94,6 +94,7 @@ struct DojoPane {
     GtkWidget *state_word;
     GtkWidget *term;
     GtkWidget *tab;
+    GtkWidget *tab_group;
     GtkWidget *tab_dot;
     GtkWidget *tab_name;
     GtkWidget *tab_label;
@@ -548,8 +549,8 @@ static void reflow(DojoApp *app) {
     for (guint i = 0; i < list->len; i++) {
         DojoPane *pane = g_ptr_array_index(list, i);
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(pane->tab), pane == solo(app));
-        gtk_box_reorder_child_after(GTK_BOX(app->tabs), pane->tab,
-                                    i == 0 ? app->all_tab : ((DojoPane *)g_ptr_array_index(list, i - 1))->tab);
+        gtk_box_reorder_child_after(GTK_BOX(app->tabs), pane->tab_group,
+                                    i == 0 ? app->all_tab : ((DojoPane *)g_ptr_array_index(list, i - 1))->tab_group);
     }
     g_ptr_array_free(list, TRUE);
     count_panes(app);
@@ -597,7 +598,8 @@ static GtkWidget *test_find_class(GtkWidget *widget, const char *css_class) {
 int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     GtkWidget *widget = NULL;
     if (!app->window) return 0;
-    if (g_strcmp0(what, "planTab") == 0) widget = app->plan_tab;
+    if (g_strcmp0(what, "issue") == 0) widget = test_find_class(app->tabs, "dojo-issue");
+    else if (g_strcmp0(what, "planTab") == 0) widget = app->plan_tab;
     else if (g_strcmp0(what, "allTab") == 0) widget = app->all_tab;
     else if (g_strcmp0(what, "pane") == 0) {
         GPtrArray *list = app->panes;
@@ -1262,7 +1264,9 @@ static void build_cell(DojoPane *pane) {
     gtk_box_append(GTK_BOX(tab_row), pane->tab_mark);
     gtk_button_set_child(GTK_BUTTON(pane->tab), tab_row);
     g_signal_connect(pane->tab, "clicked", G_CALLBACK(on_pane_tab_clicked), pane);
-    gtk_box_append(GTK_BOX(app->tabs), pane->tab);
+    pane->tab_group = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_box_append(GTK_BOX(pane->tab_group), pane->tab);
+    gtk_box_append(GTK_BOX(app->tabs), pane->tab_group);
 }
 
 DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallbacks callbacks) {
@@ -1289,6 +1293,20 @@ DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallb
 
 void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length) {
     if (pane->live) vte_terminal_feed(VTE_TERMINAL(pane->term), bytes, (gssize)length);
+}
+
+static void on_issue_clicked(GtkButton *button, gpointer data) {
+    DojoPane *pane = data;
+    if (pane->cb.issue) pane->cb.issue(pane->cb.ctx);
+}
+
+void dojo_pane_link(DojoPane *pane, const char *id) {
+    GtkWidget *button = gtk_button_new_with_label(id);
+    gtk_widget_add_css_class(button, "dojo-issue");
+    gtk_widget_set_tooltip_text(button, "Open this item in Bocka");
+    gtk_widget_set_focusable(button, FALSE);
+    g_signal_connect(button, "clicked", G_CALLBACK(on_issue_clicked), pane);
+    gtk_box_append(GTK_BOX(pane->tab_group), button);
 }
 
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
@@ -1377,7 +1395,7 @@ void dojo_pane_remove(DojoPane *pane) {
     g_ptr_array_remove(app->panes, pane);
     GtkWidget *parent = gtk_widget_get_parent(pane->box);
     if (parent) gtk_box_remove(GTK_BOX(parent), pane->box);
-    if (pane->tab) gtk_box_remove(GTK_BOX(app->tabs), pane->tab);
+    if (pane->tab_group) gtk_box_remove(GTK_BOX(app->tabs), pane->tab_group);
     // Its tab goes with it; the grid shows what is left.
     if (solo(app) == pane) app->shown = (DojoShown){DOJO_SHOWN_ALL, NULL};
     if (app->key_pane == pane) app->key_pane = NULL;

@@ -34,6 +34,7 @@ final class LinuxPane: PaneIO {
     var onCoordinator: ((Bool) -> Void)?
     var onSetRead: ((String, Bool) -> Void)?
     /// A Runner strip's Reopen.
+    private var onIssue: (() -> Void)?
     var onReopen: (() -> Void)?
     /// The program in the pane put text on the clipboard (OSC 52).
     var onClipboard: ((String) -> Void)?
@@ -108,6 +109,10 @@ final class LinuxPane: PaneIO {
             let name = String(cString: other)
             MainActor.assumeIsolated { LinuxPane.from(ctx).onSetRead?(name, allowed != 0) }
         }
+        callbacks.issue = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).onIssue?() }
+        }
         callbacks.reopen = { ctx in
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxPane.from(ctx).onReopen?() }
@@ -125,6 +130,11 @@ final class LinuxPane: PaneIO {
         process.terminate()
         if let ui { dojo_pane_remove(ui) }
         ui = nil
+    }
+
+    func link(_ id: String, action: @escaping () -> Void) {
+        onIssue = action
+        if let ui { dojo_pane_link(ui, id) }
     }
 
     func focus() {

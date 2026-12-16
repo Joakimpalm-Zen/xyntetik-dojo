@@ -54,6 +54,8 @@ This repository also contains [Bocka](bocka/README.md) for managing a shared pla
 
 Open **Bocka** in the tab strip to work on the plan selected with `bocka use`. You can also choose a plan from that tab. On macOS press **Command+B** for the plan and **Command+1** for the pane grid. On Linux use **Alt+B** and **Alt+1**. Dojo checks for unsaved plan edits before it asks about closing running sessions.
 
+To work on a Bocka item, select it, choose **Start Deshi** and confirm the local checkout. A matching recent checkout is suggested when the item or its project names a repository. The new pane uses normal permission prompts. Its item button takes you back to the original item while that plan is open. The session gets `BOCKA_STORE` and `BOCKA_ITEM`, so `bocka show "$BOCKA_ITEM"` reads the linked item. Starting the pane does not claim it.
+
 Run `make test-all` to test the three components and their interfaces. The offline parity check uses Pi 1.7.0. The suite uses temporary plans and sessions, and a stand-in model server.
 
 ### macOS

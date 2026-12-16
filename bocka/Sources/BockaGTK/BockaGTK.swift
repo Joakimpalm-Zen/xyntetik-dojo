@@ -60,6 +60,30 @@ public final class BockaPlanPart {
         part.start()
     }
 
+    public func selectedItem() -> WorkerItem? {
+        let model = part.model
+        guard let id = model.selectedItem, let item = model.store.item(id),
+              let address = model.session?.plan.text ?? model.storeURL?.path else { return nil }
+        return WorkerItem(item: item, store: address, config: model.config)
+    }
+
+    /// The same ID can exist in two plans. Never navigate by ID alone.
+    public func reveal(id: String, store: String) -> Bool {
+        let model = part.model
+        guard (model.session?.plan.text ?? model.storeURL?.path) == store,
+              model.store.item(id) != nil else { return false }
+        model.openInPlace(id)
+        return true
+    }
+
+    public func addWorkerButton(_ action: @escaping () -> Void) {
+        Gtk.append(part.bar, Gtk.button("Start Deshi", tooltip: "Choose a checkout for the selected item", action: action))
+    }
+
+    public func chooseCheckout(title: String, initial: String?, chosen: @escaping (String) -> Void) {
+        part.chooseCheckout(title: title, initial: initial, chosen: chosen)
+    }
+
     /// Gives the plan the keys, for when the app turns to it: nothing else in the window has them then.
     public func takeFocus() {
         gtk_widget_grab_focus(part.content)

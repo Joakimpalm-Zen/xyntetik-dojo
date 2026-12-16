@@ -1002,11 +1002,16 @@ static void on_folder_picked(GObject *source, GAsyncResult *res, gpointer user_d
     g_object_unref(source);
 }
 
-void bocka_pick_folder(GtkWindow *parent, const char *title, void *ctx, BockaStrFn cb, BockaFreeFn free_ctx) {
+void bocka_pick_folder(GtkWindow *parent, const char *title, const char *initial, void *ctx, BockaStrFn cb, BockaFreeFn free_ctx) {
     GtkFileDialog *dialog = gtk_file_dialog_new();
     if (title) gtk_file_dialog_set_title(dialog, title);
     CallbackBox *box = callback_box_new(ctx, free_ctx);
     box->fn1 = (void *)cb;
+    if (initial) {
+        GFile *folder = g_file_new_for_path(initial);
+        gtk_file_dialog_set_initial_folder(dialog, folder);
+        g_object_unref(folder);
+    }
     gtk_file_dialog_select_folder(dialog, parent, NULL, on_folder_picked, box);
 }
 

@@ -132,9 +132,10 @@ public struct SavedPane: Codable, Equatable, Sendable {
     /// The owner's coordinator (D21.2), and the panes this one may read as a worker.
     public let coordinator: Bool
     public let mayRead: [String]
+    public let issue: IssueLink?
 
     public init(kind: HarnessKind, host: String, directory: String, name: String, unrestricted: Bool, unattended: Bool = false, session: String?,
-                coordinator: Bool = false, mayRead: [String] = []) {
+                coordinator: Bool = false, mayRead: [String] = [], issue: IssueLink? = nil) {
         self.kind = kind
         self.host = host
         self.directory = directory
@@ -145,12 +146,13 @@ public struct SavedPane: Codable, Equatable, Sendable {
         self.session = session
         self.coordinator = coordinator
         self.mayRead = mayRead
+        self.issue = kind == .deshi && host.isEmpty && issue?.valid == true ? issue : nil
     }
 
     // Until D21.1 a pane recorded `askFirst`, the opposite tick, with false meaning "no prompts". A file
     // written then reopens each pane the way it ran. Both keys are written, so an earlier build can still
     // read the file.
-    private enum CodingKeys: String, CodingKey { case kind, host, directory, name, unrestricted, unattended, askFirst, session, coordinator, mayRead }
+    private enum CodingKeys: String, CodingKey { case kind, host, directory, name, unrestricted, unattended, askFirst, session, coordinator, mayRead, issue }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -164,7 +166,8 @@ public struct SavedPane: Codable, Equatable, Sendable {
                       unattended: c.decodeIfPresent(Bool.self, forKey: .unattended) ?? false,
                       session: c.decodeIfPresent(String.self, forKey: .session),
                       coordinator: c.decodeIfPresent(Bool.self, forKey: .coordinator) ?? false,
-                      mayRead: c.decodeIfPresent([String].self, forKey: .mayRead) ?? [])
+                      mayRead: c.decodeIfPresent([String].self, forKey: .mayRead) ?? [],
+                      issue: c.decodeIfPresent(IssueLink.self, forKey: .issue))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -177,6 +180,7 @@ public struct SavedPane: Codable, Equatable, Sendable {
         try c.encode(!unrestricted, forKey: .askFirst)
         if unattended { try c.encode(true, forKey: .unattended) }
         try c.encodeIfPresent(session, forKey: .session)
+        try c.encodeIfPresent(issue, forKey: .issue)
         // written only when set, so a file without roles stays as an earlier build wrote it
         if coordinator { try c.encode(true, forKey: .coordinator) }
         if !mayRead.isEmpty { try c.encode(mayRead, forKey: .mayRead) }

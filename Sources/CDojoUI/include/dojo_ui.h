@@ -109,6 +109,7 @@ typedef struct {
     void (*set_read)(void *ctx, const char *other, int allowed);
     // A Runner strip's Reopen: connect again and resume the session.
     void (*reopen)(void *ctx);
+    void (*issue)(void *ctx);
 } DojoPaneCallbacks;
 
 // Runs the application until its window closes. Returns its exit status. A unique application is one a
@@ -179,6 +180,7 @@ void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
 // The header and the tab: the name; the words beside it and the note before the state, both as Pango
 // markup; the state's raw name, which picks the dot's colour; the word shown for the state; and whether
 // the pane has something the owner has not seen, which marks its tab.
+void dojo_pane_link(DojoPane *pane, const char *id);
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
                           const char *state, const char *state_word, int unseen);
 // What the pane says it is working on (D15), in a capsule beside its name and, shorter, on its tab; empty

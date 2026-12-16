@@ -191,6 +191,10 @@ struct TabStrip: View {
                         Text("Bocka").bold()
                     }
                     .help("The plan (Cmd-B)")
+                    if model.shown == .bocka {
+                        Button("Start Deshi") { model.startWorker() }
+                            .help("Choose a checkout for the selected item")
+                    }
                 }
                 TabButton(selected: model.shown == .all, action: { model.show(.all) }) {
                     EnsoMark().frame(width: 12, height: 12)
@@ -209,6 +213,10 @@ struct TabStrip: View {
                         Text(item.name).font(.system(.callout, design: .monospaced)).fontWeight(selected ? .bold : .regular)
                         if let info = model.bus.info(item.name), !info.label.isEmpty { PaneLabel(info: info, compact: true) }
                         if model.finishedUnseen(item) { UnseenMark() }
+                    }
+                    if let issue = item.issue {
+                        Button(issue.id) { model.revealIssue(issue) }
+                            .help("Open this item in Bocka")
                     }
                 }
             }

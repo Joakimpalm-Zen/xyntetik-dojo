@@ -31,6 +31,7 @@ final class LinuxModel {
         let unrestricted: Bool
         let unattended: Bool
         let pane: LinuxPane
+        var issue: IssueLink? = nil
         /// The start folder as given, empty for the home folder.
         let directory: String
         /// Reopened with no session to resume. The header says so.
@@ -216,6 +217,35 @@ final class LinuxModel {
     /// edit is saved or cancelled: the line has no button of its own, and it is no longer true.
     private static let unsavedPlanEdit = "An edit in the plan is not saved. Save it or cancel it, then close the window."
 
+    private func startWorker() {
+        guard let plan, let item = plan.selectedItem() else {
+            problem = "Select a Bocka item first."
+            return
+        }
+        let recent = RecentHosts.load(state.foldersFile, valid: RecentHosts.isFolder)
+        let path = IssueLink.suggest(repos: item.repos, recent: recent)
+        plan.chooseCheckout(title: "Choose the checkout for \(item.id)", initial: path) { [weak self] path in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard self.plan?.selectedItem() == item else { self.problem = "The selected plan item changed."; return }
+                let link = IssueLink(id: item.id, store: item.store)
+                if let error = self.addPane(kind: .deshi, host: "", name: "", directory: path, issue: link) {
+                    self.problem = error
+                } else {
+                    self.problem = ""
+                    self.items.last?.pane.showAlone()
+                }
+            }
+        }
+    }
+
+    private func revealIssue(_ link: IssueLink) {
+        guard let app else { return }
+        dojo_app_show_plan(app)
+        if plan?.reveal(id: link.id, store: link.store) == true { problem = "" }
+        else { problem = "Open the original Bocka plan for \(link.id). The item is unavailable here." }
+    }
+
     /// Puts the plan on its tab. The plan is the one `bocka use` chose, as in Bocka's own window. A
     /// smoke shows none, since the plan a person chose is theirs and not a test's, unless
     /// DOJO_SMOKE_PLAN names a folder to show.
@@ -225,6 +255,9 @@ final class LinuxModel {
         let plan = BockaPlanPart(window: window, plan: smoke ? named : nil)
         self.plan = plan
         // The widgets are Bocka's, made through its own way to GTK: they cross as pointers without a type.
+        plan.addWorkerButton { [weak self] in
+            MainActor.assumeIsolated { self?.startWorker() }
+        }
         dojo_app_set_plan(app, plan.bar, plan.content)
     }
 
@@ -296,7 +329,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "allTab", "pane", "close"] {
+        for what in ["planTab", "allTab", "pane", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
@@ -719,10 +752,11 @@ final class LinuxModel {
     /// `directory` is the start folder: here it must exist (~ is expanded); on a host it is passed as typed.
     @discardableResult
     func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String = "",
-                 unrestricted: Bool = false, unattended: Bool = false, session: String? = nil, reopened: Bool = false, claiming saved: String? = nil) -> String? {
+                 unrestricted: Bool = false, unattended: Bool = false, session: String? = nil, reopened: Bool = false, claiming saved: String? = nil, issue: IssueLink? = nil) -> String? {
         let (unrestricted, unattended) = Permissions.launchModes(kind, unrestricted: unrestricted, unattended: unattended)
         guard let app else { return "The window is not up yet." }
         let host = rawHost.trimmingCharacters(in: .whitespaces)
+        if let issue, !issue.valid || !host.isEmpty || kind != .deshi { return "Invalid plan link for this pane." }
         if !host.isEmpty, !Hosts.isValid(host) {
             return "Host is an ssh destination such as box or user@box."
         }
@@ -777,6 +811,7 @@ final class LinuxModel {
             guard let self, let pane else { return }
             self.setRead(pane.paneName, of: other, allowed: allowed)
         }
+        if let issue { pane.link(issue.id) { [weak self] in self?.revealIssue(issue) } }
         pane.onReopen = { [weak self, weak pane] in
             guard let self, let pane, let item = self.items.first(where: { $0.pane === pane }) else { return }
             self.reopen(item)
@@ -792,7 +827,7 @@ final class LinuxModel {
         tokens[name] = token
         if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { _ = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, pane: pane, directory: directory))
+        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, pane: pane, issue: issue, directory: directory))
         if let session { bus.setSession(name, session) }
         if let saved, let index = lastPanes.firstIndex(where: { $0.name == saved }) { lastPanes.remove(at: index) }
         savePanes()
@@ -875,7 +910,7 @@ final class LinuxModel {
                                   token: token, runnerModel: model, loginShell: loginShell, remoteShell: remoteShell,
                                   directory: directory, unrestricted: unrestricted, unattended: unattended, remotePort: remotePort, session: session,
                                   runnerForward: runnerForward, runnerURL: piRunnerURL, msysBash: msysBash,
-                                  runnerHome: state.runnerHome.path))
+                                  runnerHome: state.runnerHome.path, issue: items.first { $0.pane === pane }?.issue))
     }
 
     private func start(_ pane: LinuxPane, _ plan: LaunchPlan) {
@@ -993,7 +1028,7 @@ final class LinuxModel {
             SavedPane(kind: item.kind, host: bus.info(item.name)?.host ?? "", directory: item.directory, name: item.name,
                       unrestricted: item.unrestricted, unattended: item.unattended, session: bus.sessionId(item.name),
                       coordinator: bus.coordinatorName == item.name,
-                      mayRead: Set(bus.info(item.name)?.reads ?? []).union(pendingReads[item.name] ?? []).sorted())
+                      mayRead: Set(bus.info(item.name)?.reads ?? []).union(pendingReads[item.name] ?? []).sorted(), issue: item.issue)
         }
         SavedPanes.save(opened + lastPanes, to: state.panesFile)
     }
@@ -1013,7 +1048,7 @@ final class LinuxModel {
         keepingList = true
         for pane in panes {
             if let trouble = addPane(kind: pane.kind, host: pane.host, name: pane.name, directory: pane.directory,
-                                     unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, reopened: true, claiming: pane.name) {
+                                     unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, reopened: true, claiming: pane.name, issue: pane.issue) {
                 errors.append("\(pane.name): \(trouble)")
             } else {
                 restored.append(pane)
@@ -1059,7 +1094,7 @@ final class LinuxModel {
         lastPanes = lastPanes.map { pane in
             SavedPane(kind: pane.kind, host: pane.host, directory: pane.directory, name: pane.name,
                       unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, coordinator: pane.coordinator,
-                      mayRead: pane.mayRead.compactMap(transform))
+                      mayRead: pane.mayRead.compactMap(transform), issue: pane.issue)
         }
     }
 
@@ -1120,7 +1155,7 @@ final class LinuxModel {
         keepingList = true
         close(item.name, preservingPendingReads: true)
         if let trouble = addPane(kind: item.kind, host: host, name: item.name, directory: item.directory, unrestricted: item.unrestricted, unattended: item.unattended,
-                                 session: session, reopened: true) {
+                                 session: session, reopened: true, issue: item.issue) {
             discardPendingReads(for: item.name)
             keepingList = wasKeeping
             problem = "\(item.name): \(trouble)"

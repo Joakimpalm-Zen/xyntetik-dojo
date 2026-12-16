@@ -501,6 +501,10 @@ final class PlanPart {
 
     // MARK: - Folder pickers
 
+    func chooseCheckout(title: String, initial: String?, chosen: @escaping (String) -> Void) {
+        Gtk.pickFolder(parent: wPtr, title: title, initial: initial, chosen)
+    }
+
     private func chooseFolder() {
         Gtk.pickFolder(parent: wPtr, title: "Choose a plan folder") { [weak self] path in
             self?.model.open(URL(fileURLWithPath: path), remember: true)

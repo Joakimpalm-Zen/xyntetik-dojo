@@ -121,6 +121,20 @@ public enum BockaHost {
         }
     }
 
+    public static func selectedItem(_ model: AppModel) -> WorkerItem? {
+        guard let id = model.selectedItem, let item = model.store.item(id),
+              let address = model.session?.plan.text ?? model.storeURL?.path else { return nil }
+        return WorkerItem(item: item, store: address, config: model.config)
+    }
+
+    /// The same ID can exist in two plans. Never navigate by ID alone.
+    public static func reveal(_ model: AppModel, id: String, store: String) -> Bool {
+        guard (model.session?.plan.text ?? model.storeURL?.path) == store,
+              model.store.item(id) != nil else { return false }
+        model.openInPlace(id)
+        return true
+    }
+
     /// The plan's keys: the plain letters (a status letter, Escape) and the command keys that are the
     /// plan's alone (`PlanKeys`). Once for a model. They act only while the focus stands in the plan's
     /// part of its window; every other key is the app's.

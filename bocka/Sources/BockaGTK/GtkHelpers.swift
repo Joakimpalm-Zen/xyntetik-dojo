@@ -237,9 +237,9 @@ enum Gtk {
         }, { releaseBox($0, as: VoidBox.self) })
     }
 
-    static func pickFolder(parent: UnsafeMutablePointer<GtkWindow>?, title: String, _ fn: @escaping (String) -> Void) {
+    static func pickFolder(parent: UnsafeMutablePointer<GtkWindow>?, title: String, initial: String? = nil, _ fn: @escaping (String) -> Void) {
         let ptr = Unmanaged.passRetained(StrBox(fn)).toOpaque()
-        bocka_pick_folder(parent, title, ptr, { p, s in
+        bocka_pick_folder(parent, title, initial, ptr, { p, s in
             guard let p, let s else { return }
             Unmanaged<StrBox>.fromOpaque(p).takeUnretainedValue().fn(String(cString: s))
         }, { releaseBox($0, as: StrBox.self) })

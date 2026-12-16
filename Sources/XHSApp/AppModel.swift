@@ -59,6 +59,7 @@ final class AppModel: NSObject, ObservableObject {
         let unrestricted: Bool
         let unattended: Bool
         let view: TerminalPane
+        var issue: IssueLink? = nil
         /// The start folder as given, empty for the home folder.
         let directory: String
         /// Reopened with no session to resume. The header says so: the harness clears the terminal when it draws.
@@ -453,18 +454,49 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     /// Adds a pane and starts its harness. Returns a message for the picker when the input is not usable.
+    func startWorker() {
+        guard let plan, let item = BockaHost.selectedItem(plan) else {
+            problem = "Select a Bocka item first."
+            return
+        }
+        let picker = NSOpenPanel()
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.message = "Choose the checkout for \(item.id)"
+        picker.prompt = "Start Deshi"
+        if let path = IssueLink.suggest(repos: item.repos, recent: recentFolders) {
+            picker.directoryURL = URL(fileURLWithPath: path)
+        }
+        guard picker.runModal() == .OK, let url = picker.url else { return }
+        guard BockaHost.selectedItem(plan) == item else { problem = "The selected plan item changed."; return }
+        let link = IssueLink(id: item.id, store: item.store)
+        if let error = addPane(kind: .deshi, host: "", name: "", directory: url.path, issue: link) {
+            problem = error
+        } else if let last = items.last {
+            problem = ""
+            show(.pane(last.id))
+        }
+    }
+
+    func revealIssue(_ link: IssueLink) {
+        show(.bocka)
+        if let plan, BockaHost.reveal(plan, id: link.id, store: link.store) { problem = "" }
+        else { problem = "Open the original Bocka plan for \(link.id). The item is unavailable here." }
+    }
+
     /// `directory` is the start folder: on this Mac it must exist (~ is expanded); on a host it is passed as typed.
     @discardableResult
     func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String = "", unrestricted: Bool = false, unattended: Bool = false,
-                 session: String? = nil, reopened: Bool = false) -> String? {
+                 session: String? = nil, reopened: Bool = false, issue: IssueLink? = nil) -> String? {
         addPane(kind: kind, host: rawHost, name: rawName, directory: rawDirectory, unrestricted: unrestricted, unattended: unattended,
-                session: session, reopened: reopened, claiming: nil)
+                session: session, reopened: reopened, claiming: nil, issue: issue)
     }
 
     private func addPane(kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String,
-                         unrestricted: Bool, unattended: Bool = false, session: String?, reopened: Bool, claiming saved: String?) -> String? {
+                         unrestricted: Bool, unattended: Bool = false, session: String?, reopened: Bool, claiming saved: String?, issue: IssueLink? = nil) -> String? {
         let (unrestricted, unattended) = Permissions.launchModes(kind, unrestricted: unrestricted, unattended: unattended)
         let host = rawHost.trimmingCharacters(in: .whitespaces)
+        if let issue, !issue.valid || !host.isEmpty || kind != .deshi { return "Invalid plan link for this pane." }
         if !host.isEmpty, !Hosts.isValid(host) {
             return "Host is an ssh destination such as box or user@box."
         }
@@ -508,7 +540,7 @@ final class AppModel: NSObject, ObservableObject {
         tokens[name] = token
         if !host.isEmpty { recentHosts = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { recentFolders = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, view: view, directory: directory))
+        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, view: view, issue: issue, directory: directory))
         syncPowerHold()
         if let session { bus.setSession(name, session) }
         if let saved, let index = lastPanes.firstIndex(where: { $0.name == saved }) { lastPanes.remove(at: index) }
@@ -585,7 +617,8 @@ final class AppModel: NSObject, ObservableObject {
                                   token: token, runnerModel: model, loginShell: loginShell, remoteShell: remoteShell,
                                   directory: directory, unrestricted: unrestricted, unattended: unattended, remotePort: remotePort, session: session,
                                   runnerForward: runnerForward, runnerURL: piRunnerURL, msysBash: msysBash,
-                                  runnerHome: state.runnerHome.path, runnerTray: policy != .stage))
+                                  runnerHome: state.runnerHome.path, runnerTray: policy != .stage,
+                                  issue: items.first { $0.view === view }?.issue))
     }
 
     private func start(_ view: TerminalPane, _ plan: LaunchPlan) {
@@ -708,7 +741,7 @@ final class AppModel: NSObject, ObservableObject {
             SavedPane(kind: item.kind, host: bus.info(item.name)?.host ?? "", directory: item.directory, name: item.name,
                       unrestricted: item.unrestricted, unattended: item.unattended, session: bus.sessionId(item.name),
                       coordinator: bus.coordinatorName == item.name,
-                      mayRead: Set(bus.info(item.name)?.reads ?? []).union(pendingReads[item.name] ?? []).sorted())
+                      mayRead: Set(bus.info(item.name)?.reads ?? []).union(pendingReads[item.name] ?? []).sorted(), issue: item.issue)
         }
         SavedPanes.save(opened + lastPanes, to: state.panesFile)
     }
@@ -724,7 +757,7 @@ final class AppModel: NSObject, ObservableObject {
         keepingList = true
         for pane in panes {
             if let trouble = addPane(kind: pane.kind, host: pane.host, name: pane.name, directory: pane.directory,
-                                     unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, reopened: true, claiming: pane.name) {
+                                     unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, reopened: true, claiming: pane.name, issue: pane.issue) {
                 errors.append("\(pane.name): \(trouble)")
             } else {
                 restored.append(pane)
@@ -764,7 +797,7 @@ final class AppModel: NSObject, ObservableObject {
         lastPanes = lastPanes.map { pane in
             SavedPane(kind: pane.kind, host: pane.host, directory: pane.directory, name: pane.name,
                       unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, coordinator: pane.coordinator,
-                      mayRead: pane.mayRead.compactMap(transform))
+                      mayRead: pane.mayRead.compactMap(transform), issue: pane.issue)
         }
     }
 
@@ -823,7 +856,7 @@ final class AppModel: NSObject, ObservableObject {
         keepingList = true
         close(item.name, preservingPendingReads: true)
         if let trouble = addPane(kind: item.kind, host: host, name: item.name, directory: item.directory, unrestricted: item.unrestricted, unattended: item.unattended,
-                                 session: session, reopened: true) {
+                                 session: session, reopened: true, issue: item.issue) {
             discardPendingReads(for: item.name)
             keepingList = wasKeeping
             problem = "\(item.name): \(trouble)"
