@@ -199,12 +199,43 @@ public enum RemoteCall {
     }
 
     /// Where the shared logins' sockets are: the user's cache.
-    public static func socketFolder() -> URL? {
-        let folder = cacheFolder().appendingPathComponent("ssh", isDirectory: true)
+    public static func socketFolder(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+        let folder = cacheFolder(environment: environment).appendingPathComponent("ssh", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         } catch { return nil }
         return folder
+    }
+
+    /// Losing the reader during a write is a connection error. Keep the
+    /// signal policy of other threads and of future child processes intact.
+    fileprivate static func writeRequest(_ line: Data, to input: FileHandle) throws {
+        #if canImport(Darwin)
+        guard fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+            throw POSIXError(.EIO)
+        }
+        #elseif canImport(Glibc)
+        var mask = sigset_t(), previous = sigset_t(), pending = sigset_t()
+        sigemptyset(&mask)
+        sigaddset(&mask, SIGPIPE)
+        guard pthread_sigmask(SIG_BLOCK, &mask, &previous) == 0 else { throw POSIXError(.EIO) }
+        defer { pthread_sigmask(SIG_SETMASK, &previous, nil) }
+        guard sigpending(&pending) == 0 else { throw POSIXError(.EIO) }
+        let alreadyPending = sigismember(&pending, SIGPIPE) == 1
+        #endif
+        do {
+            try input.write(contentsOf: line)
+        } catch {
+            #if canImport(Glibc)
+            // Drain only a newly pending SIGPIPE before restoring the mask.
+            // A process that ignores SIGPIPE produces no pending signal.
+            if !alreadyPending {
+                var zero = timespec()
+                while sigtimedwait(&mask, nil, &zero) == -1 && errno == EINTR {}
+            }
+            #endif
+            throw error
+        }
     }
 
     /// The process that reaches the host: ssh, or the program `BOCKA_SSH` names, as GIT_SSH does for git.
@@ -212,7 +243,7 @@ public enum RemoteCall {
         let process = Process()
         let program = environment["BOCKA_SSH"].flatMap { $0.isEmpty ? nil : $0 } ?? "ssh"
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [program] + sshArguments(plan, sockets: shared ? socketFolder() : nil)
+        process.arguments = [program] + sshArguments(plan, sockets: shared ? socketFolder(environment: environment) : nil)
         return process
     }
 
@@ -227,7 +258,8 @@ public enum RemoteCall {
         do { try process.run() } catch { throw StoreError("cannot start \(program): \(error.localizedDescription)") }
         var line = try JSONEncoder().encode(request)
         line.append(0x0A)
-        input.fileHandleForWriting.write(line)
+        // Still drain both outputs and reap the child on a broken pipe.
+        let sent = (try? writeRequest(line, to: input.fileHandleForWriting)) != nil
         try? input.fileHandleForWriting.close()
         // Both pipes are read to their ends before the wait, so a long answer cannot fill one and stop the host.
         let said = Collected()
@@ -240,7 +272,7 @@ public enum RemoteCall {
         done.wait()
         process.waitUntilExit()
         let firstLine = data.split(separator: 0x0A, maxSplits: 1, omittingEmptySubsequences: true).first.map { Data($0) } ?? Data()
-        if let answer = try? JSONDecoder().decode(Answer.self, from: firstLine) { return answer }
+        if sent, let answer = try? JSONDecoder().decode(Answer.self, from: firstLine) { return answer }
         let reason = String(decoding: said.data, as: UTF8.self).split(separator: "\n").last.map(String.init)
             ?? (process.terminationStatus == 0 ? "it answered nothing Bocka can read" : "ssh ended with \(process.terminationStatus)")
         throw StoreError("cannot reach the plan's host \(plan.host): \(reason)")
@@ -338,7 +370,7 @@ public final class HostConnection: PlanHost {
         DispatchQueue.global().asyncAfter(deadline: .now() + min(timeout, limit ?? timeout), execute: watch)
         defer { watch.cancel() }
         do {
-            try input.write(contentsOf: line)
+            try RemoteCall.writeRequest(line, to: input)
             while true {
                 if let end = pending.firstIndex(of: 0x0A) {
                     let answer = pending[pending.startIndex..<end]

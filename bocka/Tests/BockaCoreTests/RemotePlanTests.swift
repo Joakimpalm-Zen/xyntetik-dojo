@@ -9,6 +9,27 @@ import Testing
 
 /// A plan on another machine: its address, and what reaches ssh's command line.
 @Suite struct RemotePlanTests {
+    @Test(arguments: [false, true])
+    func aHostThatClosesInputWhileReceivingAChangeIsReported(persistent: Bool) throws {
+        let plan = try RemotePlan("ssh://tester@host.example.org/plan")
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        let environment = ["BOCKA_SSH": "false", "BOCKA_CACHE_DIR": cache.path]
+        // More than the pipe can buffer, even if the child has yet to exit.
+        let request = RemoteCall.Request(plan: plan.path, argv: ["set", "T1", "body=" + String(repeating: "x", count: 2_000_000)], actor: nil)
+        do {
+            if persistent {
+                let connection = HostConnection(plan: plan, environment: environment)
+                _ = try connection.send(request)
+            } else {
+                _ = try RemoteCall.send(request, to: plan, environment: environment)
+            }
+            Issue.record("A closed connection returned an answer")
+        } catch {
+            #expect(String(describing: error).contains("cannot reach the plan's host host.example.org"))
+        }
+    }
+
     @Test func theAddressIsReadAndWrittenBackTheSame() throws {
         let plan = try RemotePlan("ssh://tester@host.example.org:2222/srv/plans/one?bocka=/opt/bocka/bin/bocka")
         #expect(plan.user == "tester" && plan.host == "host.example.org" && plan.port == 2222)
