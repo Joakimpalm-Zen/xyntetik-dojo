@@ -14,21 +14,26 @@ import Testing
 /// terminal, where an interactive shell is stopped (SIGTTIN) until the time runs out. The shell it asks now runs
 /// in a session of its own, with no controlling terminal, as a pane's harness does in the pane's own terminal.
 @Suite struct HelpListsTests {
+    /// A test that expects a yes gives the question the suite's bound and not the five seconds a pane
+    /// gets: a login shell can take longer than that to start on a machine where much runs at once,
+    /// and the limit keeps its time now, so the answer at five seconds is the no it was made to be.
+    /// The limit itself has its own tests.
     @Test func theShellItAsksRunsInASessionOfItsOwnWithNoTerminal() async {
         // ps writes s in the state of a session leader, and ?? for no controlling terminal (? on Linux)
         #expect(await Launcher.helpLists("session-leader", command: #"case $(ps -o stat= -p $$) in *s*) echo session-leader;; esac"#,
-                                         loginShell: "/bin/sh"))
+                                         loginShell: "/bin/sh", timeout: wellBeforeTheProgramWouldEnd))
         #expect(await Launcher.helpLists("no-terminal", command: #"case $(ps -o tty= -p $$) in *"?"*) echo no-terminal;; esac"#,
-                                         loginShell: "/bin/sh"))
+                                         loginShell: "/bin/sh", timeout: wellBeforeTheProgramWouldEnd))
     }
 
     /// As before: what the shell prints is what is asked about, and no answer in time is a no.
     @Test func itAnswersAsBefore() async {
-        #expect(await Launcher.helpLists("--session-id", command: "printf '%s\\n' --session-id", loginShell: "/bin/sh"))
+        #expect(await Launcher.helpLists("--session-id", command: "printf '%s\\n' --session-id", loginShell: "/bin/sh",
+                                         timeout: wellBeforeTheProgramWouldEnd))
         #expect(!(await Launcher.helpLists("--session-id", command: "echo nothing of the kind", loginShell: "/bin/sh")))
         let start = Date()
-        #expect(!(await Launcher.helpLists("late", command: "sleep 10; echo late", loginShell: "/bin/sh", timeout: 1)))
-        #expect(Date().timeIntervalSince(start) < 5, "the time limit still holds")
+        #expect(!(await Launcher.helpLists("late", command: "sleep 30; echo late", loginShell: "/bin/sh", timeout: 1)))
+        #expect(Date().timeIntervalSince(start) < wellBeforeTheProgramWouldEnd, "the time limit still holds")
     }
 
     /// The shell gets this process's environment, as it did. In a process of its own, where the variable
@@ -36,7 +41,8 @@ import Testing
     @Test func theShellGetsThisProcessesEnvironment() async {
         await #expect(processExitsWith: .success) {
             setenv("DOJO_HELPLISTS_TEST", "carried", 1)
-            let carried = await Launcher.helpLists("carried", command: #"echo "$DOJO_HELPLISTS_TEST""#, loginShell: "/bin/sh")
+            let carried = await Launcher.helpLists("carried", command: #"echo "$DOJO_HELPLISTS_TEST""#, loginShell: "/bin/sh",
+                                                   timeout: wellBeforeTheProgramWouldEnd)
             exit(carried ? 0 : 1)
         }
     }

@@ -503,7 +503,11 @@ public enum Launcher {
         // started the program, misses the end now and then on macOS, and the pane then never started.
         let (output, errors, status): (String, String, Int32) = await withCheckedContinuation { continuation in
             let answer = Once(continuation)
-            DispatchQueue.global().async {
+            // Read on a thread of its own, and not by a block on the shared queue, which runs when one
+            // of that queue's threads is free. The time limit below keeps its time on a thread of its
+            // own: with the queue's threads all taken, the limit came before anyone had begun to read,
+            // and answered "no answer" for a host that had answered at once.
+            Thread.detachNewThread {
                 let data = child.output.readDataToEndOfFile()
                 let errData = child.errorOutput?.readDataToEndOfFile() ?? Data()
                 child.outputEnded()
@@ -539,7 +543,9 @@ public enum Launcher {
         guard let child = Detached(loginShell, ["-l", "-i", "-c", command]) else { return false }
         return await withCheckedContinuation { continuation in
             let answer = Once(continuation)
-            DispatchQueue.global().async {
+            // Read on a thread of its own, as the host's answer above and for the same reason: the limit
+            // answered no for a program that had listed the flag at once.
+            Thread.detachNewThread {
                 let data = child.output.readDataToEndOfFile()
                 child.outputEnded()
                 answer.give(String(decoding: data, as: UTF8.self).contains(flag))
