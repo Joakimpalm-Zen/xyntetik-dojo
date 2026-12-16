@@ -17,13 +17,22 @@ enum ClaimLabels {
         }
     }
 
+    /// Built once each: a pattern written where it is used is built again every time that line runs,
+    /// here once for every item of the plan at every read of its claims.
+    private enum Pattern {
+        nonisolated(unsafe) static let itemID = #/[A-Z]{1,3}[0-9]+[a-z]?(?:\.[0-9]+[a-z]?)*/#
+        nonisolated(unsafe) static let itemIDInText = #/\b[A-Z]{1,3}[0-9]+[a-z]?(?:\.[0-9]+[a-z]?)*\b/#
+        nonisolated(unsafe) static let more = #/\+[0-9]+/#
+        nonisolated(unsafe) static let moreAtTheEnd = #/(?:^|\s)\+[0-9]+$/#
+    }
+
     static func parse(_ data: Data) -> Snapshot? {
         guard let result = try? JSONDecoder().decode(Response.self, from: data),
               result.command == "active", result.schema_version == 1 else { return nil }
         var claims = Snapshot()
         for item in result.items where item.status == "open" {
             guard let name = item.claimed_by, !name.isEmpty,
-                  item.id.wholeMatch(of: #/[A-Z]{1,3}[0-9]+[a-z]?(?:\.[0-9]+[a-z]?)*/#) != nil else { continue }
+                  item.id.wholeMatch(of: Pattern.itemID) != nil else { continue }
             claims[name, default: []].append(item.id)
         }
         return claims
@@ -33,9 +42,9 @@ enum ClaimLabels {
     /// "+N". A note may add words, but cannot supply another item list.
     static func note(_ text: String) -> String? {
         if text.isEmpty { return "" }
-        let withoutIDs = text.replacing(#/\b[A-Z]{1,3}[0-9]+[a-z]?(?:\.[0-9]+[a-z]?)*\b/#, with: "")
-        if withoutIDs == text, text.wholeMatch(of: #/\+[0-9]+/#) == nil { return text }
-        let remainder = withoutIDs.replacing(#/(?:^|\s)\+[0-9]+$/#, with: "")
+        let withoutIDs = text.replacing(Pattern.itemIDInText, with: "")
+        if withoutIDs == text, text.wholeMatch(of: Pattern.more) == nil { return text }
+        let remainder = withoutIDs.replacing(Pattern.moreAtTheEnd, with: "")
             .trimmingCharacters(in: CharacterSet(charactersIn: " ,·:-"))
         return remainder.isEmpty ? nil : remainder
     }

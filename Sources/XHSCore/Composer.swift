@@ -522,6 +522,11 @@ public enum Composer {
 
     static func isStandIn(_ row: String, _ standIn: String) -> Bool { row.hasPrefix(standIn) && row.hasSuffix("]") }
 
+    /// The unit of the context meter in a footer, built once: the comparison of two footers runs for
+    /// every row under every composer the bus looks at, and a pattern given as text to the string's
+    /// own replacing is built again at every call.
+    static let contextMeterUnit = try! NSRegularExpression(pattern: #"^ctx #% #[kKM]/(?=#[kKM]?( |$))"#)
+
     /// The parts of a footer row, as both harnesses lay one out: side by side, parted by a middle dot between
     /// spaces or by a gap of two or more spaces (Codex sets a left part and a right part of its hint row that
     /// far apart). Each run of digits is read as one sign whatever its length, so a counter that goes from 9
@@ -538,8 +543,8 @@ public enum Composer {
             // The context meter changes units as its count grows (0/1M to 99k/1M).
             // Match only the counter in that position, retaining all other footer text.
             if part.hasPrefix("ctx #% #") {
-                part = part.replacingOccurrences(of: #"^ctx #% #[kKM]/(?=#[kKM]?( |$))"#,
-                                                 with: "ctx #% #/", options: .regularExpression)
+                part = Composer.contextMeterUnit.stringByReplacingMatches(in: part, range: NSRange(part.startIndex..., in: part),
+                                                                          withTemplate: "ctx #% #/")
             }
             if !part.isEmpty { out.append(part) }
         }
