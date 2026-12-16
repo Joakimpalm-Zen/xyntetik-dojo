@@ -1,10 +1,6 @@
 name: release
 
-# The Ubuntu package for a version: when a v* tag is pushed, it builds xyntetik-dojo_amd64.deb from that
-# tag and puts it on the tag's release, making the release if there is none. The README's install line
-# fetches that file from the latest release, so its name carries no version. Built on the older Ubuntu
-# the runners have, so the package installs there and on everything newer. Run by hand, it builds the
-# package from the branch and keeps it with the run. CI uses the same package action.
+# A manual run builds and checks the files. Only a tag push can publish them.
 on:
   push:
     tags: ["v*"]
@@ -13,25 +9,80 @@ on:
 permissions:
   contents: read
 
+env:
+  RUSTUP_TOOLCHAIN: '1.100.1'
+
 jobs:
-  deb:
+  build:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/linux-swift
       - uses: ./.github/actions/deb
-      - name: on the release
-        if: github.ref_type == 'tag'
+      - name: Gather the tested package and the headless commands
+        run: |
+          make linux-archive
+          sh packaging/linux/gather-release.sh
+          cmp xyntetik-dojo_amd64.deb build/release/xyntetik-dojo_amd64.deb
+          make linux-release-check REQUIRED=1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: suite
+          path: build/release/
+          if-no-files-found: error
+
+  verify:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: suite
+      - name: Check both downloads on clean Ubuntu
+        run: |
+          sha256sum -c SHA256SUMS
+          docker run --rm -i -v "$PWD:/artifacts:ro" ubuntu:24.04 bash -eu <<'SHELL'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends python3
+          tar -xzf /artifacts/xyntetik-dojo-cli_linux_x86_64.tar.gz
+          cd xyntetik-dojo-cli-*/bin
+          ./dojo --version
+          ./bocka --version
+          ./deshi --version
+          test -x ./bocka-relay
+          SHELL
+          docker run --rm -i -v "$PWD:/artifacts:ro" ubuntu:24.04 bash -eu <<'SHELL'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends /artifacts/xyntetik-dojo_amd64.deb xvfb xauth dbus
+          dojo --version
+          bocka --version
+          deshi --version
+          test -x /usr/bin/bocka-relay
+          mkdir -p "$HOME/.dojo/deshi-sessions"
+          echo keep > "$HOME/.dojo/deshi-sessions/keep"
+          bocka init /tmp/plan --name Example
+          DOJO_SMOKE=1 DOJO_PORT=7791 xvfb-run -a dbus-run-session -- xyntetik-dojo
+          apt-get purge -y xyntetik-dojo
+          grep -qx keep "$HOME/.dojo/deshi-sessions/keep"
+          test -d /tmp/plan
+          SHELL
+
+  publish:
+    needs: [build, verify]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'Joakimpalm-Zen/xyntetik-dojo'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: suite
+      - name: Publish the checked files together
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
-          gh release upload "$GITHUB_REF_NAME" xyntetik-dojo_amd64.deb --clobber
-      - name: with the run
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: xyntetik-dojo_amd64.deb
-          path: xyntetik-dojo_amd64.deb
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            xyntetik-dojo_amd64.deb xyntetik-dojo-cli_linux_x86_64.tar.gz SHA256SUMS

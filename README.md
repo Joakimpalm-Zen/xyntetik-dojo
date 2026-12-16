@@ -80,6 +80,19 @@ Or let the agent you already have do it. Paste this into Claude Code, Codex, Ant
 <a id="install-ubuntu"></a>
 ### Ubuntu
 
+For suite releases the desktop package includes `dojo`, `bocka`, `bocka-relay` and `deshi`. It replaces the standalone Bocka package and keeps Bocka’s window available. Plans and sessions stay in their own directories.
+
+For a machine without a desktop, use the command archive from a [suite release](https://github.com/Joakimpalm-Zen/xyntetik-dojo/releases). Download `xyntetik-dojo-cli_linux_x86_64.tar.gz` and `SHA256SUMS` from the same release. On Ubuntu 24.04 or later on x86_64 with Python 3, run these commands from the download directory.
+
+```sh
+grep '  xyntetik-dojo-cli_linux_x86_64.tar.gz$' SHA256SUMS | sha256sum --check - &&
+  tar -xzf xyntetik-dojo-cli_linux_x86_64.tar.gz
+```
+
+Add the extracted folder's `bin` directory to your PATH. Keep the rest of the folder alongside it. The command archive needs no Swift, Rust or GTK installation. A local model needs a running Runner.
+
+#### Desktop package
+
 One package, for Ubuntu 24.04 or later on x86_64 (built and tested on 26.04, GNOME on Wayland):
 
 ```sh
@@ -87,7 +100,7 @@ curl -LO https://github.com/Joakimpalm-Zen/xyntetik-dojo/releases/latest/downloa
 sudo apt install ./xyntetik-dojo_amd64.deb
 ```
 
-`apt` brings the libraries it needs (GTK 4 and the VTE terminal). Xyntetik Dojo is then in the applications menu, and `xyntetik-dojo` opens it from a terminal. The same two lines get a newer version, and `sudo apt remove xyntetik-dojo` takes it out; `~/.dojo` stays.
+`apt` brings the libraries it needs (GTK 4 and the VTE terminal). Dojo is then in the applications menu, and `xyntetik-dojo` opens it from a terminal. The same two lines get a newer version, and `sudo apt remove xyntetik-dojo` takes it out; `~/.dojo` stays.
 
 Or build it yourself, which installs into your home folder without root:
 
@@ -117,7 +130,7 @@ swiftly install
 make linux-install
 ```
 
-That puts the app in `~/.local/lib/xyntetik-dojo`, an `xyntetik-dojo` command in `~/.local/bin` and Xyntetik Dojo in the applications menu. It runs with the Swift you built it with, so keep that toolchain. Run `make linux-install` again after a `git pull` to update it, and `sh packaging/linux/install.sh uninstall` to take it out; `~/.dojo` stays.
+That puts the app in `~/.local/lib/xyntetik-dojo`, an `xyntetik-dojo` command in `~/.local/bin` and Dojo in the applications menu. It runs with the Swift you built it with, so keep that toolchain. Run `make linux-install` again after a `git pull` to update it, and `sh packaging/linux/install.sh uninstall` to take it out; `~/.dojo` stays.
 
 The same on Ubuntu as on a Mac: the panes, the tabs, the bus and the `dojo` command, renaming and swapping panes, the Runner strip, notifications and the picker. [What differs on Ubuntu](docs/guide.md#ubuntu), the keys among them, and what is not there yet.
 

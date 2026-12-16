@@ -280,6 +280,8 @@ def package(path, version, scratch, required):
         if not os.path.isfile(os.path.join(root, "usr/share/icons/hicolor/scalable/apps", entry["Icon"] + ".svg")):
             failed("the launcher %s has no icon in the package" % launcher)
         names[launcher] = entry["Name"]
+    if names["com.xyntetik.dojo"] != "Dojo":
+        failed("the desktop launcher must say Dojo")
     notices = open(os.path.join(root, "usr/share/doc/xyntetik-dojo/copyright")).read()
     for word in ("SwiftTerm", "swift-crypto", "reqwest", "Rust standard library", "Apache"):
         if word not in notices:

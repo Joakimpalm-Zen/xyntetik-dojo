@@ -6,6 +6,7 @@ runs:
     - name: the package
       shell: bash
       run: |
+        rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
         make linux-deb
         cp build/xyntetik-dojo_*_amd64.deb xyntetik-dojo_amd64.deb
         dpkg-deb -I xyntetik-dojo_amd64.deb

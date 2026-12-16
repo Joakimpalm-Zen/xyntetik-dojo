@@ -1,6 +1,7 @@
 """tools/version.py: the suite's one version, checked and set."""
 import importlib.util
 import io
+from pathlib import Path
 import os
 import tempfile
 import unittest
@@ -57,22 +58,39 @@ class VersionTests(unittest.TestCase):
         status, _ = self.said(version.check, self.tree(lock="0.1.0"))
         self.assertEqual(status, 1)
 
-    def test_a_tree_without_the_components_is_checked_on_what_it_has(self):
-        status, text = self.said(version.check, self.tree(components=False))
-        self.assertEqual(status, 0, text)
-        self.assertIn("2 files", text)
-        self.assertIn("not in the tree", text)
+    def test_missing_component_fails_before_any_rewrite(self):
+        root = self.tree()
+        Path(root, "deshi/Cargo.lock").unlink()
+        self.assertEqual(self.said(version.check, root)[0], 1)
+        self.assertEqual(self.said(version.write, "0.4.0", root)[0], 1)
+        self.assertEqual(Path(root, "packaging/Info.plist").read_text(), PLIST % "0.3.1")
+
+    def test_launchers_display_dojo(self):
+        import plistlib
+        root = Path(HERE).parent
+        info = plistlib.loads((root / "packaging/Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleDisplayName"], "Dojo")
+        for script in ("make-deb.sh", "install.sh"):
+            self.assertIn("Name=Dojo", (root / "packaging/linux" / script).read_text().splitlines())
+
+    def test_tag_publishes_only_the_checked_artifacts(self):
+        root = Path(HERE).parent
+        flow = (root / ".github/workflows/release.yml").read_text()
+        self.assertIn("make linux-release-check REQUIRED=1", flow)
+        self.assertIn("sha256sum -c SHA256SUMS", flow)
+        self.assertIn("needs: [build, verify]", flow)
+        self.assertNotIn("--clobber", flow)
 
     def test_set_writes_every_place_and_nothing_else(self):
         root = self.tree(plan="0.1.0", worker="0.1.0", lock="0.1.0")
         status, text = self.said(version.write, "0.4.0", root)
         self.assertEqual(status, 0, text)
         self.assertIn("0.4.0 in 6 files", text)
-        self.assertEqual(open(os.path.join(root, "deshi/Cargo.toml")).read(), TOML % "0.4.0")
+        self.assertEqual(Path(root, "deshi/Cargo.toml").read_text(), TOML % "0.4.0")
         # the other package of the lock, and the other number of the plist, are as they were
-        self.assertEqual(open(os.path.join(root, "deshi/Cargo.lock")).read(), LOCK % "0.4.0")
-        self.assertEqual(open(os.path.join(root, "bocka/packaging/Info.plist")).read(), PLIST % "0.4.0")
-        self.assertIn("PORT = 7777", open(os.path.join(root, "tools/dojo-mcp.py")).read())
+        self.assertEqual(Path(root, "deshi/Cargo.lock").read_text(), LOCK % "0.4.0")
+        self.assertEqual(Path(root, "bocka/packaging/Info.plist").read_text(), PLIST % "0.4.0")
+        self.assertIn("PORT = 7777", Path(root, "tools/dojo-mcp.py").read_text())
 
     def test_a_version_of_another_form_is_refused_and_nothing_is_written(self):
         root = self.tree()

@@ -5,10 +5,10 @@
     python3 tools/version.py --set 0.4.0    # writes it to every one of them; `make version V=0.4.0`
 
 A release is one package to whoever installs it, so the app, its command, the plan's programs and the
-worker carry one number: the tag's. The places are listed below; a place whose file is not in the tree
-(a component that has not been imported) is left out, and said.
+worker carry one number: the tag's. All six places must be present in a release.
 """
 import os
+from pathlib import Path
 import re
 import sys
 
@@ -33,8 +33,9 @@ def read(root=ROOT):
     for path, what, pattern in PLACES:
         full = os.path.join(root, path)
         if not os.path.exists(full):
+            found.append((path, what, None))
             continue
-        match = re.search(pattern, open(full, encoding="utf-8").read(), re.M)
+        match = re.search(pattern, Path(full).read_text(encoding="utf-8"), re.M)
         found.append((path, what, match.group(2) if match else None))
     return found
 
@@ -50,9 +51,7 @@ def check(root=ROOT, out=sys.stdout):
         for path, what, version in found:
             print("  %-40s %-20s %s" % (path, what, version if version is not None else "not found in the file"), file=out)
         return 1
-    absent = [path for path, _, _ in PLACES if not os.path.exists(os.path.join(root, path))]
-    print("version: %s in %d files%s" % (versions.pop(), len(found),
-                                         "" if not absent else " (not in the tree: %s)" % ", ".join(absent)), file=out)
+    print("version: %s in %d files" % (versions.pop(), len(found)), file=out)
     return 0
 
 
@@ -60,11 +59,13 @@ def write(version, root=ROOT, out=sys.stdout):
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         print("version: %r is not of the form 1.2.3" % version, file=out)
         return 2
+    if any(v is None for _, _, v in read(root)):
+        return check(root, out)
     for path, what, pattern in PLACES:
         full = os.path.join(root, path)
         if not os.path.exists(full):
             continue
-        text = open(full, encoding="utf-8").read()
+        text = Path(full).read_text(encoding="utf-8")
         changed, count = re.subn(pattern, lambda m: m.group(1) + version + m.group(3), text, count=1, flags=re.M)
         if count != 1:
             print("version: %s (%s) has no version where one is expected; nothing more was written" % (path, what), file=out)

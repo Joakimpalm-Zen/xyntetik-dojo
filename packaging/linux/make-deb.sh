@@ -79,7 +79,7 @@ python3 packaging/linux/make-icon.py "$pkg/usr/share/icons/hicolor/scalable/apps
 cat > "$pkg/usr/share/applications/com.xyntetik.dojo.desktop" <<'LAUNCHER'
 [Desktop Entry]
 Type=Application
-Name=Xyntetik Dojo
+Name=Dojo
 Comment=Run your coding agents as a team
 Exec=/usr/lib/xyntetik-dojo/xyntetik-dojo
 Icon=com.xyntetik.dojo

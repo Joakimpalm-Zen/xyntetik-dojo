@@ -5,9 +5,9 @@
 	<key>CFBundleIdentifier</key>
 	<string>com.xyntetik.dojo</string>
 	<key>CFBundleName</key>
-	<string>Xyntetik Dojo</string>
+	<string>Dojo</string>
 	<key>CFBundleDisplayName</key>
-	<string>Xyntetik Dojo</string>
+	<string>Dojo</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleExecutable</key>
