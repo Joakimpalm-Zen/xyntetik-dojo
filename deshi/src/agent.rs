@@ -10,12 +10,14 @@ use crate::composer::{
 };
 use crate::config::{Cli, InputFormat, OutputMode, PermissionMode, ThinkingDisplay, ThinkingLevel};
 use crate::context::{
-    ContextAnalysisInput, ContextBreakdown, SystemPromptSections, analyze_context,
-    apply_compaction_summary_with_env, build_branch_summary_request,
-    build_compaction_request_with_instructions, build_env_context, build_session_prompt,
+    ContextAnalysisInput, ContextBreakdown, ContextBudget, SystemPromptSections, analyze_context,
+    apply_compaction_cut, bound_latest_tool_group_in_place, build_branch_summary_request,
+    build_compaction_request_for_cut_with_hooks, build_env_context, build_session_prompt,
     calibrated_prompt_tokens, effective_soft_context, estimate_history_tokens,
-    expand_at_files_in_dirs, format_context_breakdown, format_shell_cwd,
-    is_context_overflow_error, prune_with_hysteresis,
+    estimate_tool_schema_tokens, expand_at_files_in_dirs, format_context_breakdown,
+    format_shell_cwd, is_context_overflow_error, latest_trailing_tool_group_start,
+    plan_compaction_cut, prune_with_hysteresis, sanitize_summary_text,
+    try_build_mechanical_checkpoint, validate_compaction_candidate,
 };
 use crate::delegate::{
     BusTopology, DOJO_DELEGATE_TOOL_NAME, build_assign_fields, format_delegate_report_result,
@@ -2849,9 +2851,14 @@ Suggest a short session title.")),
             }
             let history_len = self.messages.len();
             let prior_compactions = self.compactions;
-            let budget = self.history_budget();
+            let ctx_budget = self.context_budget();
+            let budget = ctx_budget.history_budget as u32;
             self.check_scope(budget)?;
-            let current_tok = self.current_ctx_tokens();
+            let current_tok = ctx_budget.history_tokens(
+                &self.messages,
+                self.metrics.last_prompt_tokens,
+                self.last_measured_msg_count,
+            );
             let rep = prune_with_hysteresis(
                 &mut self.messages,
                 budget,
@@ -2871,8 +2878,15 @@ Suggest a short session title.")),
                 }
             }
 
-            let post_tok = self.current_ctx_tokens();
-            if post_tok > u64::from(budget) * 82 / 100 && self.messages.len() > 3 && self.can_compact() {
+            let post_tok = ctx_budget.history_tokens(
+                &self.messages,
+                self.metrics.last_prompt_tokens,
+                self.last_measured_msg_count,
+            );
+            if post_tok > ctx_budget.history_compact_threshold
+                && self.messages.len() > 3
+                && self.can_compact()
+            {
                 match self.run_llm_compaction_inner(None, "auto").await {
                     Ok(None) => {
                         self.report_cancelled_turn();
@@ -2890,11 +2904,18 @@ Suggest a short session title.")),
             }
             if self.failed_compaction.is_some() {
                 let estimated = estimate_history_tokens(&self.messages);
-                let actual = self.current_ctx_tokens().max(estimated).max(1);
-                if actual > u64::from(budget) {
+                let actual = ctx_budget
+                    .history_tokens(
+                        &self.messages,
+                        self.metrics.last_prompt_tokens,
+                        self.last_measured_msg_count,
+                    )
+                    .max(estimated)
+                    .max(1);
+                if actual > ctx_budget.history_budget {
                     // Prune in a batch. Removing just one group per step
                     // repeatedly invalidates Runner's whole prompt cache.
-                    let target = u64::from(budget) * 2 / 3;
+                    let target = ctx_budget.history_budget * 2 / 3;
                     self.trim_old_groups(target * estimated / actual);
                 }
             }
@@ -3221,7 +3242,7 @@ Suggest a short session title.")),
                 if let Some(reason) = crate::worker::refusal(&tc.function.name, &parsed_args, self.mini, self.unattended, jobs) {
                     let status = if tc.function.name == "edit" { ToolStatus::Invalid } else { ToolStatus::Refused };
                     self.emit_tool_result_status(&tc.id, &tc.function.name, status, reason);
-                    let result = ChatMessage::tool_result(&tc.id, &tc.function.name, reason);
+                    let result = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, status, reason);
                     self.session.append_message(&result);
                     self.messages.push(result);
                     continue;
@@ -3245,7 +3266,7 @@ Suggest a short session title.")),
                         None => format!("Tool '{}' is not enabled in this session.", tc.function.name),
                     };
                     self.emit_tool_result_status(&tc.id, &tc.function.name, ToolStatus::Refused, &reason);
-                    let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, reason);
+                    let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, ToolStatus::Refused, reason);
                     self.session.append_message(&tr);
                     self.messages.push(tr);
                     continue;
@@ -3257,7 +3278,7 @@ Suggest a short session title.")),
                             let reason = format!("Denied by persistent permission rule {rule:?}.");
                             self.log_permission_review(&tc.id, &tc.function.name, "deny", "persistent_rule");
                             self.emit_tool_result_status(&tc.id, &tc.function.name, ToolStatus::Refused, &reason);
-                            let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, reason);
+                            let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, ToolStatus::Refused, reason);
                             self.session.append_message(&tr);
                             self.messages.push(tr);
                             continue;
@@ -3275,7 +3296,7 @@ Suggest a short session title.")),
                             self.permission_mode.as_str()
                         );
                         self.emit_tool_result_status(&tc.id, &tc.function.name, ToolStatus::Success, &summary);
-                        let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, body);
+                        let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, ToolStatus::Success, body);
                         self.session.append_message(&tr);
                         self.messages.push(tr);
                         continue;
@@ -3284,7 +3305,7 @@ Suggest a short session title.")),
                         Err(e) => {
                             let msg = format!("Invalid exit_plan_mode arguments: {e}");
                             self.emit_tool_result_status(&tc.id, &tc.function.name, ToolStatus::Invalid, &msg);
-                            let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, msg);
+                            let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, ToolStatus::Invalid, msg);
                             self.session.append_message(&tr);
                             self.messages.push(tr);
                         }
@@ -3307,8 +3328,9 @@ Suggest a short session title.")),
                                     "Plan presented to the user (non-interactive session; staying in plan mode until approved via `/plan approve [accept-edits|auto]`).".to_string(),
                                 )
                             };
-                            self.emit_tool_result_status(&tc.id, &tc.function.name, ToolStatus::completed(ok), &summary);
-                            let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, body);
+                            let status = ToolStatus::completed(ok);
+                            self.emit_tool_result_status(&tc.id, &tc.function.name, status, &summary);
+                            let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, status, body);
                             self.session.append_message(&tr);
                             self.messages.push(tr);
                         }
@@ -3343,7 +3365,12 @@ Suggest a short session title.")),
                         outcome.status,
                         &outcome.ui_summary,
                     );
-                    let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, outcome.output);
+                    let tr = ChatMessage::tool_result_with_status(
+                        &tc.id,
+                        &tc.function.name,
+                        outcome.status,
+                        outcome.output,
+                    );
                     self.session.append_message(&tr);
                     self.messages.push(tr);
                     continue;
@@ -3376,8 +3403,9 @@ Suggest a short session title.")),
                         },
                         Err(e) => (false, format!("Task update error: {e}"), e.to_string()),
                     };
-                    self.emit_tool_result_status(&tc.id, &tc.function.name, ToolStatus::completed(ok), &summary);
-                    let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, output);
+                    let status = ToolStatus::completed(ok);
+                    self.emit_tool_result_status(&tc.id, &tc.function.name, status, &summary);
+                    let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, status, output);
                     self.session.append_message(&tr);
                     self.messages.push(tr);
                     continue;
@@ -3405,7 +3433,12 @@ Suggest a short session title.")),
                         outcome.status,
                         &outcome.ui_summary,
                     );
-                    let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, outcome.output);
+                    let tr = ChatMessage::tool_result_with_status(
+                        &tc.id,
+                        &tc.function.name,
+                        outcome.status,
+                        outcome.output,
+                    );
                     self.session.append_message(&tr);
                     self.messages.push(tr);
                     continue;
@@ -3449,7 +3482,7 @@ Suggest a short session title.")),
                         )
                     };
                     self.emit_tool_result_status(&tc.id, &tc.function.name, ToolStatus::Success, &summary);
-                    let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, body);
+                    let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, ToolStatus::Success, body);
                     self.session.append_message(&tr);
                     self.messages.push(tr);
                     continue;
@@ -3481,7 +3514,7 @@ Suggest a short session title.")),
                     PermissionDecision::Deny(reason) => {
                         let msg = format!("Tool '{}' denied: {reason}.", tc.function.name);
                         self.emit_tool_result_status(&tc.id, &tc.function.name, ToolStatus::Refused, reason);
-                        let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, msg);
+                        let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, ToolStatus::Refused, msg);
                         self.session.append_message(&tr);
                         self.messages.push(tr);
                         false
@@ -3499,7 +3532,7 @@ Suggest a short session title.")),
                             };
                             let msg = format!("Tool '{}' denied: {reason}.", tc.function.name);
                             self.emit_tool_result_status(&tc.id, &tc.function.name, ToolStatus::Refused, reason);
-                            let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, msg);
+                            let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, ToolStatus::Refused, msg);
                             self.session.append_message(&tr);
                             self.messages.push(tr);
                             false
@@ -3565,9 +3598,10 @@ Suggest a short session title.")),
                                         ToolStatus::Refused,
                                         "denied by user",
                                     );
-                                    let tr = ChatMessage::tool_result(
+                                    let tr = ChatMessage::tool_result_with_status(
                                         &tc.id,
                                         &tc.function.name,
+                                        ToolStatus::Refused,
                                         "Denied by user.",
                                     );
                                     self.session.append_message(&tr);
@@ -3594,7 +3628,7 @@ Suggest a short session title.")),
                     {
                         let reason = "Imported PreToolUse hook requires interactive confirmation.";
                         self.emit_tool_result_status(&tc.id, &tc.function.name, ToolStatus::Refused, reason);
-                        let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, reason);
+                        let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, ToolStatus::Refused, reason);
                         self.session.append_message(&tr);
                         self.messages.push(tr);
                         self.dojo.post_tool_use(&tc.function.name);
@@ -3605,7 +3639,7 @@ Suggest a short session title.")),
                             .message
                             .unwrap_or_else(|| "blocked by PreToolUse hook".into());
                         self.emit_tool_result_status(&tc.id, &tc.function.name, ToolStatus::Refused, &reason);
-                        let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, reason);
+                        let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, ToolStatus::Refused, reason);
                         self.session.append_message(&tr);
                         self.messages.push(tr);
                         self.dojo.post_tool_use(&tc.function.name);
@@ -3623,6 +3657,25 @@ Suggest a short session title.")),
                 } else {
                     None
                 };
+                let dispatch_file_target = if !self.mcp.is_mcp_tool(&tc.function.name)
+                    && matches!(tc.function.name.as_str(), "read" | "edit" | "write")
+                {
+                    parsed_args
+                        .get("path")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(|raw_path| {
+                            crate::tools::resolve_path_in_dirs(&self.cwd, &self.extra_dirs, raw_path)
+                        })
+                } else {
+                    None
+                };
+                // Lossy conversion can turn distinct paths into the same key. If the
+                // canonical path cannot be stored exactly, keep the observation unpaired.
+                let resolve_target = || {
+                    dispatch_file_target.as_ref()?.canonicalize().ok()?.into_os_string().into_string().ok()
+                };
+                let dispatch_resolved_path = resolve_target();
                 enum ToolRunResult {
                     Completed(ToolOutcome),
                     Stopped {
@@ -4161,13 +4214,21 @@ Suggest a short session title.")),
                         if dispatched {
                             self.note_shell_change(before_shell_cwd.as_deref(), &mut active_output);
                         }
-                        self.cancel_tool_batch(
-                            &completion.tool_calls[tc_idx..], dispatched,
+                        self.cancel_tool_batch_with_path(
+                            &completion.tool_calls[tc_idx..],
+                            dispatched,
                             &active_summary,
                             &active_output,
+                            dispatch_resolved_path.filter(|_| dispatched),
                         );
                         return Ok(());
                     }
+                };
+                // A new file has no canonical path until the write succeeds.
+                let dispatch_resolved_path = if tc.function.name == "write" && outcome.status == ToolStatus::Changed {
+                    dispatch_resolved_path.or_else(resolve_target)
+                } else {
+                    dispatch_resolved_path
                 };
                 let elapsed = t0.elapsed().as_secs_f64();
                 self.metrics.add_tool_execution(elapsed);
@@ -4289,7 +4350,13 @@ Suggest a short session title.")),
                     outcome.output.insert_str(0, "Interrupted. Effects unknown.\n");
                 }
                 let turn_user_id = self.session.active_turn_user_node_id();
-                let tr = ChatMessage::tool_result(&tc.id, &tc.function.name, outcome.output);
+                let tr = ChatMessage::tool_result_with_status(
+                    &tc.id,
+                    &tc.function.name,
+                    outcome.status,
+                    outcome.output,
+                )
+                .with_resolved_path(dispatch_resolved_path);
                 let tool_node_id = self.session.append_message(&tr);
                 if outcome.status.ok() {
                     if let Some(pending) = pending_checkpoint {
@@ -5996,6 +6063,18 @@ Suggest a short session title.")),
         active_summary: &str,
         active_output: &str,
     ) {
+        self.cancel_tool_batch_with_path(pending, dispatched, active_summary, active_output, None);
+    }
+
+    fn cancel_tool_batch_with_path(
+        &mut self,
+        pending: &[crate::runner::ToolCall],
+        dispatched: bool,
+        active_summary: &str,
+        active_output: &str,
+        active_resolved_path: Option<String>,
+    ) {
+        let mut active_resolved_path = active_resolved_path;
         for (index, call) in pending.iter().enumerate() {
             let (summary, output) = if index == 0 {
                 (active_summary, active_output)
@@ -6007,7 +6086,13 @@ Suggest a short session title.")),
             let output = if status == ToolStatus::Interrupted {
                 format!("{output} Outcome unknown. Check state before retrying.")
             } else { output.to_owned() };
-            let result = ChatMessage::tool_result(&call.id, &call.function.name, output);
+            let resolved_path = if index == 0 && dispatched {
+                active_resolved_path.take()
+            } else {
+                None
+            };
+            let result = ChatMessage::tool_result_with_status(&call.id, &call.function.name, status, output)
+                .with_resolved_path(resolved_path);
             self.session.append_message(&result);
             self.messages.push(result);
         }
@@ -6643,12 +6728,17 @@ Suggest a short session title.")),
         }
     }
 
-    fn schema_tokens(&self) -> u32 {
-        serde_json::to_vec(&self.tools).unwrap_or_default().len().div_ceil(4) as u32
+    fn context_budget(&self) -> ContextBudget {
+        ContextBudget::compute(
+            self.context_window,
+            self.soft_context,
+            self.max_tokens,
+            estimate_tool_schema_tokens(&self.tools),
+        )
     }
 
     fn history_budget(&self) -> u32 {
-        self.soft_context.saturating_sub(self.max_tokens).saturating_sub(self.schema_tokens())
+        self.context_budget().history_budget as u32
     }
 
     fn can_compact(&self) -> bool {
@@ -6678,6 +6768,9 @@ Suggest a short session title.")),
     fn trim_old_groups(&mut self, budget: u64) {
         let mut size = estimate_history_tokens(&self.messages);
         let mut end = crate::context::tail_start(&self.messages, budget);
+        if let Some(last_group) = latest_trailing_tool_group_start(&self.messages, 1) {
+            end = end.min(last_group);
+        }
         while size > budget {
             let Some(i) = self.messages[..end].iter().position(|m| m.tool_calls.is_some()) else { break };
             let next = i + 1 + self.messages[i+1..end].iter().take_while(|m| m.role == "tool").count();
@@ -6685,6 +6778,15 @@ Suggest a short session title.")),
             self.messages.drain(i..next);
             self.last_measured_msg_count = 0;
             end -= next - i;
+        }
+        if estimate_history_tokens(&self.messages) > budget {
+            if let Some(last_group) = latest_trailing_tool_group_start(&self.messages, 1) {
+                let fixed = estimate_history_tokens(&self.messages[..last_group]);
+                let group_cap = budget.saturating_sub(fixed).max(256);
+                if bound_latest_tool_group_in_place(&mut self.messages, group_cap) {
+                    self.last_measured_msg_count = 0;
+                }
+            }
         }
     }
 
@@ -6706,11 +6808,42 @@ Suggest a short session title.")),
         instructions: Option<&str>,
         trigger: &str,
     ) -> Result<Option<(u64, u64)>> {
+        let ctx_budget = self.context_budget();
         let before = self.current_ctx_tokens();
         self.failed_compaction = Some(FailedCompaction {
             session_len: self.session.order.len(),
             prompt_tokens: before,
         });
+        let raw_budget = ctx_budget.history_budget;
+        let estimated_before = estimate_history_tokens(&self.messages);
+        let before_real_history = if trigger == "auto" && self.last_measured_msg_count > 0 {
+            ctx_budget
+                .history_tokens(
+                    &self.messages,
+                    self.metrics.last_prompt_tokens,
+                    self.last_measured_msg_count,
+                )
+                .max(estimated_before)
+        } else {
+            estimated_before
+        };
+        let mut usable_budget = raw_budget;
+        if before_real_history > estimated_before {
+            // Dense logs can tokenize at several times the byte estimate.
+            // Convert the available budget to the same units as tail_start.
+            usable_budget = usable_budget * estimated_before / before_real_history;
+        }
+        let env = self.path_context(false);
+        let cut = plan_compaction_cut(&self.messages, usable_budget, &env, trigger);
+
+        // A retained tool batch can be too large even when there is no displaced work.
+        // Shrink that batch directly. A helper given only the active request would
+        // invent a checkpoint and could replace the last good one.
+        let retain_only = trigger != "manual" && cut.displaced.is_empty();
+        if retain_only && !cut.oversized_latest_group {
+            return Ok(Some((before, before)));
+        }
+
         let pre_notes = self
             .hooks
             .run_pre_compact(
@@ -6721,82 +6854,80 @@ Suggest a short session title.")),
                 instructions,
             )
             .await;
-        let combined_instructions = match (instructions, pre_notes.is_empty()) {
-            (Some(instr), true) => Some(instr.to_string()),
-            (Some(instr), false) => Some(format!("{instr}\n\n{}", pre_notes.join("\n"))),
-            (None, false) => Some(pre_notes.join("\n")),
-            (None, true) => None,
-        };
-        let primary_req = StreamRequest {
-            request_id: format!("compact-{}", &Uuid::new_v4().simple().to_string()[..8]),
-            model: self.model.clone(),
-            messages: build_compaction_request_with_instructions(
-                &self.messages,
-                combined_instructions.as_deref(),
-            ),
-            tools: vec![],
-            // Inkling can still spend tokens on reasoning at minimum effort.
-            // Leave room for the visible summary as well.
-            max_tokens: if self.mini { self.max_tokens.min(2048) } else { 1024 },
-            temperature: None,
-            reasoning_budget: None,
-            reasoning_effort: None,
-            enable_thinking: Some(false),
-            loop_guard: self.loop_guard,
-            is_runner: self.is_runner,
-            context_id: None,
-            response_format: None,
-        };
-        // Probed at most once per turn; a helper that already failed this turn
-        // is not probed again.
-        self.helper_probe_failed = false;
-        let t0 = Instant::now();
-        let Some(comp) = self.stream_preferred_helper_turn(primary_req).await? else {
-            return Ok(None);
-        };
-        let tm = TurnMetrics::from_turn(
-            comp.usage.as_ref(),
-            comp.telemetry.as_ref(),
-            t0.elapsed().as_secs_f64(),
-            None,
-            comp.reasoning.len(),
-            comp.content.len(),
-        );
-        self.metrics.record_aux_turn(&tm);
-        let summary = comp.content.trim();
-        if summary.is_empty() || !comp.tool_calls.is_empty() {
-            anyhow::bail!("No usable summary returned");
-        }
-        let mut budget = u64::from(self.history_budget());
-        if trigger == "auto" && self.last_measured_msg_count > 0 {
-            // Dense logs can tokenize at several times the byte estimate.
-            // Convert the available budget to the same units as tail_start.
-            // The measured prompt includes the schemas already reserved above.
-            let actual = before.saturating_sub(u64::from(self.schema_tokens()));
-            let estimated = estimate_history_tokens(&self.messages);
-            if actual > estimated {
-                budget = budget * estimated / actual;
+
+        let summary_text = if retain_only {
+            None
+        } else if trigger == "auto"
+            && instructions.is_none()
+            && pre_notes.is_empty()
+            && let Some(mechanical) = try_build_mechanical_checkpoint(&self.messages, &cut)
+        {
+            Some(mechanical)
+        } else {
+            let primary_req = StreamRequest {
+                request_id: format!("compact-{}", &Uuid::new_v4().simple().to_string()[..8]),
+                model: self.model.clone(),
+                messages: build_compaction_request_for_cut_with_hooks(
+                    &self.messages,
+                    &cut,
+                    instructions,
+                    &pre_notes,
+                    trigger,
+                ),
+                tools: vec![],
+                // Inkling can still spend tokens on reasoning at minimum effort.
+                // Leave room for the visible summary as well.
+                max_tokens: if self.mini { self.max_tokens.min(2048) } else { 1024 },
+                temperature: None,
+                reasoning_budget: None,
+                reasoning_effort: None,
+                enable_thinking: Some(false),
+                loop_guard: self.loop_guard,
+                is_runner: self.is_runner,
+                context_id: None,
+                response_format: None,
+            };
+            // Probed at most once per turn; a helper that already failed this turn
+            // is not probed again.
+            self.helper_probe_failed = false;
+            let t0 = Instant::now();
+            let Some(comp) = self.stream_preferred_helper_turn(primary_req).await? else {
+                return Ok(None);
+            };
+            let tm = TurnMetrics::from_turn(
+                comp.usage.as_ref(),
+                comp.telemetry.as_ref(),
+                t0.elapsed().as_secs_f64(),
+                None,
+                comp.reasoning.len(),
+                comp.content.len(),
+            );
+            self.metrics.record_aux_turn(&tm);
+            let cleaned = sanitize_summary_text(&comp.content);
+            if cleaned.is_empty() || !comp.tool_calls.is_empty() {
+                anyhow::bail!("No usable summary returned");
             }
-        }
-        let budget = budget.saturating_sub(crate::telemetry::estimate_tokens(summary.len()));
-        let mut start = crate::context::tail_start(&self.messages, budget);
-        if trigger != "auto" {
-            if let Some(active) = self.messages.iter().rposition(|m| m.role == "user") {
-                start = start.max(active);
+            Some(cleaned)
+        };
+
+        let view = if let Some(summary) = &summary_text {
+            apply_compaction_cut(&self.messages, &cut, summary, &env)
+        } else {
+            let mut retained = self.messages.clone();
+            if !bound_latest_tool_group_in_place(&mut retained, cut.tail_group_allowance) {
+                return Ok(Some((before, before)));
             }
-        }
-        if trigger == "overflow" {
-            // The server already rejected our estimate. Keep at most the last batch.
-            start = start.max(self.messages.len().saturating_sub(1));
-        }
-        let mut view = self.messages.clone();
-        apply_compaction_summary_with_env(
-            &mut view,
-            summary,
-            self.messages.len() - start,
-            budget,
-            &self.path_context(false),
-        );
+            retained
+        };
+        validate_compaction_candidate(
+            &self.messages,
+            &cut,
+            &view,
+            summary_text.as_deref(),
+            trigger,
+            before_real_history,
+            raw_budget,
+        )?;
         self.session.save_compaction(&view)?;
         self.messages = view;
         self.env_attached = true;
@@ -6816,37 +6947,41 @@ Suggest a short session title.")),
 
     /// Attempts to shrink conversation history after a server-reported context overflow.
     /// Runs Tier-2 structured compaction first and falls back to aggressive Tier-1 pruning
-    /// if the summarization call itself fails. Returns true if history was reduced.
+    /// if the summarization call itself fails. Returns true only when history tokens decreased.
     async fn recover_from_context_overflow(&mut self) -> Option<bool> {
-        let before_msgs = self.messages.len();
         let before_tok = estimate_history_tokens(&self.messages);
         if self.messages.len() <= 2 {
             return Some(false);
         }
-        let llm_result = if self.can_compact() { self
-            .run_llm_compaction_inner(
+        let llm_result = if self.can_compact() {
+            self.run_llm_compaction_inner(
                 Some(
                     "Context overflow recovery: preserve active goal, modified files, exact errors, and immediate next step.",
                 ),
                 "overflow",
             )
-            .await } else { Err(anyhow!("Compaction retry deferred")) };
+            .await
+        } else {
+            Err(anyhow!("Compaction retry deferred"))
+        };
         if matches!(llm_result, Ok(None)) {
             return None;
         }
-        let after_llm_tok = estimate_history_tokens(&self.messages);
-        if llm_result.is_ok() && (after_llm_tok < before_tok || self.messages.len() < before_msgs) {
+        if llm_result.is_ok() && estimate_history_tokens(&self.messages) < before_tok {
             return Some(true);
         }
-        let target_soft = ((before_tok / 2) as u32).max(1024);
-        let rep = prune_with_hysteresis(
+        let budget_cap = self.context_budget().history_budget;
+        let target_tok = (before_tok / 2).min(budget_cap).max(512);
+        let target_soft = (target_tok as u32).max(512);
+        prune_with_hysteresis(
             &mut self.messages,
             target_soft,
-            256,
+            0,
             before_tok.saturating_add(10_000),
         );
-        self.trim_old_groups(u64::from(target_soft));
-        if rep.any() || self.messages.len() < before_msgs {
+        self.trim_old_groups(target_tok);
+        let after_fallback_tok = estimate_history_tokens(&self.messages);
+        if after_fallback_tok < before_tok {
             self.last_measured_msg_count = 0;
             return Some(true);
         }

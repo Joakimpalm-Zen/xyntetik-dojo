@@ -1104,20 +1104,12 @@ async fn overflow_after_multiple_tool_rounds_preserves_user_prompt_and_tool_pair
         .iter()
         .map(|m| m["role"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        roles,
-        vec!["system", "user", "assistant", "user", "assistant", "tool"]
-    );
-    assert!(retry_msgs[1]["content"]
-        .as_str()
-        .unwrap()
-        .contains("<session_summary>"));
-    assert!(retry_msgs[3]["content"]
-        .as_str()
-        .unwrap()
-        .contains("EXACT_USER_INSTRUCTION: compare first.txt and second.txt"));
-    assert_eq!(retry_msgs[4]["tool_calls"][0]["id"], "tc_2");
-    assert_eq!(retry_msgs[5]["tool_call_id"], "tc_2");
+    assert_eq!(roles, vec!["system", "user", "assistant", "tool"]);
+    let user_wire = retry_msgs[1]["content"].as_str().unwrap();
+    assert!(user_wire.contains("<session_summary>"));
+    assert!(user_wire.contains("EXACT_USER_INSTRUCTION: compare first.txt and second.txt"));
+    assert_eq!(retry_msgs[2]["tool_calls"][0]["id"], "tc_2");
+    assert_eq!(retry_msgs[3]["tool_call_id"], "tc_2");
 }
 
 #[tokio::test]
