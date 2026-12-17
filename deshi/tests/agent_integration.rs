@@ -8259,3 +8259,251 @@ async fn dojo_delegate_waits_for_typed_report_without_watching_a_sibling_worker(
     server.abort();
     dojo_server.abort();
 }
+
+#[tokio::test]
+async fn branch_summary_rejects_interrupted_or_tools_keeps_destination_control_and_filters_fork() {
+    use xyntetik_deshi::runner::{ChatMessage, Origin};
+
+    let dir = tempdir().unwrap();
+    let sdir = tempdir().unwrap();
+    fs::write(dir.path().join("app.txt"), "destination-baseline\n").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        let mut call_idx = 0usize;
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 65536];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                continue;
+            }
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let first = req.lines().next().unwrap_or("");
+            if first.starts_with("GET /v1/capabilities") {
+                let body = r#"{"features":{}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            } else if first.starts_with("GET /v1/models") {
+                let body = r#"{"data":[{"id":"kvist-14b","context_window":32768,"max_tokens":2048}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            } else if first.starts_with("POST /v1/chat/completions") {
+                let idx = call_idx;
+                call_idx += 1;
+                let resp = match idx {
+                    // 0: Branch B turn edits app.txt on disk via write tool
+                    0 => concat!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"bw_1\",\"type\":\"function\",\"function\":{\"name\":\"write\",\"arguments\":\"{\\\"path\\\":\\\"app.txt\\\",\\\"content\\\":\\\"abandoned-branch-edit\\\\n\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    ),
+                    1 => concat!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"Edited app.txt on branch B.\"},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    ),
+                    // 2: Truncated branch summary (finish_reason = length with partial text) -> MUST FAIL
+                    2 => concat!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"## Goal\\nTRUNCATED_PARTIAL_BRANCH_TEXT\"},\"finish_reason\":\"length\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    ),
+                    // 3: Unexpected tool call during branch summary -> MUST FAIL
+                    3 => concat!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"bad_tc\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"app.txt\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    ),
+                    // 4: Empty branch summary -> MUST FAIL
+                    4 => concat!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"   \"},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    ),
+                    // 5: Valid complete branch summary
+                    5 => concat!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"## Goal\\nExplored branch B\\n## Constraints and Preferences\\nNone\\n## Progress\\nTested draft write to app.txt\\n## Key Decisions\\nAbandoned draft\\n## Next Steps\\nNone\\n## Critical Context\\napp.txt draft\"},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    ),
+                    // 6: Manual compaction call to verify Origin + DAG survival across clone & resume
+                    _ => concat!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"## Goal\\nKeep destination task\\n## Constraints and Preferences\\nReview only\\n## Progress\\nChecked baseline\\n## Key Decisions\\nStay on destination\\n## Next Steps\\nWait\\n## Critical Context\\napp.txt\"},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    ),
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let cli = Cli::parse_from([
+        "deshi",
+        "--url",
+        &format!("http://{addr}/v1"),
+        "--cwd",
+        dir.path().to_str().unwrap(),
+        "--session-dir",
+        sdir.path().to_str().unwrap(),
+        "--permission-mode",
+        "auto",
+        "--no-mcp",
+        "--no-skills",
+        "--no-color",
+    ]);
+    let mut agent = Agent::from_cli(&cli).await.unwrap();
+
+    // Seed Destination Branch A: active review-only owner assignment.
+    let mut dest_req = ChatMessage::user("DEST_TASK_A: review app.txt only, no mutations");
+    dest_req.assignment_id = Some("assign-dest-a".into());
+    dest_req.instruction = Some("DEST_TASK_A: review app.txt only, no mutations".into());
+    let dest_user_id = agent.session.append_message(&dest_req);
+    agent.messages.push(dest_req);
+    let dest_reply = ChatMessage::assistant(Some("Ready on destination branch A.".into()), None);
+    let dest_leaf_id = agent.session.append_message(&dest_reply);
+    agent.messages.push(dest_reply);
+
+    // Run Branch B from `dest_leaf_id`, modifying `app.txt` on disk (creates a real file checkpoint).
+    agent
+        .run_prompt("BRANCH_B_TASK: write experimental draft to app.txt")
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.path().join("app.txt")).unwrap(),
+        "abandoned-branch-edit\n"
+    );
+    let branch_b_leaf = agent.session.leaf_id.clone().unwrap();
+    // A large file is outside the checkpoint limit even when other files can be restored.
+    use xyntetik_deshi::checkpoints::{MAX_CHECKPOINT_FILE_BYTES, capture_before, finish_capture};
+    let other = dir.path().join("large.bin");
+    let pending = capture_before(dir.path(), "large.bin");
+    let size = MAX_CHECKPOINT_FILE_BYTES as u64 + 1;
+    fs::File::create(&other).unwrap().set_len(size).unwrap();
+    let skipped = finish_capture(pending, &branch_b_leaf, None, "write").unwrap();
+    agent.session.try_append_checkpoint(skipped).unwrap();
+    let abandoned = agent.session.abandoned_branch_messages(&dest_leaf_id).unwrap();
+    assert!(!abandoned.is_empty());
+
+    // 1. Completion checks: length-truncated, tool-calling, and empty branch summaries must all be rejected!
+    assert!(
+        agent.summarize_branch(&abandoned, None).await.is_err(),
+        "length-interrupted branch summary must be rejected"
+    );
+    assert!(
+        agent.summarize_branch(&abandoned, None).await.is_err(),
+        "tool-calling branch summary must be rejected"
+    );
+    assert!(
+        agent.summarize_branch(&abandoned, None).await.is_err(),
+        "empty branch summary must be rejected"
+    );
+
+    // Keeping files must not change the workspace or put the abandoned task in charge.
+    let (_, kept) = agent.checkout_node_with_files(&dest_leaf_id, false).unwrap();
+    assert!(kept.is_none());
+    agent.attach_branch_summary_from(Some(&branch_b_leaf), "Draft written", false, kept.as_ref());
+    assert_eq!(agent.session.active_turn_user_node_id().as_deref(), Some(dest_user_id.as_str()));
+    assert_eq!(fs::read_to_string(dir.path().join("app.txt")).unwrap(), "abandoned-branch-edit\n");
+    assert!(agent.messages.last().unwrap().content.as_deref().unwrap().contains("kept as-is"));
+    agent.checkout_node(&branch_b_leaf).unwrap();
+
+    // 2. Switch back to `dest_leaf_id` WITH file restoration (`restore_files = true`),
+    // summarize abandoned Branch B cleanly, and attach historical note with file restoration outcome.
+    let (_count, file_report) = agent
+        .checkout_node_with_files(&dest_leaf_id, true)
+        .unwrap();
+    assert!(file_report.is_some(), "expected app.txt checkpoint unwind");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("app.txt")).unwrap(),
+        "destination-baseline\n"
+    );
+    let valid_summary = agent.summarize_branch(&abandoned, None).await.unwrap();
+    agent.attach_branch_summary_from(
+        Some(&branch_b_leaf),
+        &valid_summary,
+        true,
+        file_report.as_ref(),
+    );
+
+    // Destination assignment remains in control (`active_turn_user_node_id` == `dest_user_id`),
+    // note carries `Origin::Context`, names source branch and restored file state, and has NO directive to resume!
+    assert_eq!(
+        agent.session.active_turn_user_node_id().as_deref(),
+        Some(dest_user_id.as_str())
+    );
+    let attached = agent.messages.last().unwrap();
+    assert_eq!(attached.origin, Some(Origin::Context));
+    let note_body = attached.content.as_deref().unwrap();
+    assert!(note_body.contains(&branch_b_leaf));
+    assert_eq!(fs::metadata(&other).unwrap().len(), size);
+    assert!(note_body.contains("restored app.txt"));
+    assert!(note_body.contains("skipped large.bin"));
+    assert!(!note_body.contains("edits from the abandoned branch are no longer on disk"));
+    assert!(!note_body.contains("Continue from this branch with the context above in mind"));
+
+    // Also inject a synthetic recovery notice (`Origin::Retry`) and hook note (`Origin::Hook`),
+    // then compact, clone, and resume: Origins must survive clone+resume AND `/fork` (`active_user_nodes`)
+    // must offer ONLY real owner prompts (excluding Summary, Context branch note, Retry, and Hook)!
+    let retry_notice = ChatMessage::input(
+        "[Deshi] Generation interrupted (length). No calls ran.",
+        Origin::Retry,
+    );
+    agent.session.append_message(&retry_notice);
+    agent.messages.push(retry_notice);
+    let hook_note = ChatMessage::input("HOOK_INJECTED_CONTEXT", Origin::Hook);
+    agent.session.append_message(&hook_note);
+    agent.messages.push(hook_note);
+
+    agent.run_llm_compaction().await.unwrap();
+
+    let cloned_id = agent.clone_session().await.unwrap();
+    let cloned_origins: Vec<Option<Origin>> = agent.messages[1..].iter().map(|m| m.origin).collect();
+    assert!(cloned_origins.contains(&Some(Origin::Summary)));
+    assert!(cloned_origins.contains(&Some(Origin::Request)));
+
+    let fork_prompts = agent.session.active_user_nodes();
+    assert_eq!(fork_prompts.len(), 1, "got fork prompts: {fork_prompts:?}");
+    assert_eq!(fork_prompts[0].1, "DEST_TASK_A: review app.txt only, no mutations");
+
+    agent.resume_session(&cloned_id).await.unwrap();
+    let resumed_origins: Vec<Option<Origin>> = agent.messages[1..].iter().map(|m| m.origin).collect();
+    assert_eq!(resumed_origins, cloned_origins);
+    assert_eq!(agent.session.active_user_nodes().len(), 1);
+
+    // 3. When destination branch has NO active assignment (`Origin::Retired`), attaching a branch note
+    // leaves `active_turn_user_node_id() == None` and explicitly authorizes no work.
+    let retired = ChatMessage::input(
+        "[Deshi] Previous assignment cancelled. Do not resume it.",
+        Origin::Retired,
+    );
+    let retired_leaf = agent.session.append_message(&retired);
+    agent.messages.push(retired);
+    agent.checkout_node(&retired_leaf).unwrap();
+    assert_eq!(agent.session.active_turn_user_node_id(), None);
+    agent.attach_branch_summary_from(Some(&branch_b_leaf), &valid_summary, false, None);
+    assert_eq!(agent.session.active_turn_user_node_id(), None);
+    let no_task_note = agent.messages.last().unwrap().content.as_deref().unwrap();
+    assert!(no_task_note.contains("kept as-is on disk"));
+    assert!(no_task_note.contains("No active assignment is open on this branch"));
+
+    // No checkpoint differences do not prove equality of files outside checkpoint coverage.
+    agent.attach_branch_summary_from(Some(&branch_b_leaf), &valid_summary, true, None);
+    let unchanged = agent.messages.last().unwrap().content.as_deref().unwrap();
+    assert!(unchanged.contains("no recorded file checkpoint differences"));
+    assert!(!unchanged.contains("Workspace files match"));
+    assert_eq!(agent.session.active_turn_user_node_id(), None);
+
+    server.abort();
+}
