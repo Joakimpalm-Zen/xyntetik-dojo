@@ -161,13 +161,18 @@ import Testing
     }
 
     /// A host that takes the connection and never answers: the pane goes on with the reason, and ssh is ended.
-    @Test func aSilentHostIsGivenUpOn() async throws {
+    @Test func aSilentHostIsGivenUpOn() async {
+        // A busy test executor can delay resuming the caller long after the child has ended.
+        await #expect(processExitsWith: .success) { try await RemoteProbeTests().aSilentHostIsGivenUpOnApart() }
+    }
+
+    func aSilentHostIsGivenUpOnApart() async throws {
         let pid = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-ssh-pid-\(UUID().uuidString)").path
         let ssh = try standIn("echo $$ > '\(pid)'; exec sleep 60")
         defer { for path in [ssh, pid] { try? FileManager.default.removeItem(atPath: path) } }
-        let began = Date()
+        let began = DispatchTime.now()
         let answer = await Launcher.probeRemoteShell(host: "box", ssh: ssh, timeout: 1)
-        #expect(Date().timeIntervalSince(began) < 10)
+        #expect(DispatchTime.now() < began + 10)
         #expect(answer.shell == .posix)
         #expect(answer.note?.contains("no answer in 1 seconds") == true, "\(answer.note ?? "no note")")
         let started = try #require(pid_t(try String(contentsOfFile: pid, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
