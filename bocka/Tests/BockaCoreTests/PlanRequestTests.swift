@@ -651,17 +651,34 @@ import Testing
         func add(_ value: PlanCopy.Progress) { lock.lock(); seen.append(value); lock.unlock() }
     }
 
-    @Test func aHostThatStopsAnsweringIsGivenUpOnAfterTheLimit() throws {
+    @Test func aHostThatStopsAnsweringIsGivenUpOnAfterTheLimit() async {
+        // The watchdog needs the shared dispatch queue. Other tests can occupy it
+        // longer than this entire deadline, so measure the round trip in its own process.
+        await #expect(processExitsWith: .success) { try PlanRequestTests().checkSilentHost() }
+    }
+
+    private func checkSilentHost() throws {
         let f = try Fixture()
         let script = f.base.appendingPathComponent("ssh-silent")
-        try Data("#!/bin/sh\nexec sleep 30\n".utf8).write(to: script)
+        try Data("""
+        #!/bin/sh
+        read -r request || exit 1
+        echo $$ > "$0.pid"
+        exec sleep 30
+
+        """.utf8).write(to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let session = RemoteSession(plan: try RemotePlan("ssh://tester@host.example.org" + f.plan.path), copy: f.copy,
                                     environment: ["BOCKA_SSH": script.path, "PATH": "/usr/bin:/bin"], timeout: 0.5)
-        let started = Date()
+        let started = DispatchTime.now()
         #expect(throws: StoreError.self) { try session.fill() }
-        #expect(Date().timeIntervalSince(started) < 5)
+        let finished = DispatchTime.now()
+        #expect(finished >= started + .milliseconds(500), "the login failed before the timeout")
+        #expect(finished < started + .seconds(5))
         #expect(session.away != nil)
+        let text = try String(contentsOf: script.appendingPathExtension("pid"), encoding: .utf8)
+        let pid = try #require(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(kill(pid, 0) == -1 && errno == ESRCH, "the silent login is still running")
     }
 
     private final class OutcomeBox: @unchecked Sendable { var value = RemoteSession.Outcome.same }
