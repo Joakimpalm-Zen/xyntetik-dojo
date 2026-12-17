@@ -40,10 +40,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send({'features': {}, 'data': [{'id': MODEL, 'context_window': 16384, 'max_tokens': 2048}]})
 
     def do_POST(self):
+        # The cancellation endpoint takes no body or Content-Length.
+        if self.path.startswith('/v1/runner/requests/') and self.path.endswith('/cancel'):
+            self.send_response(204)
+            self.end_headers()
+            if self.path == f'/v1/runner/requests/{self.server.helper_id}/cancel':
+                self.server.cancelled.set()
+            return
         body = json.loads(self.rfile.read(int(self.headers['content-length'])) or '{}')
         if self.path == '/take-task':
             self.send({'task': self.server.tickets.pop(body['line'], None)})
         elif self.path.endswith('/chat/completions'):
+            if not body.get('tools'):
+                self.server.helper_id = self.headers.get('X-Request-Id')
             self.server.requests.append(body)
             result = self.server.respond(body)
             if result is False:  # client aborted the pending request
@@ -63,6 +72,8 @@ class Worker(unittest.TestCase):
         self.root = pathlib.Path(root.name)
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.requests = self.server.requests = []
+        self.server.helper_id = None
+        self.server.cancelled = threading.Event()
         self.server.respond = lambda b: reply('Done')
         threading.Thread(target=self.server.serve_forever, args=(.02,), daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -243,6 +254,8 @@ class Worker(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.requests.clear()
                 preparing, release = threading.Event(), threading.Event()
+                self.server.helper_id = None
+                self.server.cancelled.clear()
 
                 def respond(body):
                     if not body.get('tools'):
@@ -286,6 +299,9 @@ class Worker(unittest.TestCase):
                         for line in p.stdout:
                             if json.loads(line).get('id') == '2':
                                 break
+                        if mode == 'abort':
+                            self.assertTrue(self.server.helper_id)
+                            self.assertTrue(self.server.cancelled.wait(3), 'missing cancellation for the active helper')
                         release.set()
                         out, _ = p.communicate(timeout=5)
                     finally:
