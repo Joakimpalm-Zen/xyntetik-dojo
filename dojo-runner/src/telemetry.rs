@@ -264,6 +264,7 @@ pub fn format_gb_1024(bytes: u64) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldReading<T> {
     Measured(T),
+    Estimated(T),
     Unavailable(String),
 }
 
@@ -271,6 +272,7 @@ impl<T: Clone> FieldReading<T> {
     pub fn into_measurement(self, unit: &str, at: &str, source: &str) -> Measurement<T> {
         match self {
             FieldReading::Measured(v) => Measurement::measured(v, unit, at, source),
+            FieldReading::Estimated(v) => Measurement::estimated(v, unit, at, source),
             FieldReading::Unavailable(why) => Measurement::unavailable(unit, source, why),
         }
     }
@@ -536,7 +538,7 @@ pub fn parse_nvidia_smi_output(gpu_csv: &str, apps_csv: Option<&str>, full_gpu: 
                         *global_procs.entry(pid).or_insert(0) += bytes;
                     }
                 }
-                FieldReading::Unavailable(_) => {
+                FieldReading::Unavailable(_) | FieldReading::Estimated(_) => {
                     if let Some(slot) = by_uuid.get_mut(cols[0]) {
                         *slot = None;
                     } else {
@@ -559,11 +561,51 @@ pub fn parse_nvidia_smi_output(gpu_csv: &str, apps_csv: Option<&str>, full_gpu: 
     Ok(cards)
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn mac_readings(system: &str, vm: &str) -> (FieldReading<u64>, FieldReading<u64>, FieldReading<f64>) {
+    let get = |name| system.lines().find_map(|line| line.strip_prefix(name).map(str::trim));
+    let total = get("hw.memsize:").and_then(|n| n.parse().ok()).filter(|&n| n > 0);
+    let load = get("vm.loadavg:")
+        .and_then(|v| v.strip_prefix('{')?.strip_suffix('}')?.split_whitespace().next()?.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.);
+    // Free pages already include speculative pages. Inactive pages are potentially
+    // reclaimable. Never treat that estimate as a guarantee a model will load.
+    let available = (|| {
+        let size = vm.lines().next()?.split_once("page size of ")?.1.split_whitespace().next()?.parse::<u64>().ok()?;
+        if !size.is_power_of_two() {
+            return None;
+        }
+        let pages = |key| vm.lines().find_map(|l| l.strip_prefix(key)?.trim().trim_end_matches('.').parse::<u64>().ok());
+        pages("Pages free:")?.checked_add(pages("Pages inactive:")?)?.checked_mul(size)
+    })();
+    (
+        total.map(FieldReading::Measured).unwrap_or_else(|| FieldReading::Unavailable("Missing memory size".into())),
+        available
+            .filter(|n| total.is_some_and(|t| *n <= t))
+            .map(FieldReading::Estimated)
+            .unwrap_or_else(|| FieldReading::Unavailable("No usable page counts".into())),
+        load.map(FieldReading::Measured).unwrap_or_else(|| FieldReading::Unavailable("Missing load average".into())),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn mac_output(path: &str, args: &[&str], timeout: Duration) -> String {
+    let mut c = Command::new(path);
+    c.args(args).env_clear().env("LC_ALL", "C");
+    process::output_within(c, timeout)
+        .ok()
+        .filter(|(e, _)| e.code == Some(0))
+        .and_then(|(_, data)| String::from_utf8(data).ok())
+        .unwrap_or_default()
+}
+
 fn read_real_host(query: &HostQuery) -> HostSample {
     let at = crate::contract::now();
+    #[cfg(not(target_os = "macos"))]
     #[allow(unused_mut)]
     let (mut ram_total_bytes, mut ram_available_bytes) =
         (FieldReading::Unavailable("OS memory is not available".into()), FieldReading::Unavailable("OS memory is not available".into()));
+    #[cfg(not(target_os = "macos"))]
     #[allow(unused_mut)]
     let mut load_1m = FieldReading::Unavailable("CPU load is not available".into());
     let cores = std::thread::available_parallelism()
@@ -589,6 +631,11 @@ fn read_real_host(query: &HostQuery) -> HostSample {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    let (ram_total_bytes, ram_available_bytes, load_1m) = mac_readings(
+        &mac_output("/usr/sbin/sysctl", &["hw.memsize", "vm.loadavg"], query.driver_timeout),
+        &mac_output("/usr/bin/vm_stat", &[], query.driver_timeout),
+    );
     let gpu = if !query.poll_gpu {
         GpuDriverSample::Skipped
     } else if cfg!(target_os = "macos") {
@@ -1031,14 +1078,21 @@ impl MachineTracker {
                         Measurement::unavailable("bytes", "runner_health", why)
                     }
                 };
+                let part = |value| {
+                    if self.ram_available_bytes.state == MeasurementState::Estimated {
+                        Measurement::estimated(value, "bytes", at.clone(), "os")
+                    } else {
+                        Measurement::measured(value, "bytes", at.clone(), "os")
+                    }
+                };
                 LiveMemoryBar {
                     memory: MemorySpace::Unified,
                     device: self.unified_device.clone(),
                     mode: "live".into(),
                     total: self.ram_total_bytes.clone(),
                     this_runner,
-                    other: Measurement::measured(other_val, "bytes", at.clone(), "os"),
-                    free: Measurement::measured(free_val, "bytes", at, "os"),
+                    other: part(other_val),
+                    free: part(free_val),
                     budget_bytes: inp.ram_budget_bytes,
                 }
             }
@@ -1479,6 +1533,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn mac_sample_keeps_available_an_estimate_and_uses_the_reported_page_size() {
+        let vm = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 62217.\nPages inactive: 116591.\nPages speculative: 13597.";
+        let (total, available, load) = mac_readings("hw.memsize: 8589934592\nvm.loadavg: { 1.70 1.97 2.02 }", vm);
+        assert_eq!(total, FieldReading::Measured(8589934592));
+        let m = available.into_measurement("bytes", "now", "os");
+        assert_eq!(m.value, Some((62217 + 116591) * 16384));
+        assert_eq!(m.state, MeasurementState::Estimated);
+        assert_eq!(load, FieldReading::Measured(1.70));
+        for broken in [vm.replace("inactive", "unknown"), vm.replace("16384", "0"), vm.replace("62217", "18446744073709551615")] {
+            assert!(matches!(mac_readings("hw.memsize: 8589934592", &broken).1, FieldReading::Unavailable(_)));
+        }
+        let (total, _, load) = mac_readings("hw.memsize: 0\nvm.loadavg: { NaN }", "");
+        assert!(matches!((total, load), (FieldReading::Unavailable(_), FieldReading::Unavailable(_))));
+    }
+
     fn base_condition_input<'a>(live: &'a [LiveSlot], turns: &'a [TurnDecodeSummary]) -> ConditionInput<'a> {
         ConditionInput {
             managed_state: Some(State::Serving),
@@ -1826,7 +1896,7 @@ GPU-BBB, 77, 12288";
                 at: "2026-12-18T12:03:00.000Z".into(),
                 gpu: GpuDriverSample::Unified { device: Some("Apple M4 Pro".into()), reason: "Not available in this release".into() },
                 ram_total_bytes: FieldReading::Measured(24 * ONE_GIB),
-                ram_available_bytes: FieldReading::Measured(6 * ONE_GIB),
+                ram_available_bytes: FieldReading::Estimated(6 * ONE_GIB),
                 load_1m: FieldReading::Measured(1.1),
                 cores: FieldReading::Measured(12),
                 processes: BTreeMap::new(),
@@ -1858,6 +1928,8 @@ GPU-BBB, 77, 12288";
         assert_eq!(unified_mem.bars[0].this_runner.source, "runner_health");
         assert_eq!(unified_mem.bars[0].other.value, Some(4 * ONE_GIB));
         assert_eq!(unified_mem.bars[0].free.value, Some(6 * ONE_GIB));
+        assert_eq!(unified_mem.bars[0].free.state, MeasurementState::Estimated);
+        assert_eq!(unified_mem.bars[0].other.state, MeasurementState::Estimated);
 
         // 5. Missing `nvidia-smi` reports `"nvidia-smi was not found"` on every GPU figure in `machine`.
         let mut missing = MachineTracker::default();
