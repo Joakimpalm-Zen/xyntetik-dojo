@@ -90,10 +90,6 @@ import Testing
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
-        let pi = root.appendingPathComponent(".dojo/bin/pi")
-        try FileManager.default.createDirectory(at: pi.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "#!/bin/sh\nprintf '%s\\0' \"$@\"\n".write(to: pi, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pi.path)
         let plan = Launcher.plan(kind: .pi, paneName: "pi-1", host: "box", port: 7788, token: "t",
                                  runnerModel: nil, loginShell: "/bin/bash", session: "resume-me",
                                  runnerURL: "http://127.0.0.1:18080/v1")
@@ -103,6 +99,14 @@ import Testing
         let harness = #"""
         import subprocess, sys, threading
         from http.server import BaseHTTPRequestHandler, HTTPServer
+        from pathlib import Path
+        # Create the executable in this single-threaded child. A simultaneous
+        # spawn in the Swift suite could inherit a writer and cause ETXTBSY.
+        pi = Path(sys.argv.pop(2)) / ".dojo/bin/pi"
+        pi.parent.mkdir(parents=True, exist_ok=True)
+        if not pi.exists():
+            pi.write_text("#!/bin/sh\nprintf '%s\\0' \"$@\"\n")
+            pi.chmod(0o755)
         class Server(BaseHTTPRequestHandler):
             def do_GET(self):
                 self.send_response(200 if self.path == "/v1/models" else 404)
@@ -114,8 +118,9 @@ import Testing
             sys.exit(subprocess.call(command))
         """#
         func run(_ body: String) throws -> (Int32, [String]) {
-            let ended = try TestProgram.run("/usr/bin/env", ["python3", "-c", harness, body] + args,
+            let ended = try TestProgram.run("/usr/bin/env", ["python3", "-c", harness, body, root.path] + args,
                                             environment: ["PATH": root.path + ":/usr/bin:/bin", "HOME": root.path])
+            if ended.status == 126 { Issue.record("launch refused: \(ended.said)") }
             return (ended.status, ended.text.components(separatedBy: "\0"))
         }
         let (code, words) = try run(#"{"data":[{},{"id":"a $(echo b) 'c'"},{"id":"later"}]}"#)
