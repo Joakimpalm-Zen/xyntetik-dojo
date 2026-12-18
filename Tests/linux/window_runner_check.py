@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Dojo's Ubuntu window with the Runner tab only looks, and only when it is asked to.
+
+Runs the real window in a private X server in its driven mode (DOJO_SMOKE=1 DOJO_SMOKE_DRIVEN=1: a
+state folder of its own, one shell pane that waits for a line, no routine), sends real clicks through
+the server's test extension, and reads what came of them from the window's state file
+(DOJO_TEST_STATE). No picture is compared.
+
+The window asks the program named dojo-runner beside its own program. Here that is never the real
+control program: it is a stand-in this script writes, beside a copy of the window's program in a
+folder of the script's own. The stand-in writes down every call, answers from a file, and can be made
+silent. No supervisor, no Runner and no model is started by anything here.
+
+  Where the window's program has no dojo-runner beside it, the window has no Runner tab.
+  With one: the tab is there, between the plan's place and All, and nothing was asked yet.
+  A click on the tab: one call, `status --if-running --json`, and the tab says no supervisor runs.
+  Refresh, with a status to answer: a second call, and the rows of that status. An address with a
+  name and a password in it is shown without them.
+  Refresh, with a stand-in that says nothing: the tab says so after the window's own three seconds,
+  the stand-in and what it started are gone, and the window goes on.
+  A click on All: the panes show, and a second later nothing more was asked.
+  The stand-in is replaced by a link to itself while the window is up: the tab and Refresh say that it
+  is not run, and it is not.
+  Where dojo-runner is a link to a program, the tab says that it is not used, and nothing was called.
+
+    window_runner_check.py <xyntetik-dojo> [--required]
+
+Never on the screen of whoever runs it: the X server is one this script starts and ends itself
+(Xvfb, found on the PATH or named with XVFB=). Without one it says SKIPPED and ends with status 0,
+or 1 with --required. The keys and the pointer are the plan's own check's, in bocka/Tests/gtk.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "bocka", "Tests", "gtk"))
+from window_click_check import Hands, end, state  # noqa: E402
+
+NAME = "window runner check"
+CONTRACT = os.path.join(HERE, "..", "..", "dojo-runner", "tests", "contract")
+ASKED = "status --if-running --json"
+NOTHING = "This tab only looks. It started and changed nothing."
+# Every call is a line in the file beside it. It answers from another, or says nothing for as long as a
+# third is there, with a program of its own running meanwhile.
+STAND_IN = """#!/bin/sh
+printf '%s\\n' "$*" >> "$0.calls"
+if [ -e "$0.silent" ]; then
+    sleep 300 &
+    echo "$$ $!" > "$0.pids"
+    wait
+fi
+cat "$0.answer"
+"""
+RUNNING = []
+
+
+def skipped(why, required):
+    print("%s: SKIPPED, %s" % (NAME, why))
+    sys.exit(1 if required else 0)
+
+
+def failed(why):
+    print("%s: FAILED, %s" % (NAME, why))
+    sys.exit(1)
+
+
+def wait_for(path, what, said, seconds=15):
+    until = time.time() + seconds
+    now = None
+    while time.time() < until:
+        now = state(path)
+        try:
+            if now is not None and what(now):
+                return now
+        except (KeyError, TypeError):
+            pass
+        if RUNNING and RUNNING[0].poll() is not None:
+            failed("the window ended by itself, with status %d, while the check waited: %s; its last state: %s"
+                   % (RUNNING[0].returncode, said, now))
+        time.sleep(0.05)
+    failed("%s within %d s; the state: %s" % (said, seconds, now))
+
+
+def start(dojo, env, display, ours, port):
+    shown = subprocess.Popen([dojo], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             env=dict(env, DISPLAY=display, GDK_BACKEND="x11", GSK_RENDERER="cairo",
+                                      DBUS_SESSION_BUS_ADDRESS="disabled:", GTK_A11Y="none", GIO_USE_VFS="local",
+                                      GTK_IM_MODULE="gtk-im-context-simple", DOJO_SMOKE="1", DOJO_SMOKE_DRIVEN="1",
+                                      DOJO_PORT=port, DOJO_TEST_STATE=ours))
+    RUNNING[:] = [shown]
+    return shown
+
+
+def up(ours):
+    return wait_for(ours, lambda s: s["panes"] == 1 and s["live"] == 1 and s["shown"] == "panes" and "pane" in s["where"],
+                    "the window did not come up with its one running pane shown")
+
+
+def place(path, name, said):
+    return wait_for(path, lambda s: name in s["where"], said)["where"][name]
+
+
+def calls(helper):
+    try:
+        with open(helper + ".calls") as f:
+            return f.read().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def runs(pid):
+    """Whether it runs: not gone, and not ended with nobody having collected it yet."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
+def a_copy(dojo, folder, name):
+    """The window's program in a folder of this script's own, where a stand-in can be put beside it."""
+    home = os.path.join(folder, name)
+    os.mkdir(home, 0o700)
+    return shutil.copy2(dojo, os.path.join(home, "xyntetik-dojo")), os.path.join(home, "dojo-runner")
+
+
+def answer(result):
+    return json.dumps({"schema": "dojo.runner.v1", "id": None, "ok": True, "result": result}) + "\n"
+
+
+def without_the_program(dojo, env, display, folder, port):
+    ours = os.path.join(folder, "none.json")
+    shown = start(dojo, env, display, ours, port)
+    try:
+        now = up(ours)
+        if "runnerTab" in now["where"] or now["runnerRows"]:
+            failed("the window has a Runner tab though no dojo-runner is beside its program: %s" % now)
+        print("%s: no control program beside the window's program, and no Runner tab" % NAME)
+    finally:
+        RUNNING[:] = []
+        end(shown)
+
+
+def with_a_stand_in(dojo, env, display, folder, hands, port):
+    copy, helper = a_copy(dojo, folder, "with")
+    with open(helper, "w") as f:
+        f.write(STAND_IN)
+    os.chmod(helper, 0o755)
+    shutil.copy(os.path.join(CONTRACT, "look-none.json"), helper + ".answer")
+    ours = os.path.join(folder, "with.json")
+    shown = start(copy, env, display, ours, port)
+    try:
+        up(ours)
+        tab = place(ours, "runnerTab", "the window has no Runner tab though dojo-runner is beside its program")
+        if tab[0] >= place(ours, "allTab", "the window has no All tab")[0]:
+            failed("the Runner tab is not before All in the strip: %s" % state(ours)["where"])
+        time.sleep(1)
+        if calls(helper) or state(ours)["runnerRows"]:
+            failed("the control program was asked before the tab was opened: %s" % calls(helper))
+
+        hands.click(tab)
+        none = wait_for(ours, lambda s: s["shown"] == "runner" and not s["runnerLooking"] and len(s["runnerRows"]) == 2,
+                        "a click on the Runner tab did not show what a look found")
+        if none["runnerRows"] != ["No Runner supervisor runs, so nothing is managed here.", NOTHING] or calls(helper) != [ASKED]:
+            failed("the first look: rows %s, calls %s" % (none["runnerRows"], calls(helper)))
+        print("%s: the tab asked once, with %r, and says that no supervisor runs" % (NAME, ASKED))
+
+        # A status, with an address that carries a name and a password.
+        with open(os.path.join(CONTRACT, "status.json")) as f:
+            status = json.load(f)
+        status["endpoints"][0]["url"] = "http://owner:" + "hunter2secret" + "@127.0.0.1:8080/v1?api_key=querysecret"
+        with open(helper + ".answer", "w") as f:
+            f.write(answer(status))
+        hands.click(place(ours, "runnerRefresh", "the Runner tab has no Refresh"))
+        seen = wait_for(ours, lambda s: not s["runnerLooking"] and len(s["runnerRows"]) > 2, "Refresh did not show the status")
+        rows = seen["runnerRows"]
+        wanted = ["Runner supervisor 0.1.0, process 4100, running since 2026-12-15T22:04:09.000Z.",
+                  "worker: serving, model model.gguf, profile inkling-q4, http://127.0.0.1:18200, Runner 1.25.1, started from a command line.",
+                  "helper failed: error: small.gguf is not a GGUF file",
+                  "by-hand: http://[redacted: credentials]@127.0.0.1:8080/v1?api_key=[redacted: secret], answers, runner 1.25.1.", NOTHING]
+        missing = [row for row in wanted if row not in rows]
+        if missing or calls(helper) != [ASKED, ASKED] or any(secret in "\n".join(rows) for secret in ("hunter2secret", "owner:", "querysecret")):
+            failed("the status: rows %s, missing %s, calls %s" % (rows, missing, calls(helper)))
+        print("%s: Refresh asked once more and shows the status, the address without its name and password" % NAME)
+
+        # A program that says nothing: the window's own limit, and nothing left running.
+        open(helper + ".silent", "w").close()
+        began = time.time()
+        hands.click(place(ours, "runnerRefresh", "the Runner tab has no Refresh"))
+        wait_for(ours, lambda s: s["runnerLooking"], "Refresh did not ask", seconds=5)
+        # A second press while it waits asks for no second look.
+        hands.click(place(ours, "runnerRefresh", "the Runner tab has no Refresh"))
+        silent = wait_for(ours, lambda s: not s["runnerLooking"], "the tab still waits for a program that says nothing", seconds=20)
+        took = time.time() - began
+        if silent["runnerRows"] != ["The Runner control program did not answer in 3 seconds, and was ended.", NOTHING] or took > 10:
+            failed("a silent program: rows %s after %.1f s" % (silent["runnerRows"], took))
+        if calls(helper) != [ASKED] * 3:
+            failed("a press while the look was under way asked again: %s" % calls(helper))
+        with open(helper + ".pids") as f:
+            pids = [int(word) for word in f.read().split()]
+        until = time.time() + 10
+        while any(runs(pid) for pid in pids) and time.time() < until:
+            time.sleep(0.05)
+        if len(pids) != 2 or any(runs(pid) for pid in pids):
+            failed("the silent program or what it started still runs: %s" % pids)
+        if shown.poll() is not None or silent["live"] != 1:
+            failed("the window or its pane's session was gone after a silent control program: %s" % silent)
+        print("%s: a program that says nothing was ended with what it started after %.1f s, and the window goes on" % (NAME, took))
+        os.remove(helper + ".silent")
+
+        # Away from the tab nothing asks.
+        hands.click(place(ours, "allTab", "the window has no All tab"))
+        wait_for(ours, lambda s: s["shown"] == "panes", "a click on All did not show the panes")
+        time.sleep(1.5)
+        if calls(helper) != [ASKED] * 3:
+            failed("the control program was asked while its tab did not show: %s" % calls(helper))
+        print("%s: with the tab not showing, nothing asked" % NAME)
+
+        # The program is looked at before every call. Replaced by a link while the window is up, here to the
+        # very stand-in that was run before, it is not run again.
+        elsewhere = os.path.join(os.path.dirname(helper), "elsewhere")
+        os.rename(helper, elsewhere)
+        os.symlink(elsewhere, helper)
+        hands.click(place(ours, "runnerTab", "the window has no Runner tab"))
+        swapped = wait_for(ours, lambda s: s["shown"] == "runner" and not s["runnerLooking"] and "is not run" in s["runnerRows"][0],
+                           "a program that became a link while the window was up was not refused")
+        hands.click(place(ours, "runnerRefresh", "the Runner tab has no Refresh"))
+        time.sleep(1)
+        if calls(helper) != [ASKED] * 3 or calls(elsewhere) or state(ours)["runnerRows"] != swapped["runnerRows"]:
+            failed("a program that became a link was run: %s %s, rows %s" % (calls(helper), calls(elsewhere), state(ours)["runnerRows"]))
+        print("%s: a program replaced by a link while the window was up is not run" % NAME)
+    finally:
+        RUNNING[:] = []
+        end(shown)
+
+
+def with_a_link(dojo, env, display, folder, hands, port):
+    copy, helper = a_copy(dojo, folder, "link")
+    elsewhere = os.path.join(folder, "elsewhere")
+    with open(elsewhere, "w") as f:
+        f.write(STAND_IN)
+    os.chmod(elsewhere, 0o755)
+    os.symlink(elsewhere, helper)
+    ours = os.path.join(folder, "link.json")
+    shown = start(copy, env, display, ours, port)
+    try:
+        up(ours)
+        hands.click(place(ours, "runnerTab", "the window has no Runner tab for a dojo-runner that is a link"))
+        refused = wait_for(ours, lambda s: s["shown"] == "runner" and len(s["runnerRows"]) == 2, "the tab did not say why the link is not used")
+        if "is a link or no regular file, so it is not run" not in refused["runnerRows"][0] or refused["runnerRows"][1] != NOTHING:
+            failed("a link to a program: rows %s" % refused["runnerRows"])
+        time.sleep(0.5)
+        if calls(elsewhere) or calls(helper):
+            failed("the program behind the link was run: %s" % (calls(elsewhere) + calls(helper)))
+        print("%s: a dojo-runner that is a link is not run, and the tab says so" % NAME)
+    finally:
+        RUNNING[:] = []
+        end(shown)
+
+
+def main():
+    arguments = [a for a in sys.argv[1:] if a != "--required"]
+    required = "--required" in sys.argv[1:]
+    if len(arguments) != 1:
+        print(__doc__)
+        sys.exit(2)
+    dojo = os.path.abspath(arguments[0])
+    if not os.access(dojo, os.X_OK):
+        skipped("Dojo's Ubuntu window is not built here (%s)" % dojo, required)
+    if os.path.lexists(os.path.join(os.path.dirname(dojo), "dojo-runner")):
+        skipped("a dojo-runner is beside the window's program, and this check runs none but its own stand-in", required)
+    xvfb = os.environ.get("XVFB") or shutil.which("Xvfb")
+    if not xvfb or not os.access(xvfb, os.X_OK):
+        skipped("there is no private X server here (Xvfb on the PATH, or named with XVFB=)", required)
+
+    folder = tempfile.mkdtemp(prefix="dojo-runner-check-")
+    server = None
+    try:
+        env = {"PATH": "/usr/bin:/bin", "HOME": folder, "TMPDIR": folder}
+        read_end, write_end = os.pipe()
+        server = subprocess.Popen([xvfb, "-displayfd", str(write_end), "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
+                                  pass_fds=[write_end], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(write_end)
+        number = b""
+        until = time.time() + 20
+        while not number.endswith(b"\n") and time.time() < until and server.poll() is None:
+            number += os.read(read_end, 16)
+        os.close(read_end)
+        if not number.strip().isdigit():
+            skipped("the private X server did not start (%s)" % xvfb, required)
+        display = ":" + number.decode().strip()
+        try:
+            hands = Hands(display)
+        except OSError as error:
+            skipped("real clicks and keys cannot be sent here: %s" % error, required)
+        port = os.environ.get("DOJO_CHECK_PORT", "7794")
+        without_the_program(dojo, env, display, folder, port)
+        with_a_stand_in(dojo, env, display, folder, hands, port)
+        with_a_link(dojo, env, display, folder, hands, port)
+        # Nothing of the control plane was made in the home the window ran with.
+        made = [name for name in (".dojo/run", ".dojo/runner", ".dojo/runner-control") if os.path.lexists(os.path.join(folder, name))]
+        if made:
+            failed("the window's looks made %s in its home" % made)
+        print("%s: ok" % NAME)
+    finally:
+        end(server)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

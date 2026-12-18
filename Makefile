@@ -10,7 +10,7 @@ SIGN := $(shell security find-identity -v -p codesigning 2>/dev/null | grep -q '
 # sandbox cannot start inside Homebrew's.
 SWIFT_BUILD_FLAGS ?=
 
-.PHONY: build test test-all version contracts upgrade-checks icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-plan-check linux-install linux-deb linux-archive linux-release linux-release-check
+.PHONY: build test test-all version contracts upgrade-checks icon app run smoke stage remote-setup hooks clean cert install linux linux-test linux-smoke linux-plan-check linux-runner-check linux-install linux-deb linux-archive linux-release linux-release-check runner-oldest-rust
 
 hooks:
 	git config core.hooksPath .githooks
@@ -30,6 +30,13 @@ test:
 	python3 tools/check-hygiene.py --self-test
 	python3 tools/check-hygiene.py --files
 
+# dojo-runner, its programs and its tests, built with exactly the Rust that its Cargo.toml declares, and the
+# tests run. It needs that version: rustup toolchain install VERSION --profile minimal.
+runner-oldest-rust:
+	v=$$(sed -n 's/^rust-version = "\(.*\)"$$/\1/p' dojo-runner/Cargo.toml) && cd dojo-runner && \
+	rustup run "$$v" rustc --version | grep -F "rustc $$v " && \
+	CARGO_TARGET_DIR="$${CARGO_TARGET_DIR:-target}/rust-$$v" rustup run "$$v" cargo test --locked
+
 # The suite's one version, in every file that carries it: make version V=0.4.0
 version:
 	@test -n "$(V)" || { echo "usage: make version V=<version, as 1.2.3>"; exit 2; }
@@ -38,14 +45,15 @@ version:
 	@# the record is made again (this needs cargo), and the notices are checked against it.
 	@if [ -f deshi/Cargo.lock ]; then python3 tools/notices.py --update-crates >/dev/null && python3 tools/notices.py; fi
 
-# All three suites and their command interfaces. Offline parity needs the Pi version in the README.
+# All four suites and their command interfaces. Offline parity needs the Pi version in the README.
 test-all:
 ifeq ($(shell uname -s),Linux)
-	$(MAKE) linux-test linux-paste-test linux-plan-check
+	$(MAKE) linux-test linux-paste-test linux-plan-check linux-runner-check
 else
 	$(MAKE) test
 endif
 	$(MAKE) -C bocka test
+	cargo test --locked --manifest-path dojo-runner/Cargo.toml
 	cd deshi && python3 scripts/test.py --all-targets && cargo build --locked --bin deshi
 	cd deshi && CARGO_NET_OFFLINE=true scripts/verify-pi-parity.sh --offline
 	$(MAKE) contracts BOCKA="$(CURDIR)/bocka/.build/release/bocka" DESHI="$(CURDIR)/deshi/target/debug/deshi"
@@ -72,10 +80,13 @@ build/AppIcon.icns: packaging/make-icon.swift
 icon: build/AppIcon.icns
 
 app: build build/AppIcon.icns
+	cargo build --release --locked --manifest-path dojo-runner/Cargo.toml
 	python3 tools/notices.py
 	rm -rf $(APP)
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources/tools
 	cp $(BIN) $(APP)/Contents/MacOS/
+	install -m 755 dojo-runner/target/release/dojo-runner $(APP)/Contents/MacOS/dojo-runner
+	codesign --force --sign "$(SIGN)" $(APP)/Contents/MacOS/dojo-runner
 	cp THIRD-PARTY-NOTICES $(APP)/Contents/Resources/
 	cp tools/dojo-mcp.py tools/dojo-pi.ts tools/runner-start.sh $(APP)/Contents/Resources/tools/
 	cp packaging/Info.plist $(APP)/Contents/Info.plist
@@ -166,6 +177,11 @@ linux-plan-check: linux
 	swift build -c release --package-path bocka --product bocka $(SWIFT_BUILD_FLAGS)
 	python3 Tests/linux/window_plan_check.py $$(swift build -c release --show-bin-path)/xyntetik-dojo \
 		$$(swift build -c release --package-path bocka --show-bin-path)/bocka $(if $(REQUIRED),--required,)
+
+# The Runner tab only looks, and only when it is asked to, under a private X server. The control program it
+# asks is a stand-in the check writes: no supervisor, Runner or model is started.
+linux-runner-check: linux
+	python3 Tests/linux/window_runner_check.py $$(swift build -c release --show-bin-path)/xyntetik-dojo $(if $(REQUIRED),--required,)
 
 # The app in ~/.local, with a launcher for the applications menu. No root.
 linux-install: linux

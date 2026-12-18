@@ -1,0 +1,2 @@
+# Nothing newer than the rust-version in Cargo.toml, in the tests either. `make runner-oldest-rust` proves it.
+check-incompatible-msrv-in-tests = true

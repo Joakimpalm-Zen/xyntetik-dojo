@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds the Ubuntu package: build/xyntetik-dojo_<version>_<arch>.deb, which `sudo apt install ./that.deb`
 # installs with the libraries it needs. It is the whole suite: the desktop app, the plan's programs
-# (bocka, bocka-relay and the plan's own window) and the worker (deshi). The Swift programs carry the
-# Swift runtime inside them and the worker is one Rust program, so the machine that installs it needs
+# (bocka, bocka-relay and the plan's own window) and the worker (deshi) and the Runner controller. The Swift programs carry the
+# Swift runtime inside them and the worker and controller are Rust programs, so the machine that installs it needs
 # neither Swift nor Rust. The version is the suite's one version (tools/version.py), read from
 # packaging/Info.plist.
 #
@@ -10,7 +10,7 @@
 #
 # The package's place for the app is /usr/lib/xyntetik-dojo, with the tools beside the program as
 # install.sh has them; the plan's window is in /usr/lib/xyntetik-bocka; the commands are in /usr/bin
-# (xyntetik-dojo, dojo, bocka, bocka-relay, xyntetik-bocka, deshi); launchers and icons under /usr/share.
+# (xyntetik-dojo, dojo, bocka, bocka-relay, xyntetik-bocka, deshi, dojo-runner); launchers and icons under /usr/share.
 # It takes the place of the earlier package xyntetik-bocka, which owned /usr/bin/bocka.
 set -eu
 
@@ -41,6 +41,7 @@ plan_bin=$(swift build -c release --package-path bocka --static-swift-stdlib --s
 
 # The worker, from its lock as it is.
 cargo build --release --locked --manifest-path deshi/Cargo.toml
+cargo build --release --locked --manifest-path dojo-runner/Cargo.toml
 worker="$root/deshi/target/release/deshi"
 
 stage="$root/build/deb"
@@ -61,7 +62,9 @@ ln -s bocka "$pkg/usr/bin/bocka-relay"
 cp "$plan_bin/xyntetik-bocka" "$pkg/usr/lib/xyntetik-bocka/xyntetik-bocka"
 ln -s ../lib/xyntetik-bocka/xyntetik-bocka "$pkg/usr/bin/xyntetik-bocka"
 cp "$worker" "$pkg/usr/bin/deshi"
-strip "$pkg/usr/bin/bocka" "$pkg/usr/lib/xyntetik-bocka/xyntetik-bocka" "$pkg/usr/bin/deshi"
+cp "$root/dojo-runner/target/release/dojo-runner" "$pkg/usr/lib/xyntetik-dojo/dojo-runner"
+ln -s ../lib/xyntetik-dojo/dojo-runner "$pkg/usr/bin/dojo-runner"
+strip "$pkg/usr/lib/xyntetik-dojo/dojo-runner" "$pkg/usr/bin/bocka" "$pkg/usr/lib/xyntetik-bocka/xyntetik-bocka" "$pkg/usr/bin/deshi"
 python3 bocka/packaging/linux/make-icon.py "$pkg/usr/share/icons/hicolor/scalable/apps/com.xyntetik.bocka.svg" >/dev/null
 # The plan's own window keeps its launcher: whoever had the earlier package still finds it.
 cat > "$pkg/usr/share/applications/com.xyntetik.bocka.desktop" <<'LAUNCHER'
@@ -105,7 +108,7 @@ cat THIRD-PARTY-NOTICES >> "$pkg/usr/share/doc/xyntetik-dojo/copyright"
 mkdir -p "$stage/debian"
 printf 'Source: xyntetik-dojo\n\nPackage: xyntetik-dojo\nArchitecture: any\n' > "$stage/debian/control"
 libs=$(cd "$stage" && dpkg-shlibdeps -O -e pkg/usr/lib/xyntetik-dojo/xyntetik-dojo -e pkg/usr/lib/xyntetik-bocka/xyntetik-bocka \
-    -e pkg/usr/bin/bocka -e pkg/usr/bin/deshi 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
+    -e pkg/usr/bin/bocka -e pkg/usr/bin/deshi -e pkg/usr/lib/xyntetik-dojo/dojo-runner 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
 if [ -z "$libs" ]; then
     echo "dpkg-shlibdeps named no libraries for $program" >&2
     exit 1
@@ -135,7 +138,7 @@ find "$pkg" -type d -exec chmod 755 {} +
 find "$pkg" -type f -exec chmod 644 {} +
 chmod 755 "$pkg/usr/lib/xyntetik-dojo/xyntetik-dojo" "$pkg/usr/lib/xyntetik-dojo/tools/runner-start.sh" \
     "$pkg/usr/lib/xyntetik-dojo/tools/dojo-mcp.py" "$pkg/usr/lib/xyntetik-bocka/xyntetik-bocka" \
-    "$pkg/usr/bin/bocka" "$pkg/usr/bin/deshi"
+    "$pkg/usr/bin/bocka" "$pkg/usr/bin/deshi" "$pkg/usr/lib/xyntetik-dojo/dojo-runner"
 
 deb="$root/build/xyntetik-dojo_${version}_${arch}.deb"
 dpkg-deb --root-owner-group --build "$pkg" "$deb" >/dev/null

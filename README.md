@@ -58,7 +58,32 @@ Open **Bocka** in the tab strip to work on the plan selected with `bocka use`. Y
 
 To work on a Bocka item, select it, choose **Start Deshi** and confirm the local checkout. A matching recent checkout is suggested when the item or its project names a repository. The new pane uses normal permission prompts. Its item button takes you back to the original item while that plan is open. The session gets `BOCKA_STORE` and `BOCKA_ITEM`, so `bocka show "$BOCKA_ITEM"` reads the linked item. Starting the pane does not claim it.
 
-Run `make test-all` to test the three components and their interfaces. The offline parity check uses Pi 1.7.0. The suite uses temporary plans and sessions, and a stand-in model server.
+Run `make test-all` to test the four components and their interfaces. The offline parity check uses Pi 1.7.0. The suite uses temporary plans and sessions, and a stand-in model server.
+
+### Local Runner controller
+
+The **Runner** tab shows the local supervisor, its instances and any servers you attached for monitoring. Opening the tab or pressing **Refresh** checks status once. Neither action starts a supervisor or loads a model. From a terminal, use `dojo runner status --if-running` for the same check. Add `--json` for scripts.
+
+The controller is bundled with Dojo. The inference engine and model files are separate. To use a compatible `runner` already on your PATH, run `dojo runner version select path`. Other options are listed by `dojo runner --help`. Commands that manage instances start a per-user supervisor as needed.
+
+To start a model, save a profile as `~/.dojo/runner-control/profiles/local.json` with an absolute path to your own GGUF. The file name and `profile_id` must match.
+
+```json
+{
+  "schema": "dojo.runner.profile.v1",
+  "profile_id": "local",
+  "model": {"path": "/models/example.gguf"}
+}
+```
+
+```sh
+dojo runner start coding --profile local
+dojo runner status
+dojo runner logs coding --lines 20
+dojo runner stop coding
+```
+
+A normal stop waits for work in progress. A server you attach with `dojo runner endpoint add` stays under its original owner's control. The local supervisor keeps its files in `~/.dojo/runner-control`. Existing Runner panes, including those on SSH hosts, keep their current setup.
 
 ### macOS
 
@@ -71,7 +96,7 @@ xyntetik-dojo    # opens the app
 
 Homebrew builds the app from this source on your Mac, which takes a few minutes, and keeps it in its own folder. `brew upgrade xyntetik-dojo` gets a newer version; macOS then asks again for the Desktop, Documents and the local network, because each build is signed on your Mac.
 
-For a source build, use the Command Line Tools and Python 3.11 or newer. The build reads the dependency locks with Python’s `tomllib`. Check `python3 --version` in the same shell you use to build.
+For a source build, use the Command Line Tools, Rust 1.89 or newer with Cargo, and Python 3.11 or newer. The build reads the dependency locks with Python’s `tomllib`. Check `python3 --version` in the same shell you use to build.
 
 To install the app in /Applications from source, run
 
@@ -83,12 +108,12 @@ make install    # builds the app and puts it in /Applications; make run opens it
 
 Or let the agent you already have do it. Paste this into Claude Code, Codex, Antigravity or pi:
 
-> Install Dojo on this Mac. Check for the Command Line Tools and Python 3.11 or newer. Tell me if either is missing. Clone https://github.com/Joakimpalm-Zen/xyntetik-dojo.git and run `make install` in it. Then open /Applications/XyntetikDojo.app and tell me what it asked for on first run.
+> Install Dojo on this Mac. Check for the Command Line Tools, Rust 1.89 or newer with Cargo, and Python 3.11 or newer. Tell me if anything is missing. Clone https://github.com/Joakimpalm-Zen/xyntetik-dojo.git and run `make install` in it. Then open /Applications/XyntetikDojo.app and tell me what it asked for on first run.
 
 <a id="install-ubuntu"></a>
 ### Ubuntu
 
-For suite releases the desktop package includes `dojo`, `bocka`, `bocka-relay` and `deshi`. It replaces the standalone Bocka package and keeps Bocka’s window available. Plans and sessions stay in their own directories.
+For suite releases the desktop package includes `dojo`, `dojo-runner`, `bocka`, `bocka-relay` and `deshi`. It replaces the standalone Bocka package and keeps Bocka’s window available. Plans and sessions stay in their own directories.
 
 For a machine without a desktop, use the command archive from a [suite release](https://github.com/Joakimpalm-Zen/xyntetik-dojo/releases). Download `xyntetik-dojo-cli_linux_x86_64.tar.gz` and `SHA256SUMS` from the same release. On Ubuntu 24.04 or later on x86_64 with Python 3, run these commands from the download directory.
 
@@ -129,7 +154,7 @@ tar zxf swiftly-$(uname -m).tar.gz
 
 Open a new terminal after it, so that `swift` is on your PATH.
 
-3. Dojo itself:
+3. Install Rust 1.89 or newer with Cargo for the controller. Then build Dojo.
 
 ```sh
 git clone https://github.com/Joakimpalm-Zen/xyntetik-dojo.git

@@ -65,6 +65,9 @@ typedef struct {
     void (*zoom)(void *ctx, int step);
     // The plan's tab came to show: the time to give the plan the keys.
     void (*plan_shown)(void *ctx);
+    // The Runner tab came to show, or its Refresh was pressed: the time to look, and to give the rows with
+    // dojo_app_runner_clear and dojo_app_runner_line once the answer is known. Nothing asks without this.
+    void (*runner_asked)(void *ctx);
     // How many sessions are still running, for the question before the window closes.
     int (*live)(void *ctx);
     // D77: the screen's state changed, as the session bus says it: mutter's PowerSaveMode (-1 unsupported,
@@ -130,9 +133,17 @@ void dojo_app_set_plan(DojoApp *app, void *bar, void *content);
 // Shows the plan's tab, and whether it is the one that shows.
 void dojo_app_show_plan(DojoApp *app);
 int dojo_app_shows_plan(DojoApp *app);
+// The Runner control plane: a tab of its own between the plan's and All, which only shows rows of text and
+// has one button, Refresh. Without this call the window has no such tab.
+void dojo_app_set_runner(DojoApp *app);
+void dojo_app_show_runner(DojoApp *app);
+int dojo_app_shows_runner(DojoApp *app);
+// The tab's rows: none, then one after the other. `warns` is for a row the owner should not miss.
+void dojo_app_runner_clear(DojoApp *app);
+void dojo_app_runner_line(DojoApp *app, const char *text, int warns);
 // For a check that drives the real window with clicks and keys (DOJO_SMOKE_DRIVEN). The middle of one
 // of the window's own things, in the coordinates of the window's surface, which are the screen's in
-// an X server with no window manager: "planTab", "allTab", "pane" (the first pane's terminal) or
+// an X server with no window manager: "planTab", "runnerTab", "runnerRefresh", "allTab", "pane" (the first pane's terminal) or
 // "close" (the window's close button). Returns 0 when it is not on the screen.
 int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y);
 // How many of the app's windows are up: more than one while a question is asked.

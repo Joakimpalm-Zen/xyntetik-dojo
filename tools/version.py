@@ -5,7 +5,7 @@
     python3 tools/version.py --set 0.4.0    # writes it to every one of them; `make version V=0.4.0`
 
 A release is one package to whoever installs it, so the app, its command, the plan's programs and the
-worker carry one number: the tag's. All six places must be present in a release.
+worker carry one number: the tag's. All eight places must be present in a release.
 """
 import os
 from pathlib import Path
@@ -24,6 +24,8 @@ PLACES = [
     ("bocka/Sources/BockaCore/Version.swift", "the plan's programs", r'(static let current = ")([^"]*)(")'),
     ("deshi/Cargo.toml", "the worker", r'(\[package\]\nname = "xyntetik-deshi"\nversion = ")([^"]*)(")'),
     ("deshi/Cargo.lock", "the worker's lock", r'(\[\[package\]\]\nname = "xyntetik-deshi"\nversion = ")([^"]*)(")'),
+    ("dojo-runner/Cargo.toml", "the controller", r'(\[package\]\nname = "dojo-runner"\nversion = ")([^"]*)(")'),
+    ("dojo-runner/Cargo.lock", "the controller's lock", r'(\[\[package\]\]\nname = "dojo-runner"\nversion = ")([^"]*)(")'),
 ]
 
 

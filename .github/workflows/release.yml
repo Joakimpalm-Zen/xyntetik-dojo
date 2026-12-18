@@ -64,6 +64,8 @@ jobs:
           ./dojo --version
           ./bocka --version
           ./deshi --version
+          ./dojo runner status --if-running --json | grep -q '"supervisor":null'
+          test ! -e "$HOME/.dojo"
           test -x ./bocka-relay
           SHELL
           docker run --rm -i -e SNAPSHOT -v "$PWD:/artifacts:ro" \
@@ -76,6 +78,8 @@ jobs:
           dojo --version
           bocka --version
           deshi --version
+          dojo runner status --if-running --json | grep -q '"supervisor":null'
+          test ! -e "$HOME/.dojo"
           test -x /usr/bin/bocka-relay
           mkdir -p "$HOME/.dojo/deshi-sessions"
           echo keep > "$HOME/.dojo/deshi-sessions/keep"
@@ -116,6 +120,7 @@ jobs:
           test "$("$HOME/.dojo/bin/dojo" --version)" = "dojo $new"
           test "$(bocka --version)" = "bocka $new"
           test "$(deshi --version)" = "deshi $new"
+          test "$(dojo runner --version)" = "dojo-runner $new"
           SHELL
 
   publish:

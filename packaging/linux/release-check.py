@@ -8,9 +8,9 @@ unpacked into a scratch folder of its own. Nothing is installed on the machine t
 
   The sums        both files are named in SHA256SUMS and have those sums; nothing else is in the folder.
   The archive     one folder with the expected files and links and no other; VERSION says the version;
-                  bocka and deshi need only the C library, the maths library, the compiler's support
+                  bocka, deshi and dojo-runner need only the C library, the maths library, the compiler's support
                   libraries and the loader (a new entry is a failure: it would be a package a plain
-                  machine lacks); bocka, deshi and dojo each say the version; bocka makes a plan, adds
+                  machine lacks); bocka, deshi, dojo-runner and dojo each say the version; bocka makes a plan, adds
                   an item, claims it and closes it; deshi answers one prompt from a stand-in model
                   server; dojo prints its usage, and with no Dojo says which way there is none:
                   outside a pane that it is not inside Dojo, and with a pane's token and nothing
@@ -43,9 +43,9 @@ import threading
 import time
 
 NAME = "release check"
-# What bocka and deshi may need from the machine. A name that is not here is a new thing to install.
+# What the compiled commands may need from the machine. A name that is not here is a new thing to install.
 ALLOWED = {"libc.so.6", "libm.so.6", "libgcc_s.so.1", "libstdc++.so.6", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1"}
-COMMANDS = ["bocka", "bocka-relay", "deshi", "dojo"]
+
 
 
 def failed(why):
@@ -129,6 +129,15 @@ class Stand(http.server.BaseHTTPRequestHandler):
             self.answer("application/json", "{}")
 
 
+def passive_controller(dojo, env, where):
+    done = run([dojo, "runner", "status", "--if-running", "--json"], env)
+    expected = {"id": None, "ok": True, "result": {"supervisor": None}, "schema": "dojo.runner.v1"}
+    if done.returncode or done.stderr or json.loads(done.stdout) != expected:
+        failed("the controller did not report an idle home in %s" % where)
+    if os.path.lexists(os.path.join(env["HOME"], ".dojo")):
+        failed("looking at Runner status created state in %s" % where)
+
+
 def commands(bin_folder, version, scratch, where):
     """What every command must do, from `bin_folder`. Returns the plan it made."""
     home = os.path.join(scratch, "home-" + where)
@@ -142,14 +151,15 @@ def commands(bin_folder, version, scratch, where):
             failed("%s has no command %s that can be run" % (where, name))
         return path
 
-    for name in ("bocka", "deshi"):
+    passive_controller(command("dojo"), env, where)
+    for name in ("bocka", "deshi", "dojo-runner"):
         libraries = needed(os.path.realpath(command(name)))
         if libraries is None:
             failed("%s in %s is not a program objdump can read" % (name, where))
         new = sorted(set(libraries) - ALLOWED)
         if new:
             failed("%s in %s needs %s, which a plain machine may lack; the allowed list is %s" % (name, where, new, sorted(ALLOWED)))
-    for name in ("bocka", "deshi", "dojo"):
+    for name in ("bocka", "deshi", "dojo", "dojo-runner"):
         done = run([command(name), "--version"], env)
         if done.returncode != 0 or done.stdout.strip() != "%s %s" % (name, version):
             failed("%s --version in %s said %r with status %d; expected %r" % (name, where, done.stdout.strip(), done.returncode, "%s %s" % (name, version)))
@@ -214,7 +224,7 @@ def archive(path, scratch):
                 failed("the archive's entry %s has a path or an owner it must not have" % m.name)
             if not (m.isfile() or m.isdir() or m.issym()):
                 failed("the archive's entry %s is not a file, a folder or a link" % m.name)
-        want = {"", "VERSION", "bin", "bin/bocka", "bin/bocka-relay", "bin/deshi", "bin/dojo", "lib", "lib/dojo",
+        want = {"", "VERSION", "bin", "bin/bocka", "bin/bocka-relay", "bin/deshi", "bin/dojo", "bin/dojo-runner", "lib", "lib/dojo",
                 "lib/dojo/dojo-mcp.py", "lib/dojo/dojo-pi.ts", "lib/dojo/runner-start.sh", "share", "share/doc",
                 "share/doc/LICENSE", "share/doc/README.md", "share/doc/THIRD-PARTY-NOTICES"}
         have = {m.name[len(top):].lstrip("/") for m in members}
@@ -228,7 +238,7 @@ def archive(path, scratch):
     if open(os.path.join(out, top, "VERSION")).read() != version + "\n":
         failed("the archive's VERSION file does not say %s" % version)
     commands(os.path.join(out, top, "bin"), version, scratch, "the archive")
-    said("the archive: one folder for version %s with its seventeen entries and no other; bocka and deshi need only %s; "
+    said("the archive: one folder for version %s with its seventeen entries and no other; bocka, deshi and dojo-runner need only %s; "
          "bocka, deshi and dojo say the version; bocka made a plan, an item, claimed and closed it; deshi answered a prompt "
          "from a stand-in server; dojo printed its usage, said outside a pane that it is not inside Dojo, and with a pane's "
          "token and nothing listening that the bus is not reachable" % (version, ", ".join(sorted(ALLOWED - {"ld-linux-aarch64.so.1"}))))

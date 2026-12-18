@@ -1078,7 +1078,7 @@ def agy_hook_cli(stdin, out):
 
 # ---------------------------------------------------------------- CLI
 
-USAGE = """usage: dojo --version | panes | send <pane> <text...> | send <pane> - (text on stdin) | read <pane> [lines] | state <pane> | watch <pane> | label [text...] | relay <words...> | hook | install | audit [--pane P] [--since WHEN]
+USAGE = """usage: dojo --version | runner <arguments...> | panes | send <pane> <text...> | send <pane> - (text on stdin) | read <pane> [lines] | state <pane> | watch <pane> | label [text...] | relay <words...> | hook | install | audit [--pane P] [--since WHEN]
 
 Typed messages:
   dojo send <deshi-pane> --new-task <text or ->
@@ -1089,6 +1089,38 @@ Typed messages:
   report pr: a positive number; omit it or use none for work without a pull request, never 0
   head/sha: 7 to 40 hex digits; checks: name=pass|fail|pending|skipped words
   mergeable: yes|no|unknown; quote values containing spaces."""
+
+
+def runner_program():
+    """Find the controller paired with this shim, without searching PATH."""
+    from pathlib import Path
+    import stat
+    folder = Path(__file__).resolve().parent
+    if folder == (Path.home() / ".dojo").resolve():
+        # The app copies this shim into the user's home. It leaves the signed
+        # executable in place and records its location alongside the copy.
+        marker = folder / "runner-program"
+        record = marker.lstat()
+        if (not stat.S_ISREG(record.st_mode) or record.st_uid != os.getuid()
+                or record.st_mode & 0o022 or record.st_size > 4096):
+            return None
+        with marker.open(encoding="utf-8") as file:
+            path = Path(file.read(4097))
+        if not path.is_absolute() or path.name != "dojo-runner":
+            return None
+    elif folder.parts[-2:] == ("Resources", "tools"):
+        path = folder.parents[1] / "MacOS" / "dojo-runner"
+    elif folder.parts[-2:] == ("lib", "dojo"):
+        path = folder.parents[1] / "bin" / "dojo-runner"
+    elif folder.parts[-2:] == ("xyntetik-dojo", "tools"):
+        path = folder.parent / "dojo-runner"
+    else:
+        return None
+    info = path.lstat()
+    if (stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.getuid())
+            and not info.st_mode & 0o022 and os.access(path, os.X_OK)):
+        return str(path)
+    return None
 
 
 def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
@@ -1103,6 +1135,16 @@ def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
         err.write(USAGE + "\n")
         return 2
     cmd, rest = argv[0], argv[1:]
+    if cmd == "runner":
+        try:
+            program = runner_program()
+            if program:
+                os.execv(program, [program, *rest])
+        except (OSError, ValueError, RuntimeError) as exc:
+            err.write("dojo: cannot run the local Runner controller: %s\n" % exc)
+            return 1
+        err.write("dojo: no trusted dojo-runner beside this installation\n")
+        return 1
     if cmd == "hook" and rest == ["agy"]:
         return agy_hook_cli(stdin, out)
     if cmd == "statusline" and rest == ["agy"]:

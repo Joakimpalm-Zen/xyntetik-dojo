@@ -1,0 +1,40 @@
+{
+  "supervisor": {"version": "0.1.0", "pid": 4100, "started_at": "2026-12-15T22:04:09.000Z", "protocol": 1, "warnings": []},
+  "instances": [
+    {
+      "instance_id": "i-1a27bbc0ab9-1", "name": "worker", "origin": "managed", "started_by": "cli",
+      "owner_change": {"from": "desktop", "at": "2026-12-15T22:06:00.000Z", "reason": "the app that started it is gone"},
+      "state": "serving", "state_since": "2026-12-15T22:04:11.146Z", "profile": "inkling-q4",
+      "pid": 4200, "port": 18200, "started_at": "2026-12-15T22:04:10.892Z",
+      "url_here": "http://127.0.0.1:18200",
+      "runner_version": "1.25.1", "binary": "/opt/runner/1.25.1/runner", "binary_checks": ["release_sums", "built_in_digest"], "restart_needed": ["version"],
+      "warnings": ["not_answering"], "resident_model": "model.gguf", "context": 4096, "slots": 1, "active_requests": null,
+      "failure": null, "operation_id": null
+    },
+    {
+      "instance_id": "i-1a27bbc0ab9-2", "name": "helper", "origin": "managed", "started_by": "desktop", "owner_change": null,
+      "state": "failed", "state_since": "2026-12-15T22:05:00.000Z", "profile": "small",
+      "pid": null, "port": null, "started_at": null, "url_here": null,
+      "runner_version": "1.25.1", "binary": "/opt/runner/1.25.1/runner", "binary_checks": [], "restart_needed": [], "warnings": [],
+      "resident_model": null, "context": null, "slots": null, "active_requests": null,
+      "failure": {"code": "exited_at_start", "message": "error: small.gguf is not a GGUF file", "exit_code": 1, "signal": null,
+                  "log_tail": ["error: small.gguf is not a GGUF file"]},
+      "operation_id": "op-1a27bbc0ab9-5"
+    }
+  ],
+  "endpoints": [
+    {"endpoint_id": "e-1a27bbc0ab9-3", "name": "by-hand", "url": "http://127.0.0.1:8080", "origin": "attached",
+     "reachable": true, "server": "runner", "runner_version": "1.25.1", "resident_model": null, "context": null,
+     "slots": 1, "checked_at": "2026-12-15T22:05:01.000Z"}
+  ],
+  "operations": [
+    {"operation_id": "op-1a27bbc0ab9-4", "kind": "restart", "target": "i-1a27bbc0ab9-1", "phase": "done",
+     "started_at": "2026-12-15T22:04:30.000Z", "progress": null, "error": null, "ended_by": "itself"},
+    {"operation_id": "op-1a27bbc0ab9-5", "kind": "stop", "target": "i-1a27bbc0ab9-2", "phase": "failed",
+     "started_at": "2026-12-15T22:05:00.000Z", "progress": null, "ended_by": null,
+     "error": {"code": "drain_timeout", "message": "it still had work after 600 s, and goes on serving", "retryable": true, "details": {}}},
+    {"operation_id": "op-1a27bbc0ab9-6", "kind": "install", "target": "1.25.1", "phase": "fetching",
+     "started_at": "2026-12-15T22:06:00.000Z", "progress": {"done_bytes": 1048576, "total_bytes": 36196736}, "error": null,
+     "ended_by": null}
+  ]
+}

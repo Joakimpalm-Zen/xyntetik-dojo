@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 PUBLIC = "Joakimpalm-Zen/xyntetik-dojo"
-JOBS = {"ci", "linux", "bocka-linux", "deshi-linux", "deb", "contracts"}
+JOBS = {"ci", "linux", "bocka-linux", "deshi-linux", "runner-linux", "deb", "contracts"}
 
 
 def select(paths, present, public, full):
@@ -29,8 +29,8 @@ def select(paths, present, public, full):
             full = True
         if path in {"tools/notices.py", "tools/cargo_notices.py"} or path.startswith("packaging/notices/cargo"):
             package = True
-            if "deshi" in present:
-                components.add("deshi")
+            # Each Rust program compares its own part of the catalogue with the registry.
+            components.update(present & {"deshi", "dojo-runner"})
         if (root == "packaging" or rest.startswith("packaging/") or
                 name.endswith((".lock", ".resolved", ".plist", "-lock.json", "-version")) or
                 name in {"VERSION", "Cargo.toml", "Package.swift", "THIRD-PARTY-NOTICES", "dojo-mcp.py", "notices.py"}):
@@ -38,10 +38,11 @@ def select(paths, present, public, full):
     if full:
         components = {"dojo"} | present
         package = True
+    # The contracts exercise Bocka and Deshi. The controller has its own lifecycle tests.
     wanted = {"linux": "dojo" in components, "bocka-linux": "bocka" in components,
-              "deshi-linux": "deshi" in components, "deb": package,
-              "contracts": bool(components) and {"bocka", "deshi"} <= present,
-              "ci": public and bool(components & {"dojo", "bocka"})}
+              "deshi-linux": "deshi" in components, "runner-linux": "dojo-runner" in components, "deb": package,
+              "contracts": bool(components - {"dojo-runner"}) and {"bocka", "deshi"} <= present,
+              "ci": public and bool(components & {"dojo", "bocka", "dojo-runner"})}
     return {name: str(flag).lower() for name, flag in wanted.items()}
 
 
@@ -70,7 +71,7 @@ def changes():
         diff = subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z",
                                         f"{base}...{head}", "--"])
         paths = [os.fsdecode(p) for p in diff.split(b"\0") if p]
-    present = {name for name in ("bocka", "deshi") if Path(name).is_dir()}
+    present = {name for name in ("bocka", "deshi", "dojo-runner") if Path(name).is_dir()}
     flags = select(paths, present, os.environ["GITHUB_REPOSITORY"] == PUBLIC, full)
     for name, value in flags.items():
         print(f"{name}={value}")

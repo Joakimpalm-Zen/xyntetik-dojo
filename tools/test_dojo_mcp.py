@@ -106,6 +106,41 @@ def load_shim():
 
 
 class CLIHelpTest(unittest.TestCase):
+    def test_runner_forwards_only_to_the_packaged_program(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            def run(shim):
+                return subprocess.run([sys.executable, shim, "runner", "profile", "two words", "$1"],
+                                      capture_output=True, text=True, input="line\n",
+                                      env={"PATH": str(root), "HOME": str(root)}, timeout=5)
+            def helper(program):
+                program.parent.mkdir(parents=True, exist_ok=True)
+                program.write_text('#!/bin/sh\nread -r line\nprintf "%s\\n" "$@" "$line"\nexit 3\n')
+                program.chmod(0o755)
+            helper(root / "dojo-runner")  # A PATH hit must never be used.
+            for script, binary in [("usr/lib/xyntetik-dojo/tools", "usr/lib/xyntetik-dojo"),
+                                   ("Contents/Resources/tools", "Contents/MacOS"),
+                                   ("lib/dojo", "bin"), (".dojo", "an app/MacOS")]:
+                shim = root / script / "dojo-mcp.py"
+                shim.parent.mkdir(parents=True)
+                shutil.copyfile(SHIM, shim)
+                program = root / binary / "dojo-runner"
+                program.parent.mkdir(parents=True, exist_ok=True)
+                if script == ".dojo":
+                    (shim.parent / "runner-program").write_text(str(program))
+                    (shim.parent / "runner-program").chmod(0o600)
+                self.assertEqual(run(shim).returncode, 1)
+                program.symlink_to(root / "dojo-runner")
+                self.assertEqual(run(shim).returncode, 1)
+                program.unlink()
+                helper(program)
+                answer = run(shim)
+                self.assertEqual((answer.returncode, answer.stdout, answer.stderr),
+                                 (3, "profile\ntwo words\n$1\nline\n", ""))
+                program.chmod(0o777)
+                self.assertEqual(run(shim).returncode, 1)
+
     def test_the_send_tool_describes_a_report_without_a_pull_request(self):
         send = next(tool for tool in load_shim().TOOLS if tool["name"] == "send")
         description = send["inputSchema"]["properties"]["type"]["description"]
