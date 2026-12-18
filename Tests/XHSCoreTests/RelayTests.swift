@@ -327,18 +327,30 @@ private final class Counter: @unchecked Sendable {
         #expect(out.stdout == "done\n", "code \(out.code), stderr \(out.stderr)")
     }
 
-    @Test func aProgramThatHangsIsKilled() async throws {
-        let started = Date()
-        let out = await run(try Rig(script: "#!/bin/sh\nexec sleep 30\n"), ["x"], timeout: 0.3)
-        #expect(out.timedOut && out.code != 0)
-        #expect(Date().timeIntervalSince(started) < wellBeforeTheProgramWouldEnd)
+    /// The bound in this test and the next is on the relay, which answers from a thread of its own. The caller
+    /// is resumed by the threads the tests share: on a hosted Mac with three cores, in the whole suite, that
+    /// came 16 and 17 seconds after a limit of 0.3, and one test was reported ended 9 seconds after its last
+    /// check. So both run in a process of their own, timed by a clock that only goes forward.
+    @Test func aProgramThatHangsIsKilled() async {
+        await #expect(processExitsWith: .success) { try await RelayRunTests().aProgramThatHangsIsKilledApart() }
     }
 
-    @Test func aProgramThatIgnoresTerminationIsKilled() async throws {
-        let started = Date()
+    func aProgramThatHangsIsKilledApart() async throws {
+        let began = DispatchTime.now()
+        let out = await run(try Rig(script: "#!/bin/sh\nexec sleep 30\n"), ["x"], timeout: 0.3)
+        #expect(out.timedOut && out.code != 0)
+        #expect(DispatchTime.now() < began + wellBeforeTheProgramWouldEnd)
+    }
+
+    @Test func aProgramThatIgnoresTerminationIsKilled() async {
+        await #expect(processExitsWith: .success) { try await RelayRunTests().aProgramThatIgnoresTerminationIsKilledApart() }
+    }
+
+    func aProgramThatIgnoresTerminationIsKilledApart() async throws {
+        let began = DispatchTime.now()
         let out = await run(try Rig(script: "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n"), ["x"], timeout: 0.3)
         #expect(out.timedOut)
-        #expect(Date().timeIntervalSince(started) < wellBeforeTheProgramWouldEnd)
+        #expect(DispatchTime.now() < began + wellBeforeTheProgramWouldEnd)
     }
 
     /// D74 (F14): a relayed program past its time limit must end its own children too, whether they take

@@ -105,6 +105,30 @@ def load_shim():
     return mod
 
 
+class HookDeliveryTest(unittest.TestCase):
+    def test_only_a_connection_failure_can_retry_a_hook(self):
+        from unittest.mock import patch
+        shim = load_shim()
+        event = {"hook_event_name": "Stop"}
+        for fail in ("connect", "request", "getresponse"):
+            with self.subTest(fail=fail), patch.dict(os.environ, DOJO_TOKEN="test"), \
+                    patch.object(shim.http.client, "HTTPConnection") as factory:
+                client = factory.return_value
+                client.getresponse.return_value.__enter__.return_value.status = 200
+                getattr(client, fail).side_effect = [TimeoutError(), None]
+                if fail == "connect":
+                    shim.post_hook(event)
+                    self.assertEqual(client.connect.call_count, 2)
+                    self.assertGreater(client.sock.settimeout.call_args.args[0], 1)
+                else:
+                    with self.assertRaises(TimeoutError):
+                        shim.post_hook(event)
+                    self.assertEqual(client.connect.call_count, 1)
+                client.request.assert_called_once()
+                self.assertEqual(json.loads(client.request.call_args.args[2]), event)
+                self.assertEqual(client.close.call_count, client.connect.call_count)
+
+
 class CLIHelpTest(unittest.TestCase):
     def test_runner_forwards_only_to_the_packaged_program(self):
         from pathlib import Path
