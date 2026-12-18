@@ -233,6 +233,21 @@ pub struct Instance {
     /// pane of any window has used it for a while either. Absent for every other instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub displaced_since: Option<String>,
+    /// What it was started with, as far as it may be shown: from the profile as it was launched, or from the
+    /// local override's shown arguments (`source`). Absent while it has not been launched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Value>,
+    /// What the load runs with, as Runner says, for this process and this load (`load_generation`). Absent until
+    /// Runner has answered, and while nothing is loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective: Option<Value>,
+    /// What is not as asked: `field`, `asked`, `effective`, `reason`, `severity`. Only what both sides know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub differences: Vec<Value>,
+    /// The model file: its path and size as they were at the launch, and its digest as Runner knows it. Nothing is
+    /// verified here (`check` is `none`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

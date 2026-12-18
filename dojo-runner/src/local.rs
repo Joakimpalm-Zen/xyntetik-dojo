@@ -26,7 +26,7 @@ const OVERRIDE_MAX: u64 = 64 << 10;
 const OURS: [&str; 8] = ["-m", "--model", "-hf", "--hf", "--serve", "--port", "--tray", "--parent-pid"];
 
 /// What is shown in place of a value that stays private.
-const PRIVATE: &str = "(private)";
+pub const PRIVATE: &str = "(private)";
 
 /// A local override that can be served.
 #[derive(Debug, Clone, PartialEq, Eq)]

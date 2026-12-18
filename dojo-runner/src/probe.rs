@@ -1,7 +1,7 @@
 //! What a server says about itself over HTTP: Runner's `/health`, `/v1/capabilities` and `/v1/models`.
 use crate::http::{self, HttpError};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -48,6 +48,8 @@ pub struct Capabilities {
     pub context: Option<u64>,
     /// `tool_protocol.family` from `/v1/capabilities` (`"none"` when unsupported, `None` when absent or unloaded).
     pub tool_protocol: Option<String>,
+    /// What the load runs with, as `running` reads it: named fields of known kinds, and nothing else.
+    pub running: Value,
 }
 
 #[derive(Debug)]
@@ -124,7 +126,91 @@ fn read_capabilities(v: &Value) -> Option<Capabilities> {
         slots: v.get("slots").and_then(Value::as_u64),
         context: v.get("context").and_then(Value::as_u64).filter(|c| *c > 0),
         tool_protocol: v.get("tool_protocol").and_then(|tp| text(tp, "family")),
+        running: running(v),
     })
+}
+
+/// Free text that Runner wrote, as it may be kept: no control character, at most `max` characters.
+fn bounded(v: &Value, max: usize) -> Option<String> {
+    v.as_str().map(|s| s.chars().filter(|c| !c.is_control()).take(max).collect())
+}
+
+/// What `/v1/capabilities` says the load runs with, by name and kind only: whatever else Runner
+/// writes there is not kept. It costs Runner no read of the model file.
+fn running(v: &Value) -> Value {
+    let (d, b, s) = (&v["draft"], &v["batching"], &v["sampling"]);
+    let draft = d.is_object().then(|| {
+        json!({
+            "requested": d["requested"].as_bool(),
+            "active": d["active"].as_bool(),
+            "source": d["source"].as_str().filter(|s| matches!(*s, "model" | "mtp" | "lookup")),
+            "reason": bounded(&d["reason"], 256),
+        })
+    });
+    let batching = b.is_object().then(|| json!({"engaged": b["engaged"].as_bool(), "reason": bounded(&b["reason"], 256)}));
+    let sampling = s.is_object().then(|| {
+        json!({
+            "preset": bounded(&s["preset"], 64),
+            "temperature": s["temperature"].as_f64(),
+            "top_p": s["top_p"].as_f64(),
+            "top_k": s["top_k"].as_i64(),
+            "min_p": s["min_p"].as_f64(),
+            "repeat_penalty": s["repeat_penalty"].as_f64(),
+        })
+    });
+    json!({
+        "context": v["context"].as_u64().filter(|c| *c > 0),
+        "slots": v["slots"].as_u64(),
+        "draft": draft,
+        "batching": batching,
+        "sampling": sampling,
+        "template": bounded(&v["template"], 64),
+        "tool_protocol": v.get("tool_protocol").and_then(|tp| bounded(&tp["family"], 64)),
+    })
+}
+
+/// What `/v1/runner/provenance` says, as far as it is read here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Provenance {
+    /// A model is resident, and these are its facts.
+    pub loaded: bool,
+    /// The load they are of.
+    pub generation: Option<u64>,
+    pub facts: Value,
+}
+
+/// Ask a Runner what it runs with on the device side, and what it knows of its model file. The
+/// first time this is asked of a load, Runner begins to hash the whole model file on a thread of its own (it reads
+/// the file once, and a reload of the same file keeps the digest): this program reads no model file itself, and
+/// asks this once for each load. Only named fields of known kinds are kept: no path, no adapter name, no
+/// configuration as Runner writes it.
+pub fn provenance(addr: SocketAddr, timeout: Duration) -> Result<Provenance, ProbeError> {
+    read_provenance(&get(addr, "/v1/runner/provenance", timeout)?)
+        .ok_or_else(|| ProbeError::NotIt("/v1/runner/provenance is not a Runner's".into()))
+}
+
+fn read_provenance(v: &Value) -> Option<Provenance> {
+    if v.get("object").and_then(Value::as_str) != Some("runner.provenance") {
+        return None;
+    }
+    let (p, m, a) = (&v["profile"], &v["model"], &v["adapter"]);
+    let digest = |x: &Value| x.as_str().filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_ascii_lowercase);
+    let state = m["sha256_state"].as_str().filter(|s| matches!(*s, "hashing" | "done" | "changed_since_load" | "unreadable"));
+    let lora = a.is_object().then(|| json!({"loaded": true, "sha256": digest(&a["sha256"])}));
+    let facts = json!({
+        "device": bounded(&p["device"], 128),
+        "gpu": p["gpu"].as_bool(),
+        "gpu_layers": p["gpu_layers"].as_u64(),
+        "threads": p["threads"].as_u64(),
+        "kv": bounded(&p["kv"], 16),
+        "context": p["ctx"].as_u64(),
+        "slots": p["slots"].as_u64(),
+        "lora": lora,
+        "sha256": if state == Some("done") { digest(&m["sha256"]) } else { None },
+        "sha256_state": state.unwrap_or("unknown"),
+        "size_bytes": m["size"].as_u64(),
+    });
+    Some(Provenance { loaded: m.is_object() && p.is_object(), generation: m["load_generation"].as_u64(), facts })
 }
 
 pub fn health(addr: SocketAddr, timeout: Duration) -> Result<Health, ProbeError> {
@@ -253,5 +339,73 @@ mod tests {
     #[test]
     fn something_else_is_not_a_runner() {
         assert!(read_capabilities(&json!({"object":"list"})).is_none());
+        assert!(read_provenance(&json!({"object":"list"})).is_none());
+    }
+
+    /// Runner 1.26.0's `/v1/capabilities`, byte for byte as its `sb_fmt` writes it: sampling defaults with two
+    /// decimals, a draft that was not asked for (no `source`, no `reason`), batching that is on (no `reason`).
+    const CAPS_1_26_0: &str = r#"{"object":"runner.capabilities","version":"1.26.0","pid":4242,"swap":false,"resident":null,"slots":1,"draft":{"requested":false,"active":false},"batching":{"engaged":true},"context":4096,"models":[{"id":"m.gguf","resident":true}],"agent_profile":null,"mtp":{"declared_layers":0,"consumed":false},"decision_head":null,"sampling":{"preset":null,"temperature":0.80,"top_p":0.95,"top_k":40,"min_p":0.05,"repeat_penalty":1.00},"template":"chatml","tool_protocol":{"family":"none","native":false}}"#;
+
+    /// Its `/v1/runner/provenance` for a load whose digest is not taken yet, with an adapter.
+    const PROVENANCE_1_26_0: &str = r#"{"object":"runner.provenance","build":{"binary_sha256":"00","compiler":"gcc","commit":null,"dirty":null,"os":"linux","arch":"x86_64"},"model":{"id":"m.gguf","path":"/models/m.gguf","sha256":null,"sha256_state":"hashing","size":8589934592,"loaded_utc":"2026-12-18T16:00:00Z","load_generation":3,"signature":null,"envelope":{"state":"unclassified","detail":""}},"adapter":{"path":"/models/a.gguf","sha256":"ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB","scale":1,"signature":null},"profile":{"device":"cpu","gpu":false,"gpu_layers":0,"threads":8,"ctx":4096,"kv":"f16","batch":64,"slots":1},"config":{"sampling":{"preset":null,"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1},"template":"chatml","template_forced":false,"draft":null,"max_tokens_cap":0,"reasoning_budget":0,"loop_guard":false,"ignore_eos":false,"request_timeout_s":0,"adapters":[],"signature_policy":{"required":false,"trusted_key":false},"force_uncertified":false},"statement":"x"}"#;
+
+    #[test]
+    fn runner_1_26_0_answers_are_read_with_their_exact_kinds() {
+        let caps = read_capabilities(&serde_json::from_str(CAPS_1_26_0).unwrap()).unwrap();
+        assert_eq!(
+            caps.running,
+            json!({
+                "context": 4096, "slots": 1,
+                "draft": {"requested": false, "active": false, "source": null, "reason": null},
+                "batching": {"engaged": true, "reason": null},
+                "sampling": {"preset": null, "temperature": 0.8, "top_p": 0.95, "top_k": 40, "min_p": 0.05, "repeat_penalty": 1.0},
+                "template": "chatml", "tool_protocol": "none",
+            })
+        );
+        let prov = read_provenance(&serde_json::from_str(PROVENANCE_1_26_0).unwrap()).unwrap();
+        assert_eq!((prov.loaded, prov.generation), (true, Some(3)));
+        assert_eq!(
+            prov.facts,
+            json!({
+                "device": "cpu", "gpu": false, "gpu_layers": 0, "threads": 8, "kv": "f16", "context": 4096, "slots": 1,
+                "lora": {"loaded": true, "sha256": "abababababababababababababababababababababababababababababababab"},
+                "sha256": null, "sha256_state": "hashing", "size_bytes": 8589934592_u64,
+            })
+        );
+        // No path, no configuration, no build, no statement is kept.
+        assert!(!prov.facts.to_string().contains("/models") && !prov.facts.to_string().contains("signature"));
+    }
+
+    #[test]
+    fn what_is_absent_negative_or_unknown_is_left_unknown() {
+        // While nothing is loaded: context 0, no model, no profile.
+        let unloaded = json!({"object": "runner.capabilities", "pid": 1, "slots": 1, "context": 0, "draft": {"requested": true, "active": false,
+            "reason": "no draft model\u{7}loaded"}, "batching": {"engaged": false, "reason": "one slot"}, "sampling": {"preset": "p", "temperature": -1,
+            "top_k": -1, "top_p": "high"}, "template": 7});
+        let r = read_capabilities(&unloaded).unwrap().running;
+        assert_eq!((&r["context"], &r["template"], &r["tool_protocol"]), (&Value::Null, &Value::Null, &Value::Null));
+        assert_eq!(r["draft"]["reason"], json!("no draft modelloaded"), "a control character is not kept");
+        assert_eq!(
+            (&r["sampling"]["temperature"], &r["sampling"]["top_k"], &r["sampling"]["top_p"], &r["sampling"]["min_p"]),
+            (&json!(-1.0), &json!(-1), &Value::Null, &Value::Null)
+        );
+        let none = read_provenance(&json!({"object": "runner.provenance", "model": null, "adapter": null, "profile": null})).unwrap();
+        assert!(!none.loaded && none.generation.is_none());
+        assert_eq!(
+            (&none.facts["sha256_state"], &none.facts["lora"], &none.facts["device"]),
+            (&json!("unknown"), &Value::Null, &Value::Null)
+        );
+        // A negative count is no count; an unknown state is unknown; a digest with a wrong length is no digest.
+        let odd = json!({"object": "runner.provenance", "model": {"sha256": "abc", "sha256_state": "verified", "size": -5, "load_generation": 2},
+            "profile": {"device": "x".repeat(500), "gpu": "yes", "gpu_layers": -1, "threads": 2.5, "kv": "q8"}});
+        let f = read_provenance(&odd).unwrap().facts;
+        assert_eq!(
+            (&f["gpu_layers"], &f["threads"], &f["gpu"], &f["size_bytes"]),
+            (&Value::Null, &Value::Null, &Value::Null, &Value::Null)
+        );
+        assert_eq!((&f["sha256"], &f["sha256_state"], f["device"].as_str().unwrap().len()), (&Value::Null, &json!("unknown"), 128));
+        // A digest Runner says is done is kept, in lowercase.
+        let done = json!({"object": "runner.provenance", "model": {"sha256": "AB".repeat(32), "sha256_state": "done"}, "profile": {}});
+        assert_eq!(read_provenance(&done).unwrap().facts["sha256"], json!("ab".repeat(32)));
     }
 }

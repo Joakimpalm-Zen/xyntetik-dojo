@@ -232,6 +232,17 @@ import Testing
         previous([])
         previous([], 'queued')
         previous([], 'draining')
+        facts = dict(instance_id='i-1', origin='managed', profile='saved', name='coder', state='serving',
+                     started_by='desktop', started_at='first', asked=dict(source='profile',context=8192,slots=2,kv='q8',gpu='auto'))
+        ask('status', dict(instances=[facts]))
+        ask('profile.list', dict(profiles=[]))
+        effective = dict(started_at='first',context=4096,slots=2,gpu_layers=22,layers=40,threads=8,kv='q8',
+                         device='Example device',draft=dict(requested=True,active=False),batching=dict(engaged=False),
+                         template='example',tool_protocol='xml',sampling=dict(temperature=0.6),provenance='done')
+        ask('status',dict(instances=[dict(facts,effective=effective,
+            differences=[dict(field='context',asked=8192,effective=4096,severity='warning',reason='limited by available memory')],
+            artifact=dict(sha256_state='hashing',sha256='unready',check='none'))]))
+        ask('status',dict(instances=[dict(facts,started_at='second')]))
         def menu(paused):
             local = dict(instance_id='i-1', name='coder', state='stopped' if paused else 'serving', started_by='cli',
                          pause=dict(release=dict(message='Memory released')) if paused else None)
@@ -430,6 +441,20 @@ import Testing
         let retiring = await roles.manage(nil)
         #expect(retiring.contains { $0.title.contains("Cancelling") && $0.title.contains("running") })
         #expect(retiring.flatMap(\.actions).contains { $0.op == "operation.cancel" && $0.params["operation_id"] == "retire-1" })
+        let loaded = await roles.manage(nil)
+        let settings = try #require(loaded.flatMap(\.actions).first { $0.op == "settings" })
+        let facts = await roles.manage(settings)
+        #expect(facts.contains { $0.title.contains("limited by available memory") })
+        let settingsRows = facts.filter { $0.comparison != nil && $0.comparison?.heading != true }
+        #expect(settingsRows.first?.title == "Context")
+        #expect(settingsRows.first?.comparison?.requested == "8192")
+        #expect(settingsRows.first?.comparison?.loaded == "4096")
+        #expect(settingsRows.first { $0.title == "GPU layers" }?.comparison?.loaded == "22 of 40")
+        #expect(settingsRows.first { $0.title == "Drafting" }?.comparison?.loaded == "No")
+        #expect(facts.contains { $0.title.contains("Computing SHA-256") })
+        #expect(!facts.contains { $0.title.contains("unready") })
+        let restarted = await roles.manage(settings)
+        #expect(restarted.contains { $0.title.contains("changed") })
         let menu = await roles.manage(nil)
         #expect(!menu.contains { $0.title.contains("stop after") })
         #expect(menu.contains { $0.title == "Restart to use the selected Runner version." })

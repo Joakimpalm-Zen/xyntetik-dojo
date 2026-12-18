@@ -775,6 +775,11 @@ impl Default for MachineTracker {
 }
 
 impl MachineTracker {
+    /// Whether this computer has a GPU, once the host has been looked at; not known before.
+    pub fn has_gpu(&self) -> Option<bool> {
+        self.last_full_at.map(|_| !self.cards.is_empty() || self.unified_device.is_some())
+    }
+
     pub fn needs_full_refresh(&self, now: Instant, max_age: Duration) -> bool {
         self.last_full_at.is_none_or(|t| now.saturating_duration_since(t) >= max_age)
     }

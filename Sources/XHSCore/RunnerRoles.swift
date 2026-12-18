@@ -141,8 +141,15 @@ public final class RunnerRoles {
         public let actions: [Control]
         public let form: RunnerProfileForm?
         public let meter: RunnerMeter?
+        public struct Comparison: Equatable, Sendable {
+            public let requested, loaded: String
+            public var heading = false
+        }
+        public let comparison: Comparison?
 
-        init(_ title: String, _ actions: [Control] = [], form: RunnerProfileForm? = nil, meter: RunnerMeter? = nil) {
+        init(_ title: String, _ actions: [Control] = [], form: RunnerProfileForm? = nil,
+             meter: RunnerMeter? = nil, comparison: Comparison? = nil) {
+            self.comparison = comparison
             self.title = title
             self.actions = actions
             self.form = form
@@ -228,6 +235,18 @@ public final class RunnerRoles {
                 }
             }
             if let action, action.op != "cancelEdit" {
+                if action.op == "settings" {
+                    let status = try await client.ask("status", [:])
+                    guard let instance = status.instances?.first(where: { $0.instance_id == action.params["instance_id"] }),
+                          instance.origin == "managed", instance.started_at == action.params["started_at"],
+                          instance.effective?.started_at == nil || instance.effective?.started_at == instance.started_at,
+                          instance.effective?.pid == nil || instance.effective?.pid == instance.pid else {
+                        return [Group("The server changed. Update controls to inspect its current settings.")]
+                    }
+                    return RunnerSettings.rows(instance.name, asked: instance.asked, effective: instance.effective,
+                                               differences: instance.differences ?? [], artifact: instance.artifact,
+                                               refresh: Control("Refresh settings", "settings", action.params))
+                }
                 if action.op == "reviewSwitch" {
                     let status = try await client.ask("status", [:])
                     let profiles = try await client.ask("profile.list", [:])
@@ -477,7 +496,12 @@ public final class RunnerRoles {
         }
         rows.append(Group("Local activity and memory", [Control("Live readings", "live")]))
         for instance in status.instances ?? [] {
-            rows.append(Group(show(instance.name), [Control("Recent turns", "history", ["instance_id": instance.instance_id, "name": instance.name])]))
+            var actions = [Control("Recent turns", "history", ["instance_id": instance.instance_id, "name": instance.name])]
+            if instance.origin == "managed", let start = instance.started_at,
+               instance.asked != nil || instance.effective != nil || instance.artifact != nil {
+                actions.append(Control("Loaded settings", "settings", ["instance_id": instance.instance_id, "started_at": start]))
+            }
+            rows.append(Group(show(instance.name), actions))
         }
         for endpoint in status.endpoints ?? [] {
             rows.append(Group(show(endpoint.name), [Control("Recent turns", "history", ["endpoint_id": endpoint.endpoint_id, "name": endpoint.name])]))
@@ -937,6 +961,11 @@ private struct Reply: Decodable {
         let profile, origin, started_at: String?
         let bound_panes, busy_panes: [String]?
         let displaced_since: String?
+        let pid: UInt64?
+        let asked: RunnerSettings.Asked?
+        let effective: RunnerSettings.Effective?
+        let differences: [RunnerSettings.Difference]?
+        let artifact: RunnerSettings.Artifact?
         let operation_id: String?
         let pause: Pause?
         let failure: Problem?

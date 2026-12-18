@@ -328,7 +328,11 @@ final class LinuxModel {
                 dojo_app_runner_action(app, tab.groups.isEmpty ? "Manage" : "Update controls", -1, -1)
             }
             for (index, group) in tab.groups.enumerated() {
-                dojo_app_runner_line(app, group.title, 0)
+                if let fields = group.comparison {
+                    dojo_app_runner_comparison(app, group.title, fields.requested, fields.loaded, fields.heading ? 1 : 0)
+                } else {
+                    dojo_app_runner_line(app, group.title, 0)
+                }
                 if let meter = group.meter { dojo_app_runner_meter(app, meter.runner, meter.other) }
                 for field in group.form?.fields ?? [] {
                     dojo_app_runner_field(app, field.key, field.label, field.value)
@@ -424,7 +428,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerDetails", "runnerEdit", "runnerContext", "runnerSave", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerSave", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }

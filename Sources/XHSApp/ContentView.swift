@@ -459,7 +459,17 @@ struct RunnerRows: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(model.runnerGroups.enumerated()), id: \.offset) { index, group in
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: group.title).textSelection(.enabled)
+                            if let fields = group.comparison {
+                                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                    Text(verbatim: group.title).frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(verbatim: fields.requested).frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(verbatim: fields.loaded).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .fontWeight(fields.heading ? .semibold : .regular)
+                                .textSelection(.enabled)
+                            } else {
+                                Text(verbatim: group.title).textSelection(.enabled)
+                            }
                             if let meter = group.meter {
                                 Canvas { context, size in
                                     let a = size.width * meter.runner
