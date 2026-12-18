@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dojo's Ubuntu window with the Runner tab only looks, and only when it is asked to.
+"""Check passive status and explicit actions on the Runner tab in the Ubuntu window.
 
 Runs the real window in a private X server in its driven mode (DOJO_SMOKE=1 DOJO_SMOKE_DRIVEN=1: a
 state folder of its own, one shell pane that waits for a line, no routine), sends real clicks through
@@ -32,6 +32,7 @@ or 1 with --required. The keys and the pointer are the plan's own check's, in bo
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -45,7 +46,7 @@ from window_click_check import Hands, end, state  # noqa: E402
 NAME = "window runner check"
 CONTRACT = os.path.join(HERE, "..", "..", "dojo-runner", "tests", "contract")
 ASKED = "status --if-running --json"
-NOTHING = "This tab only looks. It started and changed nothing."
+NOTHING = "This status check started and changed nothing."
 # Every call is a line in the file beside it. It answers from another, or says nothing for as long as a
 # third is there, with a program of its own running meanwhile.
 STAND_IN = """#!/bin/sh
@@ -240,6 +241,58 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
         end(shown)
 
 
+def managing(dojo, env, display, folder, hands, port):
+    """Drive the management buttons against a private supervisor socket."""
+    copy, helper = a_copy(dojo, folder, "controls")
+    with open(helper, "w") as f:
+        f.write(STAND_IN)
+    os.chmod(helper, 0o755)
+    shutil.copy(os.path.join(CONTRACT, "look-none.json"), helper + ".answer")
+    ours = os.path.join(folder, "manage.json")
+    shown = start(copy, env, display, ours, port)
+    try:
+        up(ours)
+        hands.click(place(ours, "runnerTab", "Runner missing"))
+        manage = place(ours, "runnerManage", "Manage missing")
+        if calls(helper) != [ASKED]:
+            failed("the tab started something before Manage")
+        with socket.socket(socket.AF_UNIX) as server:
+            path = os.path.join(folder, "control.sock")
+            server.bind(path)
+            server.settimeout(8)
+            server.listen()
+            with open(helper + ".answer", "w") as f:
+                f.write(answer({"socket": path, "protocol": 1}))
+            hands.click(manage)
+            client, _ = server.accept()
+            client.settimeout(8)
+            with client, client.makefile("rb") as stream:
+                def reply(op, params, value):
+                    msg = json.loads(stream.readline())
+                    if (msg["schema"], msg["op"], msg["params"]) != ("dojo.runner.v1", op, params):
+                        failed("unexpected request %s" % msg)
+                    out = dict(schema=msg["schema"], id=msg["id"], ok=True, result=value)
+                    client.sendall((json.dumps(out) + "\n").encode())
+
+                def menu(revision, primary):
+                    choices = dict(revision=revision, roles=dict(primary=primary, helper=None))
+                    reply("status", {}, dict(roles=choices, instances=[], endpoints=[], operations=[]))
+                    reply("profile.list", {}, {"profiles": [{"profile_id": "example", "revision": 1}]})
+
+                reply("desktop.hello", {}, {})
+                menu(5, None)
+                hands.click(place(ours, "runnerChoice", "profile choice missing"))
+                reply("role.set", dict(role="primary", profile_id="example", base_revision=5), {})
+                menu(6, dict(profile_id="example"))
+                wait_for(ours, lambda s: "Primary · example" in s["runnerGroups"], "the role did not change")
+                if calls(helper) != [ASKED, "ensure --json"]:
+                    failed("the control program was asked more than once for the same connection")
+                print("%s: Manage connected once and assigned a profile at the displayed revision" % NAME)
+    finally:
+        RUNNING[:] = []
+        end(shown)
+
+
 def with_a_link(dojo, env, display, folder, hands, port):
     copy, helper = a_copy(dojo, folder, "link")
     elsewhere = os.path.join(folder, "elsewhere")
@@ -303,6 +356,7 @@ def main():
         without_the_program(dojo, env, display, folder, port)
         with_a_stand_in(dojo, env, display, folder, hands, port)
         with_a_link(dojo, env, display, folder, hands, port)
+        managing(dojo, env, display, folder, hands, port)
         # Nothing of the control plane was made in the home the window ran with.
         made = [name for name in (".dojo/run", ".dojo/runner", ".dojo/runner-control") if os.path.lexists(os.path.join(folder, name))]
         if made:

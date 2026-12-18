@@ -68,6 +68,7 @@ typedef struct {
     // The Runner tab came to show, or its Refresh was pressed: the time to look, and to give the rows with
     // dojo_app_runner_clear and dojo_app_runner_line once the answer is known. Nothing asks without this.
     void (*runner_asked)(void *ctx);
+    void (*runner_manage)(void *ctx, int group, int action);
     // How many sessions are still running, for the question before the window closes.
     int (*live)(void *ctx);
     // D77: the screen's state changed, as the session bus says it: mutter's PowerSaveMode (-1 unsupported,
@@ -140,6 +141,7 @@ void dojo_app_show_runner(DojoApp *app);
 int dojo_app_shows_runner(DojoApp *app);
 // The tab's rows: none, then one after the other. `warns` is for a row the owner should not miss.
 void dojo_app_runner_clear(DojoApp *app);
+void dojo_app_runner_action(DojoApp *app, const char *title, int group, int action);
 void dojo_app_runner_line(DojoApp *app, const char *text, int warns);
 // For a check that drives the real window with clicks and keys (DOJO_SMOKE_DRIVEN). The middle of one
 // of the window's own things, in the coordinates of the window's surface, which are the screen's in

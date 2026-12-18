@@ -387,7 +387,7 @@ public enum RunnerControl {
     }
 
     /// Said on every tab: what the look did, so that nobody has to wonder whether opening the tab started something.
-    static let nothingDone = "This tab only looks. It started and changed nothing."
+    static let nothingDone = "This status check started and changed nothing."
 
     private static func startedBy(_ who: String) -> String {
         switch who {
@@ -419,13 +419,17 @@ public final class RunnerTab {
 
     /// The program the control program stands beside: this app's own.
     private let program: URL
+    private let roles: RunnerRoles?
+    public private(set) var groups: [RunnerRoles.Group] = []
+    public var canManage: Bool { roles != nil }
     private let timeout: TimeInterval
     private var task: Task<Void, Never>?
 
     /// The tab for the control program beside `program`. Nil where nothing has its name: then a window has no
     /// such tab. `timeout` is for a test.
-    public init?(beside program: URL?, timeout: TimeInterval = RunnerControl.timeout) {
+    public init?(beside program: URL?, timeout: TimeInterval = RunnerControl.timeout, roles: RunnerRoles? = nil) {
         guard let program, RunnerControl.helper(beside: program) != nil else { return nil }
+        self.roles = roles
         self.program = program
         self.timeout = timeout
     }
@@ -436,6 +440,7 @@ public final class RunnerTab {
     /// that was fit to run then can have been replaced by a link since, and a link is never run.
     public func look() {
         guard !looking else { return }
+        groups = []
         switch RunnerControl.helper(beside: program) {
         case nil:
             let gone = program.deletingLastPathComponent().appendingPathComponent(RunnerControl.helperName).path
@@ -454,6 +459,26 @@ public final class RunnerTab {
                     self.set(RunnerControl.lines(seen), looking: false)
                 }
             }
+        }
+    }
+
+    /// One explicit click. A stale selection cannot be applied to a different instance.
+    public func manage(group: Int = -1, action: Int = -1) {
+        guard !looking, let roles else { return }
+        let choice: RunnerRoles.Control?
+        if group == -1 && action == -1 { choice = nil }
+        else {
+            guard groups.indices.contains(group), groups[group].actions.indices.contains(action) else { return }
+            choice = groups[group].actions[action]
+        }
+        groups = []
+        set([RunnerControl.Line("Contacting the local supervisor…")], looking: true)
+        task = Task { [weak self] in
+            let groups = await roles.manage(choice)
+            guard let self else { return }
+            if Task.isCancelled { self.looking = false; return }
+            self.groups = groups
+            self.set([], looking: false)
         }
     }
 

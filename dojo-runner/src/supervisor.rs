@@ -2273,6 +2273,9 @@ impl Supervisor {
         let mut st = self.lock();
         st.open()?;
         let roles = st.roles.get()?;
+        if request.base_revision.is_some_and(|revision| roles.revision != revision) {
+            return Err(ApiError::new(Code::RoleConflict, "the selected role changed. Refresh before starting it"));
+        }
         let role = match (request.role, request.harness) {
             (Some(r), None) => r,
             (None, Some(Harness::Pi)) => roles.harness_roles.pi,

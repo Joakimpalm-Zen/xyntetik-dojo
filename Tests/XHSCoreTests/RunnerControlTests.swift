@@ -331,7 +331,7 @@ import Testing
         tab.look()
         #expect(tab.looking && tab.rows.map(\.text) == ["Asking the Runner control program."])
         await Self.wait { !tab.looking }
-        #expect(tab.rows.map(\.text) == ["No Runner supervisor runs, so nothing is managed here.", "This tab only looks. It started and changed nothing."])
+        #expect(tab.rows.map(\.text) == ["No Runner supervisor runs, so nothing is managed here.", "This status check started and changed nothing."])
         #expect(calls() == ["status --if-running --json"] && drawn == 2)
 
         // While a look is under way, another is not started. Giving it up ends the program, and the tab can look again.
@@ -376,7 +376,7 @@ import Testing
         ]
         for seen in all {
             let rows = RunnerControl.lines(seen)
-            #expect(rows.count >= 2 && rows.last?.text == "This tab only looks. It started and changed nothing.")
+            #expect(rows.count >= 2 && rows.last?.text == "This status check started and changed nothing.")
             for row in rows {
                 #expect(!row.text.contains("  ") && !row.text.contains("\n") && !row.text.hasSuffix(".."), "\(row.text)")
             }
@@ -390,12 +390,12 @@ import Testing
             "helper failed: error: small.gguf is not a GGUF file",
             "Servers it watches and did not start: 1.",
             "by-hand: http://127.0.0.1:8080, answers, runner 1.25.1.",
-            "This tab only looks. It started and changed nothing.",
+            "This status check started and changed nothing.",
         ])
         // What the owner should not miss is marked: a failure, a warning, a program that says nothing.
         #expect(RunnerControl.lines(status).filter(\.warns).map(\.text) == ["worker warning: not_answering.", "helper failed: error: small.gguf is not a GGUF file"])
         #expect(RunnerControl.lines(.silent(seconds: 3)).first?.warns == true)
         #expect(RunnerControl.lines(.noSupervisor).allSatisfy { !$0.warns })
-        #expect(RunnerControl.text(.noSupervisor) == "No Runner supervisor runs, so nothing is managed here.\nThis tab only looks. It started and changed nothing.")
+        #expect(RunnerControl.text(.noSupervisor) == "No Runner supervisor runs, so nothing is managed here.\nThis status check started and changed nothing.")
     }
 }

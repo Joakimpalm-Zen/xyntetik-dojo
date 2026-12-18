@@ -43,6 +43,7 @@ struct DojoApp {
     GtkWidget *runner_tab;
     GtkWidget *runner_rows;
     GtkWidget *runner_refresh;
+    GtkWidget *runner_actions;
     GtkWidget *all_count;
     GtkWidget *all_waiting;
     GtkWidget *strips;
@@ -608,6 +609,7 @@ int dojo_app_shows_runner(DojoApp *app) {
 
 void dojo_app_runner_clear(DojoApp *app) {
     if (!app->runner_rows) return;
+    app->runner_actions = NULL;
     for (GtkWidget *row = gtk_widget_get_first_child(app->runner_rows); row; row = gtk_widget_get_first_child(app->runner_rows))
         gtk_box_remove(GTK_BOX(app->runner_rows), row);
 }
@@ -623,6 +625,30 @@ void dojo_app_runner_line(DojoApp *app, const char *text, int warns) {
     gtk_label_set_selectable(GTK_LABEL(row), TRUE);
     if (warns) gtk_widget_add_css_class(row, "dojo-note");
     gtk_box_append(GTK_BOX(app->runner_rows), row);
+}
+
+static void runner_action_clicked(GtkButton *button, gpointer data) {
+    DojoApp *app = data;
+    int group = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "group"));
+    int action = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "action"));
+    if (app->cb.runner_manage) app->cb.runner_manage(app->cb.ctx, group, action);
+}
+
+void dojo_app_runner_action(DojoApp *app, const char *title, int group, int action) {
+    if (!app->runner_rows) return;
+    if (action <= 0) {
+        app->runner_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_widget_set_margin_bottom(app->runner_actions, 10);
+        gtk_box_append(GTK_BOX(app->runner_rows), app->runner_actions);
+    }
+    if (!app->runner_actions) return;
+    GtkWidget *button = gtk_button_new_with_label(title);
+    gtk_widget_add_css_class(button, group < 0 ? "runner-manage" : "runner-choice");
+    if (group < 0) gtk_widget_set_tooltip_text(button, "Connect to the local supervisor, starting it if needed");
+    g_object_set_data(G_OBJECT(button), "group", GINT_TO_POINTER(group));
+    g_object_set_data(G_OBJECT(button), "action", GINT_TO_POINTER(action));
+    g_signal_connect(button, "clicked", G_CALLBACK(runner_action_clicked), app);
+    gtk_box_append(GTK_BOX(app->runner_actions), button);
 }
 
 static GtkWidget *test_find_class(GtkWidget *widget, const char *css_class) {
@@ -641,6 +667,8 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     if (g_strcmp0(what, "issue") == 0) widget = test_find_class(app->tabs, "dojo-issue");
     else if (g_strcmp0(what, "planTab") == 0) widget = app->plan_tab;
     else if (g_strcmp0(what, "runnerTab") == 0) widget = app->runner_tab;
+    else if (g_strcmp0(what, "runnerManage") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-manage");
+    else if (g_strcmp0(what, "runnerChoice") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-choice");
     else if (g_strcmp0(what, "runnerRefresh") == 0) widget = app->runner_refresh;
     else if (g_strcmp0(what, "allTab") == 0) widget = app->all_tab;
     else if (g_strcmp0(what, "pane") == 0) {
@@ -746,7 +774,7 @@ void dojo_app_set_runner(DojoApp *app) {
     GtkWidget *name = gtk_label_new("Runner");
     gtk_widget_add_css_class(name, "dojo-count");
     gtk_button_set_child(GTK_BUTTON(app->runner_tab), name);
-    gtk_widget_set_tooltip_text(app->runner_tab, "What the Runner control plane manages. It only looks");
+    gtk_widget_set_tooltip_text(app->runner_tab, "Local Runner status and controls");
     g_signal_connect(app->runner_tab, "clicked", G_CALLBACK(on_runner_tab_clicked), app);
     gtk_box_insert_child_after(GTK_BOX(app->tabs), app->runner_tab, app->plan_tab);
     // The page: Refresh above the rows.

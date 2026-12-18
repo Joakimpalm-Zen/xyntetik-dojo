@@ -186,12 +186,32 @@ struct RunnerRows: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button("Refresh") { model.runnerTab?.look() }
-                .buttonStyle(.quiet)
-                .disabled(model.runnerLooking)
-                .help("Look again. It starts nothing")
+            HStack {
+                Button("Refresh") { model.runnerTab?.look() }.help("Show status without starting anything")
+                if model.runnerTab?.canManage == true {
+                    Button(model.runnerGroups.isEmpty ? "Manage" : "Update controls") { model.runnerTab?.manage() }
+                        .help("Connect to the local supervisor, starting it if needed")
+                }
+            }
+            .buttonStyle(.quiet)
+            .disabled(model.runnerLooking)
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(model.runnerGroups.enumerated()), id: \.offset) { index, group in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(verbatim: group.title).textSelection(.enabled)
+                            if !group.actions.isEmpty {
+                                HStack {
+                                    ForEach(Array(group.actions.enumerated()), id: \.offset) { key, action in
+                                        Button(action.title) { model.runnerTab?.manage(group: index, action: key) }
+                                            .buttonStyle(.quiet)
+                                    }
+                                }
+                            }
+                            Divider()
+                        }
+                        .padding(.vertical, 4)
+                    }
                     ForEach(Array(model.runnerRows.enumerated()), id: \.offset) { _, row in
                         Text(verbatim: row.text)
                             .foregroundStyle(Color(row.warns ? Theme.coralInk : Theme.ink))
@@ -231,7 +251,7 @@ struct TabStrip: View {
                     TabButton(selected: model.shown == .runner, action: { model.show(.runner) }) {
                         Text("Runner").bold()
                     }
-                    .help("What the Runner control plane manages. It only looks")
+                    .help("Local Runner status and controls")
                 }
                 TabButton(selected: model.shown == .all, action: { model.show(.all) }) {
                     EnsoMark().frame(width: 12, height: 12)

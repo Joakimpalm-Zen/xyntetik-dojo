@@ -77,12 +77,12 @@ final class AppModel: NSObject, ObservableObject {
     /// folder to show (DOJO_SMOKE_PLAN).
     let plan: BockaUI.AppModel?
     /// The Runner tab, for the control program beside this app's own program. Nil: there is none,
-    /// and the window has no such tab. It only looks (`RunnerControl`), and only when the tab is opened or
-    /// its Refresh is pressed.
+    /// and the window has no such tab. Opening the tab and Refresh are passive. Manage is explicit.
     private let runnerRoles = RunnerRoles()
     let runnerTab: RunnerTab?
     /// The Runner tab's rows and whether a look is under way, as the tab has them, for the views.
     @Published private(set) var runnerRows: [RunnerControl.Line] = []
+    @Published private(set) var runnerGroups: [RunnerRoles.Group] = []
     @Published private(set) var runnerLooking = false
     /// The tabs before the panes' own: the plan's when there is a plan, the Runner's when there is a control
     /// program, then All.
@@ -196,11 +196,12 @@ final class AppModel: NSObject, ObservableObject {
         self.live = LiveState(url: self.state.liveFile)
         loginShell = AppModel.userShell()
         // Making it asks nothing: see `show`.
-        runnerTab = RunnerTab(beside: program)
+        runnerTab = RunnerTab(beside: program, roles: policy == .app && !smoke ? runnerRoles : nil)
         super.init()
         runnerTab?.onChange = { [weak self] in
             guard let self, let tab = self.runnerTab else { return }
             self.runnerRows = tab.rows
+            self.runnerGroups = tab.groups
             self.runnerLooking = tab.looking
         }
         if let wanted, wanted != port { problem = "DOJO_PORT is \(wanted); a port is 1 to 65535. Using \(port)." }

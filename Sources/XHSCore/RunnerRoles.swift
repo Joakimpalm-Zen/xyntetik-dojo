@@ -32,12 +32,143 @@ public final class RunnerRoles {
         record = home.map { URL(fileURLWithPath: $0).appendingPathComponent(".dojo/runner-control/roles.json") }
     }
 
+    public struct Control: Equatable, Sendable {
+        public let title: String
+        let op: String
+        let params: [String: String]
+        let revision: UInt64?
+
+        init(_ title: String, _ op: String, _ params: [String: String] = [:], revision: UInt64? = nil) {
+            self.title = title
+            self.op = op
+            self.params = params
+            self.revision = revision
+        }
+    }
+
+    public struct Group: Equatable, Sendable {
+        public let title: String
+        public let actions: [Control]
+
+        init(_ title: String, _ actions: [Control] = []) {
+            self.title = title
+            self.actions = actions
+        }
+    }
+
+    private func channel(using helper: URL) async throws -> RunnerConnection {
+        if let connection { return connection }
+        let epoch = generation
+        let reply = await RunnerControl.invoke(helper: helper, words: ["ensure", "--json"], timeout: 12)
+        guard generation == epoch, !Task.isCancelled else { throw Failure.invalid }
+        if let connection { return connection }
+        guard case .response(let data, 0) = reply,
+              let path = try JSONDecoder().decode(Reply.self, from: data).checked().socket else { throw Failure.invalid }
+        let new = RunnerConnection(path: path)
+        lastBusy = [:]
+        connection = new
+        return new
+    }
+
+    /// Called only by a press in the Manage view. All writes go over the
+    /// desktop connection, including starting a server for a selected role.
+    func manage(_ action: Control?) async -> [Group] {
+        guard let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
+            return [Group("The local controller is unavailable.")]
+        }
+        var wire: RunnerConnection?
+        var receipt: Group?
+        do {
+            let client = try await channel(using: helper)
+            wire = client
+            if let action {
+                let r = try await client.ask(action.op, action.params, revision: action.revision)
+                let op = r.wait ?? r.operation_id
+                receipt = Group(op.map { "Operation " + RunnerControl.shown($0) + " requested. Check progress below." }
+                                ?? "Controller accepted the change.")
+            }
+            let status = try await client.ask("status", [:])
+            let list = try await client.ask("profile.list", [:])
+            return [receipt].compactMap { $0 } + Self.controls(status, profiles: list.profiles ?? [])
+        } catch {
+            if case Failure.refused(let why) = error {
+                return [receipt, Group(RunnerControl.shown(why))].compactMap { $0 }
+            }
+            if wire === connection { connection = nil }
+            return [Group("Cannot confirm controller status. Refresh before trying again.")]
+        }
+    }
+
+    private static func controls(_ status: Reply.Result, profiles: [Reply.Profile]) -> [Group] {
+        let show = RunnerControl.shown
+        var rows: [Group] = []
+        let bindings = status.roles?.roles
+        if let revision = status.roles?.revision {
+            for (name, binding) in [("primary", bindings?.primary), ("helper", bindings?.helper)] {
+                let profile = binding?.profile_id
+                let endpoint = binding?.endpoint_id
+                let what = profile ?? endpoint ?? (name == "primary" ? "Choose a profile below" : "Uses Primary")
+                var choices: [Control] = []
+                if profile != nil { choices.append(Control("Start", "role.resolve", ["role": name], revision: revision)) }
+                if binding != nil && name == "helper" {
+                    choices.append(Control("Use Primary", "role.clear", ["role": "helper"], revision: revision))
+                }
+                rows.append(Group(name.capitalized + " · " + show(what), choices))
+            }
+            func assign(_ key: String, _ id: String) -> [Control] {
+                ["primary", "helper"].map { Control("Use for " + $0.capitalized, "role.set", ["role": $0, key: id], revision: revision) }
+            }
+            if bindings?.primary != nil {
+                for (harness, role) in [("pi", status.roles?.harness_roles?.pi), ("deshi", status.roles?.harness_roles?.deshi)] {
+                    let next = role == "helper" ? "primary" : "helper"
+                    rows.append(Group("\(harness.capitalized) · \(show(role ?? "primary"))",
+                                      [Control("Switch to " + next.capitalized, "role.default",
+                                               ["harness": harness, "role": next], revision: revision)]))
+                }
+            }
+            rows.append(Group("Saved profiles · changes apply to new panes"))
+            if profiles.isEmpty { rows.append(Group("Save a local model with dojo runner profile save FILE.")) }
+            for p in profiles {
+                let label = show(p.profile_id)
+                rows.append(p.error == nil ? Group(label, assign("profile_id", p.profile_id)) : Group(label + " · invalid profile"))
+            }
+            for e in status.endpoints ?? [] {
+                rows.append(Group(show(e.name) + " · attached, managed elsewhere", assign("endpoint_id", e.endpoint_id)))
+            }
+        } else {
+            rows.append(Group("Cannot read the configured roles."))
+        }
+        for i in status.instances ?? [] {
+            let id = ["instance_id": i.instance_id]
+            var actions: [Control] = []
+            let state = i.pause != nil && i.state == "stopped" ? "paused" : show(i.state)
+            if let op = status.operations?.first(where: { $0.operation_id == i.operation_id }),
+               !["done","cancelled","failed"].contains(op.phase) {
+                if ["queued", "waiting", "draining"].contains(op.phase) {
+                    actions.append(Control("Cancel", "operation.cancel", ["operation_id": op.operation_id]))
+                }
+                let waits = (op.waiting_for ?? []).map(show)
+                rows.append(Group(show(i.name) + " · " + show(op.phase) + (waits.isEmpty ? "" : " for " + waits.joined(separator: ", ")), actions))
+                continue
+            }
+            if i.pause != nil {
+                actions.append(Control("Resume", "instance.resume", id))
+            } else if ["serving", "unloaded", "loading"].contains(i.state) {
+                actions = [Control("Pause when idle", "instance.pause", id), Control("Restart", "instance.restart", id),
+                           Control("Stop", "instance.stop", id)]
+            }
+            rows.append(Group("\(show(i.name)) · \(state) · started by \(show(i.started_by))", actions))
+            if let reason = i.failure?.message ?? i.pause?.release?.message { rows.append(Group(show(reason))) }
+        }
+        return rows
+    }
+
     public func resolve(_ kind: HarnessKind, stillOpen: () -> Bool, loading: (String) -> Void) async -> Choice {
         guard kind == .pi || kind == .deshi else { return .legacy }
         guard let record else { return .legacy }
         var info = stat()
         if lstat(record.path, &info) != 0 {
-            return errno == ENOENT && connection == nil ? .legacy : .blocked("Cannot read the Runner roles.")
+            return errno == ENOENT ? .legacy : .blocked("Cannot read the Runner roles.")
         }
         guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_nlink == 1,
               let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
@@ -48,19 +179,7 @@ public final class RunnerRoles {
         loading("Connecting to Runner")
         var wire: RunnerConnection?
         do {
-            if connection == nil {
-                let reply = await RunnerControl.invoke(helper: helper, words: ["ensure", "--json"], timeout: 12)
-                guard active() else { return .blocked("Launch cancelled.") }
-                if connection == nil {
-                    guard case .response(let data, 0) = reply,
-                          let path = try JSONDecoder().decode(Reply.self, from: data).checked().socket else {
-                        return .blocked("The local Runner supervisor did not answer.")
-                    }
-                    lastBusy = [:]
-                    connection = RunnerConnection(path: path)
-                }
-            }
-            guard let channel = connection else { throw Failure.invalid }
+            let channel = try await channel(using: helper)
             wire = channel
             var wait: String?
             let clock = ContinuousClock()
@@ -137,8 +256,36 @@ private enum Failure: Error {
 
 private struct Reply: Decodable {
     struct Problem: Decodable { let message: String }
+    struct Profile: Decodable { let profile_id: String; let error: String? }
+    struct Binding: Decodable { let profile_id, endpoint_id: String? }
+    struct Bindings: Decodable { let primary, helper: Binding? }
+    struct Defaults: Decodable { let pi, deshi: String? }
+    struct Roles: Decodable { let revision: UInt64?; let roles: Bindings?; let harness_roles: Defaults? }
+    struct Endpoint: Decodable { let endpoint_id, name: String }
+    struct Pause: Decodable { let release: Problem? }
+    struct Instance: Decodable {
+        let name, state, instance_id, started_by: String
+        let operation_id: String?
+        let pause: Pause?
+        let failure: Problem?
+    }
+    struct Operation: Decodable { let operation_id, phase: String; let waiting_for: [String]? }
     struct Result: Decodable, Sendable {
-        struct Target: Decodable { let model: String? }
+        let profiles: [Profile]?
+        let roles: Roles?
+        let endpoints: [Endpoint]?
+        let instances: [Instance]?
+        let operations: [Operation]?
+        let operation_id: String?
+        // An operation's target is an id, while a resolved role's target holds the model.
+        struct Target: Decodable {
+            let model: String?
+            private enum Key: CodingKey { case model }
+            init(from decoder: Decoder) throws {
+                if (try? decoder.singleValueContainer().decode(String.self)) != nil { model = nil }
+                else { model = try decoder.container(keyedBy: Key.self).decodeIfPresent(String.self, forKey: .model) }
+            }
+        }
         let socket, url, effective_role, wait, phase, instance_id: String?
         let target: Target?
         let error: Problem?
@@ -167,7 +314,7 @@ private final class RunnerConnection: @unchecked Sendable {
     init(path: String) { self.path = path }
     deinit { if fd >= 0 { close(fd) } }
 
-    func ask(_ name: String, _ params: [String: String]) async throws -> Reply.Result {
+    func ask(_ name: String, _ params: [String: String], revision: UInt64? = nil) async throws -> Reply.Result {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
@@ -176,7 +323,9 @@ private final class RunnerConnection: @unchecked Sendable {
                         try self.open()
                         _ = try self.call("desktop.hello", [:])
                     }
-                    continuation.resume(returning: try self.call(name, params))
+                    var body: [String: Any] = params
+                    if let revision { body["base_revision"] = revision }
+                    continuation.resume(returning: try self.call(name, body))
                 } catch Failure.refused(let why) {
                     continuation.resume(throwing: Failure.refused(why))
                 } catch {
