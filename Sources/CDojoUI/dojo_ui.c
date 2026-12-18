@@ -725,6 +725,8 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     gtk_widget_add_css_class(button, group < 0 ? "runner-manage" : "runner-choice");
     if (g_str_equal(title, "Recent turns")) gtk_widget_add_css_class(button, "runner-history");
     if (g_str_equal(title, "Details")) gtk_widget_add_css_class(button, "runner-details");
+    if (g_str_equal(title, "Versions")) gtk_widget_add_css_class(button, "runner-versions");
+    if (g_str_has_prefix(title, "Install ")) gtk_widget_add_css_class(button, "runner-install");
     if (g_str_equal(title, "Live readings")) gtk_widget_add_css_class(button, "runner-live");
     if (g_str_equal(title, "Edit")) gtk_widget_add_css_class(button, "runner-edit");
     if (g_str_equal(title, "Save profile")) gtk_widget_add_css_class(button, "runner-save");
@@ -754,6 +756,8 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "runnerManage") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-manage");
     else if (g_strcmp0(what, "runnerHistory") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-history");
     else if (g_strcmp0(what, "runnerDetails") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-details");
+    else if (g_strcmp0(what, "runnerVersions") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-versions");
+    else if (g_strcmp0(what, "runnerInstall") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-install");
     else if (g_strcmp0(what, "runnerLive") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-live");
     else if (g_strcmp0(what, "runnerEdit") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-edit");
     else if (g_strcmp0(what, "runnerContext") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-context");

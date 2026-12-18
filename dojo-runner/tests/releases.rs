@@ -184,7 +184,11 @@ fn a_new_version_is_found_and_used_from_the_next_start_on() {
     let pid = instance(&s, "a").pid;
     assert!(instance(&s, "a").restart_needed.is_empty());
     let day = Duration::from_secs(86_400);
-    assert_eq!(s.version_check(day).unwrap()["version"], json!("1.25.1"));
+    let first = s.version_check(day).unwrap();
+    assert_eq!(first["version"], json!("1.25.1"));
+    assert_eq!(first["built_in_digest"], json!(false), "a mirror cannot inherit a pin from the version string");
+    assert_eq!(first["size_bytes"], json!(null));
+    assert_eq!(s.versions()["offers"], json!([]));
     release(&m, "1.25.2", &program("1.25.2"));
     assert_eq!(s.version_check(day).unwrap()["version"], json!("1.25.1"), "asked once a day");
     let v = s.version_check(Duration::ZERO).unwrap();

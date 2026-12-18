@@ -308,6 +308,31 @@ def managing(dojo, env, display, folder, hands, port):
                 if calls(helper) != [ASKED, "ensure --json"]:
                     failed("the control program was asked more than once for the same connection")
                 print("%s: Manage connected once and assigned a profile at the displayed revision" % NAME)
+                hands.click(place(ours, "runnerVersions", "versions control missing"))
+                probe, _ = server.accept()
+                probe.settimeout(4)
+                main = client, stream
+                with probe, probe.makefile("rb") as reader:
+                    client, stream = probe, reader
+                    reply("desktop.hello", {}, {})
+                    reply("version.list", {}, dict(versions=[], offers=[dict(version="1.26.0", size_bytes=37128760)]))
+                    if json.loads(stream.readline())["op"] != "desktop.quit":
+                        failed("version probe left the desktop open")
+                client, stream = main
+                menu(6, dict(profile_id="example"))
+                wait_for(ours, lambda s: any("35.4 MiB" in row and "built-in digest" in row for row in s["runnerGroups"]),
+                         "the download size or checks were missing")
+                hands.click(place(ours, "runnerInstall", "install control missing"))
+                reply("version.install", dict(version="1.26.0"), dict(operation_id="op-test", target="1.26.0"))
+                job = dict(operation_id="op-test", kind="install", phase="fetching", target="1.26.0",
+                           progress=dict(done_bytes=100, total_bytes=37128760))
+                reply("status", {}, dict(instances=[], operations=[job]))
+                reply("profile.list", {}, dict(profiles=[]))
+                wait_for(ours, lambda s: any("100 of 37128760 bytes" in row for row in s["runnerGroups"]),
+                         "installation progress missing")
+                print("%s: Versions listed the size and checks before the requested install and displayed progress" % NAME)
+                hands.click(place(ours, "runnerManage", "update controls missing"))
+                menu(6, dict(profile_id="example"))
                 hands.click(place(ours, "runnerHistory", "recent turns control missing"))
                 probe, _ = server.accept()
                 probe.settimeout(4)

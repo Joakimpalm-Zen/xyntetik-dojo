@@ -202,7 +202,7 @@ public final class RunnerRoles {
                 if action.op == "profile.save" {
                     guard let form else { throw Failure.invalid }
                     r = try await client.ask(action.op, [:], payload: form.request())
-                } else if ["fit.check", "inventory.list", "instance.resume"].contains(action.op) {
+                } else if ["fit.check", "inventory.list", "instance.resume", "version.list", "version.check", "version.select"].contains(action.op) {
                     // A probe may run while the owner starts or finishes a turn.
                     // Never queue a pane activity update behind it.
                     // A control may outlive its original connection. Register
@@ -220,6 +220,7 @@ public final class RunnerRoles {
                     let id = r.profile_id ?? ""
                     receipt = [Group("Saved " + RunnerControl.shown(id) + ". Running instances have not changed.",
                                      [Control("Check fit", "fit.check", ["profile_id": id])])]
+                case "version.list", "version.check", "version.select": receipt = try r.versionRows()
                 case "inventory.list": receipt = try r.inventory()
                 case "fit.check": receipt = try r.fitReport(action.params["profile_id"] ?? "")
                 default:
@@ -289,6 +290,19 @@ public final class RunnerRoles {
         } else {
             rows.append(Group("Cannot read the configured roles."))
         }
+        rows.append(Group("Runner on this computer", [Control("Versions", "version.list")]))
+        for op in status.operations ?? [] where op.kind == "install" {
+            let version = show(op.target ?? "Runner")
+            var line = "Install " + version + " · " + show(op.phase)
+            if let progress = op.progress {
+                line += " · " + String(progress.done_bytes)
+                if let total = progress.total_bytes { line += " of " + String(total) }
+                line += " bytes"
+            }
+            if let error = op.error { line += " · " + show(error.message) }
+            let cancel = Control("Cancel", "operation.cancel", ["operation_id": op.operation_id])
+            rows.append(Group(line, ["queued", "fetching"].contains(op.phase) ? [cancel] : []))
+        }
         rows.append(Group("Local activity and memory", [Control("Live readings", "live")]))
         for instance in status.instances ?? [] {
             rows.append(Group(show(instance.name), [Control("Recent turns", "history", ["instance_id": instance.instance_id, "name": instance.name])]))
@@ -317,6 +331,9 @@ public final class RunnerRoles {
                            Control("Stop", "instance.stop", id)]
             }
             rows.append(Group("\(show(i.name)) · \(state) · started by \(show(i.started_by))", actions))
+            if i.restart_needed?.contains("version") == true {
+                rows.append(Group("Restart to use the selected Runner version."))
+            }
             if let reason = i.failure?.message ?? i.pause?.release?.message { rows.append(Group(show(reason))) }
         }
         return rows
@@ -530,8 +547,18 @@ private struct Reply: Decodable {
         let operation_id: String?
         let pause: Pause?
         let failure: Problem?
+        let restart_needed: [String]?
     }
-    struct Operation: Decodable { let operation_id, phase: String; let waiting_for: [String]? }
+    struct Operation: Decodable {
+        let operation_id, phase: String
+        let waiting_for: [String]?
+        let kind, target: String?
+        struct Progress: Decodable { let done_bytes: UInt64; let total_bytes: UInt64? }
+        let progress: Progress?
+        let error: Problem?
+    }
+    struct Installed: Decodable { let version: String; let binary_checks: [String] }
+    struct Offer: Decodable { let version: String; let size_bytes: UInt64 }
     struct Cached: Decodable {
         let path, repo: String?
         let size_bytes: UInt64?
@@ -552,6 +579,48 @@ private struct Reply: Decodable {
         let gpu_layers, layers, context: Int?
         let missing: [Problem]?
         let fit: Fit?
+
+        let versions: [Installed]?
+        let offers: [Offer]?
+        let version, selected, next_start: String?
+        let installed, built_in_digest: Bool?
+        let size_bytes: UInt64?
+
+        private func offer(_ v: String, bytes: UInt64?, pinned: Bool, installed: Bool) -> RunnerRoles.Group {
+            let name = RunnerControl.shown(v)
+            let size = bytes.map { String(format: "%.1f MiB", Double($0) / 1_048_576) } ?? "size unknown"
+            let checks = pinned ? "release checksum and built-in digest" : "release checksum only, no built-in digest"
+            return RunnerRoles.Group("Runner " + name + " · " + size + " · " + checks,
+                installed ? [] : [.init("Install " + name, "version.install", ["version": v])])
+        }
+
+        func versionRows() throws -> [RunnerRoles.Group] {
+            if let version, let installed {
+                return [offer(version, bytes: size_bytes, pinned: built_in_digest == true, installed: installed),
+                        .init(installed ? "Already installed." : "Latest release. Installing leaves running servers unchanged.")]
+            }
+            guard let versions else { throw Failure.invalid }
+            let show = RunnerControl.shown
+            var rows = [RunnerRoles.Group("Selected " + show(selected ?? "newest") + " for future starts.",
+                [.init("Use newest", "version.select", ["version": "newest"]),
+                 .init("Use PATH", "version.select", ["version": "path"])])]
+            if let next_start { rows.append(.init("Next start · " + show(next_start))) }
+            if let error { rows.append(.init(show(error.message))) }
+            for item in versions {
+                let v = show(item.version)
+                let checks = item.binary_checks.contains("release_sums")
+                    ? (item.binary_checks.contains("built_in_digest") ? "release checksum and built-in digest" : "release checksum only")
+                    : "no verification record"
+                rows.append(.init("Installed " + v + " · " + checks,
+                    [.init("Use " + v, "version.select", ["version": item.version])]))
+            }
+            for item in offers ?? [] where !versions.contains(where: { $0.version == item.version }) {
+                rows.append(offer(item.version, bytes: item.size_bytes, pinned: true, installed: false))
+            }
+            rows.append(.init("Check GitHub for a newer release. Results are cached for a day.",
+                              [.init("Check latest", "version.check")]))
+            return rows
+        }
 
         func inventory() throws -> [RunnerRoles.Group] {
             guard let models else { throw Failure.invalid }
@@ -823,7 +892,7 @@ private final class RunnerConnection: @unchecked Sendable {
         var line = Data()
         var bytes = [UInt8](repeating: 0, count: 8192)
         // The controller bounds a cold shell, version query and fit at 10 + 10 + 30 seconds.
-        let slow = ["inventory.list", "fit.check", "instance.resume"].contains(name)
+        let slow = name.hasPrefix("version.") || ["inventory.list", "fit.check", "instance.resume"].contains(name)
         let until = DispatchTime.now().uptimeNanoseconds + (slow ? 55_000_000_000 : 3_000_000_000)
         while line.count < RunnerControl.answerMax {
             let now = DispatchTime.now().uptimeNanoseconds
