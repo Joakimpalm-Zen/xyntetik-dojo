@@ -59,9 +59,7 @@ import Testing
         """
         try Data(script.utf8).write(to: helper)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
-        let mock = Process()
-        mock.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        mock.arguments = ["python3", "-I", "-c", #"""
+        let arguments = ["python3", "-I", "-c", #"""
         import socket, sys, json, signal
         signal.alarm(12)
         server = socket.socket(socket.AF_UNIX)
@@ -86,11 +84,9 @@ import Testing
         ask('role.resolve',params=dict(harness='deshi'),error=dict(message='Helper is paused'))
         ask('desktop.quit')
         """#, socket]
-        let ready = Pipe()
-        mock.standardOutput = ready
-        try mock.run()
-        defer { if mock.isRunning { mock.terminate() } }
-        try #require(ready.fileHandleForReading.availableData == Data("ready\n".utf8))
+        let mock = try TestProgram.start("/usr/bin/env", arguments, environment: ["PATH": "/usr/bin:/bin"])
+        defer { mock.stop() }
+        try #require(mock.output.availableData == Data("ready\n".utf8))
         let found = await resolve(.pi)
         #expect(found == .selected(.init(url: "http://127.0.0.1:9001/v1", model: "small", role: "primary", instance: "i-1")))
         roles.activity(["i-1": ["active"]])
@@ -98,7 +94,8 @@ import Testing
         roles.activity([:])
         #expect(await resolve(.deshi) == .blocked("Helper is paused"))
         roles.quit()
-        mock.waitUntilExit()
-        #expect(mock.terminationStatus == 0)
+        _ = mock.output.readDataToEndOfFile()
+        mock.outputEnded()
+        #expect(mock.exitCode(timeout: .now() + 5) == 0)
     }
 }
