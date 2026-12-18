@@ -95,7 +95,7 @@ fn a_slow_provenance_does_not_hold_up_the_start() {
     until("the first half is there", Duration::from_secs(5), || listed(&s, "main")["effective"]["template"] == "qwen3");
     let v = listed(&s, "main");
     assert_eq!((&v["effective"]["provenance"], &v["effective"]["device"]), (&json!("pending"), &Value::Null), "{v}");
-    assert_eq!(v["artifact"]["sha256_state"], json!("unknown"));
+    assert_eq!((&v["artifact"]["sha256_state"], &v["artifact"]["check"]), (&json!("unknown"), &json!("unknown")), "not known yet");
     until("it was asked", Duration::from_secs(5), || asked_times(&s) == 1);
 }
 
@@ -175,4 +175,22 @@ fn an_override_shows_only_what_its_redaction_shows() {
     assert!(v["effective"]["draft"]["reason"].as_str().unwrap().starts_with("(not kept"));
     no_secret("the instance", &v);
     assert_eq!(v["artifact"]["path"], json!(model));
+}
+
+/// The trust word is Runner's verdict on the model's signature at load, and nothing of the bundle besides.
+#[test]
+fn the_trust_word_is_runners_verdict_on_the_signature() {
+    for (status, check) in [("verified", "signed"), ("unverified", "signature_unverified")] {
+        let h = Home::new();
+        let mut how = shaped(0);
+        how["provenance"]["model"]["signature"] =
+            json!({"status": status, "subject_digest": "ab", "curve": "P-256", "hash": "sha256", "resource": "/secret/path/model.gguf"});
+        h.profile("main", how, json!({}));
+        let s = h.supervisor();
+        serving(&s, "main");
+        until("done", Duration::from_secs(10), || listed(&s, "main")["effective"]["provenance"] == "done");
+        let v = listed(&s, "main");
+        assert_eq!(v["artifact"]["check"], json!(check), "{v}");
+        no_secret("the instance", &v);
+    }
 }

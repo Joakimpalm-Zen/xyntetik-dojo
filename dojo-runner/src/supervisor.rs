@@ -3194,7 +3194,15 @@ impl Supervisor {
         });
         let state = prov.as_ref().and_then(|v| v["sha256_state"].as_str().map(str::to_owned)).unwrap_or_else(|| "unknown".into());
         let digest = prov.as_ref().map_or(Value::Null, |v| v["sha256"].clone());
-        Some(json!({"path": path, "size_bytes": i.model_size_bytes, "sha256": digest, "sha256_state": state, "check": "none"}))
+        // The trust word: Runner's verdict on the signature at load, once provenance has answered. Nothing here
+        // checks a file itself.
+        let check = match prov.as_ref().map(|v| v["signature"].as_str()) {
+            None => "unknown",
+            Some(Some("verified")) => "signed",
+            Some(Some("unverified")) => "signature_unverified",
+            Some(_) => "none",
+        };
+        Some(json!({"path": path, "size_bytes": i.model_size_bytes, "sha256": digest, "sha256_state": state, "check": check}))
     }
 
     /// Resolve once for a launch. Changing the role later has no effect on a connection already given out.
