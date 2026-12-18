@@ -1038,7 +1038,14 @@ fn a_hub_profiles_file_is_fetched_at_its_start_held_to_its_fit_and_served_from_t
     assert_eq!(v["artifact"]["check"], json!("hub_sha256"));
     // A part that changed since is fetched again, which Runner checks against the Hub's digest.
     let second = cache.join("o--m/Q4/M-Q4-00002-of-00002.gguf");
-    std::fs::OpenOptions::new().append(true).open(&second).unwrap().write_all(b"x").unwrap();
+    // A replacement may have the original size and modification time, as with a restored backup.
+    let before = std::fs::metadata(&second).unwrap();
+    let replacement = second.with_extension("other");
+    let file = std::fs::File::create(&replacement).unwrap();
+    file.set_len(before.len()).unwrap();
+    file.set_modified(before.modified().unwrap()).unwrap();
+    drop(file);
+    std::fs::rename(replacement, &second).unwrap();
     let op = s.stop(Kind::Restart, "hubbed", true, None).unwrap();
     assert_eq!(ended(&s, &op.operation_id).0.phase, Phase::Done);
     assert!(ran(&cache).is_some(), "a part changed: fetched again");

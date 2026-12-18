@@ -279,24 +279,29 @@ struct St {
     fetches: VecDeque<Fetched>,
 }
 
-/// A fetch at a start that every part's digest checked: what it was held to, what it found, and each part's size
-/// and time of change just after it. A later start of the same uses it while every part is as it was then, so
+/// A fetch at a start that every part's digest checked: what it was held to, what it found, and each part's identity
+/// and timestamps just after it. A later start of the same uses it while every part is as it was then, so
 /// that Runner does not list the Hub and read every part again at each start. Nothing here reads a part.
+#[derive(Clone)]
 struct Fetched {
     pin: (String, String, Vec<String>),
     result: Value,
-    stamps: Vec<(PathBuf, u64, Option<SystemTime>)>,
+    stamps: Vec<crate::local::FileStamp>,
 }
 
 impl Fetched {
-    fn stamps_of(result: &Value) -> Option<Vec<(PathBuf, u64, Option<SystemTime>)>> {
+    fn changed() -> ApiError {
+        ApiError::new(Code::ModelChanged, "a downloaded file changed before Runner started. Check the fit again").with("fetched", true)
+    }
+
+    fn stamps_of(result: &Value) -> Option<Vec<crate::local::FileStamp>> {
         let files = result["files"].as_array().filter(|f| !f.is_empty())?;
         files
             .iter()
             .map(|f| {
                 let path = PathBuf::from(f["path"].as_str()?);
-                let m = std::fs::symlink_metadata(&path).ok().filter(|m| m.is_file())?;
-                Some((path, m.len(), m.modified().ok()))
+                let m = path.symlink_metadata().ok()?;
+                (m.is_file() && m.len() == f["size_bytes"].as_u64()?).then(|| crate::local::file_stamp(m))
             })
             .collect()
     }
@@ -2371,30 +2376,31 @@ impl Supervisor {
         // A profile from the Hub whose file is not here is fetched first, held to the revision and the files of its
         // accepted fit by the pull's own checks, and served from where Runner put it. Only a fetch that every part's
         // digest checked starts it. No other profile reaches the network.
-        let mut fetched: Option<(Profile, Value)> = None;
+        let mut fetched: Option<(Profile, Fetched)> = None;
         if let Serves::Profile(p) = &serves
             && !p.model_path().is_file()
             && let Some(pin) = p.fetch_spec()
         {
-            let known = self.lock().fetches.iter().find(|f| f.pin == pin && f.as_it_was()).map(|f| f.result.clone());
-            let r = match known {
-                Some(r) => r,
+            let known = self.lock().fetches.iter().find(|f| f.pin == pin).cloned().filter(Fetched::as_it_was);
+            let receipt = match known {
+                Some(known) => known,
                 None => {
                     let (target, revision, files) = pin.clone();
-                    let r = self.fetch_for_start(op, &target, &revision, files)?;
-                    if r["check"] == "sha256"
-                        && let Some(stamps) = Fetched::stamps_of(&r)
-                    {
+                    let result = self.fetch_for_start(op, &target, &revision, files)?;
+                    let stamps = Fetched::stamps_of(&result).ok_or_else(Fetched::changed)?;
+                    let receipt = Fetched { pin: pin.clone(), result, stamps };
+                    if receipt.result["check"] == "sha256" {
                         let mut st = self.lock();
                         st.fetches.retain(|f| f.pin != pin);
-                        st.fetches.push_back(Fetched { pin: pin.clone(), result: r.clone(), stamps });
+                        st.fetches.push_back(receipt.clone());
                         while st.fetches.len() > 16 {
                             st.fetches.pop_front();
                         }
                     }
-                    r
+                    receipt
                 }
             };
+            let r = &receipt.result;
             let target = &pin.0;
             let path =
                 r["path"].as_str().map(PathBuf::from).filter(|f| f.is_file()).ok_or_else(|| {
@@ -2406,9 +2412,9 @@ impl Supervisor {
                      sizes only, and it is not started on that. To serve it as it is, set model.path to that file",
                     path.display()
                 );
-                return Err(ApiError::new(Code::ModelUnverified, why).with("path", path.display().to_string()).with("fetched", r));
+                return Err(ApiError::new(Code::ModelUnverified, why).with("path", path.display().to_string()).with("fetched", r.clone()));
             }
-            fetched = Some((p.served_from(&path)?, r));
+            fetched = Some((p.served_from(&path)?, receipt));
         }
         let served = match (&serves, &fetched) {
             (_, Some((p, _))) => Some(p),
@@ -2523,7 +2529,7 @@ impl Supervisor {
         i.recent_turn_summaries.clear();
         i.model_size_bytes = model_size_bytes;
         i.chosen = chosen;
-        i.fetched = fetched.map(|(_, r)| r);
+        i.fetched = fetched.as_ref().map(|(_, r)| r.result.clone());
         i.p.failure = None;
         i.p.port = Some(number);
         i.p.url_here = Some(format!("http://127.0.0.1:{number}"));
@@ -2552,6 +2558,11 @@ impl Supervisor {
             if !same {
                 return Err(crate::local::invalid(&self.paths, "it changed while Runner was being checked. Start Primary again"));
             }
+        }
+        if let Some((_, receipt)) = &fetched
+            && !receipt.as_it_was()
+        {
+            return Err(Fetched::changed());
         }
         let mut command = Command::new(&binary);
         command.args(&arguments).env_clear().envs(env).envs(over.iter().map(|(n, v)| (n, v))).current_dir("/");
