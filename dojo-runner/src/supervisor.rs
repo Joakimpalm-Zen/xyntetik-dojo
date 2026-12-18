@@ -168,6 +168,8 @@ pub struct Outside {
     pub memory: MemoryProbe,
     /// How live computer and GPU telemetry are read while watched or asked for.
     pub host: crate::telemetry::HostProbe,
+    /// Where models come from.
+    pub hub: crate::hub::Hub,
 }
 
 impl Outside {
@@ -177,7 +179,7 @@ impl Outside {
         let in_test = std::env::var_os("DOJO_RUNNER_TEST").is_some();
         let memory = if in_test { MemoryProbe::none() } else { MemoryProbe::real() };
         let host = if in_test { crate::telemetry::HostProbe::none() } else { crate::telemetry::HostProbe::real() };
-        Self { runner: Source::shipped(), around: std::env::vars_os().collect(), memory, host }
+        Self { runner: Source::shipped(), around: std::env::vars_os().collect(), memory, host, hub: crate::hub::Hub::real() }
     }
 }
 
@@ -369,6 +371,8 @@ struct Op {
     /// on: nobody would come back for it. An app that returns takes this back, and nothing else.
     lost: Option<Wait>,
     bound_profile: Option<Profile>,
+    /// What a pull is held to: the revision, and the files when they were given.
+    pinned: Option<(String, Option<Vec<String>>)>,
 }
 
 /// How long a turn that runs is waited for, and since when.
@@ -847,6 +851,7 @@ impl Supervisor {
             blind: Default::default(),
         });
         releases::clean(&me.paths);
+        crate::fit::clean(&me.paths);
         me.take_over();
         let (a, b, c) = (me.clone(), me.clone(), me.clone());
         std::thread::spawn(move || a.housekeeping());
@@ -1046,6 +1051,7 @@ impl Supervisor {
             error: None,
             ended_by: None,
             waiting_for: vec![],
+            result: None,
         };
         st.operations.push_back(Op {
             p: p.clone(),
@@ -1055,6 +1061,7 @@ impl Supervisor {
             asked: None,
             lost: None,
             bound_profile: None,
+            pinned: None,
         });
         let over = st.operations.iter().filter(|o| o.p.phase.over()).count();
         for _ in self.limits.operations_kept..over {
@@ -2799,6 +2806,18 @@ impl Supervisor {
         crate::fit::check_profile(&self.paths, self.env(), &self.limits, &profile, running)
     }
 
+    /// Check whether a model on the Hub fits on this computer, from its header, before it is fetched. Ends when
+    /// `cancel` says so, as when its client goes away, or when the supervisor ends.
+    pub fn fit_model(&self, ask: &crate::fit::Ask, cancel: &dyn Fn() -> bool) -> Result<Value, ApiError> {
+        let running = {
+            let st = self.lock();
+            st.open()?;
+            st.instances.iter().filter(|i| i.running()).map(|i| i.p.instance_id.clone()).collect()
+        };
+        let over = || cancel() || self.is_over();
+        crate::fit::check_model(&self.paths, self.env(), &self.limits, &self.outside.hub, ask, running, &over)
+    }
+
     // --------------------------------------------------------------- telemetry
 
     fn local_pids(st: &St) -> Vec<u32> {
@@ -3822,6 +3841,105 @@ impl Supervisor {
         Ok(p)
     }
 
+    // ------------------------------------------------------------------- models
+
+    /// Fetch a model into Runner's cache with `runner --pull`, held to the revision its accepted fit read and, when
+    /// given, to the files it named. Only this asks for a pull: a fit never does.
+    pub fn pull(self: &Arc<Self>, model: &str, revision: &str, files: Option<Vec<String>>) -> Result<Operation, ApiError> {
+        let spec = crate::hub::parse_spec(model)?;
+        if !crate::hub::is_revision(revision) {
+            let why = "revision: a pull is held to the revision its fit read, 40 hex as the fit's question names it";
+            return Err(ApiError::new(Code::InvalidRequest, why).with("field", "revision"));
+        }
+        if let Some(f) = &files
+            && (f.is_empty() || f.iter().any(|n| !crate::hub::safe_rfilename(n)))
+        {
+            return Err(ApiError::new(Code::InvalidRequest, "files: the files the fit's question names").with("field", "files"));
+        }
+        let (revision, target) = (revision.to_ascii_lowercase(), spec.target());
+        let mut st = self.lock();
+        st.open()?;
+        // One pull of a repository at a time: two Runners would write the same files. The same request joins the
+        // one that runs. Anything else waits until that one is over, also one that was cancelled and still ends
+        // its Runner: its phase is over only when its worker is.
+        let asked = (revision.clone(), files.clone());
+        let of_repo = |t: &str| t.split(':').next().is_some_and(|r| r.eq_ignore_ascii_case(&spec.repo));
+        if let Some(o) = st.operations.iter().find(|o| o.p.kind == Kind::Pull && !o.p.phase.over() && of_repo(&o.p.target)) {
+            if !o.cancel && o.p.target == target && o.pinned.as_ref() == Some(&asked) {
+                return Ok(o.p.clone());
+            }
+            let why = if o.cancel {
+                format!("a pull of {} was cancelled and is still ending: {}", o.p.target, o.p.operation_id)
+            } else {
+                format!("another pull of {} runs: {}", o.p.target, o.p.operation_id)
+            };
+            return Err(ApiError::new(Code::Busy, why));
+        }
+        let p = self.enlist(&mut st, Kind::Pull, target, false);
+        if let Some(o) = st.op(&p.operation_id) {
+            o.pinned = Some(asked);
+        }
+        drop(st);
+        self.changed.notify_all();
+        let (me, id) = (self.clone(), p.operation_id.clone());
+        std::thread::spawn(move || {
+            me.lock().phase(&id, Phase::Fetching);
+            me.changed.notify_all();
+            let cancel = || me.is_over() || me.lock().cancelled(&id);
+            let result = me.pulled(&id, &spec, &revision, files.as_deref(), &cancel);
+            let mut st = me.lock();
+            let ended = result.map(|r| {
+                if let Some(o) = st.op(&id) {
+                    o.p.result = Some(r);
+                }
+                None
+            });
+            me.close(&mut st, &id, ended);
+        });
+        Ok(p)
+    }
+
+    fn pulled(
+        &self,
+        id: &str,
+        spec: &crate::hub::Spec,
+        revision: &str,
+        files: Option<&[String]>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Value, ApiError> {
+        use crate::pull;
+        let env = self.env();
+        let pinned = pull::pin(&self.outside.hub, env, &self.limits, spec, revision, files, cancel)?;
+        if cancel() {
+            return Err(cancelled());
+        }
+        let binary = self.next_start()?;
+        setup::check_version(&binary, None, env, self.limits.version_timeout)?;
+        let total = pull::listed_total(&pinned.parts);
+        let tell = |done_bytes| {
+            if let Some(o) = self.lock().op(id) {
+                o.p.progress = Some(Progress { done_bytes, total_bytes: total });
+            }
+            self.changed.notify_all();
+        };
+        // Where Runner keeps it, as Runner says. Without that there is no progress, and the pull goes on.
+        if cancel() {
+            return Err(cancelled());
+        }
+        let root = crate::fit::inventory(&self.paths, env, &self.limits, false).ok();
+        let root = root.as_ref().and_then(|v| v["cache_root"].as_str()).map(std::path::Path::new);
+        tell(root.map_or(0, |r| pull::done_bytes(r, spec, &pinned.parts)));
+        let answer = pull::run(&binary, env, &self.limits, &pinned, root, cancel, &tell)?;
+        let (result, size_only) = pull::verify(&pinned, &answer)?;
+        if size_only {
+            pull::still_there(&self.outside.hub, env, &self.limits, &pinned, cancel)?;
+        }
+        if let Some(all) = result["size_bytes"].as_u64() {
+            tell(all);
+        }
+        Ok(result)
+    }
+
     fn next_start(&self) -> Result<PathBuf, ApiError> {
         setup::select_binary(&self.paths, self.env().get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str()))
     }
@@ -4002,7 +4120,8 @@ impl Supervisor {
             return Err(ApiError::new(Code::Busy, format!("{what}. Stop them, or use --stop-instances")).with("instances", names));
         }
         st.closing = true;
-        for o in st.operations.iter_mut().filter(|o| o.p.kind == Kind::Install) {
+        // A download waits for nobody: an install, or a pull whose Runner and child are ended with their group.
+        for o in st.operations.iter_mut().filter(|o| matches!(o.p.kind, Kind::Install | Kind::Pull)) {
             o.cancel = true;
         }
         loop {
@@ -4139,6 +4258,11 @@ fn parse_url(url: &str) -> Result<SocketAddr, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No Hub: nothing here asks the real one by accident.
+    fn nobody() -> crate::hub::Hub {
+        crate::hub::Hub { base: "http://127.0.0.1:9".into() }
+    }
     use std::process::Stdio;
 
     #[test]
@@ -4237,8 +4361,13 @@ mod tests {
             let paths = Paths { runner: dir.path().join("runner"), run: dir.path().join("run") };
             paths.prepare().unwrap();
             let none = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
-            let outside =
-                Outside { runner: none, around: Env::new(), memory: MemoryProbe::none(), host: crate::telemetry::HostProbe::none() };
+            let outside = Outside {
+                runner: none,
+                around: Env::new(),
+                memory: MemoryProbe::none(),
+                host: crate::telemetry::HostProbe::none(),
+                hub: nobody(),
+            };
             let me = Supervisor::new(paths, "/no/program".into(), limits, outside);
             let child = process::spawn(process::bare("sleep").arg("60")).unwrap();
             let pid = child.id();
@@ -4863,7 +4992,7 @@ mod tests {
             ..Limits::default()
         };
         let none_src = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
-        let outside = Outside { runner: none_src, around: Env::new(), memory: MemoryProbe::none(), host };
+        let outside = Outside { runner: none_src, around: Env::new(), memory: MemoryProbe::none(), host, hub: nobody() };
         let sup = Supervisor::new(paths, "/no/program".into(), limits, outside);
 
         let child = process::spawn(process::bare("sleep").arg("60")).unwrap();
@@ -5336,7 +5465,7 @@ mod tests {
             ..Limits::default()
         };
         let none_src = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
-        let outside = Outside { runner: none_src, around: Env::new(), memory: MemoryProbe::none(), host };
+        let outside = Outside { runner: none_src, around: Env::new(), memory: MemoryProbe::none(), host, hub: nobody() };
         let sup = Supervisor::new(paths.clone(), "/no/program".into(), limits, outside);
 
         let child = process::spawn(process::bare("sleep").arg("60")).unwrap();

@@ -1,16 +1,22 @@
-//! Offline cache inventory (`runner cached --json`) and local-profile fit checks
-//! (`runner --info fit --format json`), run as bounded subprocesses without holding the supervisor lock.
+//! Offline cache inventory (`runner cached --json`), and fit checks (`runner --info fit --format json`) of a
+//! local profile or of a model on the Hub before it is fetched. Runner runs as a bounded subprocess, and
+//! without the supervisor lock held.
 use crate::contract::{ApiError, Code, now};
-use crate::limits::Limits;
+use crate::hub::{self, Hub, Missing, Stop};
+use crate::limits::{BODY_MAX, Limits};
 use crate::process;
-use crate::profile::{Profile, plain_name};
+use crate::profile::{PROFILE_SCHEMA, Profile, plain_name};
 use crate::setup::{self, Env, Paths};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::os::unix::fs::MetadataExt;
+use std::fs::{DirBuilder, File, OpenOptions};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const CACHED_SCHEMA: &str = "xyntetik.runner.cached.v1";
 pub const FIT_SCHEMA: &str = "xyntetik.runner.fit.v1";
@@ -202,26 +208,74 @@ pub fn interpret_fit_v1(question: Value, runner_version: String, running: Vec<St
     })
 }
 
+/// Why there is no Runner to ask: an answer that is `incomplete`, or an error.
+enum NoRunner {
+    Missing(Missing, Option<String>),
+    Error(ApiError),
+}
+
+/// The binary and the version that a start would use.
+fn fit_runner(paths: &Paths, env: &Env, limits: &Limits, min_runner: Option<&str>) -> Result<(PathBuf, String), NoRunner> {
+    let none = |e: ApiError| NoRunner::Missing(Missing::new("no_runner", e.message), None);
+    process::cpu_runs_runner().map_err(none)?;
+    let binary = setup::select_binary(paths, env.get(OsStr::new("PATH")).map(|p| p.as_os_str())).map_err(none)?;
+    match setup::check_version(&binary, min_runner, env, limits.version_timeout) {
+        Ok(v) => Ok((binary, v)),
+        Err(e) if e.code == Code::BinaryTooOld => {
+            let rv = e.details.get("runner_version").and_then(Value::as_str).map(str::to_owned);
+            Err(NoRunner::Missing(Missing::new("runner_too_old", e.message), rv))
+        }
+        Err(e) if matches!(e.code, Code::NoBinary | Code::CpuUnsupported) => Err(none(e)),
+        Err(e) => Err(NoRunner::Error(e)),
+    }
+}
+
+/// Runner's fit object. One is the answer whatever the exit code: only a missing or unreadable
+/// object is an error. A schema this program does not read is something missing.
+fn run_fit(
+    binary: &Path,
+    args: Vec<std::ffi::OsString>,
+    env: &Env,
+    limits: &Limits,
+    runner_version: &str,
+) -> Result<Result<Value, Missing>, ApiError> {
+    let mut cmd = Command::new(binary);
+    cmd.args(args).env_clear().envs(env).current_dir("/");
+    let (ended, out) = process::output_within(cmd, limits.fit_timeout)
+        .map_err(|e| ApiError::new(Code::Internal, e).with("runner_version", runner_version))?;
+    if ended.illegal_instruction() {
+        return Err(ApiError::new(Code::CpuUnsupported, "Runner stopped on an instruction this processor does not have"));
+    }
+    if ended.signal.is_some() {
+        return Err(
+            ApiError::new(Code::Internal, format!("Runner {runner_version} fit ended with {ended}")).with("runner_version", runner_version)
+        );
+    }
+    let raw: Value = serde_json::from_slice(&out).map_err(|_| {
+        ApiError::new(Code::Internal, format!("Runner {runner_version} wrote no readable fit JSON object ({ended})"))
+            .with("runner_version", runner_version)
+    })?;
+    if !raw.is_object() {
+        return Err(ApiError::new(Code::Internal, format!("Runner {runner_version} wrote a non-object fit report"))
+            .with("runner_version", runner_version));
+    }
+    if raw.get("schema_version").and_then(Value::as_str) != Some(FIT_SCHEMA) {
+        let shown = raw.get("schema_version").and_then(Value::as_str).unwrap_or("none");
+        return Ok(Err(Missing::new(
+            "unsupported_schema",
+            format!("Runner {runner_version} returned fit schema {shown}, expected {FIT_SCHEMA}"),
+        )));
+    }
+    Ok(Ok(raw))
+}
+
 /// Ask the selected Runner whether `profile` fits on this computer in its start environment.
 pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profile, running: Vec<String>) -> Result<Value, ApiError> {
     let question = profile.fit_question();
-    if let Err(e) = process::cpu_runs_runner() {
-        return Ok(incomplete_fit(question, None, running, "no_runner", e.message, None));
-    }
-    let binary = match setup::select_binary(paths, env.get(OsStr::new("PATH")).map(|p| p.as_os_str())) {
-        Ok(b) => b,
-        Err(e) => return Ok(incomplete_fit(question, None, running, "no_runner", e.message, None)),
-    };
-    let runner_version = match setup::check_version(&binary, profile.min_runner.as_deref(), env, limits.version_timeout) {
-        Ok(v) => v,
-        Err(e) if e.code == Code::BinaryTooOld => {
-            let rv = e.details.get("runner_version").and_then(Value::as_str).map(str::to_owned);
-            return Ok(incomplete_fit(question, rv, running, "runner_too_old", e.message, None));
-        }
-        Err(e) if matches!(e.code, Code::NoBinary | Code::CpuUnsupported) => {
-            return Ok(incomplete_fit(question, None, running, "no_runner", e.message, None));
-        }
-        Err(e) => return Err(e),
+    let (binary, runner_version) = match fit_runner(paths, env, limits, profile.min_runner.as_deref()) {
+        Ok(r) => r,
+        Err(NoRunner::Missing(m, rv)) => return Ok(incomplete_fit(question, rv, running, m.code, m.message, m.part)),
+        Err(NoRunner::Error(e)) => return Err(e),
     };
 
     match std::fs::metadata(profile.model_path()) {
@@ -240,32 +294,283 @@ pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profil
         }
     }
 
-    let mut cmd = Command::new(&binary);
-    cmd.args(profile.fit_arguments()).env_clear().envs(env).current_dir("/");
-    let (ended, out) = process::output_within(cmd, limits.fit_timeout)
-        .map_err(|e| ApiError::new(Code::Internal, e).with("runner_version", runner_version.as_str()))?;
-    if ended.illegal_instruction() {
-        return Err(ApiError::new(Code::CpuUnsupported, "Runner stopped on an instruction this processor does not have"));
+    match run_fit(&binary, profile.fit_arguments(), env, limits, &runner_version)? {
+        Ok(raw) => Ok(interpret_fit_v1(question, runner_version, running, raw)),
+        Err(m) => Ok(incomplete_fit(question, Some(runner_version), running, m.code, m.message, m.part)),
     }
-    if ended.signal.is_some() {
-        return Err(ApiError::new(Code::Internal, format!("Runner {runner_version} fit ended with {ended}"))
-            .with("runner_version", runner_version.as_str()));
-    }
-    let raw: Value = serde_json::from_slice(&out).map_err(|_| {
-        ApiError::new(Code::Internal, format!("Runner {runner_version} wrote no readable fit JSON object ({ended})"))
-            .with("runner_version", runner_version.as_str())
-    })?;
-    if !raw.is_object() {
-        return Err(ApiError::new(Code::Internal, format!("Runner {runner_version} wrote a non-object fit report"))
-            .with("runner_version", runner_version.as_str()));
-    }
-    if raw.get("schema_version").and_then(Value::as_str) != Some(FIT_SCHEMA) {
-        let shown = raw.get("schema_version").and_then(Value::as_str).unwrap_or("none");
-        let msg = format!("Runner {runner_version} returned fit schema {shown}, expected {FIT_SCHEMA}");
-        return Ok(incomplete_fit(question, Some(runner_version), running, "unsupported_schema", msg, None));
+}
+
+// ------------------------------------------------------------ before a download
+
+/// A model on the Hub, and the settings that change the answer.
+///
+/// The settings mean what they mean in a profile's `server`, and become Runner's flags by the profile's own
+/// code: the answer is for what a start with the same settings asks of Runner. What a start cannot do yet
+/// (`context` `auto`, `cpu_moe`, `inkling2_cuda`) is refused here too, in the profile's words.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    /// `owner/repo` or `owner/repo:TAG`, as Runner's `--pull` takes it.
+    pub model: String,
+    /// A number of tokens, or `auto`.
+    #[serde(default)]
+    pub context: Option<Value>,
+    #[serde(default)]
+    pub kv: Option<String>,
+    #[serde(default)]
+    pub slots: Option<u32>,
+    /// `auto`, `off`, or a number of layers.
+    #[serde(default)]
+    pub gpu: Option<Value>,
+    #[serde(default)]
+    pub cpu_moe: Value,
+    #[serde(default)]
+    pub inkling2_cuda: Value,
+}
+
+/// What a profile check says of `server.x`, said of `x`.
+fn as_request(e: ApiError) -> ApiError {
+    let field = e.details.get("field").and_then(Value::as_str).unwrap_or("").trim_start_matches("server.").to_string();
+    ApiError::new(Code::InvalidRequest, e.message.trim_start_matches("server.")).with("field", field)
+}
+
+impl Ask {
+    /// The settings as a profile's `server`.
+    fn server(&self) -> Result<Value, ApiError> {
+        let wrong = |field: &str, why: &str| ApiError::new(Code::InvalidRequest, format!("{field}: {why}")).with("field", field);
+        let context = match &self.context {
+            None => Value::Null,
+            Some(Value::String(s)) if s == "auto" => json!({"mode": "auto"}),
+            Some(n @ Value::Number(_)) => json!({"mode": "fixed", "tokens": n}),
+            Some(_) => return Err(wrong("context", "is a number of tokens or auto")),
+        };
+        let gpu = match &self.gpu {
+            None => Value::Null,
+            Some(Value::String(s)) if s == "auto" || s == "off" => json!({"mode": s}),
+            Some(n @ Value::Number(_)) => json!({"mode": "layers", "layers": n}),
+            Some(_) => return Err(wrong("gpu", "is auto, off or a number of layers")),
+        };
+        Ok(json!({
+            "context": context,
+            "kv": self.kv,
+            "slots": self.slots,
+            "gpu": gpu,
+            "cpu_moe": self.cpu_moe,
+            "inkling2_cuda": self.inkling2_cuda,
+        }))
     }
 
-    Ok(interpret_fit_v1(question, runner_version, running, raw))
+    /// The same question as a profile whose model is at `path`.
+    fn profile(&self, path: &Path) -> Result<Profile, ApiError> {
+        let doc = json!({"schema": PROFILE_SCHEMA, "profile_id": "fit", "model": {"path": path}, "server": self.server()?});
+        Profile::parse("fit", &doc.to_string()).map_err(as_request)
+    }
+
+    fn question(&self) -> Value {
+        json!({
+            "model": self.model,
+            "revision": null,
+            "files": null,
+            "context": self.context,
+            "kv": self.kv,
+            "slots": self.slots.unwrap_or(1),
+            "gpu": self.gpu,
+            "cpu_moe": self.cpu_moe,
+            "inkling2_cuda": self.inkling2_cuda,
+        })
+    }
+}
+
+/// What a question's folder is called: a word this program gives, and only this program.
+const FOLDER: &str = "fit-";
+
+fn ours(name: &str) -> bool {
+    name.strip_prefix(FOLDER).is_some_and(|h| h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// The folder of one question, under the supervisor's own. It goes when the question ends, however it ends.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(paths: &Paths) -> Result<Self, Stop> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let all = paths.fit();
+        match DirBuilder::new().mode(0o700).create(&all) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(hub::kept(e)),
+            _ => {}
+        }
+        let own = all.symlink_metadata().is_ok_and(|m| m.is_dir() && m.uid() == nix::unistd::geteuid().as_raw());
+        if !own {
+            return Err(Stop::Failed(ApiError::new(Code::Internal, format!("{} is not a folder of this user's own", all.display()))));
+        }
+        let seed =
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64 ^ (u64::from(std::process::id()) << 40);
+        for _ in 0..8 {
+            let at = all.join(format!("{FOLDER}{:016x}", seed.wrapping_add(NEXT.fetch_add(1, SeqCst).wrapping_mul(0x9e37_79b9_7f4a_7c15))));
+            match DirBuilder::new().mode(0o700).create(&at) {
+                Ok(()) => return Ok(Self(at)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(hub::kept(e)),
+            }
+        }
+        Err(Stop::Failed(ApiError::new(Code::Internal, format!("no new folder could be made in {}", all.display()))))
+    }
+
+    /// A new file in it. Nothing that was there before is opened.
+    fn file(&self, name: &str) -> Result<File, Stop> {
+        OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(self.0.join(name)).map_err(hub::kept)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What questions that were cut off left behind, at the next start: folders with a name a question gives, and
+/// only there. Anything else in that place is somebody's and stays.
+pub fn clean(paths: &Paths) {
+    let all = paths.fit();
+    if !all.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    for e in std::fs::read_dir(&all).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_str().is_some_and(ours) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// How much of the parts Runner's cache does not hold yet, by its own listing: a part is there when the cache
+/// has a file of that repository, under that path and of that size. None when the sum of the Hub's sizes is
+/// larger than a number holds.
+pub fn still_to_fetch(repo: &str, parts: &[(String, u64)], models: &Value) -> Option<u64> {
+    let dashed = repo.replace('/', "--");
+    let there = |name: &str, size: u64| {
+        models
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["repo"].as_str().is_some_and(|r| r == repo || r == dashed))
+            .flat_map(|m| m["files"].as_array().into_iter().flatten())
+            .any(|f| f["relative_path"].as_str() == Some(name) && f["size_bytes"].as_u64() == Some(size))
+    };
+    parts.iter().filter(|(name, size)| !there(name, *size)).try_fold(0u64, |total, (_, size)| total.checked_add(*size))
+}
+
+/// Whether a header was cut where Runner looked: then `unreadable` means "fetch more".
+fn cut_short(raw: &Value) -> bool {
+    raw["verdict"]["code"] == "will_not_load" && raw["refusal"]["code"] == "unreadable"
+}
+
+/// Ask whether a model on the Hub would fit on this computer, from the first bytes of each of its files
+/// Runner, its version and its environment are those a start would use. `cancel` ends it, as
+/// when its client goes away, and its folder goes with it.
+pub fn check_model(
+    paths: &Paths,
+    env: &Env,
+    limits: &Limits,
+    hub: &Hub,
+    ask: &Ask,
+    running: Vec<String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Value, ApiError> {
+    let spec = hub::parse_spec(&ask.model)?;
+    // The settings are looked at before anybody is asked anything.
+    ask.profile(Path::new("/fit.gguf"))?;
+    let mut question = ask.question();
+    let incomplete = |q: &Value, rv: Option<String>, m: Missing| {
+        let mut v = incomplete_fit(q.clone(), rv, running.clone(), m.code, m.message, m.part);
+        v["source"] = json!("header");
+        v
+    };
+    let (binary, version) = match fit_runner(paths, env, limits, None) {
+        Ok(r) => r,
+        Err(NoRunner::Missing(m, rv)) => return Ok(incomplete(&question, rv, m)),
+        Err(NoRunner::Error(e)) => return Err(e),
+    };
+    let stopped = |s: Stop, q: &Value| match s {
+        Stop::Cancelled => Err(ApiError::new(Code::Cancelled, "the question was taken back")),
+        Stop::Missing(m) => Ok(incomplete(q, Some(version.clone()), m)),
+        Stop::Failed(e) => Err(e),
+    };
+    let stall = limits.download_stall;
+    let listing = match hub::list(hub, env, stall, BODY_MAX, &spec.repo, cancel) {
+        Ok(l) => l,
+        Err(s) => return stopped(s, &question),
+    };
+    question["revision"] = json!(listing.revision);
+    let parts = match hub::select(&listing.names(), spec.tag.as_deref()) {
+        Ok(p) => p,
+        Err(m) => return stopped(m.into(), &question),
+    };
+    question["files"] = json!(parts);
+    let Some(names) = parts.iter().map(|p| hub::local_name(p)).collect::<Option<Vec<&str>>>() else {
+        let m = Missing::new("not_found", "a file of this model has a name that is not kept here: only plain names that end in .gguf are");
+        return stopped(m.into(), &question);
+    };
+    let sizes: Vec<Option<u64>> = parts.iter().map(|p| listing.size_of(p)).collect();
+    let folder = match Folder::new(paths) {
+        Ok(f) => f,
+        Err(s) => return stopped(s, &question),
+    };
+    let mut files = match names.iter().map(|n| folder.file(n)).collect::<Result<Vec<File>, Stop>>() {
+        Ok(f) => f,
+        Err(s) => return stopped(s, &question),
+    };
+    let (mut have, mut whole) = (vec![0u64; parts.len()], vec![false; parts.len()]);
+    for upto in limits.header_steps {
+        for i in 0..parts.len() {
+            let to = sizes[i].map_or(upto, |s| s.min(upto));
+            if !whole[i] && have[i] < to {
+                match hub::fetch_range(hub, env, stall, &spec.repo, &listing.revision, &parts[i], (have[i], to), &mut files[i], cancel) {
+                    Ok(f) => (have[i], whole[i]) = (f.have, f.whole),
+                    Err(s) => return stopped(s, &question),
+                }
+            }
+            whole[i] |= sizes[i].is_some_and(|s| have[i] >= s);
+        }
+        if cancel() {
+            return stopped(Stop::Cancelled, &question);
+        }
+        let profile = ask.profile(&folder.0.join(names[0]))?;
+        let raw = match run_fit(&binary, profile.fit_arguments(), env, limits, &version)? {
+            Ok(raw) => raw,
+            Err(m) => return stopped(m.into(), &question),
+        };
+        if cut_short(&raw) && !whole.iter().all(|w| *w) {
+            continue;
+        }
+        drop((files, folder));
+        let mut v = interpret_fit_v1(question, version, running, raw);
+        v["source"] = json!("header");
+        v["header_bytes"] = json!(have.iter().sum::<u64>());
+        let (download, free) = download_here(paths, env, limits, &spec.repo, &parts, &sizes);
+        v["download_bytes"] = json!(download);
+        v["free_disk_bytes"] = json!(free);
+        v["disk_short"] = json!(download.zip(free).map(|(need, available)| available < need));
+        return Ok(v);
+    }
+    let most = limits.header_steps.last().copied().unwrap_or(0) >> 20;
+    let why = format!("the model's header is longer than the first {most} MiB of each file, the most that is fetched before a download");
+    stopped(Missing::new("header_too_large", why).into(), &question)
+}
+
+/// What is still to fetch, and whether the cache's disk has room for it. Not known when the Hub
+/// gives no size, or Runner gives no listing.
+fn download_here(
+    paths: &Paths,
+    env: &Env,
+    limits: &Limits,
+    repo: &str,
+    parts: &[String],
+    sizes: &[Option<u64>],
+) -> (Option<u64>, Option<u64>) {
+    let Ok(cached) = inventory(paths, env, limits, false) else { return (None, None) };
+    let listed = parts.iter().zip(sizes).map(|(p, s)| Some((p.clone(), (*s)?))).collect::<Option<Vec<_>>>();
+    let need = listed.and_then(|items| still_to_fetch(repo, &items, &cached["models"]));
+    (need, cached["free_disk_bytes"].as_u64())
 }
 
 /// Return a human explanation when `fit_view` is a confirmed insufficient-memory verdict, or `None` when the
@@ -337,6 +642,22 @@ pub fn describe_fit(v: &Value) -> String {
         other => other.to_string(),
     };
     let mut out = format!("{headline}\n");
+    if v["source"] == "header" {
+        out += "estimated from the model's header, before a download\n";
+        if let Some(model) = v["question"]["model"].as_str() {
+            match v["question"]["revision"].as_str() {
+                // A pull is held to this revision, so it is given whole.
+                Some(r) => out += &format!("model: {model} at {r}\nto fetch it: pull {model} --revision {r}\n"),
+                None => out += &format!("model: {model}\n"),
+            }
+        }
+        if let Some(n) = v["download_bytes"].as_u64() {
+            out += &format!("download: {n} bytes\n");
+        }
+        if v["disk_short"] == json!(true) {
+            out += "disk: too little free space in Runner's cache for the download\n";
+        }
+    }
     if let Some(ctx) = v["context"].as_i64() {
         let kv = v["kv_format"].as_str().unwrap_or("-");
         out += &format!("context: {ctx}, kv: {kv}\n");
@@ -387,6 +708,55 @@ mod tests {
         assert_eq!(
             (&got_partial["answer"], &got_partial["gpu_layers"], &got_partial["layers"], &got_partial["running"]),
             (&json!("partial_gpu"), &json!(22), &json!(40), &json!(["i-1"]))
+        );
+    }
+
+    #[test]
+    fn what_is_still_to_fetch_is_what_runners_cache_lacks_by_path_and_size() {
+        let parts = [("Q4/M-00001-of-00002.gguf".to_string(), 100), ("Q4/M-00002-of-00002.gguf".to_string(), 50)];
+        let file = |p: &str, n: u64| json!({"relative_path": p, "size_bytes": n});
+        let cached = |repo: &str, files: Value| json!([{"repo": repo, "files": files}]);
+        assert_eq!(still_to_fetch("o/m", &parts, &json!([])), Some(150));
+        assert_eq!(still_to_fetch("o/m", &parts, &cached("o/m", json!([file("Q4/M-00001-of-00002.gguf", 100)]))), Some(50));
+        // A part of another size is one that was cut off, and one of another repository is not this one.
+        assert_eq!(still_to_fetch("o/m", &parts, &cached("o/m", json!([file("Q4/M-00001-of-00002.gguf", 99)]))), Some(150));
+        assert_eq!(still_to_fetch("o/m", &parts, &cached("o/other", json!([file("Q4/M-00001-of-00002.gguf", 100)]))), Some(150));
+        let both = json!([file("Q4/M-00001-of-00002.gguf", 100), file("Q4/M-00002-of-00002.gguf", 50)]);
+        assert_eq!(still_to_fetch("o/m", &parts, &cached("o--m", both)), Some(0));
+        // Sizes from the Hub whose sum no number holds give no sum, and no wrong one.
+        let huge = [("a.gguf".to_string(), u64::MAX / 2 + 1), ("b.gguf".to_string(), u64::MAX / 2 + 1)];
+        assert_eq!(still_to_fetch("o/m", &huge, &json!([])), None);
+    }
+
+    #[test]
+    fn only_a_name_a_question_gives_is_taken_for_its_folder() {
+        assert!(ours("fit-0123456789abcdef"));
+        for not in [
+            "fit-0123456789ABCDEF",
+            "fit-0123456789abcde",
+            "fit-0123456789abcdef0",
+            "fit-mine",
+            "fit-",
+            "notes.txt",
+            "xfit-0123456789abcdef",
+        ] {
+            assert!(!ours(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_header_answer_says_so_with_its_download_and_disk() {
+        let v = json!({
+            "answer": "fits", "source": "header", "download_bytes": 1000, "disk_short": true, "context": 4096, "kv_format": "f16",
+            "question": {"model": "o/m:Q4", "revision": "0123456789abcdef0123"}, "fit": {"gates": [], "notes": []},
+        });
+        let text = describe_fit(&v);
+        assert!(text.starts_with("Fits on this computer\nestimated from the model's header, before a download\n"), "{text}");
+        assert!(
+            text.contains(
+                "model: o/m:Q4 at 0123456789abcdef0123\nto fetch it: pull o/m:Q4 --revision 0123456789abcdef0123\ndownload: 1000 bytes\ndisk: too little free space"
+            ),
+            "{text}"
         );
     }
 

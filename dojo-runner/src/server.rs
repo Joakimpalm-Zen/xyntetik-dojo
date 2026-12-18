@@ -302,6 +302,14 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
                     }
                 });
             }
+            // It can take minutes, and is ended when its client goes away.
+            "fit.check" => {
+                let (sup, writer, gone) = (sup.clone(), writer.clone(), streams.begin(id.as_deref()));
+                std::thread::spawn(move || {
+                    let r = fit_check(&sup, request.params, &|| gone.load(SeqCst));
+                    send(&writer, id.as_deref(), &r);
+                });
+            }
             op if can_take_long(op) => {
                 let (sup, writer) = (sup.clone(), writer.clone());
                 std::thread::spawn(move || {
@@ -326,10 +334,8 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
 }
 
 fn can_take_long(op: &str) -> bool {
-    matches!(
-        op,
-        "operation.get" | "endpoint.add" | "supervisor.shutdown" | "inventory.list" | "fit.check" | "instance.resume" | "telemetry.get"
-    ) || op.starts_with("version.")
+    matches!(op, "operation.get" | "endpoint.add" | "supervisor.shutdown" | "inventory.list" | "instance.resume" | "telemetry.get")
+        || op.starts_with("version.")
 }
 
 /// Who asks, by the connection: the app said so on its own.
@@ -537,10 +543,29 @@ struct InventoryList {
     digests: bool,
 }
 
+/// A fit of a profile. Its settings are the profile's own, so none goes with it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FitCheck {
     profile_id: String,
+}
+
+/// A pull is held to what its accepted fit read: the revision always, and the files when they are given.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelPull {
+    model: String,
+    revision: String,
+    #[serde(default)]
+    files: Option<Vec<String>>,
+}
+
+/// `fit.check` asks of a profile (`profile_id`) or of a model on the Hub (`model` and its settings), never both.
+fn fit_check(sup: &Arc<Supervisor>, v: Value, cancel: &dyn Fn() -> bool) -> Result<Value, ApiError> {
+    if v.get("profile_id").is_some() {
+        return sup.fit_check(&params::<FitCheck>(v)?.profile_id);
+    }
+    sup.fit_model(&params::<crate::fit::Ask>(v)?, cancel)
 }
 
 #[derive(Deserialize)]
@@ -573,7 +598,6 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy, conn_id: 
         op if op.starts_with("role.") => sup.role_request(params(json!({"op":op,"params":v}))?),
         op if op.starts_with("profile.") => sup.profile_request(params(json!({"op":op,"params":v}))?),
         "inventory.list" => sup.inventory_list(params::<InventoryList>(v)?.digests),
-        "fit.check" => sup.fit_check(&params::<FitCheck>(v)?.profile_id),
         "telemetry.get" => {
             let p: TelemetryGet = params(v)?;
             sup.telemetry_get(p.instance_id.as_deref(), p.endpoint_id.as_deref())
@@ -629,6 +653,10 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy, conn_id: 
             let p: CheckVersion = params(v)?;
             // Once a day is enough for a tab that is opened often. Who asks in words asks for now.
             sup.version_check(Duration::from_secs(p.max_age_s.unwrap_or(86_400).into()))
+        }
+        "model.pull" => {
+            let p: ModelPull = params(v)?;
+            Ok(json!(sup.pull(&p.model, &p.revision, p.files)?))
         }
         "version.install" | "version.select" => {
             let p: Version = params(v)?;

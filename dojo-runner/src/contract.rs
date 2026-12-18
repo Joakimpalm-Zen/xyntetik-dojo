@@ -47,6 +47,8 @@ pub enum Code {
     NothingToYield,
     UnsupportedSchema,
     DoesNotFit,
+    /// The repository is no longer what the fit that was accepted read: another revision, or other files.
+    ModelChanged,
 }
 
 impl Code {
@@ -242,6 +244,8 @@ pub enum Kind {
     Resume,
     /// Of a Runner version. The target is the version.
     Install,
+    /// Of a model into Runner's cache, by `runner --pull`. The target is `REPO:TAG`.
+    Pull,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -308,6 +312,11 @@ pub struct Operation {
     pub ended_by: Option<EndedBy>,
     #[serde(default)]
     pub waiting_for: Vec<String>,
+    /// What a pull that is done fetched, and how it was checked: `check` is `sha256` when every
+    /// part agreed with the Hub's digest, and `size_only` when one has no digest at the Hub, so that nothing
+    /// tells its bytes from others of the same size. Only pulls have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -39,6 +39,11 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   profile delete P               remove an unused profile
   models [--digests]             the models in Runner's download cache
   fit --profile P                ask Runner whether a local profile fits on this computer
+  fit MODEL [-c N] [--kv F] [--slots N]
+                                 the same for owner/repo[:TAG] on the Hub, from its header, before a
+                                 download. It fetches the first bytes of each file, and nothing more
+  pull MODEL --revision R [--no-wait]
+                                 fetch it into Runner's cache, held to the revision that its fit read
   version list                   the installed Runners, and the one the next start uses
   version check                  the newest release
   version install V [--no-wait]  fetch a release and put it beside the others
@@ -70,7 +75,8 @@ impl Args {
                 "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" | "--digests" | "--force" => {
                     a.flags.push(w)
                 }
-                "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" | "--limit" => {
+                "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" | "--limit" | "-c"
+                | "--kv" | "--slots" => {
                     let v = all.next().ok_or(format!("{w} needs a value"))?;
                     a.values.push((w, v));
                 }
@@ -249,8 +255,24 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
         ["models"] => a.only(&["--digests"]).map(|_| ("inventory.list", json!({"digests": a.has("--digests")}), false)),
         ["fit"] => {
             a.only(&["--profile"])?;
-            let id = a.value("--profile").ok_or("fit needs --profile P")?;
+            let id = a.value("--profile").ok_or("fit needs MODEL or --profile P")?;
             Ok(("fit.check", json!({"profile_id": id}), false))
+        }
+        ["fit", model] => {
+            a.only(&["-c", "--kv", "--slots"])?;
+            let context = match a.value("-c") {
+                Some("auto") => json!("auto"),
+                _ => json!(a.number("-c")?),
+            };
+            let mut p = json!({"model": model, "context": context, "kv": a.value("--kv"), "slots": a.number("--slots")?});
+            // What is not given is left to the supervisor, as if it had not been named.
+            p.as_object_mut().into_iter().for_each(|o| o.retain(|_, v| !v.is_null()));
+            Ok(("fit.check", p, false))
+        }
+        ["pull", model] => {
+            a.only(&["--revision", "--no-wait"])?;
+            let revision = a.value("--revision").ok_or("pull needs --revision R: the revision that its fit read")?;
+            Ok(("model.pull", json!({"model": model, "revision": revision}), wait))
         }
         ["version", "list"] => a.only(&[]).map(|_| ("version.list", json!({}), false)),
         ["version", "check"] => a.only(&[]).map(|_| ("version.check", json!({"max_age_s": 0}), false)),
@@ -474,6 +496,15 @@ fn operation(v: &Value) -> String {
     if let Some(m) = v["error"]["message"].as_str() {
         t += &format!(": {m}");
     }
+    // A pull that is done says how its bytes were checked. Size only is no check of the bytes.
+    match v["result"]["check"].as_str() {
+        Some("sha256") => t += &format!(": {}, every part agrees with the Hub's digest", word(&v["result"]["path"])),
+        Some("size_only") => {
+            t +=
+                &format!(": {}, NOT VERIFIED: the Hub has no digest for a part, and only its size was compared", word(&v["result"]["path"]))
+        }
+        _ => {}
+    }
     t + "\n"
 }
 
@@ -605,6 +636,43 @@ fn supervise(paths: Paths) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pulls_text_says_how_its_bytes_were_checked() {
+        let pull =
+            |check: &str| json!({"kind": "pull", "phase": "done", "operation_id": "op-1", "result": {"check": check, "path": "/c/m.gguf"}});
+        assert_eq!(super::operation(&pull("sha256")), "pull done op-1: /c/m.gguf, every part agrees with the Hub's digest\n");
+        let weak = super::operation(&pull("size_only"));
+        assert!(weak.contains("NOT VERIFIED") && !weak.contains("agrees"), "{weak}");
+    }
+
+    #[test]
+    fn fit_asks_of_a_model_with_its_settings_or_of_a_profile_never_both() {
+        let parse = |w: &[&str]| super::Args::parse(w.iter().copied().map(String::from)).and_then(|a| super::request(&a));
+        let full = parse(&["fit", "o/m:Q4_K_M", "-c", "8192", "--kv", "q8", "--slots", "2"]).unwrap();
+        assert_eq!(full, ("fit.check", json!({"model": "o/m:Q4_K_M", "context": 8192, "kv": "q8", "slots": 2}), false));
+        assert_eq!(parse(&["fit", "o/m", "-c", "auto"]).unwrap().1, json!({"model": "o/m", "context": "auto"}));
+        assert_eq!(parse(&["fit", "o/m"]).unwrap().1, json!({"model": "o/m"}));
+        assert_eq!(parse(&["fit", "--profile", "p"]).unwrap().1, json!({"profile_id": "p"}));
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            parse(&["pull", "o/m:Q4", "--revision", rev]).unwrap(),
+            ("model.pull", json!({"model": "o/m:Q4", "revision": rev}), true)
+        );
+        assert!(!parse(&["pull", "o/m:Q4", "--revision", rev, "--no-wait"]).unwrap().2);
+        for bad in [&["pull", "o/m"][..], &["pull", "o/m", "--revision", rev, "-c", "8"], &["pull"]] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        for bad in [
+            &["fit", "o/m", "--profile", "p"][..],
+            &["fit", "--profile", "p", "-c", "8"],
+            &["fit", "o/m", "-c", "many"],
+            &["fit"],
+            &["fit", "a", "b"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn resume_accepts_explicit_fit_override_and_other_commands_reject_it() {
