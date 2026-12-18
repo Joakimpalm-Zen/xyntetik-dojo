@@ -796,6 +796,7 @@ print(json.dumps(dict(type='tool_execution_end' if pi else 'tool_result', conten
     def test_relay_counts_unfinished_call_before_disconnect(self):
         import http.client
         import runpy
+        from unittest.mock import patch
         compare = runpy.run_path(str(pathlib.Path(__file__).resolve().parents[1] / 'scripts/compare-workers.py'))
         arrived, release = threading.Event(), threading.Event()
 
@@ -805,7 +806,9 @@ print(json.dumps(dict(type='tool_execution_end' if pi else 'tool_result', conten
             return reply('done', reasoning_budget={'tokens': 2})
 
         self.server.respond = respond
-        with ThreadingHTTPServer(('127.0.0.1', 0), compare['Relay']) as relay:
+        with patch('socket.getfqdn', side_effect=AssertionError('unexpected hostname lookup')):
+            server = compare['RelayServer'](('127.0.0.1', 0), compare['Relay'])
+        with server as relay:
             relay.calls = []
             relay.runner_port = self.server.server_port
             thread = threading.Thread(target=relay.handle_request, daemon=True)
