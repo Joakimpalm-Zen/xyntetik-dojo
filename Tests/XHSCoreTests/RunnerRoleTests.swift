@@ -182,6 +182,17 @@ import Testing
                 ask('pane.use',{},dict(pane,pane_name='renamed',busy=True))
                 ask('pane.use',{},dict(pane,pane_name='renamed',busy=False))
             ask('role.resolve',dict(instance_id='i-2',url='http://127.0.0.1:9002',target=target,effective_role='helper'),dict(harness='pi'))
+        second = dict(pane, pane_id='second', pane_name='second', harness='deshi', busy=False)
+        ask('pane.use',{},second)
+        def resolve(harness):
+            ask('role.resolve',dict(instance_id='i-2',url='http://127.0.0.1:9002',target=target,effective_role='helper'),dict(harness=harness))
+        resolve('pi')
+        resolve('deshi')
+        ask('pane.use',{},dict(pane,pane_name='renamed',busy=True))
+        ask('pane.use',{},dict(pane,pane_name='renamed',busy=False))
+        resolve('pi')
+        ask('pane.use',{},dict(pane,pane_name='renamed',busy=False,role='helper',instance_id='i-2'))
+        ask('pane.release',{},dict(pane_id='second'))
         ask('pane.release',{},dict(pane_id='stable'))
         ask('role.resolve',params=dict(harness='deshi'),error=dict(message='Helper is paused'))
         def menu(paused):
@@ -190,7 +201,9 @@ import Testing
             if not paused: local['restart_needed'] = ['version']
             roles = dict(roles=dict(primary=dict(profile_id='saved')), revision=5)
             endpoint = dict(endpoint_id='e-1',name='external')
-            ask('status', dict(roles=roles, instances=[local], endpoints=[endpoint], operations=[]))
+            override = dict(state='saved' if paused else 'active', file='/model.gguf', args=['-c','16384'], env_names=['THREADS'])
+            local['override'] = dict(file='/before.gguf')
+            ask('status', dict(roles=roles, local_override=override, instances=[local], endpoints=[endpoint], operations=[]))
             ask('profile.list', dict(profiles=[dict(profile_id='saved',revision=1)]))
         menu(False)
         main = s, f
@@ -250,6 +263,10 @@ import Testing
         let mock = try TestProgram.start("/usr/bin/env", arguments, environment: ["PATH": "/usr/bin:/bin"])
         defer { mock.stop() }
         try #require(mock.output.availableData == Data("ready\n".utf8))
+        try FileManager.default.removeItem(at: record)
+        let local = home.appendingPathComponent(".dojo/runner/local")
+        try FileManager.default.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("file=/model.gguf".utf8).write(to: local)
         let found = await resolve(.pi)
         #expect(found == .selected(.init(url: "http://127.0.0.1:9001/v1", model: "small", role: "primary", instance: "i-1")))
         guard case .selected(let target) = found else { return }
@@ -305,10 +322,47 @@ import Testing
         roles.activity([.init(id: "stable", name: "renamed", kind: .pi, target: target, busy: false)])
         _ = await work.value
         #expect(moved == [2048])
+
+        let first = RunnerRoles.Binding(id: "stable", name: "renamed", kind: .pi, target: target, busy: false)
+        let second = RunnerRoles.Binding(id: "second", name: "second", kind: .deshi, target: target, busy: false)
+        roles.activity([first, second])
+        let previewAll = RunnerRoles.Control("Review all", "previewAll", ["role": "primary"])
+        let reviewedPanes = await roles.manage(previewAll)
+        #expect(reviewedPanes.filter { $0.title.contains("2048") }.count == 2)
+        let moveAll = try #require(reviewedPanes.flatMap(\.actions).first { $0.op == "moveAll" })
+        var secondSession = session
+        roles.sessionForReview = { $0.id == "second" ? secondSession : session }
+        secondSession = "replaced"
+        roles.reopen = { pane, target in
+            guard pane.id == first.id else { Issue.record("The second session changed."); return false }
+            moved.append(target.context ?? 0)
+            roles.activity([.init(id: pane.id, name: pane.name, kind: pane.kind, target: target, busy: false), second])
+            return true
+        }
+        roles.activity([busyBinding, second])
+        #expect(roles.waitingForTurn(moveAll))
+        let batch = Task { await roles.manage(moveAll) }
+        await Task.yield()
+        #expect(moved == [2048])
+        roles.activity([first, second])
+        let receipt = await batch.value
+        #expect(receipt.contains { $0.title.contains("renamed") && $0.title.contains("Reconnected") })
+        #expect(receipt.contains { $0.title.contains("second") && $0.title.contains("changed") })
+        #expect(moved == [2048, 2048])
+        _ = await roles.manage(moveAll)
+        #expect(moved == [2048, 2048])
+        roles.reopen = nil
+        roles.activity([.init(id: first.id, name: first.name, kind: .pi, target: .init(url: "http://127.0.0.1:9002/v1", model: "new", role: "helper", instance: "i-2", context: 2048, tools: "first"), busy: false)])
         roles.activity([])
         #expect(await resolve(.deshi) == .blocked("Helper is paused"))
         let menu = await roles.manage(nil)
         #expect(menu.contains { $0.title == "Restart to use the selected Runner version." })
+        #expect(menu.contains { $0.title.contains("Local override active") && $0.title.contains("Primary") })
+        #expect(menu.contains { $0.title.contains("/model.gguf") })
+        #expect(menu.contains { $0.title.contains("-c 16384") })
+        #expect(menu.contains { $0.title.contains("THREADS") })
+        #expect(menu.contains { $0.title.contains("/before.gguf") })
+        #expect(menu.flatMap(\.actions).contains { $0.op == "override.off" })
         let start = try #require(menu.first?.actions.first)
         #expect(start.op == "role.resolve" && start.revision == 5)
         let active = try #require(menu.first { $0.title.hasPrefix("coder · serving") })
@@ -318,6 +372,7 @@ import Testing
         #expect(rows.contains { $0.title == "No completed turns." })
         let after = await roles.manage(pause)
         #expect(after.contains { $0.title == "Memory released" })
+        #expect(after.flatMap(\.actions).contains { $0.op == "override.on" })
         #expect(after.first { $0.title.hasPrefix("coder · paused") }?.actions.map(\.title) == ["Resume"])
         let external = try #require(after.first { $0.title.hasPrefix("external ·") })
         #expect(external.actions.map(\.title) == ["Use for Primary", "Use for Helper"])

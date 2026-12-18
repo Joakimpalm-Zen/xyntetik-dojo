@@ -39,9 +39,13 @@ import Testing
             "roles": ["primary": ["profile_id": "local"], "helper": NSNull()],
             "harness_roles": ["pi": "primary", "deshi": "helper"]
         ] as [String: Any]
+        result["local_override"] = ["state": "invalid", "reason": "missing model", "env": ["KEY=value-to-hide"]]
         let read = try RunnerControl.read(Self.answer(result), exit: 0)
         let text = RunnerControl.text(read)
-        #expect(text.contains("Primary: local"))
+        #expect(text.contains("Saved roles · Primary: local"))
+        #expect(text.contains("Local override invalid"))
+        #expect(text.contains("missing model"))
+        #expect(!text.contains("value-to-hide"))
         #expect(text.contains("Helper: uses Primary"))
         #expect(text.contains("Deshi: helper"))
         #expect(text.contains("worker: paused"))

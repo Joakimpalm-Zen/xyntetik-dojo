@@ -47,6 +47,8 @@ pub enum Code {
     NothingToYield,
     UnsupportedSchema,
     DoesNotFit,
+    /// The local override is there and cannot be served. Nothing is served in its place.
+    OverrideInvalid,
     /// The repository is no longer what the fit that was accepted read: another revision, or other files.
     ModelChanged,
 }
@@ -217,6 +219,10 @@ pub struct Instance {
     pub operation_id: Option<String>,
     #[serde(default)]
     pub pause: Option<Pause>,
+    /// What it serves of the local override, when it was started for Primary while one was there: the file, the
+    /// arguments as they may be shown, and the names of the variables. `profile` stays the role's.
+    #[serde(default, rename = "override", skip_serializing_if = "Option::is_none")]
+    pub local_override: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

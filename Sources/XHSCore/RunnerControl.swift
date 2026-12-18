@@ -218,14 +218,16 @@ public enum RunnerControl {
                                    warnings: (supervisor.warnings ?? []).map(shown)),
             instances: (result.instances ?? []).map { i in
                 Instance(name: shown(i.name), state: i.pause != nil && i.state == "stopped" ? "paused" : shown(i.state), startedBy: shown(i.started_by), profile: i.profile.map(shown),
-                         model: i.resident_model.map(shown), address: i.url_here.map(shown), runnerVersion: i.runner_version.map(shown),
+                         model: (i.resident_model ?? i.override?.file).map { shown($0) + (i.override == nil ? "" : " · override") }, address: i.url_here.map(shown), runnerVersion: i.runner_version.map(shown),
                          warnings: (i.warnings ?? []).map(shown), failure: (i.failure?.message).map(shown),
                          release: (i.pause?.release?.message).map(shown))
             },
             endpoints: (result.endpoints ?? []).map { e in
                 Endpoint(name: shown(e.name), address: shown(e.url), reachable: e.reachable, server: e.server.map(shown),
                          runnerVersion: e.runner_version.map(shown), model: e.resident_model.map(shown))
-            }, roleLines: (result.roles?.lines ?? []).map(shown)))
+            }, roleLines: (result.local_override?.lines ?? []) + (result.roles?.lines ?? []).map {
+                (result.local_override?.takesPrimary == true && $0.hasPrefix("Primary:") ? "Saved roles · " : "") + shown($0)
+            }))
     }
 
     // The answer as the control plane writes it. Its names are the contract's, and what this Dojo does not
@@ -246,10 +248,11 @@ public enum RunnerControl {
             let supervisor: Supervisor?
             let instances: [Instance]?
             let endpoints: [Endpoint]?
+            let local_override: RunnerOverride?
             let roles: Choices?
 
             enum Keys: String, CodingKey {
-                case supervisor, instances, endpoints, roles
+                case supervisor, instances, endpoints, roles, local_override
             }
 
             init(from decoder: Decoder) throws {
@@ -258,6 +261,7 @@ public enum RunnerControl {
                 supervisor = try fields.decodeIfPresent(Supervisor.self, forKey: .supervisor)
                 instances = try fields.decodeIfPresent([Instance].self, forKey: .instances)
                 endpoints = try fields.decodeIfPresent([Endpoint].self, forKey: .endpoints)
+                local_override = try fields.decodeIfPresent(RunnerOverride.self, forKey: .local_override)
                 roles = try fields.decodeIfPresent(Choices.self, forKey: .roles)
             }
         }
@@ -304,6 +308,7 @@ public enum RunnerControl {
             let state: String
             let started_by: String
             let profile: String?
+            let `override`: RunnerOverride?
             let resident_model: String?
             let url_here: String?
             let runner_version: String?
@@ -500,7 +505,9 @@ public final class RunnerTab {
             return
         }
         if roles.waitingForTurn(choice) {
-            groups = [.init("Reconnecting after this turn. Stay cancels the move.", [.init("Stay", "cancelEdit")])]
+            let note = choice?.op == "moveAll" ? "Reconnecting one pane at a time. Stay cancels the remaining moves."
+                : "Reconnecting after this turn. Stay cancels the move."
+            groups = [.init(note, [.init("Stay", "cancelEdit")])]
             set([], looking: false)
         } else {
             groups = []

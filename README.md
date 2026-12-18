@@ -66,6 +66,10 @@ The **Runner** tab shows the local supervisor, its instances and any servers you
 
 Choose **Manage** to connect to the supervisor or start it. Assign a saved profile or an attached endpoint to Primary or Helper. Choose which role Pi and Deshi use for new panes. **Start** loads the role's model if needed. For a managed server, you can pause when idle, resume, stop or restart it. **Update controls** shows current progress and any panes a pause is waiting for. **Refresh** returns to the status view. Attached servers stay under their original owner's control.
 
+If you keep a local model in `~/.dojo/runner/local`, it takes precedence for Primary, including when Helper uses Primary. **Manage** shows the file, the arguments the controller can display safely, and environment variable names. An invalid override blocks Primary and shows why. A pane already connected to an override keeps its model and the status row labels it **override**.
+
+**Turn off** parks the file as `local.saved`. **Turn on** restores it. Both commands preserve existing files and refuse to replace a file at the destination. The same actions are available with `dojo runner override off` and `dojo runner override on`. To start an instance using Primary, use `dojo runner start NAME --role primary`. Starting a named profile directly leaves the override out.
+
 Under **Manage → Versions**, review the download size and verification checks before selecting **Install**. Use **Update controls** to see progress or cancel a download. **Check latest** asks GitHub for the current release and caches the result for a day. Every installation checks the release checksum and the binary's reported version. For bundled release records Dojo also compares an independent copy of the expected digest. A newer release without that record has no protection against replacement of both the download and its published checksum.
 
 Choose an installed version, **Use newest** or **Use PATH** for future starts. The default uses the newest installed version and falls back to the program on PATH. An existing server keeps running its current binary.
@@ -124,6 +128,8 @@ dojo runner role resolve deshi
 By default both Pi and Deshi use Primary. Helper uses Primary until you give it its own target, for example with `dojo runner role set helper --endpoint NAME`. Use `dojo runner role list` to see the choices. Changing a role leaves existing connections alone.
 
 Resolving a role from the command line can start the selected profile. Clients asking at the same time share one start. When the result includes a `wait` ID, run `dojo runner op ID --wait` and resolve again for the address. An attached endpoint must already be running. The desktop tab displays these settings.
+
+When several panes share a role, **Review all** lists the proposed destinations and context limits. Choose **Reconnect all** to move the reviewed sessions one at a time after their turns. Dojo rechecks each destination and leaves a changed session in place. **Stay** cancels the remaining moves.
 
 To move an existing local pane to its new role or address, choose **Manage**, then **Review reconnect** beside that pane. Reviewing can load the selected model. Check the context limit, then choose **Stay** or move the saved session. A move waits for the current turn to finish and requires an empty input and queue. A changed session or target needs a fresh review.
 

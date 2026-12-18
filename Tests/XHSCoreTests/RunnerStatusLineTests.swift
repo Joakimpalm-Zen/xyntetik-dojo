@@ -189,6 +189,21 @@ import Testing
         #expect(staleLine.memory.figure.contains("stale, 61 s ago"))
     }
 
+    @Test func overrideTracksTheActualInstanceWhileTheRoleChanges() throws {
+        var state = RunnerStatusState(id: "watch-1")
+        let instance: [String: Any] = ["name": "local", "instance_id": "id", "state": "serving",
+            "resident_model": "On disk", "override": ["file": "/m.gguf"]]
+        let result: [String: Any] = ["roles": ["revision": 0], "local_override": ["state": "active"], "instances": [instance]]
+        try state.receive(frame(["ok": true, "result": result]))
+        let now = Date()
+        #expect(state.line(focus: nil, at: now)?.scope == "Primary · On disk · override")
+        let change: [String: Any] = ["roles": ["primary": ["endpoint_id": "remote"]], "local_override": ["state": "saved"]]
+        try state.receive(frame(["event": "role", "data": change]))
+        #expect(state.line(focus: nil, at: now)?.scope == "Primary · remote")
+        let target = RunnerRoles.Target(url: "http://127.0.0.1:18200/v1", model: "On disk", role: "primary", instance: "id")
+        #expect(state.line(focus: target, at: now)?.scope.hasSuffix(" · override") == true)
+    }
+
     @Test func managedOnlyActionOffersYieldWhenIdleAndResumeWhenPaused() throws {
         var state = RunnerStatusState(id: "watch-3")
         let measuredSlots: (Double, Double) -> [String: Any] = { busy, total in

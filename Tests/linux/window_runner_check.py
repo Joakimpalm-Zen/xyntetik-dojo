@@ -284,10 +284,10 @@ def managing(dojo, env, display, folder, hands, port):
                     events = json.load(fixture)
                 instance_id = turns["turns"][0]["instance_id"]
 
-                def menu(revision, primary):
+                def menu(revision, primary, override=None):
                     choices = dict(revision=revision, roles=dict(primary=primary, helper=None))
                     local = dict(instance_id=instance_id, name="example", state="serving", started_by="cli")
-                    reply("status", {}, dict(roles=choices, instances=[local], endpoints=[], operations=[]))
+                    reply("status", {}, dict(roles=choices, instances=[local], endpoints=[], operations=[], local_override=override))
                     reply("profile.list", {}, {"profiles": [{"profile_id": "example", "revision": 1}]})
 
                 reply("desktop.hello", {}, {})
@@ -298,7 +298,20 @@ def managing(dojo, env, display, folder, hands, port):
                 hands.click(place(ours, "runnerChoice", "previous choice missing"))
                 place(ours, "runnerHeaders", "review should open a form without contacting the Hub")
                 hands.click(place(ours, "runnerManage", "update controls missing"))
+                menu(5, None, dict(state="invalid", reason="Missing model file", saved_present=False))
+                wait_for(ours, lambda s: "Missing model file" in s["runnerGroups"], "invalid override was not explained")
+                hands.click(place(ours, "runnerChoice", "Turn off missing"))
+                reply("override.off", {}, {})
+                menu(5, None, dict(state="saved"))
+                wait_for(ours, lambda s: any("local.saved" in row for row in s["runnerGroups"]), "override not parked")
+                hands.click(place(ours, "runnerChoice", "Turn on missing"))
+                reply("override.on", {}, {})
+                menu(5, None, dict(state="active", file="/model.gguf", args=["-c", "16384"], env_names=["THREADS"]))
+                wait_for(ours, lambda s: "Environment names · THREADS" in s["runnerGroups"], "active override missing")
+                hands.click(place(ours, "runnerChoice", "Primary start missing"))
+                reply("role.resolve", dict(role="primary", base_revision=5), dict(wait="load"))
                 menu(5, None)
+                print("%s: Primary showed a local override before any profile and both switches reached the controller" % NAME)
                 print("%s: Previous model and context were offered once, without a download" % NAME)
                 hands.click(place(ours, "runnerChoice", "profile choice missing"))
                 reply("role.set", dict(role="primary", profile_id="example", base_revision=5), {})

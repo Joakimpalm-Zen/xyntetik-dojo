@@ -16,6 +16,9 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
                                  With --if-running it starts no supervisor and makes nothing
   list                           the instances
   start NAME [--profile P] [--port N] [--no-wait]
+  start NAME --role primary      for Primary: its local override while one is there, else its profile
+  override off | on              set the local override aside as local.saved, or put it back. Never
+                                 writes over a file
   stop NAME [--now] [--drain-timeout S] [--no-wait]
   restart NAME [--now] [--drain-timeout S] [--no-wait]
   pause NAME [--now] [--no-wait]
@@ -76,8 +79,8 @@ impl Args {
                 "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" | "--digests" | "--force" => {
                     a.flags.push(w)
                 }
-                "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" | "--limit" | "-c"
-                | "--kv" | "--slots" => {
+                "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" | "--role" | "--limit"
+                | "-c" | "--kv" | "--slots" => {
                     let v = all.next().ok_or(format!("{w} needs a value"))?;
                     a.values.push((w, v));
                 }
@@ -118,9 +121,15 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
         ["status"] => a.only(&["--if-running"]).map(|_| ("status", json!({}), false)),
         ["list"] => a.only(&[]).map(|_| ("instance.list", json!({}), false)),
         ["start", name] => {
-            a.only(&["--profile", "--port", "--no-wait"])?;
-            let p = json!({"name": name, "profile": a.value("--profile"), "port": a.number("--port")?});
+            a.only(&["--profile", "--port", "--no-wait", "--role"])?;
+            let mut p = json!({"name": name, "profile": a.value("--profile"), "port": a.number("--port")?});
+            if let Some(role) = a.value("--role") {
+                p["role"] = json!(role);
+            }
             Ok(("instance.start", p, wait))
+        }
+        ["override", turn @ ("on" | "off")] => {
+            a.only(&[]).map(|_| (if *turn == "on" { "override.on" } else { "override.off" }, json!({}), false))
         }
         ["stop", _] => stop("instance.stop"),
         ["restart", _] => stop("instance.restart"),
@@ -559,6 +568,12 @@ fn describe(op: &str, v: &Value) -> String {
     if v["supervisor"]["warnings"].as_array().is_some_and(|w| w.contains(&json!("home_on_network"))) {
         t += "warning: ~/.dojo is on a network file system. Do not run Dojo for this account on two machines at once\n";
     }
+    match v["local_override"]["state"].as_str() {
+        Some("active") => t += "Primary: local override active\n",
+        Some("invalid") => t += "Primary: local override invalid. Check the local file before starting.\n",
+        Some("saved") => t += "Primary: local override off\n",
+        _ => {}
+    }
     for i in v["instances"].as_array().into_iter().flatten() {
         let paused = !i["pause"].is_null();
         let state = if paused && i["state"] == json!("stopped") { "PAUSED".to_string() } else { word(&i["state"]).to_uppercase() };
@@ -570,6 +585,9 @@ fn describe(op: &str, v: &Value) -> String {
             word(&i["url_here"]),
             word(&i["runner_version"])
         );
+        if i["override"].is_object() {
+            t += "                 started with a local override\n";
+        }
         if let Some(since) = i["pause"]["since"].as_str() {
             match i["pause"]["release"]["message"].as_str() {
                 Some(m) => t += &format!("                 paused since {since}: {m}\n"),
@@ -677,6 +695,23 @@ mod tests {
     }
 
     #[test]
+    fn a_start_may_say_it_is_for_primary_and_the_override_is_turned_by_its_own_words() {
+        let parse = |w: &[&str]| super::Args::parse(w.iter().copied().map(String::from)).and_then(|a| super::request(&a));
+        assert_eq!(
+            parse(&["start", "p", "--role", "primary"]).unwrap().1,
+            json!({"name": "p", "profile": null, "port": null, "role": "primary"})
+        );
+        assert_eq!(parse(&["start", "p"]).unwrap().1, json!({"name": "p", "profile": null, "port": null}));
+        assert_eq!(parse(&["override", "off"]).unwrap(), ("override.off", json!({}), false));
+        assert_eq!(parse(&["override", "on"]).unwrap(), ("override.on", json!({}), false));
+        for bad in
+            [&["override"][..], &["override", "toggle"], &["override", "on", "--role", "primary"], &["stop", "p", "--role", "primary"]]
+        {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn resume_accepts_explicit_fit_override_and_other_commands_reject_it() {
         let plain = super::Args::parse(["resume", "local"].into_iter().map(String::from)).and_then(|a| super::request(&a)).unwrap();
         assert_eq!(plain, ("instance.resume", json!({"instance_id": "local", "force": false}), true));
@@ -735,6 +770,17 @@ mod tests {
             events_txt.contains("document_closed") && events_txt.contains("low_confidence") && events_txt.contains("budget_closed"),
             "{events_txt}"
         );
+    }
+
+    #[test]
+    fn override_status_distinguishes_the_current_file_from_an_older_start() {
+        let mut status = json!({"local_override":{"state":"active"}, "instances":[{"name":"old", "override":{"file":"local.gguf"}}]});
+        assert!(describe("status", &status).contains("Primary: local override active"));
+        status["local_override"]["state"] = json!("saved");
+        let text = describe("status", &status);
+        assert!(text.contains("local override off") && text.contains("started with a local override"), "{text}");
+        status["local_override"]["state"] = json!("invalid");
+        assert!(describe("status", &status).contains("Primary: local override invalid"));
     }
 
     #[test]
