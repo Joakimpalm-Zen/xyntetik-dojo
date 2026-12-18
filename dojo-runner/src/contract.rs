@@ -229,6 +229,10 @@ pub struct Instance {
     /// All panes bound to this instance, including idle sessions that will need a reconnect.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bound_panes: Vec<String>,
+    /// Since when no role uses it, after a role change moved off its profile. The app started it, so it stops when no
+    /// pane of any window has used it for a while either. Absent for every other instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displaced_since: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
