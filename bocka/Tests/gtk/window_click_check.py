@@ -99,6 +99,12 @@ def small_plan(cli, folder, env):
     run("project", "new", "A", "Ordinary", "--as", "test", BOCKA_STORE=plan)
     for n in range(1, 6):
         run("new", "--parent", "A", "--title", "Ordinary item %d" % n, "--as", "test", BOCKA_STORE=plan)
+    first = os.path.join(plan, "items", "A", "A1.md")
+    with open(first) as f:
+        text = f.read()
+    for n in range(6, 401):
+        with open(os.path.join(plan, "items", "A", "A%d.md" % n), "w") as f:
+            f.write(text.replace("id: A1\n", "id: A%d\n" % n).replace("Ordinary item 1", "Ordinary item %d" % n))
     return plan
 
 
@@ -159,6 +165,15 @@ def own_window(programs, plan, env, display, folder):
     try:
         hands = Hands(display)
         the_plans_part(hands, path, "the plan's own window")
+        hands.press("k", "Control_L")
+        hands.type("a400")
+        hands.press("Return")
+        def visible(s):
+            point = s["where"].get("currentRow")
+            return s["selected"] == "A400" and point and 0 < point[1] < 800
+        before = wait_for(path, visible, "the jump did not bring the distant row into view")
+        hands.press("F5")
+        wait_for(path, lambda s: s["readsTaken"] > before["readsTaken"] and visible(s), "the row scrolled away on reload")
         print("%s: the plan's own window: a row opens by a click, Edit opens the editor and typing lands in it, "
               "Cancel closes it, the search field takes keys, Ctrl+N and Escape open and close the plan's dialog" % NAME)
     finally:

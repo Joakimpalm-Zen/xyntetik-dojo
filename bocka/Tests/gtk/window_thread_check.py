@@ -14,7 +14,7 @@ Never on the screen of whoever runs it: the X server is one this script starts a
 (Xvfb, found on the PATH or named with XVFB=). Without one the check says SKIPPED and why, and ends
 with status 0, or with 1 when --required is given, for a run that must not pass without it.
 
-Each measure is taken three times and the smallest counts: a thread that is really held is held
+For repeated reloads and edits, the smallest of three measurements counts: a thread that is really held is held
 every time, and a machine that was busy for a moment is not.
 """
 import ctypes
@@ -347,6 +347,20 @@ def main():
                 failed("the second Alt+Up was not taken and the window did not say so; its foot: %r" % after.get("message"))
             print("window thread check: a second change of another kind asked for while one was written was refused, and the foot says: %s"
                   % after["message"])
+
+        if keys:
+            # Jump to a distant item so the large project itself has to be drawn.
+            keys.press("k", "Control_L")
+            keys.type("k%d" % ITEMS)
+            time.sleep(0.3)
+            new_measure(path)
+            keys.press("Return")
+            wait_for(path, lambda s: s["selected"] == "K%d" % ITEMS, "the jump to the large project failed")
+            time.sleep(0.5)
+            project_ms = state(path)["longestGapMs"]
+            print("window thread check: %d ms to show the project of %d items" % (project_ms, ITEMS))
+            if project_ms > BOUND_MS:
+                failed("showing the large project held the window longer than %d ms" % BOUND_MS)
 
         print("window thread check: a plan of %d items; the window's thread was held at most %d ms as it opened it, "
               "%d ms as it read it again (of %s)%s; the bound is %d ms"

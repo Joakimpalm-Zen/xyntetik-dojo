@@ -184,134 +184,90 @@ enum ContentBuilder {
         let list = model.ready
         if list.count == 0 { return Gtk.emptyPane("Nothing is ready") }
 
-        let col = Gtk.vbox(spacing: 0)
-        Gtk.setAllMargins(col, 12)
-
-        func mentions(_ entry: ReadyEntry) -> String? {
-            entry.openMentions.isEmpty ? nil : "Open mentions: \(entry.openMentions.joined(separator: ", "))"
-        }
-
-        func projects(of entries: [ReadyEntry]) -> [(project: String, entries: [ReadyEntry])] {
-            var parts: [(project: String, entries: [ReadyEntry])] = []
-            for e in entries {
-                if parts.last?.project == e.item.project {
-                    parts[parts.count - 1].entries.append(e)
-                } else {
-                    parts.append((e.item.project, [e]))
-                }
-            }
-            return parts
-        }
-
-        if !list.priority.isEmpty {
-            let h = Gtk.label("Priority (\(list.priority.count))", classes: ["bocka-heading"])
-            Gtk.setMargins(h, top: 8, bottom: 4)
-            Gtk.append(col, h)
-            for entry in list.priority {
-                Gtk.append(col, SharedWidgets.listCard(item: entry.item, model: model, note: mentions(entry)))
-            }
-        }
-
-        func addGroup(_ title: String, _ entries: [ReadyEntry]) {
+        var rows: [() -> Widget] = []
+        func group(_ title: String, _ entries: [ReadyEntry], byProject: Bool) {
             guard !entries.isEmpty else { return }
-            let h = Gtk.label(title, classes: ["bocka-heading"])
-            Gtk.setMargins(h, top: 10, bottom: 2)
-            Gtk.append(col, h)
-            for part in projects(of: entries) {
-                let pTitle = model.store.item(part.project)?.title ?? part.project
-                let ph = Gtk.label(pTitle, classes: ["bocka-muted"])
-                Gtk.setMargins(ph, top: 6, bottom: 2)
-                Gtk.append(col, ph)
-                for entry in part.entries {
-                    Gtk.append(col, SharedWidgets.listCard(item: entry.item, model: model, note: mentions(entry)))
+            rows.append { heading(title, top: byProject ? 10 : 8, bottom: byProject ? 2 : 4) }
+            var previous: String?
+            for entry in entries {
+                let project = entry.item.project
+                if byProject && previous != project {
+                    previous = project
+                    let name = model.store.item(project)?.title ?? project
+                    rows.append {
+                        let label = Gtk.label(name, classes: ["bocka-muted"])
+                        Gtk.setMargins(label, top: 6, bottom: 2)
+                        return label
+                    }
+                }
+                rows.append {
+                    let note = entry.openMentions.isEmpty ? nil : "Open mentions: \(entry.openMentions.joined(separator: ", "))"
+                    return SharedWidgets.listCard(item: entry.item, model: model, note: note)
                 }
             }
         }
-
-        addGroup("Reviewed (\(list.reviewed.count))", list.reviewed)
-        addGroup("\(ReadyList.notReviewedWarning) (\(list.notReviewed.count))", list.notReviewed)
-
-        let bgFiller = Gtk.vbox(spacing: 0)
-        gtk_widget_set_vexpand(bgFiller, 1)
-        Gtk.onClick(bgFiller, button: 1) { _, _, _, _ in model.showOverview() }
-        Gtk.append(col, bgFiller)
-
-        return Gtk.scrolled(col)
+        group("Priority (\(list.priority.count))", list.priority, byProject: false)
+        group("Reviewed (\(list.reviewed.count))", list.reviewed, byProject: true)
+        group("\(ReadyList.notReviewedWarning) (\(list.notReviewed.count))", list.notReviewed, byProject: true)
+        return scrollingRows(count: rows.count, model: model) { rows[$0]() }
     }
 
-    // MARK: In Progress View
+    private static func heading(_ title: String, top: Int32, bottom: Int32) -> Widget {
+        let h = Gtk.label(title, classes: ["bocka-heading"])
+        Gtk.setMargins(h, top: top, bottom: bottom)
+        return h
+    }
 
-    private static func buildInProgressView(model: LinuxModel) -> UnsafeMutablePointer<GtkWidget> {
+    private static func buildInProgressView(model: LinuxModel) -> Widget {
         let claims = model.claims
         if claims.isEmpty { return Gtk.emptyPane("Nothing is in progress") }
 
-        let col = Gtk.vbox(spacing: 0)
-        Gtk.setAllMargins(col, 12)
-
-        let names = Set(claims.compactMap(\.claimedBy)).sorted()
-        for name in names {
-            let own = claims.filter { $0.claimedBy == name }
-            let h = Gtk.label("\(name) (\(own.count))", classes: ["bocka-heading"])
-            Gtk.setMargins(h, top: 8, bottom: 4)
-            Gtk.append(col, h)
+        var rows: [() -> Widget] = []
+        let groups = Dictionary(grouping: claims, by: \.claimedBy)
+        for name in groups.keys.compactMap({ $0 }).sorted() {
+            guard let own = groups[name] else { continue }
+            let title = "\(name) (\(own.count))"
+            rows.append { heading(title, top: 8, bottom: 4) }
             for item in own {
-                let readiness = model.store.readiness(of: item)
-                let blocked = readiness.state == .inProgress ? nil : "Not workable: \(readiness.reason)"
-                let card = SharedWidgets.listCard(
-                    item: item,
-                    model: model,
-                    note: "Since \(item.claimed ?? "an unknown date")",
-                    second: blocked,
-                    inPlace: true,
-                    live: model.liveStatus(item)
-                )
-                Gtk.append(col, card)
+                rows.append {
+                    let readiness = model.store.readiness(of: item)
+                    let blocked = readiness.state == .inProgress ? nil : "Not workable: \(readiness.reason)"
+                    return SharedWidgets.listCard(
+                        item: item, model: model,
+                        note: "Since \(item.claimed ?? "an unknown date")",
+                        second: blocked, inPlace: true, live: model.liveStatus(item)
+                    )
+                }
             }
         }
-
-        let bgFiller = Gtk.vbox(spacing: 0)
-        gtk_widget_set_vexpand(bgFiller, 1)
-        Gtk.onClick(bgFiller, button: 1) { _, _, _, _ in model.showOverview() }
-        Gtk.append(col, bgFiller)
-
-        return Gtk.scrolled(col)
+        return scrollingRows(count: rows.count, model: model) { rows[$0]() }
     }
 
-    // MARK: Needs You View
-
-    private static func buildNeedsYouView(model: LinuxModel, parentWindow: UnsafeMutablePointer<GtkWindow>?) -> UnsafeMutablePointer<GtkWidget> {
+    private static func buildNeedsYouView(model: LinuxModel, parentWindow: UnsafeMutablePointer<GtkWindow>?) -> Widget {
         let groups = model.decisions
         if groups.isEmpty { return Gtk.emptyPane("Nothing needs you") }
 
-        let col = Gtk.vbox(spacing: 0)
-        Gtk.setAllMargins(col, 12)
-
+        var rows: [() -> Widget] = []
         for group in groups {
-            let hdr = Gtk.hbox(spacing: 6)
-            Gtk.setMargins(hdr, top: 12, bottom: 4, start: 8, end: 8)
-            if group.id != DecisionQueue.discussID {
-                Gtk.append(hdr, Gtk.label(group.id, classes: ["bocka-mono-muted"]))
+            rows.append {
+                let hdr = Gtk.hbox(spacing: 6)
+                Gtk.setMargins(hdr, top: 12, bottom: 4, start: 8, end: 8)
+                if group.id != DecisionQueue.discussID {
+                    Gtk.append(hdr, Gtk.label(group.id, classes: ["bocka-mono-muted"]))
+                }
+                Gtk.append(hdr, Gtk.label(group.title, classes: ["bocka-heading"], ellipsize: true))
+                Gtk.append(hdr, Gtk.label("\(group.entries.count)", classes: ["bocka-muted"]))
+                Gtk.append(hdr, Gtk.spacer())
+                if group.unblocks > 0 {
+                    Gtk.append(hdr, Gtk.label("unblocks \(group.unblocks)", classes: ["bocka-caption"]))
+                }
+                return hdr
             }
-            let title = Gtk.label(group.title, classes: ["bocka-heading"], ellipsize: true)
-            Gtk.append(hdr, title)
-            Gtk.append(hdr, Gtk.label("\(group.entries.count)", classes: ["bocka-muted"]))
-            Gtk.append(hdr, Gtk.spacer())
-            if group.unblocks > 0 {
-                Gtk.append(hdr, Gtk.label("unblocks \(group.unblocks)", classes: ["bocka-caption"]))
-            }
-            Gtk.append(col, hdr)
-
             for entry in group.entries {
-                Gtk.append(col, buildDecisionRow(entry: entry, model: model, parentWindow: parentWindow))
+                rows.append { buildDecisionRow(entry: entry, model: model, parentWindow: parentWindow) }
             }
         }
-
-        let bgFiller = Gtk.vbox(spacing: 0)
-        gtk_widget_set_vexpand(bgFiller, 1)
-        Gtk.onClick(bgFiller, button: 1) { _, _, _, _ in model.showOverview() }
-        Gtk.append(col, bgFiller)
-
-        return Gtk.scrolled(col)
+        return scrollingRows(count: rows.count, model: model) { rows[$0]() }
     }
 
     private static func buildDecisionRow(entry: DecisionEntry, model: LinuxModel,
@@ -370,34 +326,33 @@ enum ContentBuilder {
             return Gtk.emptyPane(model.isSearching ? "No matches" : "No items")
         }
 
-        let col = Gtk.vbox(spacing: 0)
-        Gtk.setAllMargins(col, 12)
-
-        var scrollWidget: UnsafeMutablePointer<GtkWidget>?
-        var targetWidget: UnsafeMutablePointer<GtkWidget>?
-
-        for row in rows {
-            let w = buildOutlineRow(row: row, model: model)
-            if row.id == model.scrollTarget { targetWidget = w }
-            Gtk.append(col, w)
+        let target = model.scrollTarget.flatMap { id in rows.firstIndex { $0.id == id } }
+        if target != nil { model.scrollTarget = nil }
+        return scrollingRows(count: rows.count, target: target, model: model) { index in
+            buildOutlineRow(row: rows[index], model: model)
         }
+    }
 
-        let bgFiller = Gtk.vbox(spacing: 0)
-        gtk_widget_set_vexpand(bgFiller, 1)
-        Gtk.onClick(bgFiller, button: 1) { _, _, _, _ in model.showOverview() }
-        Gtk.append(col, bgFiller)
+    private typealias Widget = UnsafeMutablePointer<GtkWidget>
 
-        let sc = Gtk.scrolled(col)
-        scrollWidget = sc
+    private final class Rows {
+        let build: (Int) -> Widget
+        init(_ build: @escaping (Int) -> Widget) { self.build = build }
+    }
 
-        if let target = targetWidget, let sc = scrollWidget {
-            model.scrollTarget = nil
-            g_object_ref(sc)
-            g_object_ref(target)
+    private static func scrollingRows(count: Int, target: Int? = nil, model: LinuxModel,
+                                      build: @escaping (Int) -> Widget) -> Widget {
+        let view = bocka_rows(UInt32(count), Unmanaged.passRetained(Rows(build)).toOpaque(), { ptr, index in
+            Unmanaged<Rows>.fromOpaque(ptr!).takeUnretainedValue().build(Int(index))
+        }, { ptr in Unmanaged<Rows>.fromOpaque(ptr!).release() })!
+        Gtk.setAllMargins(view, 12)
+        Gtk.onClick(view) { _, _, _, _ in model.showOverview() }
+        let sc = Gtk.scrolled(view)
+        if let target {
+            g_object_ref(view)
             Gtk.idle {
-                bocka_scroll_to_widget(sc, target)
-                g_object_unref(target)
-                g_object_unref(sc)
+                if gtk_widget_get_root(view) != nil { bocka_show_row(view, UInt32(target)) }
+                g_object_unref(view)
             }
         }
         return sc
@@ -409,7 +364,10 @@ enum ContentBuilder {
 
         let hbox = Gtk.hbox(spacing: 6)
         bocka_widget_add_class(hbox, "bocka-flat-row")
-        if selected { bocka_widget_add_class(hbox, "selected") }
+        if selected {
+            bocka_widget_add_class(hbox, "selected")
+            bocka_widget_add_class(hbox, "bocka-current-row")
+        }
         if !item.status.isOpen { bocka_widget_add_class(hbox, "closed-row") }
         if row.depth > 0 { Gtk.setMargins(hbox, start: Int32(row.depth) * 20) }
 

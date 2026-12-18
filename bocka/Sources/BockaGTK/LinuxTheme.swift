@@ -259,6 +259,14 @@ enum LinuxTheme {
         color: #514D45;
     }
 
+    /* Leave hover, selection and spacing to the card itself. */
+    listview.bocka-rows, listview.bocka-rows > row {
+        background: transparent;
+        padding: 0;
+        margin: 0;
+        border: none;
+    }
+
     /* Flat list rows */
     .bocka-flat-row {
         padding: 5px 8px;

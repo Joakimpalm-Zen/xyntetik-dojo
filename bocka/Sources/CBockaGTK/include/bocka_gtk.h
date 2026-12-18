@@ -15,6 +15,10 @@ typedef void (*BockaPopoverFn)(void *ctx, GtkWidget *popover);
 typedef int (*BockaDropMotionFn)(void *ctx, double x, double y, int width, int height);
 typedef void (*BockaDropFn)(void *ctx, const char *text, double x, double y, int width, int height);
 
+typedef GtkWidget *(*BockaRowFn)(void *ctx, unsigned position);
+GtkWidget *bocka_rows(unsigned count, void *ctx, BockaRowFn build, BockaFreeFn release);
+void bocka_show_row(GtkWidget *view, unsigned position);
+
 // libdispatch main queue <-> GLib main loop bridge
 void bocka_dispatch_attach(void);
 
@@ -79,7 +83,6 @@ int bocka_widget_in_popover(GtkWidget *w);
 void bocka_label_set_markup_safe(GtkWidget *label, const char *markup, const char *fallback);
 
 // Scrolling & focus
-void bocka_scroll_to_widget(GtkWidget *scrolled, GtkWidget *child);
 double bocka_scrolled_get_vscroll(GtkWidget *widget);
 void bocka_scrolled_set_vscroll(GtkWidget *widget, double value);
 void bocka_box_clear(GtkWidget *box);
