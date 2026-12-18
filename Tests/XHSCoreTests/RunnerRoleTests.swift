@@ -98,6 +98,25 @@ import Testing
         menu(False)
         ask('instance.pause', dict(operation_id='op-1',target='i-1',phase='queued'),dict(instance_id='i-1'))
         menu(True)
+        def probe(op, params, value):
+            global s, f
+            main = s, f
+            s, _ = server.accept()
+            f = s.makefile('rb')
+            ask('desktop.hello', {})
+            ask(op, value, params)
+            ask('desktop.quit')
+            f.close()
+            s.close()
+            s, f = main
+            menu(True)
+        probe('inventory.list',{},dict(models=[dict(path='/test/example.gguf',size_bytes=1073741824,
+                                                    complete=False,used_by=['saved'])]))
+        probe('fit.check',dict(profile_id='saved'),dict(answer='incomplete',missing=[dict(message='missing file')]))
+        probe('fit.check',dict(profile_id='saved'),dict(answer='partial_gpu',layers=12,gpu_layers=7,context=8192))
+        # Losing a probe must not also disconnect the pane activity stream.
+        lost, _ = server.accept()
+        lost.close()
         ask('role.set',params=dict(role='helper',endpoint_id='e-1',base_revision=5),error=dict(message='roles changed'))
         ask('desktop.quit')
         """#, socket]
@@ -121,6 +140,17 @@ import Testing
         let external = try #require(after.first { $0.title.hasPrefix("external ·") })
         #expect(external.actions.map(\.title) == ["Use for Primary", "Use for Helper"])
         let useHelper = try #require(external.actions.last)
+        let cache = try #require(after.flatMap(\.actions).first { $0.op == "inventory.list" })
+        let modelList = await roles.manage(cache)
+        #expect(modelList.contains { $0.title == "example.gguf · 1.00 GiB · incomplete · used by saved" })
+        let check = try #require(after.flatMap(\.actions).first { $0.op == "fit.check" })
+        let missing = await roles.manage(check)
+        #expect(missing.first?.title == "saved · Incomplete estimate")
+        #expect(missing.contains { $0.title == "missing file" })
+        let partial = await roles.manage(check)
+        #expect(partial.first?.title.contains("7 of 12 layers on GPU") == true)
+        let lost = await roles.manage(check)
+        #expect(lost.first?.title.contains("Cannot confirm") == true)
         let refused = await roles.manage(useHelper)
         #expect(refused.map(\.title) == ["roles changed"])
         roles.quit()

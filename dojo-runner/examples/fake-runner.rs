@@ -30,12 +30,29 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let version = std::fs::read_to_string(std::path::Path::new(&args[0]).with_file_name("version")).unwrap_or("1.25.1".into());
     if args.get(1).map(String::as_str) == Some("--version") {
+        if let Ok(ms) = std::fs::read_to_string(std::path::Path::new(&args[0]).with_file_name("version_ms"))
+            && let Ok(ms) = ms.trim().parse::<u64>()
+        {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
         println!("runner {}", version.trim());
         return;
     }
     let value = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
+    if args.get(1).map(String::as_str) == Some("cached") || value("--info").as_deref() == Some("cached") {
+        println!(r#"{{"schema_version":"xyntetik.runner.cached.v1","cache_root":null,"models":[],"errors":[]}}"#);
+        return;
+    }
     let model = value("-m").expect("-m");
     let how: Value = serde_json::from_str(&std::fs::read_to_string(&model).unwrap()).unwrap();
+    if value("--info").as_deref() == Some("fit") {
+        std::thread::sleep(Duration::from_millis(how["fit_ms"].as_u64().unwrap_or(0)));
+        if let Some(fit) = how.get("fit") {
+            println!("{fit}");
+            std::process::exit(how["fit_exit"].as_i64().unwrap_or(0) as i32);
+        }
+        std::process::exit(1);
+    }
     let mut env: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
     // What it inherited, before it blocks anything itself.
     env.push(format!("(SIGTERM blocked: {})", SigSet::thread_get_mask().unwrap().contains(Signal::SIGTERM)));

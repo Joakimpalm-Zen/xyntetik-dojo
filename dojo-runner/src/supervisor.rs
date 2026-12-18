@@ -313,6 +313,7 @@ struct Op {
     /// The app is gone that had started the instance. At the end of this wait it is stopped, and does not serve
     /// on: nobody would come back for it. An app that returns takes this back, and nothing else.
     lost: Option<Wait>,
+    bound_profile: Option<Profile>,
 }
 
 /// How long a turn that runs is waited for, and since when.
@@ -940,7 +941,15 @@ impl Supervisor {
             ended_by: None,
             waiting_for: vec![],
         };
-        st.operations.push_back(Op { p: p.clone(), now: now_, cancel: false, settled: false, asked: None, lost: None });
+        st.operations.push_back(Op {
+            p: p.clone(),
+            now: now_,
+            cancel: false,
+            settled: false,
+            asked: None,
+            lost: None,
+            bound_profile: None,
+        });
         let over = st.operations.iter().filter(|o| o.p.phase.over()).count();
         for _ in self.limits.operations_kept..over {
             if let Some(old) = st.operations.iter().position(|o| o.p.phase.over()) {
@@ -1232,16 +1241,123 @@ impl Supervisor {
         Ok(self.begin(&mut st, at, Kind::Pause, now_, None, move |me, op| me.do_pause(at, op).map(Some)))
     }
 
-    /// End a pause by starting the instance with its profile on the same port when free, or another managed port when taken.
+    /// End a pause by checking fit when applicable and starting the instance with its profile on the same port
+    /// when free, or another managed port when taken.
     pub fn resume(self: &Arc<Self>, who: &str, by: StartedBy) -> Result<Operation, ApiError> {
+        self.resume_with(who, false, by)
+    }
+
+    /// End a pause, optionally overriding a confirmed insufficient-memory fit refusal when `force` is set.
+    /// Binds the pre-resume check to the original `instance_id` and exact `Profile` value all the way through `launch`.
+    pub fn resume_with(self: &Arc<Self>, who: &str, force: bool, by: StartedBy) -> Result<Operation, ApiError> {
+        let (original_at, instance_id, instance_name, checked_profile, running) = {
+            let mut st = self.lock();
+            st.open()?;
+            let at = st.find(who)?;
+            st = self.when_settled(st, at);
+            st.open()?;
+            let at = st.find(who)?;
+            let profile_id = st.instances[at]
+                .p
+                .profile
+                .clone()
+                .ok_or_else(|| ApiError::new(Code::InvalidRequest, format!("{} has no profile", st.instances[at].p.name)))?;
+            let profile = Profile::load(&self.paths.profiles(), &profile_id)?;
+            if let Some(op) = st.current_op(at) {
+                if op.p.kind == Kind::Resume && !op.cancel && !op.settled && op.bound_profile.as_ref() == Some(&profile) {
+                    return Ok(op.p.clone());
+                }
+                if !op.settled {
+                    let id = op.p.operation_id.clone();
+                    return Err(ApiError::new(Code::Busy, "another operation runs on it").retryable().with("operation_id", id));
+                }
+            }
+            if st.instances[at].p.pause.is_none() {
+                if st.instances[at].running() && st.instances[at].orphan.is_none() {
+                    let op = self.begin(&mut st, at, Kind::Resume, false, None, |_, _| Ok(None));
+                    st.settle(&op.operation_id);
+                    return Ok(op);
+                }
+                return Err(ApiError::new(
+                    Code::InvalidRequest,
+                    format!("{} is not paused. Use start to start it", st.instances[at].p.name),
+                ));
+            }
+            if st.instances[at].stuck && st.instances[at].running() {
+                let m = format!(
+                    "the last process of {} could not be ended, and is there still. Stop {} before it starts again",
+                    st.instances[at].p.name, st.instances[at].p.name
+                );
+                return Err(ApiError::new(Code::Busy, m));
+            }
+            if st.instances[at].p.started_by == StartedBy::Desktop && by == StartedBy::Desktop {
+                st.may_own(StartedBy::Desktop)?;
+            }
+            let running: Vec<String> = st.instances.iter().filter(|i| i.running()).map(|i| i.p.instance_id.clone()).collect();
+            (at, st.instances[at].p.instance_id.clone(), st.instances[at].p.name.clone(), profile, running)
+        };
+
+        if !force {
+            match crate::fit::check_profile(&self.paths, self.env(), &self.limits, &checked_profile, running) {
+                Ok(fit_view) => {
+                    let answer = fit_view["answer"].as_str().unwrap_or("unknown").to_string();
+                    self.events.write(
+                        "resume_fit",
+                        json!({"instance_id": &instance_id, "profile": &checked_profile.profile_id, "answer": &answer, "forced": false}),
+                    );
+                    if let Some(why) = crate::fit::confirmed_insufficient_memory(&fit_view) {
+                        return Err(ApiError::new(
+                            Code::DoesNotFit,
+                            format!("cannot resume {instance_name}: {why}. Use resume --force to resume anyway"),
+                        )
+                        .with("instance_id", instance_id)
+                        .with("profile", checked_profile.profile_id)
+                        .with("answer", answer)
+                        .with("fit", fit_view));
+                    }
+                }
+                Err(e) => {
+                    self.events.write(
+                        "resume_fit",
+                        json!({"instance_id": &instance_id, "profile": &checked_profile.profile_id, "answer": "absent", "reason": e.message, "forced": false}),
+                    );
+                }
+            }
+        } else {
+            self.events.write(
+                "resume_fit",
+                json!({"instance_id": &instance_id, "profile": &checked_profile.profile_id, "answer": "skipped", "forced": true}),
+            );
+        }
+
         let mut st = self.lock();
         st.open()?;
-        let at = st.find(who)?;
-        st = self.when_settled(st, at);
+        if !st.instances.all.get(&original_at).is_some_and(|i| i.p.instance_id == instance_id) {
+            return Err(ApiError::new(Code::NotFound, format!("no instance {instance_id}")));
+        }
+        st = self.when_settled(st, original_at);
         st.open()?;
-        let at = st.find(who)?;
+        if !st.instances.all.get(&original_at).is_some_and(|i| i.p.instance_id == instance_id) {
+            return Err(ApiError::new(Code::NotFound, format!("no instance {instance_id}")));
+        }
+        let at = original_at;
+        let current_profile_id = st.instances[at]
+            .p
+            .profile
+            .clone()
+            .ok_or_else(|| ApiError::new(Code::InvalidRequest, format!("{} has no profile", st.instances[at].p.name)))?;
+        let current_profile = Profile::load(&self.paths.profiles(), &current_profile_id)?;
+        if current_profile_id != checked_profile.profile_id || current_profile != checked_profile {
+            return Err(ApiError::new(
+                Code::ProfileConflict,
+                format!("profile {} changed while checking fit; ask resume again", checked_profile.profile_id),
+            )
+            .retryable()
+            .with("instance_id", instance_id)
+            .with("profile", checked_profile.profile_id));
+        }
         if let Some(op) = st.current_op(at) {
-            if op.p.kind == Kind::Resume && !op.cancel && !op.settled {
+            if op.p.kind == Kind::Resume && !op.cancel && !op.settled && op.bound_profile.as_ref() == Some(&checked_profile) {
                 return Ok(op.p.clone());
             }
             if !op.settled {
@@ -1264,12 +1380,6 @@ impl Supervisor {
             );
             return Err(ApiError::new(Code::Busy, m));
         }
-        let profile = st.instances[at]
-            .p
-            .profile
-            .clone()
-            .ok_or_else(|| ApiError::new(Code::InvalidRequest, format!("{} has no profile", st.instances[at].p.name)))?;
-        Profile::load(&self.paths.profiles(), &profile)?;
         if st.instances[at].p.started_by == StartedBy::Desktop {
             if by == StartedBy::Desktop {
                 st.may_own(StartedBy::Desktop)?;
@@ -1279,8 +1389,10 @@ impl Supervisor {
             }
         }
         st.instances[at].resume_port = st.instances[at].p.pause.as_ref().and_then(|pz| pz.port);
-        Ok(self.begin(&mut st, at, Kind::Resume, false, None, move |me, op| {
-            let r = me.do_start(at, op);
+        let bound_for_op = checked_profile.clone();
+        let bound = (instance_id, checked_profile);
+        let op = self.begin(&mut st, at, Kind::Resume, false, None, move |me, op| {
+            let r = me.do_start_checked(at, op, Some(bound));
             let mut st = me.lock();
             st.instances[at].resume_port = None;
             if r.is_ok() && st.instances[at].p.pause.is_some() {
@@ -1289,7 +1401,11 @@ impl Supervisor {
                 me.changed.notify_all();
             }
             r.map(|_| None)
-        }))
+        });
+        if let Some(o) = st.op(&op.operation_id) {
+            o.bound_profile = Some(bound_for_op);
+        }
+        Ok(op)
     }
 
     /// One complete snapshot for this connection. An empty snapshot also releases
@@ -1771,9 +1887,17 @@ impl Supervisor {
     }
 
     fn do_start(self: &Arc<Self>, at: usize, op: &str) -> Result<(), ApiError> {
-        if let Err(e) = self.launch(at, op) {
+        self.do_start_checked(at, op, None)
+    }
+
+    fn do_start_checked(self: &Arc<Self>, at: usize, op: &str, expected: Option<(String, Profile)>) -> Result<(), ApiError> {
+        if let Err(e) = self.launch(at, op, expected.as_ref()) {
             let mut st = self.lock();
             let i = &mut st.instances[at];
+            if e.code == Code::ProfileConflict && i.p.pause.is_some() {
+                st.settle(op);
+                return Err(e);
+            }
             if e.code != Code::Cancelled {
                 // One that could not be ended is still there, and all that is known of it stays until it is gone.
                 if !i.running() {
@@ -1810,17 +1934,33 @@ impl Supervisor {
     }
 
     /// Everything up to a running process. What can be refused is refused before anything is started.
-    fn launch(self: &Arc<Self>, at: usize, op: &str) -> Result<(), ApiError> {
-        let (profile_id, fixed, resume_port) = {
+    fn launch(self: &Arc<Self>, at: usize, op: &str, expected: Option<&(String, Profile)>) -> Result<(), ApiError> {
+        let (instance_id, profile_id, fixed, resume_port) = {
             let st = self.lock();
             let i = &st.instances[at];
-            (i.p.profile.clone().unwrap_or_default(), i.fixed_port, i.resume_port)
+            (i.p.instance_id.clone(), i.p.profile.clone().unwrap_or_default(), i.fixed_port, i.resume_port)
         };
         let is_resume = {
             let mut st = self.lock();
             st.op(op).is_some_and(|o| o.p.kind == Kind::Resume)
         };
+        let stale_conflict = |exp_id: &str, exp_prof: &Profile| {
+            ApiError::new(Code::ProfileConflict, format!("profile {} changed before launch; ask resume again", exp_prof.profile_id))
+                .retryable()
+                .with("instance_id", exp_id)
+                .with("profile", exp_prof.profile_id.as_str())
+        };
+        if let Some((exp_id, exp_prof)) = expected
+            && (&instance_id != exp_id || profile_id != exp_prof.profile_id)
+        {
+            return Err(stale_conflict(exp_id, exp_prof));
+        }
         let profile = Profile::load(&self.paths.profiles(), &profile_id)?;
+        if let Some((exp_id, exp_prof)) = expected
+            && &profile != exp_prof
+        {
+            return Err(stale_conflict(exp_id, exp_prof));
+        }
         if !profile.model_path().is_file() {
             return Err(ApiError::new(Code::ModelNotFound, format!("no model file at {}", profile.model_path().display())));
         }
@@ -1833,6 +1973,17 @@ impl Supervisor {
         let mut st = self.lock();
         if st.cancelled(op) {
             return Err(cancelled());
+        }
+        if let Some((exp_id, exp_prof)) = expected {
+            let same_inst =
+                st.instances[at].p.instance_id == *exp_id && st.instances[at].p.profile.as_deref() == Some(exp_prof.profile_id.as_str());
+            let now_prof = Profile::load(&self.paths.profiles(), &exp_prof.profile_id)?;
+            if !same_inst || &now_prof != exp_prof {
+                return Err(stale_conflict(exp_id, exp_prof));
+            }
+            if !exp_prof.model_path().is_file() {
+                return Err(ApiError::new(Code::ModelNotFound, format!("no model file at {}", exp_prof.model_path().display())));
+            }
         }
         // A restart has its port still, and wants that one or none. A resume tries its paused port first, and
         // takes another free managed port when something else took that one meanwhile.
@@ -2361,6 +2512,23 @@ impl Supervisor {
         crate::profiles::apply(&self.paths.profiles(), request, |id| {
             roles.uses_profile(id) || st.instances.iter().any(|i| i.p.profile.as_deref() == Some(id))
         })
+    }
+
+    /// List cached models via the selected Runner without holding the supervisor lock while waiting.
+    pub fn inventory_list(&self, digests: bool) -> Result<Value, ApiError> {
+        self.lock().open()?;
+        crate::fit::inventory(&self.paths, self.env(), &self.limits, digests)
+    }
+
+    /// Check whether an existing local-file profile fits on this machine without holding the supervisor lock while waiting.
+    pub fn fit_check(&self, profile_id: &str) -> Result<Value, ApiError> {
+        let running = {
+            let st = self.lock();
+            st.open()?;
+            st.instances.iter().filter(|i| i.running()).map(|i| i.p.instance_id.clone()).collect()
+        };
+        let profile = Profile::load(&self.paths.profiles(), profile_id)?;
+        crate::fit::check_profile(&self.paths, self.env(), &self.limits, &profile, running)
     }
 
     pub fn status(&self) -> Result<Value, ApiError> {
