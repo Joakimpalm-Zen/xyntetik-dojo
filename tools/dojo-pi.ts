@@ -28,7 +28,8 @@ const SOURCE_WORD_RE = /^[a-z][a-z0-9_.-]{0,31}$/;
 const SAFE_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const CREDENTIAL_PREFIX_RE = /^(?:sk-|pk-|gh[pousr]_|github_pat_|hf_|xox[abp]-|bearer\b)/i;
 const CLOSURE_POINTER_RE = /^(?:\/[A-Za-z0-9._~/-]{0,127}|[A-Za-z_][A-Za-z0-9_.]{0,63})$/;
-const MAX_CLOSURE_FIELDS = 256;
+// Both lists together must leave room for the rest of the closing report.
+const MAX_CLOSURE_FIELDS = 128;
 
 let extensionLoadSeq = 0;
 let requestSeq = 0;
@@ -136,7 +137,7 @@ function isPlainObject(v: unknown): v is Record<string, any> {
 }
 
 function nonNegInt(v: unknown): number | undefined {
-  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= Number.MAX_SAFE_INTEGER ? Math.floor(v) : undefined;
 }
 
 function nonNegFloat(v: unknown): number | undefined {
@@ -169,7 +170,8 @@ function safeClosurePointer(v: unknown): string | undefined {
     v.length > 0 &&
     v.length <= 128 &&
     CLOSURE_POINTER_RE.test(v) &&
-    v !== process.env.DOJO_TOKEN
+    !v.split("/").some(part => CREDENTIAL_PREFIX_RE.test(part)) &&
+    (!process.env.DOJO_TOKEN || !v.includes(process.env.DOJO_TOKEN))
     ? v
     : undefined;
 }

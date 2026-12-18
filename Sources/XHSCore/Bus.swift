@@ -954,7 +954,7 @@ public final class Bus {
                 guard sender.host.isEmpty, sender.kind.usesRunner, sender.state != .exited else {
                     return error(403, "Turn reports require a local Runner pane")
                 }
-                guard let report = RunnerTurn.filtered(args["turn"]) else { return error(400, "Invalid turn measurements") }
+                guard let report = RunnerTurn.filtered(args["turn"], excluding: panes.map(\.token)) else { return error(400, "Invalid turn measurements") }
                 onRunnerTurn?(sender.name, report)
                 return (200, Data())
             }

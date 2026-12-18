@@ -72,6 +72,8 @@ Choose **Live readings** under **Manage** to see current requests, memory use, C
 
 **Recent turns** shows a snapshot of the last 60 reported turns for one server. Choose a pane or role to filter the list. **Details** separates time to first output at Runner from the wait seen by the user. It also shows prompt reuse, context limits, reading and decoding rates, draft acceptance and linked events when reported. **Events** lists up to 200 recent signals. A warning from Runner alone does not establish that the harness held the answer. Use **Refresh** to fetch a new snapshot.
 
+A local Pi pane using a configured Runner role sends a request ID and timing and usage measurements to Dojo. The controller keeps these in memory. Tool calls can produce several requests during one reply. A turn in this view is one request. Pi 1.7 reports compaction on the following request because it does not expose the summary stream to the extension. Other providers and panes without a Runner role skip this reporting.
+
 Under **Manage**, select **New profile** and browse to a local GGUF, or pick a complete model under **List cached models**. Enter a profile ID, then set the context, KV cache, GPU layers, slot count and idle unload timer as needed. **Save profile** keeps the settings for the next start. It does not load a model or change any role. Use **Edit** to change the settings of a saved profile. If someone else has saved it meanwhile, cancel and reopen the editor to see their changes.
 
 To create a profile from a terminal, put this example in `local.json` and replace the path with the absolute path to your GGUF.

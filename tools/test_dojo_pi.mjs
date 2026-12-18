@@ -842,3 +842,22 @@ test('adapts across older Pi runtimes missing provider_stream_event, before_prov
     }
   });
 });
+
+test('closure fields cannot expose the pane token or crowd out a completed turn', async () => {
+  const { sanitizeRunnerTelemetry } = await import('./dojo-pi.ts');
+  const before = process.env.DOJO_TOKEN;
+  process.env.DOJO_TOKEN = 'fixture-value';
+  try {
+    const many = Array(256).fill('/' + 'x'.repeat(127));
+    const metrics = sanitizeRunnerTelemetry({ closure: { fields: {
+      synthesized: ['/item/fixture-value', ...many], completed: many,
+    }}});
+    const body = JSON.stringify(metrics);
+    assert.ok(!body.includes('fixture-value'));
+    assert.ok(Buffer.byteLength(body, 'utf8') <= 40000);
+    assert.ok(metrics.closure.fields.completed.length >= 20);
+  } finally {
+    if (before === undefined) delete process.env.DOJO_TOKEN;
+    else process.env.DOJO_TOKEN = before;
+  }
+});
