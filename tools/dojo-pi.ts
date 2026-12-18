@@ -104,18 +104,31 @@ function contextProblem(model: string, context: number, layers: any[]): string |
     "Serve a larger context or lower these settings in pi.";
 }
 
-function report(event: string, extra: Record<string, unknown> = {}): void {
+const pendingReports = new Set<Promise<void>>();
+
+function report(event: string, extra: Record<string, unknown> = {}): Promise<void> {
   const token = process.env.DOJO_TOKEN;
-  if (!token) return;
+  if (!token) return Promise.resolve();
   const port = process.env.DOJO_PORT || "7788";
   const body = JSON.stringify({ hook_event_name: event, ...extra });
-  if (event === "RunnerTurn" && Buffer.byteLength(body, "utf8") > MAX_TURN_REPORT_BYTES) return;
-  fetch(`http://127.0.0.1:${port}/hook`, {
+  if (event === "RunnerTurn" && Buffer.byteLength(body, "utf8") > MAX_TURN_REPORT_BYTES) {
+    return Promise.resolve();
+  }
+  const pending = fetch(`http://127.0.0.1:${port}/hook`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Dojo-Token": token },
     body,
     signal: AbortSignal.timeout(2000),
-  }).catch(() => {});
+  }).then(() => {}, () => {});
+  pendingReports.add(pending);
+  pending.finally(() => pendingReports.delete(pending));
+  return pending;
+}
+
+async function flushReports(): Promise<void> {
+  while (pendingReports.size > 0) {
+    await Promise.allSettled([...pendingReports]);
+  }
 }
 
 function isPlainObject(v: unknown): v is Record<string, any> {
@@ -781,6 +794,7 @@ export default async function (pi: any) {
     inCompaction = false;
     turnReported = false;
     currentRunId = null;
+    await flushReports();
   });
   pi.on("ui_prompt_start", async () => report("PermissionRequest"));
   pi.on("ui_prompt_end", async () => report("PostToolUse"));

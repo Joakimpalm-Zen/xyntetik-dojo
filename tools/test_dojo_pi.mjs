@@ -581,14 +581,35 @@ test('closes interrupted, aborted, retried and shutdown requests accurately with
       assert.equal(bus.runnerTurns()[1].body.turn.harness?.cut_off, undefined);
       assert.equal(bus.runnerTurns()[1].body.turn.runner_telemetry.generation_tokens, 3);
 
-      // Case 3: Session shutdown while a request waits in queue closes the open request as cut_off.
+      // Case 3: Session shutdown while a request waits in queue closes the open request as cut_off,
+      // and awaits in-flight /hook POSTs before returning (Pi 1.7.0 calls process.exit right after session_shutdown).
       bus.hooks.length = 0;
-      const h3 = {};
-      await handlers.get('before_provider_headers')({ type: 'before_provider_headers', headers: h3 }, ctx);
-      await handlers.get('session_shutdown')?.({ type: 'session_shutdown', reason: 'quit' }, ctx);
-      assert.equal(bus.runnerTurns().length, 2);
-      assert.equal(bus.runnerTurns()[1].body.turn.request_id, h3['X-Request-Id']);
-      assert.equal(bus.runnerTurns()[1].body.turn.harness.cut_off, true);
+      const slowDelivered = [];
+      const fastFetch = globalThis.fetch;
+      globalThis.fetch = async (url, options = {}) => {
+        if (String(url).endsWith('/hook')) {
+          await new Promise((r) => setTimeout(r, 25));
+          slowDelivered.push(JSON.parse(options.body));
+          return { ok: true };
+        }
+        return fastFetch(url, options);
+      };
+      try {
+        const h3 = {};
+        await handlers.get('before_provider_headers')({ type: 'before_provider_headers', headers: h3 }, ctx);
+        // Pi 1.7.0 dispose() aborts the session (emitting message_end) and immediately awaits session_shutdown, then process.exit().
+        await handlers.get('message_end')({
+          type: 'message_end',
+          message: { role: 'assistant', provider: 'runner', stopReason: 'aborted', content: [] },
+        }, ctx);
+        await handlers.get('session_shutdown')?.({ type: 'session_shutdown', reason: 'quit' }, ctx);
+        const deliveredTurns = slowDelivered.filter((b) => b.hook_event_name === 'RunnerTurn');
+        assert.equal(deliveredTurns.length, 2, 'session_shutdown must flush in-flight /hook POSTs before process.exit');
+        assert.equal(deliveredTurns[1].turn.request_id, h3['X-Request-Id']);
+        assert.equal(deliveredTurns[1].turn.harness.cut_off, true);
+      } finally {
+        globalThis.fetch = fastFetch;
+      }
     } finally {
       bus.restore();
     }
