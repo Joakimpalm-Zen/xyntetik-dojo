@@ -239,12 +239,19 @@ pub(crate) fn run_fit(
     extra: &[(String, String)],
     limits: &Limits,
     runner_version: &str,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<Result<Value, Missing>, ApiError> {
     let mut cmd = Command::new(binary);
     // The same environment as the start that follows: the profile's own variables change the plan.
     cmd.args(args).env_clear().envs(env).envs(extra.iter().map(|(k, v)| (k, v))).current_dir("/");
-    let (ended, out) = process::output_within(cmd, limits.fit_timeout)
-        .map_err(|e| ApiError::new(Code::Internal, e).with("runner_version", runner_version))?;
+    // A question that is taken back ends Runner at once, not when it answers.
+    let (ended, out) = process::output_until(cmd, limits.fit_timeout, cancel).map_err(|e| {
+        if e == process::STOPPED {
+            ApiError::new(Code::Cancelled, "the question was taken back")
+        } else {
+            ApiError::new(Code::Internal, e).with("runner_version", runner_version)
+        }
+    })?;
     if ended.illegal_instruction() {
         return Err(ApiError::new(Code::CpuUnsupported, "Runner stopped on an instruction this processor does not have"));
     }
@@ -296,7 +303,7 @@ pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profil
         }
     }
 
-    match run_fit(&binary, profile.fit_arguments(), env, &profile.environment(), limits, &runner_version)? {
+    match run_fit(&binary, profile.fit_arguments(), env, &profile.environment(), limits, &runner_version, &|| false)? {
         Ok(raw) => Ok(interpret_fit_v1(question, runner_version, running, raw)),
         Err(m) => Ok(incomplete_fit(question, Some(runner_version), running, m.code, m.message, m.part)),
     }
@@ -427,10 +434,10 @@ pub fn plan_start(
         if cancelled() {
             return Err(ApiError::new(Code::Cancelled, "the start was cancelled"));
         }
-        match run_fit(binary, args, env, &profile.environment(), limits, version) {
+        match run_fit(binary, args, env, &profile.environment(), limits, version, cancelled) {
             Ok(Ok(raw)) => Ok(raw),
             Ok(Err(m)) => Err(unavailable(field, format!("could not be checked with Runner {version}: {}", m.message))),
-            Err(e) if e.code == Code::CpuUnsupported => Err(e),
+            Err(e) if matches!(e.code, Code::CpuUnsupported | Code::Cancelled) => Err(e),
             Err(e) => Err(unavailable(field, format!("could not be checked with Runner {version}: {}", e.message))),
         }
     };
@@ -707,7 +714,7 @@ pub fn check_model(
             return stopped(Stop::Cancelled, &question);
         }
         let profile = ask.profile(&folder.0.join(names[0]))?;
-        let raw = match run_fit(&binary, profile.fit_arguments(), env, &profile.environment(), limits, &version)? {
+        let raw = match run_fit(&binary, profile.fit_arguments(), env, &profile.environment(), limits, &version, cancel)? {
             Ok(raw) => raw,
             Err(m) => return stopped(m.into(), &question),
         };

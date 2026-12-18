@@ -100,7 +100,15 @@ pub fn spawn_piped(mut command: Command) -> std::io::Result<(Child, PipeReader)>
 const OUTPUT_MAX: u64 = 4 << 20;
 
 /// Run a program and return what it wrote to stdout. It is killed when it has not ended in time.
-pub fn output_within(mut command: Command, timeout: Duration) -> Result<(Ended, Vec<u8>), String> {
+pub fn output_within(command: Command, timeout: Duration) -> Result<(Ended, Vec<u8>), String> {
+    output_until(command, timeout, &|| false)
+}
+
+/// The words a program wrote that `stop` ended: what `output_until` says then.
+pub const STOPPED: &str = "it was stopped";
+
+/// `output_within`, and ended at once, with `STOPPED`, when `stop` says so. It is asked every 50 ms.
+pub fn output_until(mut command: Command, timeout: Duration, stop: &dyn Fn() -> bool) -> Result<(Ended, Vec<u8>), String> {
     let what = command.get_program().to_string_lossy().into_owned();
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let until = Instant::now() + timeout;
@@ -123,6 +131,7 @@ pub fn output_within(mut command: Command, timeout: Duration) -> Result<(Ended, 
         drop(stdout);
         let _ = tx.send(out);
     });
+    let mut looks = 0u32;
     let ended = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ended::from(status),
@@ -131,7 +140,15 @@ pub fn output_within(mut command: Command, timeout: Duration) -> Result<(Ended, 
                 let _ = child.wait();
                 return Err(format!("{what} did not answer within {} s", timeout.as_secs_f64()));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if looks.is_multiple_of(5) && stop() => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(STOPPED.into());
+            }
+            Ok(None) => {
+                looks = looks.wrapping_add(1);
+                std::thread::sleep(Duration::from_millis(10));
+            }
             Err(e) => {
                 let _ = child.kill();
                 return Err(format!("{what}: {e}"));

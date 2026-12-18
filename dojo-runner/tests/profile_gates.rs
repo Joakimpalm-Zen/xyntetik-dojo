@@ -206,3 +206,29 @@ fn a_cancelled_start_ends_its_questions() {
     assert!(given(&model).is_empty());
     assert!(instance(&s, "main").pid.is_none());
 }
+
+/// A fit that does not answer is ended by the cancel of its start, at once: not when it answers, and not when its
+/// time is up.
+#[test]
+fn a_cancel_ends_a_fit_that_does_not_answer() {
+    let h = Home::new();
+    let model = h.profile(
+        "main",
+        json!({"fit": fit("qwen3", "fits", "f16", 40, 262_144), "fit_ms": 120_000}),
+        json!({"context": {"mode": "auto"}}),
+    );
+    let s = h.supervisor();
+    let me = std::process::id().to_string();
+    let path = model.display().to_string();
+    let asking = || children(&me).into_iter().filter(|(_, c)| c.contains("--info fit") && c.contains(&path)).count();
+    let op = s.start("main", Some("main"), None, StartedBy::Cli).unwrap();
+    until("the fit is asked", Duration::from_secs(10), || asking() == 1);
+    let cancelled_at = std::time::Instant::now();
+    s.cancel(&op.operation_id).unwrap();
+    let ended = done(&s, &op);
+    let took = cancelled_at.elapsed();
+    assert_eq!(ended.error.map(|e| e.code), Some(Code::Cancelled), "{:?}", ended.phase);
+    assert!(took < Duration::from_secs(2), "the start waited {took:?} for a fit that does not answer");
+    assert_eq!(asking(), 0, "the fit's Runner is still there");
+    assert!(given(&model).is_empty());
+}
