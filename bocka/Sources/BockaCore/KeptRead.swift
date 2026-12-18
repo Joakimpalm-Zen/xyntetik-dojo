@@ -114,7 +114,7 @@ public struct KeptRead: Sendable {
         var before = stat()
         guard fstat(fd, &before) == 0 else { return ([UInt8](try Data(contentsOf: URL(fileURLWithPath: path))), nil) }
         var bytes = [UInt8]()
-        bytes.reserveCapacity(max(0, Int(before.st_size)))
+        bytes.reserveCapacity(min(65_536, max(0, Int(before.st_size))))
         var chunk = [UInt8](repeating: 0, count: 65536)
         while true {
             let n = chunk.withUnsafeMutableBytes { readSome(fd, $0.baseAddress, $0.count) }
@@ -191,7 +191,7 @@ extension KeptRead {
             let parts = header.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard parts.count == 10, let d = UInt64(parts[1]), let i = UInt64(parts[2]), let size = Int64(parts[3]),
                   let m = Int64(parts[4]), let mn = Int64(parts[5]), let c = Int64(parts[6]), let cn = Int64(parts[7]),
-                  let length = Int(parts[9]), length >= 0, at + length < data.count, data[at + length] == 0x0A else { return nil }
+                  let length = Int(parts[9]), length >= 0, length < data.count - at, data[at + length] == 0x0A else { return nil }
             let bytes = Array(data[at..<(at + length)])
             at += length + 1
             let hash = parts[8]
@@ -222,7 +222,7 @@ public final class ReadKeeper: @unchecked Sendable {
 
     public init(index: URL? = nil) {
         self.index = index
-        clock = KeptRead.now
+        clock = { KeptRead.now() }
     }
 
     init(index: URL?, clock: @escaping @Sendable () -> Int64) {
@@ -234,6 +234,10 @@ public final class ReadKeeper: @unchecked Sendable {
     /// for the plan's path.
     public static func commandLine(for plan: URL, environment: [String: String] = ProcessInfo.processInfo.environment) -> ReadKeeper {
         let folder = RemoteCall.cacheFolder(environment: environment).appendingPathComponent("reads", isDirectory: true)
+        let root = plan.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+        if folder.standardizedFileURL.resolvingSymlinksInPath().pathComponents.starts(with: root) {
+            return ReadKeeper()
+        }
         let name = String(sha256Hex(Array(plan.standardizedFileURL.path.utf8)).prefix(32)) + ".index"
         return ReadKeeper(index: folder.appendingPathComponent(name))
     }
@@ -254,7 +258,10 @@ public final class ReadKeeper: @unchecked Sendable {
         kept = nil
         indexChecked = true
         lock.unlock()
-        if let index { try? FileManager.default.removeItem(at: index) }
+        if let index, let directory = privateDirectory(index) {
+            defer { close(directory) }
+            _ = unlinkat(directory, index.lastPathComponent, 0)
+        }
     }
 
     private func load(_ dir: URL, whole: Bool) throws -> Store {
@@ -273,9 +280,36 @@ public final class ReadKeeper: @unchecked Sendable {
         defer { lock.unlock() }
         if kept == nil, !indexChecked, let index {
             indexChecked = true
-            if let data = FileManager.default.contents(atPath: index.path) { kept = KeptRead.decoded([UInt8](data)) }
+            kept = readIndex(index)
         }
         return kept
+    }
+
+    // Keep a descriptor for the private directory through each operation.
+    // A linked or shared folder means no disk cache for this read.
+    private func privateDirectory(_ index: URL) -> Int32? {
+        let directory = open(index.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directory >= 0 else { return nil }
+        var info = stat()
+        guard fstat(directory, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
+            close(directory)
+            return nil
+        }
+        return directory
+    }
+
+    private func readIndex(_ index: URL) -> KeptRead? {
+        guard let directory = privateDirectory(index) else { return nil }
+        defer { close(directory) }
+        let fd = openat(directory, index.lastPathComponent, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+              info.st_uid == geteuid(), info.st_mode & 0o077 == 0, info.st_size > 0 else { return nil }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard let data = try? file.readToEnd() else { return nil }
+        return KeptRead.decoded(Array(data))
     }
 
     /// Written whole beside itself and renamed over the last, readable by this user alone. A write that
@@ -287,8 +321,10 @@ public final class ReadKeeper: @unchecked Sendable {
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         } catch { return }
-        let temp = folder.appendingPathComponent(".\(index.lastPathComponent).\(getpid()).\(UUID().uuidString).tmp")
-        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard let directory = privateDirectory(index) else { return }
+        defer { close(directory) }
+        let temp = ".\(index.lastPathComponent).\(getpid()).\(UUID().uuidString).tmp"
+        let fd = openat(directory, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard fd >= 0 else { return }
         let bytes = kept.encoded()
         var written = 0
@@ -301,7 +337,8 @@ public final class ReadKeeper: @unchecked Sendable {
             }
             return true
         }
-        close(fd)
-        if !whole || rename(temp.path, index.path) != 0 { unlink(temp.path) }
+        if close(fd) != 0 || !whole || renameat(directory, temp, directory, index.lastPathComponent) != 0 {
+            _ = unlinkat(directory, temp, 0)
+        }
     }
 }

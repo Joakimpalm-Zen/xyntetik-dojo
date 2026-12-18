@@ -206,6 +206,36 @@ import Testing
         #expect(ReadKeeper.commandLine(for: URL(fileURLWithPath: "/plans/two"), environment: ["BOCKA_CACHE_DIR": "/scratch/cache"]).index?.path != index)
     }
 
+    @Test func aCacheLengthCannotOverflowTheReader() {
+        let header = KeptRead.magic + "/plan\n1 2\n1\n" + "one\t1\t1\t1\t1\t1\t1\t1\tbad\t\(Int.max)\n"
+        #expect(KeptRead.decoded(Array(header.utf8)) == nil)
+    }
+
+    @Test func noPlanBytesGoThroughALinkOrIntoASharedCache() throws {
+        let fm = FileManager.default
+        let dir = try plan(3)
+        defer { try? fm.removeItem(at: dir) }
+        let folder = dir.appendingPathComponent("private")
+        let link = dir.appendingPathComponent("link")
+        let file = folder.appendingPathComponent("one.index")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try fm.createSymbolicLink(at: link, withDestinationURL: folder)
+        let inside = ReadKeeper.commandLine(for: dir, environment: ["BOCKA_CACHE_DIR": folder.path])
+        #expect(inside.index == nil)
+        let keeper = ReadKeeper(index: link.appendingPathComponent("one.index"), clock: Self.later)
+        let whole = try Store.load(dir)
+        same(try keeper.load(dir), whole)
+        #expect(!fm.fileExists(atPath: file.path))
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+        same(try ReadKeeper(index: file, clock: Self.later).load(dir), whole)
+        #expect(!fm.fileExists(atPath: file.path))
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        let nested = folder.appendingPathComponent("other.index")
+        try fm.createDirectory(at: nested, withIntermediateDirectories: false)
+        ReadKeeper(index: nested).forget()
+        #expect(fm.fileExists(atPath: nested.path))
+    }
+
     @Test func theHashIsLowerCaseHex() {
         #expect(sha256Hex(Array("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     }

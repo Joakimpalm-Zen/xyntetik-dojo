@@ -713,9 +713,11 @@ expect "each mark is in the log"       0 "put in the priority queue"   -- "$B" c
 
 # A read keeps an index for the next, in Bocka's cache folder and readable by this user alone, never in
 # the plan; an item changed behind it is read again, and an index that is damaged is not used.
+export BOCKA_CACHE_DIR="$cache/one-plan"
 expect "a read before the index"       0 "Cat"                         -- "$B" show T1.1 --dir "$T"
-index=$(ls "$BOCKA_CACHE_DIR"/reads/*.index 2>/dev/null | head -1)
-[ -n "$index" ] && [ "$(stat -f %Lp "$index" 2>/dev/null || stat -c %a "$index")" = 600 ] || { fails=$((fails + 1)); echo "FAIL the read index is not in the cache folder, private"; }
+set -- "$BOCKA_CACHE_DIR"/reads/*.index
+index=$1
+[ -n "$index" ] && [ "$(stat -c %a "$index" 2>/dev/null || stat -f %Lp "$index")" = 600 ] || { fails=$((fails + 1)); echo "FAIL the read index is not in the cache folder, private"; }
 [ -z "$(find "$T" -name '*.index')" ] || { fails=$((fails + 1)); echo "FAIL a read index is in the plan folder"; }
 sed 's/^title: Cat$/title: Dog/' "$T/items/T/T1.1.md" > "$W/edited" && cat "$W/edited" > "$T/items/T/T1.1.md"
 expect "a file changed behind the index is read again" 0 "Dog"         -- "$B" show T1.1 --dir "$T"
