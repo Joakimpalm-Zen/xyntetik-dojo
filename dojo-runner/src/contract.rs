@@ -223,6 +223,9 @@ pub struct Instance {
     /// arguments as they may be shown, and the names of the variables. `profile` stays the role's.
     #[serde(default, rename = "override", skip_serializing_if = "Option::is_none")]
     pub local_override: Option<Value>,
+    /// The panes that the app says are in a turn on it: what a stop after the turns, a pause or a role switch waits for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub busy_panes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -252,6 +255,9 @@ pub enum Kind {
     Install,
     /// Of a model into Runner's cache, by `runner --pull`. The target is `REPO:TAG`.
     Pull,
+    /// Of a role to another profile when both do not fit at once: the old server stops after its turns, the new one
+    /// starts, and only then is the role changed. The target is the role.
+    Switch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

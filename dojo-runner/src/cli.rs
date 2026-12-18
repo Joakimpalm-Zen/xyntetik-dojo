@@ -35,6 +35,9 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   role list | clear helper
   role resolve ROLE_OR_HARNESS    get its address, or the operation starting it
   role set ROLE --profile P      point primary or helper at a profile, or use --endpoint E
+  role switch ROLE --profile P [--revision N] [--instance I] [--profile-revision N] [--no-wait]
+                                 when both do not fit: stop the role's server after its panes and turns, start
+                                 P, and change the role only when P serves; else the old one is started again
   role default HARNESS ROLE      default role for pi or deshi
   profile import                 restore the previous local choice from cache on first use
   profile list | show P | resolve P
@@ -79,8 +82,8 @@ impl Args {
                 "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" | "--digests" | "--force" => {
                     a.flags.push(w)
                 }
-                "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" | "--role" | "--limit"
-                | "-c" | "--kv" | "--slots" => {
+                "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" | "--role"
+                | "--instance" | "--profile-revision" | "--started-at" | "--limit" | "-c" | "--kv" | "--slots" => {
                     let v = all.next().ok_or(format!("{w} needs a value"))?;
                     a.values.push((w, v));
                 }
@@ -225,6 +228,14 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
                 json!({"role":role,"profile_id":a.value("--profile"),"endpoint_id":a.value("--endpoint"),"base_revision":a.number("--revision")?}),
                 false,
             ))
+        }
+        ["role", "switch", role] => {
+            a.only(&["--profile", "--revision", "--instance", "--profile-revision", "--started-at", "--no-wait"])?;
+            let profile = a.value("--profile").ok_or("role switch needs --profile P")?;
+            let p = json!({"role": role, "profile_id": profile, "base_revision": a.number("--revision")?,
+                "instance_id": a.value("--instance"), "profile_revision": a.number("--profile-revision")?,
+                "previous_started_at": a.value("--started-at")});
+            Ok(("role.switch", p, wait))
         }
         ["role", "clear", role] => {
             a.only(&["--revision"])?;
@@ -690,6 +701,34 @@ mod tests {
             &["fit"],
             &["fit", "a", "b"],
         ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_role_switch_names_its_profile_and_what_was_seen() {
+        let parse = |w: &[&str]| super::Args::parse(w.iter().copied().map(String::from)).and_then(|a| super::request(&a));
+        let full = parse(&[
+            "role",
+            "switch",
+            "primary",
+            "--profile",
+            "big",
+            "--revision",
+            "3",
+            "--instance",
+            "i-1",
+            "--profile-revision",
+            "2",
+            "--started-at",
+            "2026-12-18T15:00:00.000Z",
+        ])
+        .unwrap();
+        let asked = json!({"role": "primary", "profile_id": "big", "base_revision": 3, "instance_id": "i-1", "profile_revision": 2,
+            "previous_started_at": "2026-12-18T15:00:00.000Z"});
+        assert_eq!(full, ("role.switch", asked, true));
+        assert!(!parse(&["role", "switch", "helper", "--profile", "p", "--no-wait"]).unwrap().2);
+        for bad in [&["role", "switch", "primary"][..], &["role", "switch", "primary", "--profile", "p", "--endpoint", "e"]] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
     }
