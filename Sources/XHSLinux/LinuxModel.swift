@@ -508,6 +508,9 @@ final class LinuxModel {
         if let badge = LinuxModel.permissionBadge(item.kind, unrestricted: item.unrestricted, unattended: item.unattended) {
             parts.append(badge)
         }
+        if let warning = item.runnerTarget?.contextWarning(for: item.kind) {
+            parts.append(LinuxModel.toned(warning, LinuxModel.coralInk))
+        }
         if item.startedFresh { parts.append(LinuxModel.toned("started fresh", LinuxModel.coralInk)) }
         if !item.directory.isEmpty { parts.append(LinuxModel.escaped((item.directory as NSString).lastPathComponent)) }
         if let model = info?.model, !model.isEmpty { parts.append(LinuxModel.escaped(model)) }

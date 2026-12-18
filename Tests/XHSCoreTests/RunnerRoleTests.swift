@@ -723,5 +723,13 @@ import Testing
         let words = RunnerRoles.changeNote(from: binding, to: next, used: used)
         #expect(words.contains("4100") && words.contains("4096") && words.contains("compaction"))
         #expect(words.contains("Tool support unknown"))
+        #expect(words.contains("Pi may compact often"))
+        next.context = 32768
+        #expect(next.contextWarning(for: .pi) == nil)
+        next.context = 32767
+        #expect(next.contextWarning(for: .pi) != nil)
+        #expect(next.contextWarning(for: .deshi) == nil)
+        next.context = nil
+        #expect(next.contextWarning(for: .pi) == nil)
     }
 }

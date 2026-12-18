@@ -791,6 +791,10 @@ struct PaneCell: View {
                         .help(item.kind == .pi ? "pi has no permission prompts: it runs its tools without asking"
                                                : "Opened with Skip permission prompts: the agent acts without asking first")
                 }
+                if let warning = item.runnerTarget?.contextWarning(for: item.kind) {
+                    Text(warning).foregroundStyle(Color(Theme.coralInk)).lineLimit(1)
+                        .help("Check Pi’s reserveTokens setting or choose a larger context.")
+                }
                 if item.startedFresh {
                     Text("started fresh").foregroundStyle(Color(Theme.coralInk)).fixedSize()
                         .help("There was no session to resume, so this pane started a new conversation")

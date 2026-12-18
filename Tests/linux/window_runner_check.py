@@ -498,10 +498,12 @@ def managing(dojo, env, display, folder, hands, port):
                          "installation progress missing")
                 print("%s: Versions listed the size and checks before the requested install and displayed progress" % NAME)
                 hands.click(place(ours, "runnerManage", "update controls missing"))
-                settings = dict(managed, started_by="desktop", started_at="first", pid=42,
+                settings = dict(managed, started_by="desktop", started_at="first", pid=42, warnings=["context_may_page"],
                                 asked=dict(source="profile", context=8192, slots=2, kv="q8", gpu="auto"))
                 reply("status", {}, dict(instances=[settings]))
                 reply("profile.list", {}, dict(profiles=[]))
+                wait_for(ours, lambda s: any("may page" in row for row in s["runnerGroups"]),
+                         "the context fallback warning was lost")
                 hands.click(place(ours, "runnerSettings", "loaded settings control missing"))
                 loaded = dict(settings, effective=dict(started_at="first", pid=42, context=4096, slots=2,
                               device="Local GPU", provenance="done"), differences=[dict(field="context",

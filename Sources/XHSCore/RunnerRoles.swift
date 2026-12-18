@@ -19,6 +19,11 @@ public final class RunnerRoles {
         public var tools: String? = nil
         var generation: UInt64? = nil
         var started: String? = nil
+
+        public func contextWarning(for harness: HarnessKind) -> String? {
+            guard harness == .pi, let context, context > 0, context < 32768 else { return nil }
+            return "Pi may compact often at \(context) tokens"
+        }
     }
 
     /// The stable local ID is unrelated to the pane name, access token or session.
@@ -562,6 +567,9 @@ public final class RunnerRoles {
                            Control("Stop", "instance.stop", id)]
             }
             rows.append(Group("\(show(i.name)) · \(state) · started by \(show(i.started_by))", actions))
+            if i.warnings?.contains("context_may_page") == true {
+                rows.append(Group("No automatic context fit in memory. This server may page to disk."))
+            }
             if displaced {
                 let names = (i.bound_panes ?? []).map(show).sorted()
                 if names.isEmpty {
@@ -682,6 +690,9 @@ public final class RunnerRoles {
                 lines.append("Context drops from \(previous) to \(size) tokens. The session may need compaction.")
             } else { lines.append("Context: \(size) tokens.") }
         } else { lines.append("Context limit unknown.") }
+        if let warning = next.contextWarning(for: pane.kind) {
+            lines.append(warning + ". Check Pi’s reserveTokens setting.")
+        }
         if used == nil { lines.append("Session size unknown.") }
         if next.tools == nil { lines.append("Tool support unknown.") }
         lines.append("Reopen the same session when idle?")
@@ -991,6 +1002,7 @@ private struct Reply: Decodable {
         let profile, origin, started_at: String?
         let bound_panes, busy_panes: [String]?
         let displaced_since: String?
+        let warnings: [String]?
         let pid: UInt64?
         let asked: RunnerSettings.Asked?
         let effective: RunnerSettings.Effective?
