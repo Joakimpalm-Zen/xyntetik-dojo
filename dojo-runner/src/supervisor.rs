@@ -3018,8 +3018,9 @@ impl Supervisor {
             Measurement::unavailable("slots", "runner_health", "Health has not been read yet")
         };
 
-        let (act_total, act_busy) = if i.running() { (i.p.slots, i.last_busy_slots) } else { (None, None) };
-        let live = if i.running() { i.live_slots.clone() } else { Vec::new() };
+        let live_current = i.running() && !health_stale;
+        let (act_total, act_busy) = if live_current { (i.p.slots, i.last_busy_slots) } else { (None, None) };
+        let live = if live_current { i.live_slots.clone() } else { Vec::new() };
         let activity = build_activity(act_total, act_busy, &live, &open_requests);
 
         let yield_rel =
@@ -3105,7 +3106,7 @@ impl Supervisor {
             Measurement::unavailable("slots", "runner_health", "Attached server did not report health")
         };
 
-        let (act_total, act_busy, live) = if is_runner && e.reachable {
+        let (act_total, act_busy, live) = if is_runner && e.reachable && !health_stale {
             (e.slots, et.and_then(|t| t.busy_slots), et.map_or_else(Vec::new, |t| t.live_slots.clone()))
         } else {
             (None, None, Vec::new())
@@ -5104,6 +5105,14 @@ mod tests {
         assert_eq!(t1.telemetry[0].activity.unclaimed_slots, Some(0));
         assert_eq!(t1.telemetry[0].activity.panes.len(), 1);
         assert_eq!(t1.telemetry[0].activity.panes[0].slot, Some(0));
+
+        b.me.lock().instances[b.at].missed = b.me.limits.missed_polls;
+        let stale: TelemetryResponse = serde_json::from_value(b.me.telemetry_get(Some("a"), None).unwrap()).unwrap();
+        assert_eq!(stale.telemetry[0].slots.busy.value, Some(1));
+        assert!(stale.telemetry[0].live.is_empty());
+        assert_eq!(stale.telemetry[0].activity.panes[0].slot, None);
+        assert_eq!(stale.telemetry[0].activity.unclaimed_slots, None);
+        b.me.lock().instances[b.at].missed = 0;
 
         // 4. Two open requests + 1 busy slot -> ambiguous attribution (`slot == None` on both)!
         b.me.turn_report(

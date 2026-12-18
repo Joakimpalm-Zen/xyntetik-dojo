@@ -72,6 +72,29 @@ import Testing
         #expect(inline.snapshot?.telemetry.first?.instance_id == id)
     }
 
+    @Test func staleCountsKeepTheirAgeButCannotAttributeLiveWork() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("dojo-runner/tests/contract/telemetry.json"))
+        let sample = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var server = try #require((sample["telemetry"] as? [[String: Any]])?.first)
+        let request: [String: Any] = ["pane_name": "writer", "role": "helper", "open_since": "2026-01-01T00:00:00Z", "slot": 0]
+        server["activity"] = ["panes": [request], "unclaimed_slots": 0]
+        func titles() throws -> [String] {
+            let frame = try JSONSerialization.data(withJSONObject: server)
+            return try JSONDecoder().decode(RunnerReadings.Server.self, from: frame).rows(at: Date()).map(\.title)
+        }
+        let fresh = try titles()
+        #expect(fresh.contains { $0.contains("writer · helper") && $0.contains("slot 0") })
+        #expect(fresh.contains { $0.hasPrefix("Slot 0") })
+        var slots = try #require(server["slots"] as? [String: [String: Any]])
+        slots["busy"]?["state"] = "stale"
+        server["slots"] = slots
+        let stale = try titles()
+        #expect(stale.contains { $0.contains("stale") })
+        #expect(stale.contains { $0.contains("writer · helper") })
+        #expect(!stale.contains { $0.lowercased().contains("slot 0") })
+    }
+
     @Test func controllerFixtureShowsPlacementActivityAndMachine() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let data = try Data(contentsOf: root.appendingPathComponent("dojo-runner/tests/contract/telemetry.json"))
@@ -81,5 +104,8 @@ import Testing
         #expect(rows.contains { $0.title.contains("Reading the prompt") })
         #expect(rows.contains { $0.title.contains("VRAM") && $0.meter?.runner == 0.75 })
         #expect(rows.contains { $0.title.contains("84%") })
+        #expect(rows.contains { $0.title.contains("memory activity 61%") })
+        #expect(rows.contains { $0.title.contains("limit 180 W") })
+        #expect(rows.contains { $0.title.contains("1 busy slot without a pane report") })
     }
 }
