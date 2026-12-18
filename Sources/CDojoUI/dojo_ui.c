@@ -16,9 +16,9 @@
 
 typedef struct Picker Picker;
 
-// What the window shows: the plan, every pane together, or one pane on its own tab. The strip of
-// tabs holds them in that order: Bocka, All, then a tab for each pane.
-typedef enum { DOJO_SHOWN_ALL, DOJO_SHOWN_PANE, DOJO_SHOWN_PLAN } DojoShownKind;
+// What the window shows: the plan, the Runner control plane, every pane together, or one pane on its own
+// tab. The strip of tabs holds them in that order: Bocka, Runner, All, then a tab for each pane.
+typedef enum { DOJO_SHOWN_ALL, DOJO_SHOWN_PANE, DOJO_SHOWN_PLAN, DOJO_SHOWN_RUNNER } DojoShownKind;
 typedef struct {
     DojoShownKind kind;
     // The pane, for DOJO_SHOWN_PANE.
@@ -39,6 +39,10 @@ struct DojoApp {
     GtkWidget *all_tab;
     // The plan's tab, NULL while the window has no plan.
     GtkWidget *plan_tab;
+    // The Runner tab, its rows and its Refresh, NULL while the window has no control program to ask.
+    GtkWidget *runner_tab;
+    GtkWidget *runner_rows;
+    GtkWidget *runner_refresh;
     GtkWidget *all_count;
     GtkWidget *all_waiting;
     GtkWidget *strips;
@@ -541,10 +545,12 @@ static void reflow(DojoApp *app) {
     }
 
     gtk_stack_set_visible_child_name(GTK_STACK(app->stack),
-                                     app->shown.kind == DOJO_SHOWN_PLAN ? "plan" : list->len == 0 ? "empty" : "grid");
-    // With a plan there are always two tabs to choose between; without one, none until a pane opens.
-    gtk_widget_set_visible(app->tabs_view, list->len > 0 || app->plan_tab != NULL);
+                                     app->shown.kind == DOJO_SHOWN_PLAN ? "plan" : app->shown.kind == DOJO_SHOWN_RUNNER ? "runner"
+                                     : list->len == 0 ? "empty" : "grid");
+    // With a plan or the Runner tab there are always two tabs to choose between; without, none until a pane opens.
+    gtk_widget_set_visible(app->tabs_view, list->len > 0 || app->plan_tab != NULL || app->runner_tab != NULL);
     if (app->plan_tab) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->plan_tab), app->shown.kind == DOJO_SHOWN_PLAN);
+    if (app->runner_tab) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->runner_tab), app->shown.kind == DOJO_SHOWN_RUNNER);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->all_tab), app->shown.kind == DOJO_SHOWN_ALL);
     for (guint i = 0; i < list->len; i++) {
         DojoPane *pane = g_ptr_array_index(list, i);
@@ -586,6 +592,39 @@ int dojo_app_shows_plan(DojoApp *app) {
     return app->shown.kind == DOJO_SHOWN_PLAN;
 }
 
+// Shows the Runner tab, and says that it came to show: the look is the other side's, and it is asked for
+// here and by Refresh, never by a timer.
+void dojo_app_show_runner(DojoApp *app) {
+    if (!app->runner_tab) return;
+    app->shown = (DojoShown){DOJO_SHOWN_RUNNER, NULL};
+    reflow(app);
+    if (app->window) gtk_window_set_focus(GTK_WINDOW(app->window), NULL);
+    if (app->cb.runner_asked) app->cb.runner_asked(app->cb.ctx);
+}
+
+int dojo_app_shows_runner(DojoApp *app) {
+    return app->shown.kind == DOJO_SHOWN_RUNNER;
+}
+
+void dojo_app_runner_clear(DojoApp *app) {
+    if (!app->runner_rows) return;
+    for (GtkWidget *row = gtk_widget_get_first_child(app->runner_rows); row; row = gtk_widget_get_first_child(app->runner_rows))
+        gtk_box_remove(GTK_BOX(app->runner_rows), row);
+}
+
+// A row is text and nothing else: no markup is read in it, whatever the control program said.
+void dojo_app_runner_line(DojoApp *app, const char *text, int warns) {
+    if (!app->runner_rows) return;
+    GtkWidget *row = gtk_label_new(text ? text : "");
+    gtk_label_set_use_markup(GTK_LABEL(row), FALSE);
+    gtk_label_set_xalign(GTK_LABEL(row), 0);
+    gtk_label_set_wrap(GTK_LABEL(row), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(row), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_selectable(GTK_LABEL(row), TRUE);
+    if (warns) gtk_widget_add_css_class(row, "dojo-note");
+    gtk_box_append(GTK_BOX(app->runner_rows), row);
+}
+
 static GtkWidget *test_find_class(GtkWidget *widget, const char *css_class) {
     if (!gtk_widget_get_mapped(widget)) return NULL;
     if (GTK_IS_BUTTON(widget) && gtk_widget_has_css_class(widget, css_class)) return widget;
@@ -601,6 +640,8 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     if (!app->window) return 0;
     if (g_strcmp0(what, "issue") == 0) widget = test_find_class(app->tabs, "dojo-issue");
     else if (g_strcmp0(what, "planTab") == 0) widget = app->plan_tab;
+    else if (g_strcmp0(what, "runnerTab") == 0) widget = app->runner_tab;
+    else if (g_strcmp0(what, "runnerRefresh") == 0) widget = app->runner_refresh;
     else if (g_strcmp0(what, "allTab") == 0) widget = app->all_tab;
     else if (g_strcmp0(what, "pane") == 0) {
         GPtrArray *list = app->panes;
@@ -635,15 +676,20 @@ int dojo_app_test_windows(void) {
     return count;
 }
 
-// The tab `step` places on from the one showing, round the strip: the plan when there is one, All, the panes.
+// The tab `step` places on from the one showing, round the strip: the plan and the Runner tab when there
+// are any, All, the panes.
 static void step_tab(DojoApp *app, int step) {
     GPtrArray *list = agents(app);
-    int fixed = app->plan_tab ? 2 : 1;   // the tabs before the panes' own; All is the last of them
+    // The tabs before the panes' own, in the strip's order; All is the last of them.
+    int plan = app->plan_tab ? 0 : -1, runner = app->runner_tab ? plan + 1 : -1;
+    int fixed = (app->plan_tab ? 1 : 0) + (app->runner_tab ? 1 : 0) + 1;
     int count = (int)list->len + fixed, now = fixed - 1;
-    if (app->shown.kind == DOJO_SHOWN_PLAN) now = 0;
+    if (app->shown.kind == DOJO_SHOWN_PLAN) now = plan;
+    if (app->shown.kind == DOJO_SHOWN_RUNNER) now = runner;
     for (guint i = 0; i < list->len; i++) if (g_ptr_array_index(list, i) == solo(app)) now = (int)i + fixed;
     int next = ((now + step) % count + count) % count;
-    if (next < fixed - 1) dojo_app_show_plan(app);
+    if (next == plan) dojo_app_show_plan(app);
+    else if (next == runner) dojo_app_show_runner(app);
     else show_tab(app, next == fixed - 1 ? NULL : g_ptr_array_index(list, next - fixed));
     g_ptr_array_free(list, TRUE);
 }
@@ -679,6 +725,48 @@ void dojo_app_set_plan(DojoApp *app, void *plan_bar, void *plan_content) {
     gtk_widget_set_vexpand(content, TRUE);
     gtk_box_append(GTK_BOX(page), content);
     gtk_stack_add_named(GTK_STACK(app->stack), page, "plan");
+    reflow(app);
+}
+
+static void on_runner_tab_clicked(GtkButton *button, gpointer data) {
+    dojo_app_show_runner(data);
+}
+
+static void on_runner_refresh_clicked(GtkButton *button, gpointer data) {
+    DojoApp *app = data;
+    if (app->cb.runner_asked) app->cb.runner_asked(app->cb.ctx);
+}
+
+void dojo_app_set_runner(DojoApp *app) {
+    if (app->runner_tab) return;
+    // The tab, after the plan's when there is one, and before All.
+    app->runner_tab = gtk_toggle_button_new();
+    gtk_widget_set_focusable(app->runner_tab, FALSE);
+    gtk_widget_set_focus_on_click(app->runner_tab, FALSE);
+    GtkWidget *name = gtk_label_new("Runner");
+    gtk_widget_add_css_class(name, "dojo-count");
+    gtk_button_set_child(GTK_BUTTON(app->runner_tab), name);
+    gtk_widget_set_tooltip_text(app->runner_tab, "What the Runner control plane manages. It only looks");
+    g_signal_connect(app->runner_tab, "clicked", G_CALLBACK(on_runner_tab_clicked), app);
+    gtk_box_insert_child_after(GTK_BOX(app->tabs), app->runner_tab, app->plan_tab);
+    // The page: Refresh above the rows.
+    GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_start(page, 12);
+    gtk_widget_set_margin_end(page, 12);
+    gtk_widget_set_margin_top(page, 8);
+    gtk_widget_set_margin_bottom(page, 8);
+    app->runner_refresh = gtk_button_new_with_label("Refresh");
+    gtk_widget_set_halign(app->runner_refresh, GTK_ALIGN_START);
+    gtk_widget_set_tooltip_text(app->runner_refresh, "Look again. It starts nothing");
+    g_signal_connect(app->runner_refresh, "clicked", G_CALLBACK(on_runner_refresh_clicked), app);
+    gtk_box_append(GTK_BOX(page), app->runner_refresh);
+    app->runner_rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), app->runner_rows);
+    gtk_widget_set_vexpand(scroll, TRUE);
+    gtk_box_append(GTK_BOX(page), scroll);
+    gtk_stack_add_named(GTK_STACK(app->stack), page, "runner");
     reflow(app);
 }
 
@@ -2047,7 +2135,7 @@ static gboolean on_window_key(GtkEventControllerKey *controller, guint keyval, g
     gboolean step = held == GDK_CONTROL_MASK && (keyval == GDK_KEY_Page_Down || keyval == GDK_KEY_Page_Up);
     if (!number && !step) return FALSE;
     GPtrArray *list = agents(app);
-    gboolean taken = list->len > 0 || app->plan_tab != NULL;
+    gboolean taken = list->len > 0 || app->plan_tab != NULL || app->runner_tab != NULL;
     if (taken && number) {
         guint place = keyval - GDK_KEY_1;
         if (place == 0) show_tab(app, NULL);

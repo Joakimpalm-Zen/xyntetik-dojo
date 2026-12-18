@@ -31,13 +31,15 @@ struct ContentView: View {
             }
             // Agents fill the grid; Runner, the local model server, lives in a strip along the bottom.
             let agents = model.agents
-            // With a plan there are always two tabs to choose between; without one, none until a pane opens.
-            if !agents.isEmpty || model.plan != nil { TabStrip(agents: agents) }
+            // With a plan or the Runner tab there are always two tabs to choose between; without, none until a pane opens.
+            if !agents.isEmpty || model.plan != nil || model.runnerTab != nil { TabStrip(agents: agents) }
             UsageStrip(agents: agents)
             if model.shown == .bocka, let plan = model.plan {
                 // The plan's own view, from Bocka's package: its bar, its lists and the open item. While
                 // another tab is shown it is not in the window, and nothing in the window is the plan's.
                 BockaHost.PlanView(model: plan)
+            } else if model.shown == .runner {
+                RunnerRows()
             } else if agents.isEmpty {
                 VStack(spacing: 14) {
                     EnsoMark().frame(width: 96, height: 96)
@@ -176,8 +178,36 @@ struct RunnerStrip: View {
     }
 }
 
-/// The tabs above the panes: the plan's when there is one, All (the grid, with the pane count) and one per
-/// pane with its state dot and name.
+/// What the Runner tab shows: Refresh above the rows the core made. The rows are plain text, drawn as
+/// they are: nothing in them is read as markup, whatever the control program said. Nothing here asks by
+/// itself: the tab asks when it is opened (`AppModel.show`) and when Refresh is pressed.
+struct RunnerRows: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button("Refresh") { model.runnerTab?.look() }
+                .buttonStyle(.quiet)
+                .disabled(model.runnerLooking)
+                .help("Look again. It starts nothing")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(model.runnerRows.enumerated()), id: \.offset) { _, row in
+                        Text(verbatim: row.text)
+                            .foregroundStyle(Color(row.warns ? Theme.coralInk : Theme.ink))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+/// The tabs above the panes: the plan's when there is one, the Runner's where a control program is beside the
+/// app, All (the grid, with the pane count) and one per pane with its state dot and name.
 struct TabStrip: View {
     @EnvironmentObject private var model: AppModel
     let agents: [AppModel.Item]
@@ -195,6 +225,13 @@ struct TabStrip: View {
                         Button("Start Deshi") { model.startWorker() }
                             .help("Choose a checkout for the selected item")
                     }
+                }
+                // The Runner tab, between the plan's and All, where a control program is beside the app.
+                if model.runnerTab != nil {
+                    TabButton(selected: model.shown == .runner, action: { model.show(.runner) }) {
+                        Text("Runner").bold()
+                    }
+                    .help("What the Runner control plane manages. It only looks")
                 }
                 TabButton(selected: model.shown == .all, action: { model.show(.all) }) {
                     EnsoMark().frame(width: 12, height: 12)

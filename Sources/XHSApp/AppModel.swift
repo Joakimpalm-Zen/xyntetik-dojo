@@ -75,8 +75,22 @@ final class AppModel: NSObject, ObservableObject {
     /// and in a smoke, since the plan a person chose is theirs and not a test's, unless a smoke names a
     /// folder to show (DOJO_SMOKE_PLAN).
     let plan: BockaUI.AppModel?
-    /// The tabs before the panes' own: the plan's when there is a plan, then All.
-    var fixedTabs: [Shown<ObjectIdentifier>] { plan == nil ? [.all] : [.bocka, .all] }
+    /// The Runner tab, for the control program beside this app's own program. Nil: there is none,
+    /// and the window has no such tab. It only looks (`RunnerControl`), and only when the tab is opened or
+    /// its Refresh is pressed.
+    let runnerTab: RunnerTab?
+    /// The Runner tab's rows and whether a look is under way, as the tab has them, for the views.
+    @Published private(set) var runnerRows: [RunnerControl.Line] = []
+    @Published private(set) var runnerLooking = false
+    /// The tabs before the panes' own: the plan's when there is a plan, the Runner's when there is a control
+    /// program, then All.
+    var fixedTabs: [Shown<ObjectIdentifier>] {
+        var tabs: [Shown<ObjectIdentifier>] = []
+        if plan != nil { tabs.append(.bocka) }
+        if runnerTab != nil { tabs.append(.runner) }
+        tabs.append(.all)
+        return tabs
+    }
     /// The strip of tabs, in its order.
     var tabStrip: [Shown<ObjectIdentifier>] { TabOrder.strip(fixedTabs, panes: agents.map(\.id)) }
     /// Problems the owner should see (bus port taken, tools not installed).
@@ -163,7 +177,7 @@ final class AppModel: NSObject, ObservableObject {
     private(set) lazy var outside = OutsideRoute(switchFile: state.outsideSwitch, tokenFile: state.outsideTokenFile, port: port)
 
     init(stateRoot: URL, smoke: Bool = Headless.isRequested, policy: ServicePolicy = .app, port given: Int? = nil,
-         tools: Tools = .real) {
+         tools: Tools = .real, runnerBeside program: URL? = RunnerControl.ownProgram()) {
         let env = ProcessInfo.processInfo.environment
         // DOJO_PORT must be a port; anything else is said and the default used. A test gives its own.
         let wanted = given ?? env["DOJO_PORT"].flatMap { Int($0) }
@@ -179,7 +193,14 @@ final class AppModel: NSObject, ObservableObject {
         self.state = StatePaths(root: stateRoot)
         self.live = LiveState(url: self.state.liveFile)
         loginShell = AppModel.userShell()
+        // Making it asks nothing: see `show`.
+        runnerTab = RunnerTab(beside: program)
         super.init()
+        runnerTab?.onChange = { [weak self] in
+            guard let self, let tab = self.runnerTab else { return }
+            self.runnerRows = tab.rows
+            self.runnerLooking = tab.looking
+        }
         if let wanted, wanted != port { problem = "DOJO_PORT is \(wanted); a port is 1 to 65535. Using \(port)." }
         // The tools (and the move from ~/.xhs) come first, so the recent lists are read from the right folder.
         if policy == .app, !smoke, let trouble = tools.copy() {
@@ -253,6 +274,12 @@ final class AppModel: NSObject, ObservableObject {
             // The keys leave the panes: with nothing that is shown holding them, they are the plan's
             // (its own rule), until a click gives them to something.
             mainWindow?.makeFirstResponder(nil)
+            return
+        }
+        if shown == .runner {
+            // The keys leave the panes here too, and the tab looks: this and Refresh are all that ask.
+            mainWindow?.makeFirstResponder(nil)
+            runnerTab?.look()
             return
         }
         // Coming back from the plan's tab no pane holds the keys: the one that had them takes them again.
@@ -691,6 +718,8 @@ final class AppModel: NSObject, ObservableObject {
 
     /// Quitting, and the end of a smoke. The list stays: this is what the next launch offers to reopen.
     func closeAll() {
+        // A look at the Runner control plane that is under way is given up, which ends the program it asked.
+        runnerTab?.giveUp()
         timer?.invalidate()
         timer = nil
         keepingList = true

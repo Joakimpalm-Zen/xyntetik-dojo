@@ -57,6 +57,9 @@ final class LinuxModel {
     private let loginShell: String
     private(set) var items: [Item] = []
     private var app: OpaquePointer?
+    /// The Runner tab, for the control program beside this program. Nil: there is none, and the
+    /// window has no such tab.
+    private var runnerTab: RunnerTab?
     /// D77: the screen's state, which says whether the window paints.
     private var screenPower = ScreenPower()
     private var server: BusServer?
@@ -146,6 +149,10 @@ final class LinuxModel {
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxModel.from(ctx).plan?.takeFocus() }
         }
+        callbacks.runner_asked = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).runnerTab?.look() }
+        }
         callbacks.may_close = { ctx in
             guard let ctx else { return 1 }
             return MainActor.assumeIsolated {
@@ -161,7 +168,11 @@ final class LinuxModel {
         }
         callbacks.closing = { ctx in
             guard let ctx else { return 1 }
-            MainActor.assumeIsolated { LinuxModel.from(ctx).closeAll() }
+            MainActor.assumeIsolated {
+                // A look that is under way is given up, which ends the program it asked.
+                LinuxModel.from(ctx).runnerTab?.giveUp()
+                LinuxModel.from(ctx).closeAll()
+            }
             return 1
         }
         callbacks.zoom = { ctx, step in
@@ -261,10 +272,25 @@ final class LinuxModel {
         dojo_app_set_plan(app, plan.bar, plan.content)
     }
 
+    /// The Runner tab, for the control program beside this program. Where there is none the window
+    /// has no such tab, and nothing here runs. Nothing is asked now either: the look waits for the tab to be
+    /// opened or its Refresh to be pressed (`RunnerTab`), and this only draws the rows it has.
+    private func addRunnerTab(_ app: OpaquePointer) {
+        guard let tab = RunnerTab(beside: RunnerControl.ownProgram()) else { return }
+        runnerTab = tab
+        tab.onChange = { [weak self, weak tab] in
+            guard let app = self?.app, let tab else { return }
+            dojo_app_runner_clear(app)
+            for row in tab.rows { dojo_app_runner_line(app, row.text, row.warns ? 1 : 0) }
+        }
+        dojo_app_set_runner(app)
+    }
+
     /// The window is up: the tools, the lists, the bus and its server, as `AppModel.init` on the Mac.
     private func activated(_ app: OpaquePointer) {
         self.app = app
         addPlan(app)
+        addRunnerTab(app)
         showProblem()
         // The tools come first, so the recent lists are read from the right folder.
         if !smoke, let trouble = ToolInstall.copy() { problem = trouble }
@@ -329,12 +355,14 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["planTab", "runnerTab", "runnerRefresh", "allTab", "pane", "paneClose", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
         let state: [String: Any] = [
-            "shown": dojo_app_shows_plan(app) != 0 ? "plan" : "panes",
+            "shown": dojo_app_shows_plan(app) != 0 ? "plan" : dojo_app_shows_runner(app) != 0 ? "runner" : "panes",
+            "runnerRows": runnerTab?.rows.map(\.text) ?? [],
+            "runnerLooking": runnerTab?.looking ?? false,
             "panes": items.count,
             "live": livePanes,
             "problem": problem,

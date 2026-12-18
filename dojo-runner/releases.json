@@ -1,0 +1,14 @@
+{
+  "schema": "dojo.runner.releases.v1",
+  "repository": "Joakimpalm-Zen/xyntetik-runner",
+  "digests": {
+    "1.25.0": {
+      "runner-linux-x86_64": "46d5f9f14065ceb018fc2a6e4c56a5dc9c6c8db7cab3861d3e4f6f05c73987bf",
+      "runner-macos-arm64": "216399659768cac644c4f804dc717c8d8107df4339ea366fc23a6f9330e9a19e"
+    },
+    "1.25.1": {
+      "runner-linux-x86_64": "1633ab2513f9f52d7806a19cc96ff2026a436cda4aac84949076950aae8f92d0",
+      "runner-macos-arm64": "2c029160e987172be571df17323e0a37755559374bf45c87036d6116ab24adc8"
+    }
+  }
+}

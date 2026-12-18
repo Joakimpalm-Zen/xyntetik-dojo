@@ -26,6 +26,7 @@ jobs:
       linux: ${{ steps.pick.outputs.linux }}
       bocka-linux: ${{ steps.pick.outputs.bocka-linux }}
       deshi-linux: ${{ steps.pick.outputs.deshi-linux }}
+      runner-linux: ${{ steps.pick.outputs.runner-linux }}
       deb: ${{ steps.pick.outputs.deb }}
       contracts: ${{ steps.pick.outputs.contracts }}
     steps:
@@ -81,6 +82,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: swift --version && python3 --version
+      - name: Runner controller on macOS
+        if: needs.changes.outputs.runner-linux == 'true'
+        working-directory: dojo-runner
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo test --locked
+          rustup toolchain install "$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)" --profile minimal
+          cd ..
+          make runner-oldest-rust
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: needs.changes.outputs.linux == 'true'
         with:
@@ -123,6 +133,7 @@ jobs:
       - run: make linux
       - run: make linux-test linux-paste-test
       - run: make linux-plan-check REQUIRED=1
+      - run: make linux-runner-check REQUIRED=1
 
   bocka-linux:
     needs: changes
@@ -172,6 +183,38 @@ jobs:
           cargo build --locked --bin deshi
           scripts/verify-pi-parity.sh --offline
 
+  runner-linux:
+    name: Runner control on Linux
+    needs: changes
+    if: needs.changes.outputs.runner-linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: dojo-runner
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            dojo-runner/target
+          key: dojo-runner-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('dojo-runner/Cargo.lock') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # The tests start their own supervisors and a stand-in for Runner, in homes they make. Those that need a
+      # real Runner, a model or the release page stay ignored here.
+      - run: cargo test --locked
+      - name: build and test with the oldest Rust it declares
+        run: |
+          rustup toolchain install "$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)" --profile minimal
+          make -C .. runner-oldest-rust
+      - name: verify Rust notices for the three release targets
+        run: |
+          cargo fetch --locked
+          python3 ../tools/notices.py --check-crates --cargo-lock "$PWD/Cargo.lock"
+
   contracts:
     needs: changes
     if: needs.changes.outputs.contracts == 'true'
@@ -204,7 +247,7 @@ jobs:
 
   gate:
     if: always()
-    needs: [changes, hygiene, linux, bocka-linux, deshi-linux, deb, contracts]
+    needs: [changes, hygiene, linux, bocka-linux, deshi-linux, runner-linux, deb, contracts]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

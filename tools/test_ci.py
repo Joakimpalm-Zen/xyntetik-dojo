@@ -37,11 +37,37 @@ class Changes(unittest.TestCase):
 
     def test_full_runs_and_missing_components(self):
         for path in (".github/workflows/ci.yml", "Makefile", "unknown", ".github/actions/readme.md"):
-            self.assertTrue(all(v == "true" for v in select([path], {"deshi", "bocka"}, True, False).values()))
+            self.assertTrue(all(v == "true" for v in select([path], {"deshi", "bocka", "dojo-runner"}, True, False).values()))
+            self.assertEqual(self.jobs(path), {"ci", "linux", "bocka-linux", "deshi-linux", "deb", "contracts"}, path)
         self.assertEqual(self.jobs("Makefile", present=()), {"ci", "linux", "deb"})
         self.assertEqual(self.jobs("deshi/src/main.rs", present=()), {"ci", "linux", "deb"})
         self.assertEqual(select(["README.md"], {"deshi"}, False, True),
-                         {"ci": "false", "linux": "true", "deb": "true", "bocka-linux": "false", "deshi-linux": "true", "contracts": "false"})
+                         {"ci": "false", "linux": "true", "deb": "true", "bocka-linux": "false", "deshi-linux": "true", "contracts": "false",
+                          "runner-linux": "false"})
+
+    def test_runner_control_is_its_own_component(self):
+        all_three = ("bocka", "deshi", "dojo-runner")
+        for path in ("dojo-runner/src/client.rs", "dojo-runner/tests/process.rs", "dojo-runner/README.md"):
+            self.assertEqual(self.jobs(path, present=all_three), {"ci", "runner-linux"}, path)
+            self.assertEqual(self.jobs(path, present=all_three, public=False), {"runner-linux"}, path)
+        # Its lock and manifest are in the notices of the package.
+        for path in ("dojo-runner/Cargo.lock", "dojo-runner/Cargo.toml"):
+            self.assertEqual(self.jobs(path, present=all_three), {"ci", "runner-linux", "deb"}, path)
+        # Nothing of the other programs runs for it, and it runs for nothing of theirs.
+        self.assertEqual(self.jobs("deshi/a.rs", present=all_three), {"deshi-linux", "contracts"})
+        self.assertEqual(self.jobs("Sources/a.swift", present=all_three), {"ci", "linux", "contracts"})
+        self.assertEqual(self.jobs("dojo-runner/src/a.rs", "bocka/a", present=all_three),
+                         {"ci", "runner-linux", "bocka-linux", "contracts"})
+        # A tree without it: a path there is a move out of a component, and everything runs.
+        self.assertEqual(self.jobs("dojo-runner/src/client.rs"), {"ci", "linux", "bocka-linux", "deshi-linux", "deb", "contracts"})
+        # Everything that runs everything runs it.
+        for path in ("Makefile", ".github/workflows/ci.yml", "unknown"):
+            self.assertIn("runner-linux", self.jobs(path, present=all_three), path)
+        self.assertEqual(select(["README.md"], {"dojo-runner"}, False, True)["runner-linux"], "true")
+
+    def test_runner_control_notices_are_compared_with_the_registry(self):
+        for path in ("packaging/notices/cargo.json", "packaging/notices/cargo-targets/1.json", "tools/cargo_notices.py"):
+            self.assertEqual(self.jobs(path, present=("dojo-runner",)), {"ci", "linux", "deb", "runner-linux"}, path)
 
 
 class Gate(unittest.TestCase):
@@ -65,6 +91,35 @@ class Gate(unittest.TestCase):
             self.assertEqual(gate(needs), [])
             for result in ("cancelled", "failure", "skipped"):
                 self.assertTrue(gate({**needs, "contracts": {"result": result}}))
+
+    def test_runner_control_must_pass_when_it_is_selected(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        mac = workflow.split("\n  ci:\n", 1)[1].split("\n  linux:\n", 1)[0]
+        self.assertIn("working-directory: dojo-runner", mac)
+        self.assertIn("cargo test --locked", mac)
+        self.assertIn("make runner-oldest-rust", mac)
+        job = workflow.split("\n  runner-linux:\n", 1)[1].split("\n  gate:\n", 1)[0].split("\n\n  ", 1)[0]
+        self.assertIn("if: needs.changes.outputs.runner-linux == 'true'", job)
+        for step in ("cargo fmt --check", "cargo clippy --locked --all-targets -- -D warnings", "cargo test --locked",
+                     "make -C .. runner-oldest-rust", "notices.py --check-crates"):
+            self.assertIn(step, job)
+        # Nothing in the job starts a Runner, loads a model or installs a release: those tests stay ignored.
+        for word in ("DOJO_TEST_RUNNER", "DOJO_TEST_MODEL", "--include-ignored"):
+            self.assertNotIn(word, job)
+        flags = select(["dojo-runner/src/server.rs"], {"bocka", "deshi", "dojo-runner"}, False, False)
+        self.assertEqual(flags["runner-linux"], "true")
+        needs = {job: {"result": "success" if value == "true" else "skipped"} for job, value in flags.items() if job != "ci"}
+        needs.update(changes={"result": "success", "outputs": flags}, hygiene={"result": "success"})
+        self.assertEqual(gate(needs), [])
+        for result in ("cancelled", "failure", "skipped", ""):
+            self.assertTrue(gate({**needs, "runner-linux": {"result": result}}), result)
+        self.assertTrue(gate({k: v for k, v in needs.items() if k != "runner-linux"}))
+        # Not selected, it has to have been skipped: a run nobody selected is no pass either.
+        flags = select(["deshi/a.rs"], {"bocka", "deshi", "dojo-runner"}, False, False)
+        needs = {job: {"result": "success" if value == "true" else "skipped"} for job, value in flags.items() if job != "ci"}
+        needs.update(changes={"result": "success", "outputs": flags}, hygiene={"result": "success"})
+        self.assertEqual(gate(needs), [])
+        self.assertTrue(gate({**needs, "runner-linux": {"result": "success"}}))
 
     def test_mac_runs_independently_for_swift(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()

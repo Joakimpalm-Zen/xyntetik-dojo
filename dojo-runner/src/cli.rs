@@ -1,0 +1,404 @@
+//! The command line: `dojo-runner`, which `dojo runner ...` will run. Exit codes: 0 done, 1 refused or
+//! failed, 2 usage, 3 no supervisor.
+use crate::client::Client;
+use crate::contract::*;
+use crate::limits::Limits;
+use crate::server;
+use crate::setup::{self, Open, Paths, open_own};
+use crate::supervisor::{Outside, Supervisor};
+use serde_json::{Value, json};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use std::io::Write;
+
+const USAGE: &str = "usage: dojo-runner COMMAND [--json]
+
+  status [--if-running]          the supervisor, the instances, the attached servers, the operations.
+                                 With --if-running it starts no supervisor and makes nothing
+  list                           the instances
+  start NAME [--profile P] [--port N] [--no-wait]
+  stop NAME [--now] [--drain-timeout S] [--no-wait]
+  restart NAME [--now] [--drain-timeout S] [--no-wait]
+  remove NAME                    take a stopped instance off the list, with its logs
+  logs NAME [--lines N] [--follow]
+  watch                          everything that changes, until you stop it
+  op ID [--wait]                 one operation
+  cancel ID                      take an operation back
+  version list                   the installed Runners, and the one the next start uses
+  version check                  the newest release
+  version install V [--no-wait]  fetch a release and put it beside the others
+  version select V               use this one: a version, path (the one on your PATH) or newest
+  endpoint add URL [--name N]    watch a server that Dojo did not start
+  endpoint remove NAME
+  ensure                         start the supervisor if none runs, and say where it is
+  shutdown [--stop-instances]    end the supervisor
+  where                          the folders and the socket that would be used. It starts nothing
+  --version
+
+NAME is an instance's name or its id. A stop waits for the running turns, unless --now is given.
+";
+
+struct Args {
+    words: Vec<String>,
+    json: bool,
+    flags: Vec<String>,
+    values: Vec<(String, String)>,
+}
+
+impl Args {
+    fn parse(all: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut a = Args { words: vec![], json: false, flags: vec![], values: vec![] };
+        let mut all = all;
+        while let Some(w) = all.next() {
+            match w.as_str() {
+                "--json" => a.json = true,
+                "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" => a.flags.push(w),
+                "--profile" | "--port" | "--drain-timeout" | "--name" | "--lines" => {
+                    let v = all.next().ok_or(format!("{w} needs a value"))?;
+                    a.values.push((w, v));
+                }
+                _ if w.starts_with('-') => return Err(format!("unknown option {w}")),
+                _ => a.words.push(w),
+            }
+        }
+        Ok(a)
+    }
+    /// Only these options go with the command.
+    fn only(&self, known: &[&str]) -> Result<(), String> {
+        match self.flags.iter().chain(self.values.iter().map(|(k, _)| k)).find(|k| !known.contains(&k.as_str())) {
+            Some(k) => Err(format!("{k} does not go with {}", self.words[0])),
+            None => Ok(()),
+        }
+    }
+    fn has(&self, flag: &str) -> bool {
+        self.flags.iter().any(|f| f == flag)
+    }
+    fn value(&self, key: &str) -> Option<&str> {
+        self.values.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+    fn number(&self, key: &str) -> Result<Option<u32>, String> {
+        self.value(key).map(|v| v.parse().map_err(|_| format!("{key} needs a number"))).transpose()
+    }
+}
+
+/// What to ask, and whether the answer is an operation to wait for.
+fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
+    let words: Vec<&str> = a.words.iter().map(String::as_str).collect();
+    let wait = !a.has("--no-wait");
+    let stop = |op| -> Result<_, String> {
+        a.only(&["--now", "--drain-timeout", "--no-wait"])?;
+        let when = if a.has("--now") { "now" } else { "idle" };
+        Ok((op, json!({"instance_id": words[1], "when": when, "drain_timeout_s": a.number("--drain-timeout")?}), wait))
+    };
+    match words.as_slice() {
+        ["status"] => a.only(&["--if-running"]).map(|_| ("status", json!({}), false)),
+        ["list"] => a.only(&[]).map(|_| ("instance.list", json!({}), false)),
+        ["start", name] => {
+            a.only(&["--profile", "--port", "--no-wait"])?;
+            let p = json!({"name": name, "profile": a.value("--profile"), "port": a.number("--port")?});
+            Ok(("instance.start", p, wait))
+        }
+        ["stop", _] => stop("instance.stop"),
+        ["restart", _] => stop("instance.restart"),
+        ["remove", name] => a.only(&[]).map(|_| ("instance.remove", json!({"instance_id": name}), false)),
+        ["logs", name] => {
+            a.only(&["--lines", "--follow"])?;
+            Ok(("instance.logs", json!({"instance_id": name, "lines": a.number("--lines")?, "follow": a.has("--follow")}), false))
+        }
+        ["watch"] => a.only(&[]).map(|_| ("watch", json!({}), false)),
+        ["cancel", id] => a.only(&[]).map(|_| ("operation.cancel", json!({"operation_id": id}), false)),
+        ["version", "list"] => a.only(&[]).map(|_| ("version.list", json!({}), false)),
+        ["version", "check"] => a.only(&[]).map(|_| ("version.check", json!({"max_age_s": 0}), false)),
+        ["version", "install", v] => a.only(&["--no-wait"]).map(|_| ("version.install", json!({"version": v}), wait)),
+        ["version", "select", v] => a.only(&[]).map(|_| ("version.select", json!({"version": v}), false)),
+        ["op", id] => a.only(&["--wait"]).map(|_| ("operation.get", json!({"operation_id": id, "wait": a.has("--wait")}), false)),
+        ["endpoint", "add", url] => a.only(&["--name"]).map(|_| ("endpoint.add", json!({"url": url, "name": a.value("--name")}), false)),
+        ["endpoint", "remove", name] => a.only(&[]).map(|_| ("endpoint.remove", json!({"endpoint_id": name}), false)),
+        ["shutdown"] => {
+            a.only(&["--stop-instances"]).map(|_| ("supervisor.shutdown", json!({"stop_instances": a.has("--stop-instances")}), false))
+        }
+        _ => Err("no such command".into()),
+    }
+}
+
+/// Print, and end when nobody reads any more, as after `| head`.
+fn put(text: &str) {
+    let mut out = std::io::stdout().lock();
+    if out.write_all(text.as_bytes()).and_then(|_| out.flush()).is_err() {
+        std::process::exit(0);
+    }
+}
+
+pub fn run() -> i32 {
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    match args.first().map(String::as_str) {
+        Some("--version") => {
+            put(&format!("dojo-runner {}\n", env!("CARGO_PKG_VERSION")));
+            return 0;
+        }
+        Some("--help" | "-h" | "help") => {
+            put(USAGE);
+            return 0;
+        }
+        // Where a client and a supervisor with this environment meet. It starts nothing and makes nothing.
+        Some("where") => {
+            return match Paths::from_env() {
+                Ok(p) => {
+                    put(&format!("runner {}\nrun {}\nsocket {}\n", p.runner.display(), p.run.display(), p.socket().display()));
+                    0
+                }
+                Err(e) => {
+                    eprintln!("dojo-runner: {e}");
+                    1
+                }
+            };
+        }
+        Some("env-dump") => {
+            let _ = std::io::stdout().write_all(&setup::dump_env());
+            return 0;
+        }
+        _ => {}
+    }
+    let usage = |why: &str| {
+        eprintln!("dojo-runner: {why}\n\n{USAGE}");
+        2
+    };
+    let args = match Args::parse(args.into_iter()) {
+        Ok(a) if !a.words.is_empty() => a,
+        Ok(_) => return usage("a command is needed"),
+        Err(e) => return usage(&e),
+    };
+    // Before anything can be started: with a command that starts a supervisor, or is one, the option would be
+    // passed over, and whoever gave it meant to look.
+    if args.has("--if-running") && args.words != ["status"] {
+        return usage(&format!("--if-running does not go with {}", args.words[0]));
+    }
+    let paths = Paths::from_env();
+    if args.words == ["supervise"] {
+        return match paths.and_then(supervise) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("dojo-runner supervise: {e}");
+                1
+            }
+        };
+    }
+    let ensure = args.words == ["ensure"];
+    let ask = if ensure { None } else { Some(request(&args)) };
+    let ask = match ask.transpose() {
+        Ok(a) => a,
+        Err(e) => return usage(&e),
+    };
+    let out = |r: &Result<Value, ApiError>, text: &dyn Fn(&Value) -> String| {
+        if args.json {
+            put(&format!("{}\n", answer(None, r)));
+        } else {
+            match r {
+                Ok(v) => put(&text(v)),
+                Err(e) => eprintln!("dojo-runner: {} ({})", e.message, e.code.word()),
+            }
+        }
+        i32::from(r.is_err())
+    };
+    // None is started only to be ended, and none for whoever only looks: the app's tab asks this way, and a
+    // look that started a supervisor would make folders and locks where nobody had asked for any.
+    let ends = matches!(ask, Some(("supervisor.shutdown", ..)));
+    let looks = matches!(ask, Some(("status", ..))) && args.has("--if-running");
+    let none_runs = || out(&Ok(if looks { json!({"supervisor": null}) } else { json!({}) }), &|_| "no supervisor runs\n".into());
+    let found = paths.clone().and_then(|p| {
+        if ends || looks {
+            return Client::find(&p);
+        }
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        Client::ensure(&p, &program).map(Some)
+    });
+    let mut client = match found {
+        Ok(Some(c)) => c,
+        Ok(None) => return none_runs(),
+        Err(e) => {
+            out(&Err(ApiError::new(Code::Internal, e)), &|_| String::new());
+            return 3;
+        }
+    };
+    let Some((op, params, wait)) = ask else {
+        let socket = paths.map(|p| p.socket().to_string_lossy().into_owned()).unwrap_or_default();
+        return out(&Ok(json!({"socket": socket, "protocol": PROTOCOL})), &|v| format!("{}\n", v["socket"].as_str().unwrap_or("")));
+    };
+    let mut asked = client.ask(op, params);
+    if wait && let Ok(Ok(v)) = &asked {
+        let id = v["operation_id"].clone();
+        asked = client.ask("operation.get", json!({"operation_id": id, "wait": true}));
+        // An operation that failed is this command's failure, with the whole operation beside the reason.
+        if let Ok(Ok(v)) = &asked
+            && let Ok(e) = serde_json::from_value::<ApiError>(v["error"].clone())
+        {
+            asked = Ok(Err(e.with("operation", v.clone())));
+        }
+    }
+    let streams = op == "watch" || (op == "instance.logs" && args.has("--follow"));
+    match asked {
+        Ok(Ok(first)) if streams => {
+            out(&Ok(first), &|v| describe(op, v));
+            let ended = client.follow(|mut v| {
+                if args.json {
+                    v["id"] = Value::Null;
+                    put(&format!("{v}\n"));
+                } else {
+                    put(&describe_event(&v));
+                }
+                true
+            });
+            // The supervisor ended, or what was followed is gone. Both were said, or are no fault.
+            i32::from(ended.is_err())
+        }
+        Ok(r) => out(&r, &|v| describe(op, v)),
+        Err(e) => {
+            out(&Err(ApiError::internal("the supervisor", e)), &|_| String::new());
+            3
+        }
+    }
+}
+
+fn word(v: &Value) -> String {
+    match v {
+        Value::Null => "-".to_string(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn log_lines(v: &Value) -> String {
+    v["lines"].as_array().into_iter().flatten().map(|l| format!("{}\n", word(l))).collect()
+}
+
+fn operation(v: &Value) -> String {
+    let mut t = format!("{} {} {}", word(&v["kind"]), word(&v["phase"]), word(&v["operation_id"]));
+    if let Some(done) = v["progress"]["done_bytes"].as_u64() {
+        t += &format!(
+            ", {} of {} MB",
+            done / 1_000_000,
+            v["progress"]["total_bytes"].as_u64().map_or("?".into(), |n| (n / 1_000_000).to_string())
+        );
+    }
+    if let Some(m) = v["error"]["message"].as_str() {
+        t += &format!(": {m}");
+    }
+    t + "\n"
+}
+
+fn describe_event(e: &Value) -> String {
+    let v = &e["data"];
+    match e["event"].as_str().unwrap_or_default() {
+        "log" => log_lines(v),
+        "operation" => operation(v),
+        "instance" => describe("", &json!({"instances": [v]})),
+        "endpoint" => describe("", &json!({"endpoints": [v]})),
+        "removed" => format!("{} {} is gone\n", word(&v["object"]), word(&v["id"])),
+        _ => String::new(),
+    }
+}
+
+fn describe(op: &str, v: &Value) -> String {
+    let checks = |v: &Value| match v["binary_checks"].as_array().map(Vec::as_slice) {
+        Some([]) | None => "not installed by Dojo".to_string(),
+        Some(all) => format!("checked: {}", all.iter().map(word).collect::<Vec<_>>().join(", ")),
+    };
+    match op {
+        "instance.logs" => return log_lines(v),
+        "version.check" => {
+            let have = if v["installed"] == json!(true) { "installed" } else { "not installed" };
+            return format!("{} ({have}), {}\n", word(&v["version"]), word(&v["url"]));
+        }
+        "version.list" | "version.select" => {
+            let mut t: String =
+                v["versions"].as_array().into_iter().flatten().map(|i| format!("{:<10} {}\n", word(&i["version"]), checks(i))).collect();
+            t += &format!("selected: {}\n", v["selected"].as_str().unwrap_or("newest"));
+            t += &format!("the next start uses: {}\n", v["next_start"].as_str().or(v["error"]["message"].as_str()).unwrap_or("-"));
+            return t;
+        }
+        _ => {}
+    }
+    let mut t = String::new();
+    if v["supervisor"]["warnings"].as_array().is_some_and(|w| w.contains(&json!("home_on_network"))) {
+        t += "warning: ~/.dojo is on a network file system. Do not run Dojo for this account on two machines at once\n";
+    }
+    for i in v["instances"].as_array().into_iter().flatten() {
+        t += &format!(
+            "{:<16} {:<9} {:<28} {:<24} {}\n",
+            word(&i["name"]),
+            word(&i["state"]).to_uppercase(),
+            word(&i["resident_model"]),
+            word(&i["url_here"]),
+            word(&i["runner_version"])
+        );
+        if let Some(m) = i["failure"]["message"].as_str() {
+            t += &format!("                 {m} ({})\n", word(&i["failure"]["code"]));
+        }
+        if let Some(why) = i["owner_change"]["reason"].as_str() {
+            let (from, by, at) = (word(&i["owner_change"]["from"]), word(&i["started_by"]), word(&i["owner_change"]["at"]));
+            t += &format!("                 its owner was {from} and is {by} since {at}: {why}\n");
+        }
+        for w in i["warnings"].as_array().into_iter().flatten() {
+            t += &format!("                 warning: {}\n", word(w));
+        }
+    }
+    for e in v["endpoints"].as_array().into_iter().flatten() {
+        let state = if e["reachable"] == json!(true) { "ANSWERS" } else { "SILENT" };
+        t += &format!(
+            "{:<16} {:<9} {:<28} {:<24} not managed by Dojo\n",
+            word(&e["name"]),
+            state,
+            word(&e["resident_model"]),
+            word(&e["url"])
+        );
+    }
+    if t.is_empty() {
+        t = match op {
+            "status" | "instance.list" => "nothing is managed or attached\n".into(),
+            "watch" => String::new(),
+            _ if v["phase"].is_string() => operation(v),
+            _ => "done\n".into(),
+        };
+    }
+    t
+}
+
+fn supervise(paths: Paths) -> Result<(), String> {
+    // Away from the terminal it was started in: its Ctrl-C is not for the Runners.
+    let _ = nix::unistd::setsid();
+    paths.prepare()?;
+    let Some(only) = server::only_one(&paths).map_err(|e| format!("{}: {e}", paths.lock().display()))? else {
+        return Ok(());
+    };
+    // What is wrong with this start is what a client wants to read, not what was wrong with an earlier one.
+    // Only a file of its own: through a link this would empty another file.
+    let _ = open_own(&paths.run.join("supervisor.err"), Open::Write).and_then(|f| f.set_len(0));
+    // Handlers, and not a blocked mask with one thread that waits: a child inherits the mask, and a Runner
+    // that has SIGTERM blocked cannot be asked to stop.
+    let mut ends = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(|e| e.to_string())?;
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let sup = Supervisor::new(paths.clone(), program, Limits::default(), Outside::real());
+    let ending = sup.clone();
+    std::thread::spawn(move || {
+        // Asked to end, by a logout for instance, it stops its Runners as a stop does. They would end with it
+        // in any case, and cut their turns off without a word.
+        if ends.forever().next().is_some() {
+            let _ = ending.shutdown(true);
+            ending.end();
+        }
+    });
+    server::serve(sup, &paths, only).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_says_why_an_instance_has_another_owner() {
+        let status: Value = serde_json::from_str(include_str!("../tests/contract/status.json")).unwrap();
+        let t = describe("status", &status);
+        let line = "its owner was desktop and is cli since 2026-12-15T22:06:00.000Z: the app that started it is gone\n";
+        assert_eq!(t.matches("its owner was").count(), 1, "{t}");
+        assert!(t.contains(line), "{t}");
+    }
+}

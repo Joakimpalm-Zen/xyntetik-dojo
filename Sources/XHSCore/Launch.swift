@@ -850,7 +850,7 @@ public enum Launcher {
     }
 
     /// Resumes a continuation with the first answer of two that race.
-    private final class Once<Answer: Sendable>: @unchecked Sendable {
+    final class Once<Answer: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
         private var continuation: CheckedContinuation<Answer, Never>?
 

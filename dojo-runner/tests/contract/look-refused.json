@@ -1,0 +1,1 @@
+{"error":{"code":"internal","details":{},"message":"/home/tester/.dojo/run/supervisor.lock is a link or no ordinary file, and not from Dojo, so it is left as it is. Move it and try again","retryable":false},"id":null,"ok":false,"schema":"dojo.runner.v1"}

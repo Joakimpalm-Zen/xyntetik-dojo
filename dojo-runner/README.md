@@ -1,0 +1,50 @@
+# dojo-runner
+
+Dojo's control plane for managed [Runners](https://github.com/Joakimpalm-Zen/xyntetik-runner): one supervisor
+for each user, which starts, watches and stops Runner processes, and a command line that talks to it. A desktop with this helper beside its executable can inspect the supervisor without starting it.
+The controller keeps its records under `~/.dojo/runner-control`. Existing Runner pane settings stay in `~/.dojo/runner`.
+
+It manages Runners on this machine. Not here yet: fetching a model, automatic context, and a warning when the GPU is
+lost.
+
+```sh
+cargo build --release --locked
+dojo-runner version check                  # the newest release
+dojo-runner version install 1.25.1         # beside the others, in ~/.dojo/runner-control/versions
+dojo-runner start worker --profile small   # ~/.dojo/runner-control/profiles/small.json
+dojo-runner list
+dojo-runner status --if-running            # looks only: starts no supervisor and makes nothing
+dojo-runner logs worker --follow
+dojo-runner stop worker                    # waits for the running turns; --now does not
+dojo-runner shutdown
+```
+
+It builds with Rust 1.89 or newer; `make runner-oldest-rust`, one folder up, checks that.
+
+The smallest profile:
+
+```json
+{"schema": "dojo.runner.profile.v1", "profile_id": "small", "model": {"path": "/models/small.gguf"}}
+```
+
+A start uses the newest installed Runner, else `runner` on the login shell's PATH; `version select` chooses another.
+Runner 1.25.0 is the oldest it works with.
+
+An installed file has to match the `SHA256SUMS` of its release. For the versions in `releases.json` it has to match
+the digest there as well. `version list` shows which of the two a binary passed. `SHA256SUMS` alone shows a damaged
+download, and not a release that was replaced.
+
+A Runner that the Dojo app started stops when that app quits. When the app crashed, it stops after half a minute, and a
+running turn may end first, for ten minutes at most. A Runner that the command line started goes on until it is stopped.
+
+## Tests
+
+```sh
+cargo test
+DOJO_TEST_RUNNER=/path/to/runner DOJO_TEST_MODEL=/path/to/model.gguf cargo test -- --include-ignored   # everything
+```
+
+The first leaves out three tests and lists them as ignored, each with what it needs: a real Runner 1.25.1, a model, or
+the network (two releases of 36 MB each). With `--include-ignored` they run, and fail when something is missing. No test
+installs or starts anything in a home that it did not make: it asks first. The tests in
+`tests/process.rs` use ports 18200 to 18299 and 18390, so do not run them beside a supervisor that has work.

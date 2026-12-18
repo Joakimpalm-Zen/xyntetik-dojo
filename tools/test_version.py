@@ -29,7 +29,9 @@ class VersionTests(unittest.TestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
         files = {"packaging/Info.plist": PLIST % dojo, "tools/dojo-mcp.py": 'import sys\nVERSION = "%s"\nPORT = 7777\n' % command}
         if components:
-            files.update({"bocka/packaging/Info.plist": PLIST % plan, "deshi/Cargo.toml": TOML % worker,
+            files.update({"dojo-runner/Cargo.toml": TOML.replace("xyntetik-deshi", "dojo-runner") % worker,
+                          "dojo-runner/Cargo.lock": LOCK.replace("xyntetik-deshi", "dojo-runner") % lock,
+                          "bocka/packaging/Info.plist": PLIST % plan, "deshi/Cargo.toml": TOML % worker,
                           "deshi/Cargo.lock": LOCK % lock,
                           "bocka/Sources/BockaCore/Version.swift": 'public enum BockaVersion {\n    public static let current = "%s"\n}\n' % plan})
         for path, text in files.items():
@@ -45,7 +47,7 @@ class VersionTests(unittest.TestCase):
     def test_files_that_agree_pass_and_the_version_is_said(self):
         status, text = self.said(version.check, self.tree())
         self.assertEqual(status, 0, text)
-        self.assertIn("0.3.1 in 6 files", text)
+        self.assertIn("0.3.1 in 8 files", text)
 
     def test_one_file_that_differs_fails_and_every_place_is_listed(self):
         status, text = self.said(version.check, self.tree(worker="0.1.0"))
@@ -57,6 +59,15 @@ class VersionTests(unittest.TestCase):
     def test_a_lock_behind_its_package_fails(self):
         status, _ = self.said(version.check, self.tree(lock="0.1.0"))
         self.assertEqual(status, 1)
+
+    def test_runner_control_and_lock_follow_the_suite(self):
+        for file in ("dojo-runner/Cargo.toml", "dojo-runner/Cargo.lock"):
+            root = self.tree()
+            p = Path(root, file)
+            p.write_text(p.read_text().replace("0.3.1", "0.1.0"))
+            self.assertEqual(self.said(version.check, root)[0], 1)
+            self.assertEqual(self.said(version.write, "0.4.0", root)[0], 0)
+            self.assertIn('name = "dojo-runner"\nversion = "0.4.0"', p.read_text())
 
     def test_missing_component_fails_before_any_rewrite(self):
         root = self.tree()
@@ -94,7 +105,7 @@ class VersionTests(unittest.TestCase):
         root = self.tree(plan="0.1.0", worker="0.1.0", lock="0.1.0")
         status, text = self.said(version.write, "0.4.0", root)
         self.assertEqual(status, 0, text)
-        self.assertIn("0.4.0 in 6 files", text)
+        self.assertIn("0.4.0 in 8 files", text)
         self.assertEqual(Path(root, "deshi/Cargo.toml").read_text(), TOML % "0.4.0")
         # the other package of the lock, and the other number of the plist, are as they were
         self.assertEqual(Path(root, "deshi/Cargo.lock").read_text(), LOCK % "0.4.0")
