@@ -4180,6 +4180,29 @@ impl Supervisor {
         })
     }
 
+    /// Which options the selected Runner and the model offer a saved profile or a draft of one, without holding the
+    /// supervisor lock while Runner answers. A draft is read as a save reads it, and is not written.
+    pub fn profile_options(&self, ask: crate::fit::OptionsAsk) -> Result<Value, ApiError> {
+        self.lock().open()?;
+        let (profile, revision) = match (ask.profile_id, ask.profile) {
+            (Some(id), None) => {
+                let p = Profile::load(&self.paths.profiles(), &id)?;
+                let r = p.revision;
+                (p, Some(r))
+            }
+            (None, Some(doc)) => {
+                let id = doc
+                    .get("profile_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| crate::profile::plain_name(s))
+                    .ok_or_else(|| ApiError::new(Code::ProfileInvalid, "profile_id: a draft names one").with("field", "profile_id"))?;
+                (Profile::parse(id, &doc.to_string())?, None)
+            }
+            _ => return Err(ApiError::new(Code::InvalidRequest, "give profile_id of a saved profile, or profile, a draft of one")),
+        };
+        crate::fit::options(&self.paths, self.env(), &self.limits, &profile, revision)
+    }
+
     /// List cached models via the selected Runner without holding the supervisor lock while waiting.
     pub fn inventory_list(&self, digests: bool) -> Result<Value, ApiError> {
         self.lock().open()?;

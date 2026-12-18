@@ -247,11 +247,12 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
         }
         ["profile", "import"] => a.only(&[]).map(|_| ("profile.import", json!({}), false)),
         ["profile", "list"] => a.only(&[]).map(|_| ("profile.list", json!({}), false)),
-        ["profile", verb @ ("show" | "resolve" | "delete"), id] => {
+        ["profile", verb @ ("show" | "resolve" | "delete" | "options"), id] => {
             a.only(&[])?;
             let op = match *verb {
                 "show" => "profile.get",
                 "resolve" => "profile.resolve",
+                "options" => "profile.options",
                 _ => "profile.delete",
             };
             Ok((op, json!({"profile_id":id}), false))

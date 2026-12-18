@@ -339,6 +339,7 @@ fn can_take_long(op: &str) -> bool {
         "operation.get"
             | "endpoint.add"
             | "profile.import"
+            | "profile.options"
             | "supervisor.shutdown"
             | "inventory.list"
             | "instance.resume"
@@ -619,6 +620,7 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy, conn_id: 
             Ok(json!(sup.role_switch(params(v)?, by)?))
         }
         op if op.starts_with("role.") => sup.role_request(params(json!({"op":op,"params":v}))?),
+        "profile.options" => sup.profile_options(params(v)?),
         op if op.starts_with("profile.") => sup.profile_request(params(json!({"op":op,"params":v}))?),
         "inventory.list" => sup.inventory_list(params::<InventoryList>(v)?.digests),
         "telemetry.get" => {

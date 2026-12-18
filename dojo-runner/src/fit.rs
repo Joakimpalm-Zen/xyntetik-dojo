@@ -477,6 +477,276 @@ pub fn plan_start(
     Ok(chosen)
 }
 
+/// The parameters of `profile.options`: a saved profile by its id, or a draft as `profile.save` takes it, which is
+/// read and not written.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OptionsAsk {
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub profile: Option<Value>,
+}
+
+/// The fields of a profile in the editor's order, and the choices of those that have a list.
+const FIELDS: [&str; 22] = [
+    "model.path",
+    "server.context",
+    "server.kv",
+    "server.slots",
+    "server.idle_unload_s",
+    "server.gpu",
+    "server.cpu_moe",
+    "server.lora",
+    "server.adapters",
+    "server.draft",
+    "server.reasoning",
+    "server.inkling2_cuda",
+    "limits.reserve_vram_pct",
+    "limits.reserve_ram_pct",
+    "limits.vram_priority",
+    "trust.require_signed",
+    "trust.public_key",
+    "trust.bundle",
+    "request_defaults.enable_thinking",
+    "request_defaults.preserve_thinking",
+    "request_defaults.reasoning_effort",
+    "request_defaults.confirm_below",
+];
+
+const HARNESS: &str = "sent by the harness with each request, if it sends it; Runner takes or refuses it then";
+
+fn option(available: &str, reason: Option<String>) -> Value {
+    json!({"available": available, "reason": reason})
+}
+
+/// Which options the selected Runner and the model offer for `profile`, from one fit with its own words, and what
+/// a start of it would be refused for now. Starts nothing, writes nothing, and asks nothing of the network.
+pub fn options(paths: &Paths, env: &Env, limits: &Limits, profile: &Profile, revision: Option<u64>) -> Result<Value, ApiError> {
+    use crate::profile::DraftSource;
+    // What would stop a start before any question: no Runner to run, or no model file. Said as the start says it.
+    let mut stops: Option<Value> = None;
+    let (version, raw, why): (Option<String>, Option<Value>, Option<String>) =
+        match fit_runner(paths, env, limits, profile.min_runner.as_deref()) {
+            Err(NoRunner::Error(e)) => return Err(e),
+            Err(NoRunner::Missing(m, rv)) => {
+                let field = if m.code == "runner_too_old" { "min_runner" } else { "runner" };
+                stops = Some(json!({"field": field, "code": m.code, "reason": m.message}));
+                (rv, None, Some(m.message))
+            }
+            Ok((binary, version)) => {
+                if !profile.model_path().is_file() {
+                    let why = format!("there is no model file at {}", profile.model_path().display());
+                    stops = Some(json!({"field": "model.path", "code": "model_not_found", "reason": why}));
+                    (Some(version), None, Some(why))
+                } else {
+                    match run_fit(&binary, profile.fit_arguments(), env, &profile.environment(), limits, &version, &|| false)? {
+                        Ok(raw) => (Some(version), Some(raw), None),
+                        Err(m) => (Some(version), None, Some(m.message)),
+                    }
+                }
+            }
+        };
+    let unknown = |what: &str| {
+        let why = why.clone().unwrap_or_else(|| "the fit did not say".into());
+        option("unknown", Some(format!("{what}: {why}")))
+    };
+    let raw_model = raw.as_ref().map(|r| &r["model"]).filter(|m| m["architecture"].is_string());
+    let arch = raw_model.and_then(|m| m["architecture"].as_str()).unwrap_or("");
+    // What the gates say of the profile as it is, and of each choice a field could take instead.
+    let gate_of = |field: &str| -> Option<String> {
+        let raw = raw.as_ref()?;
+        gates(profile, raw).into_iter().find(|(f, _)| *f == field).map(|(_, why)| why)
+    };
+    let mut fields = vec![];
+    for field in FIELDS {
+        let mut entry = match field {
+            "model.path" if profile.model_path().is_file() => option("yes", None),
+            "model.path" => option("no", Some(format!("there is no model file at {}", profile.model_path().display()))),
+            "server.context" => {
+                let mut e = option("yes", None);
+                e["choices"] =
+                    json!([{"value": "fixed", "available": "yes", "reason": null}, {"value": "auto", "available": "yes", "reason": null}]);
+                e
+            }
+            "server.kv" => {
+                let flat = raw.as_ref().map(|r| &r["estimate"]["kv_flat_bytes"]).filter(|f| f.is_object());
+                let mut choices = vec![json!({"value": "auto", "available": "yes", "reason": null})];
+                for k in KV_ORDER {
+                    let c = match flat {
+                        None => unknown("the cache formats this model takes are not known"),
+                        Some(f) => match f.get(k) {
+                            Some(Value::Null) => option("no", Some(format!("Runner has no {k} cache for this model"))),
+                            Some(_) => option("yes", None),
+                            None => {
+                                let own: Vec<&str> = f.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+                                option(
+                                    "unknown",
+                                    Some(format!(
+                                        "Runner sizes a cache of its own for {arch} ({}), and its fit does not say how it takes {k}",
+                                        own.join(", ")
+                                    )),
+                                )
+                            }
+                        },
+                    };
+                    choices.push(json!({"value": k, "available": c["available"], "reason": c["reason"]}));
+                }
+                let mut e = option("yes", None);
+                e["choices"] = json!(choices);
+                e
+            }
+            "server.idle_unload_s" if profile.slots() > 1 => option("no", Some("works with one slot only".into())),
+            "server.gpu" => {
+                let mut e = option("yes", None);
+                e["choices"] = json!(["auto", "off", "layers"].map(|v| json!({"value": v, "available": "yes", "reason": null})));
+                e
+            }
+            "server.cpu_moe" => {
+                let mut e = if profile.is_cpu_only() {
+                    option("no", Some("places expert banks beside a GPU, and gpu is off".into()))
+                } else if raw_model.is_none() {
+                    unknown("whether the model has expert banks")
+                } else {
+                    let sparse = raw_model.is_some_and(|m| m["sparse"] == json!(true) && m["experts"].as_i64().is_some_and(|n| n > 0));
+                    let gpu = raw.as_ref().is_some_and(|r| !r["machine"]["gpu"].is_null());
+                    if arch == "nemochonk" {
+                        option("no", Some("NemoChonk places its experts by a plan of its own and does not read --cpu-moe".into()))
+                    } else if !sparse {
+                        option("no", Some("this model has no expert banks to keep on the CPU".into()))
+                    } else if !gpu {
+                        option("no", Some("Runner sees no GPU here, so the expert banks are on the CPU already".into()))
+                    } else {
+                        option("yes", None)
+                    }
+                };
+                let a = e["available"].clone();
+                e["choices"] = json!(["all", "auto", "layers"].map(|v| json!({"value": v, "available": a, "reason": null})));
+                e
+            }
+            "server.lora" if profile.has_adapters() => option("no", Some("excludes server.adapters".into())),
+            "server.lora" => option(
+                "unknown",
+                Some("Runner checks an adapter against the model when it loads it, and refuses the load if it does not match".into()),
+            ),
+            "server.adapters" if profile.has_lora() => option("no", Some("excludes server.lora".into())),
+            "server.adapters" if !profile.is_cpu_only() => option("no", Some("Runner applies them on the CPU only: set gpu to off".into())),
+            "server.draft" => {
+                let declared = raw_model.and_then(|m| m["nextn_blocks_declared"].as_i64());
+                let mtp = match (raw_model, declared) {
+                    (None, _) => unknown("whether the model has a predictor block"),
+                    (_, _) if arch == "inkling2_loop" => {
+                        option("no", Some("Runner drafts from no predictor block of Inkling 2 Mini".into()))
+                    }
+                    (_, Some(1)) => match profile.draft().map(|d| &d.source) {
+                        Some(DraftSource::Mtp) => {
+                            gate_of("server.draft").map_or_else(|| option("yes", None), |why| option("no", Some(why)))
+                        }
+                        _ => option("yes", None),
+                    },
+                    (_, n) => option(
+                        "no",
+                        Some(format!(
+                            "Runner drafts from exactly one predictor block of the model, and this one declares {}",
+                            n.unwrap_or(0)
+                        )),
+                    ),
+                };
+                let mtp_file = match (raw_model, declared) {
+                    (None, _) => unknown("whether the model has a predictor block"),
+                    (_, _) if arch == "inkling2_loop" || arch == "nemochonk" => {
+                        option("no", Some(format!("Runner takes no predictor head from another file for {arch}")))
+                    }
+                    (_, Some(n)) if n != 0 => {
+                        option("no", Some("the model carries a predictor block of its own: the source is mtp".into()))
+                    }
+                    _ => match profile.draft().map(|d| &d.source) {
+                        Some(DraftSource::MtpFile(_)) => {
+                            gate_of("server.draft").map_or_else(|| option("yes", None), |why| option("no", Some(why)))
+                        }
+                        _ => option("unknown", Some("Runner checks the head's file against the model when it is asked with it".into())),
+                    },
+                };
+                let model = option(
+                    "unknown",
+                    Some("Runner checks a draft model when it loads it, and goes on without it when it does not match".into()),
+                );
+                let lookup = option("yes", None);
+                let choices: Vec<Value> = [("model", model), ("mtp", mtp), ("mtp_file", mtp_file), ("lookup", lookup)]
+                    .into_iter()
+                    .map(|(v, c)| json!({"value": v, "available": c["available"], "reason": c["reason"]}))
+                    .collect();
+                let mut e = option("yes", None);
+                e["choices"] = json!(choices);
+                e
+            }
+            "server.inkling2_cuda" if raw_model.is_none() => unknown("the model's architecture"),
+            "server.inkling2_cuda" if arch != "inkling2_loop" => option(
+                "no",
+                Some(format!("Runner reads {} for Inkling 2 Mini only, and this model is {arch}", crate::profile::INKLING2_CUDA)),
+            ),
+            "limits.reserve_ram_pct" if raw_model.is_none() => unknown("the model's architecture"),
+            "limits.reserve_ram_pct" if arch == "inkling2_loop" => {
+                option("no", Some("Runner applies no RAM reserve to Inkling 2 Mini".into()))
+            }
+            "trust.require_signed" | "trust.bundle" => option("yes", Some("needs trust.public_key".into())),
+            "request_defaults.reasoning_effort" => {
+                let mut e = option("unknown", Some(HARNESS.into()));
+                e["choices"] = json!(
+                    ["none", "minimal", "low", "medium", "high", "xhigh", "max", "off"]
+                        .map(|v| json!({"value": v, "available": "unknown", "reason": null}))
+                );
+                e
+            }
+            f if f.starts_with("request_defaults.") => option("unknown", Some(HARNESS.into())),
+            _ => option("yes", None),
+        };
+        if entry.get("choices").is_none() {
+            entry["choices"] = Value::Null;
+        }
+        let mut row = json!({"field": field});
+        for k in ["available", "reason", "choices"] {
+            row[k] = entry[k].clone();
+        }
+        fields.push(row);
+    }
+    // What a start would be refused for now, as the start asks it: the same gates, or the same "could not be
+    // checked" when the fit cannot answer.
+    let problems: Vec<Value> = match (&raw, stops) {
+        (_, Some(stop)) => vec![stop],
+        (Some(raw), None) => {
+            gates(profile, raw).into_iter().map(|(f, why)| json!({"field": f, "code": "option_unavailable", "reason": why})).collect()
+        }
+        (None, None) => {
+            let why = why.clone().unwrap_or_default();
+            let mut names = profile.gated();
+            if profile.context_is_auto() {
+                names.insert(0, "server.context");
+            }
+            names
+                .into_iter()
+                .take(1)
+                .map(|f| json!({"field": f, "code": "option_unavailable", "reason": format!("could not be checked: {why}")}))
+                .collect()
+        }
+    };
+    let model = raw_model.map(|m| {
+        json!({"architecture": m["architecture"], "layers": m["layers"], "experts": m["experts"],
+            "nextn_blocks_declared": m["nextn_blocks_declared"],
+            "trained_context": raw.as_ref().map_or(Value::Null, |r| r["context"]["trained"].clone())})
+    });
+    let fit_answer = raw.as_ref().map(|r| interpret_fit_v1(Value::Null, String::new(), vec![], r.clone())["answer"].clone());
+    Ok(json!({
+        "profile_id": profile.profile_id,
+        "revision": revision,
+        "runner_version": version,
+        "model": model,
+        "fit_answer": fit_answer,
+        "fields": fields,
+        "problems": problems,
+    }))
+}
+
 // ------------------------------------------------------------ before a download
 
 /// A model on the Hub, and the settings that change the answer.

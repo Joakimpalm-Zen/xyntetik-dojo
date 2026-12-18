@@ -499,6 +499,18 @@ impl Profile {
         self.server.slots.unwrap_or(1)
     }
 
+    pub fn has_lora(&self) -> bool {
+        self.set.lora.is_some()
+    }
+
+    pub fn has_adapters(&self) -> bool {
+        !self.set.adapters.is_empty()
+    }
+
+    pub fn idle_unload_set(&self) -> bool {
+        self.server.idle_unload_s.is_some()
+    }
+
     pub fn cpu_moe(&self) -> Option<&CpuMoe> {
         self.set.cpu_moe.as_ref()
     }
