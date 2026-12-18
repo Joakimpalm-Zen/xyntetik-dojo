@@ -29,6 +29,30 @@ import Testing
     }
 
     // MARK: reading an answer
+    @Test func rolesAndPausesStayVisibleWithoutLeakingAddresses() throws {
+        var result = try #require(Self.status() as? [String: Any])
+        var instances = try #require(result["instances"] as? [[String: Any]])
+        instances[0]["state"] = "stopped"
+        instances[0]["pause"] = ["since": "last night", "release": ["message": "GPU measurement unavailable"]]
+        result["instances"] = instances
+        result["roles"] = [
+            "roles": ["primary": ["profile_id": "local"], "helper": NSNull()],
+            "harness_roles": ["pi": "primary", "deshi": "helper"]
+        ] as [String: Any]
+        let read = try RunnerControl.read(Self.answer(result), exit: 0)
+        let text = RunnerControl.text(read)
+        #expect(text.contains("Primary: local"))
+        #expect(text.contains("Helper: uses Primary"))
+        #expect(text.contains("Deshi: helper"))
+        #expect(text.contains("worker: paused"))
+        #expect(text.contains("GPU measurement unavailable"))
+        instances[0]["state"] = "draining"
+        result["instances"] = instances
+        let waiting = try RunnerControl.read(Self.answer(result), exit: 0)
+        #expect(RunnerControl.text(waiting).contains("worker: draining"))
+        #expect(!RunnerControl.text(waiting).contains("worker: paused"))
+    }
+
 
     @Test func theContractsStatusIsRead() throws {
         guard case .status(let status) = RunnerControl.read(try Self.answer(Self.status()), exit: 0) else {

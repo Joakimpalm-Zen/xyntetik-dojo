@@ -379,7 +379,7 @@ struct Watch {
 }
 
 fn watch(sup: &Arc<Supervisor>, v: Value, out: &mut Stream) -> Result<(), ApiError> {
-    let topics = params::<Watch>(v)?.topics.unwrap_or(vec![Topic::Instance, Topic::Operation, Topic::Endpoint]);
+    let topics = params::<Watch>(v)?.topics.unwrap_or(vec![Topic::Instance, Topic::Operation, Topic::Endpoint, Topic::Role]);
     let gone = out.gone.clone();
     sup.watch(&topics, &|| !gone.load(SeqCst), &mut |told| match told {
         Told::First(status) => write(&out.writer, &answer(out.id.as_deref(), &Ok(status))).is_ok(),
@@ -437,6 +437,19 @@ struct Stop {
     instance_id: String,
     when: Option<When>,
     drain_timeout_s: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PauseInstance {
+    instance_id: String,
+    when: Option<When>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResumeInstance {
+    instance_id: String,
 }
 
 #[derive(Deserialize)]
@@ -502,6 +515,8 @@ fn params<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ApiError> {
 fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy) -> Result<Value, ApiError> {
     match op {
         "status" => params::<Nothing>(v).and_then(|_| sup.status()),
+        "role.resolve" => sup.resolve_role(params(v)?, by),
+        op if op.starts_with("role.") => sup.role_request(params(json!({"op":op,"params":v}))?),
         op if op.starts_with("profile.") => sup.profile_request(params(json!({"op":op,"params":v}))?),
         "instance.list" => {
             params::<Nothing>(v)?;
@@ -517,6 +532,14 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy) -> Result
             let drain = p.drain_timeout_s.map(|s| Duration::from_secs(s.into()));
             let now = matches!(p.when, Some(When::Now));
             Ok(json!(sup.stop_for(kind, &p.instance_id, now, drain, by)?))
+        }
+        "instance.pause" => {
+            let p: PauseInstance = params(v)?;
+            Ok(json!(sup.pause(&p.instance_id, matches!(p.when, Some(When::Now)))?))
+        }
+        "instance.resume" => {
+            let p: ResumeInstance = params(v)?;
+            Ok(json!(sup.resume(&p.instance_id, by)?))
         }
         "instance.remove" => sup.remove(&params::<Remove>(v)?.instance_id).map(|_| json!({})),
         "operation.get" => {

@@ -53,6 +53,7 @@ public enum RunnerControl {
         public let runnerVersion: String?
         public let warnings: [String]
         public let failure: String?
+        public var release: String? = nil
     }
 
     public struct Endpoint: Equatable, Sendable {
@@ -68,6 +69,7 @@ public enum RunnerControl {
         public let supervisor: Supervisor
         public let instances: [Instance]
         public let endpoints: [Endpoint]
+        public var roleLines: [String] = []
     }
 
     /// What a look found. Each is its own case, so that no shell has to guess which of them an empty list is.
@@ -201,14 +203,15 @@ public enum RunnerControl {
             supervisor: Supervisor(version: shown(supervisor.version), pid: supervisor.pid, startedAt: shown(supervisor.started_at),
                                    warnings: (supervisor.warnings ?? []).map(shown)),
             instances: (result.instances ?? []).map { i in
-                Instance(name: shown(i.name), state: shown(i.state), startedBy: shown(i.started_by), profile: i.profile.map(shown),
+                Instance(name: shown(i.name), state: i.pause != nil && i.state == "stopped" ? "paused" : shown(i.state), startedBy: shown(i.started_by), profile: i.profile.map(shown),
                          model: i.resident_model.map(shown), address: i.url_here.map(shown), runnerVersion: i.runner_version.map(shown),
-                         warnings: (i.warnings ?? []).map(shown), failure: (i.failure?.message).map(shown))
+                         warnings: (i.warnings ?? []).map(shown), failure: (i.failure?.message).map(shown),
+                         release: (i.pause?.release?.message).map(shown))
             },
             endpoints: (result.endpoints ?? []).map { e in
                 Endpoint(name: shown(e.name), address: shown(e.url), reachable: e.reachable, server: e.server.map(shown),
                          runnerVersion: e.runner_version.map(shown), model: e.resident_model.map(shown))
-            }))
+            }, roleLines: (result.roles?.lines ?? []).map(shown)))
     }
 
     // The answer as the control plane writes it. Its names are the contract's, and what this Dojo does not
@@ -229,9 +232,10 @@ public enum RunnerControl {
             let supervisor: Supervisor?
             let instances: [Instance]?
             let endpoints: [Endpoint]?
+            let roles: Choices?
 
             enum Keys: String, CodingKey {
-                case supervisor, instances, endpoints
+                case supervisor, instances, endpoints, roles
             }
 
             init(from decoder: Decoder) throws {
@@ -240,6 +244,7 @@ public enum RunnerControl {
                 supervisor = try fields.decodeIfPresent(Supervisor.self, forKey: .supervisor)
                 instances = try fields.decodeIfPresent([Instance].self, forKey: .instances)
                 endpoints = try fields.decodeIfPresent([Endpoint].self, forKey: .endpoints)
+                roles = try fields.decodeIfPresent(Choices.self, forKey: .roles)
             }
         }
 
@@ -250,7 +255,37 @@ public enum RunnerControl {
             let warnings: [String]?
         }
 
+        struct Choices: Decodable {
+            struct Binding: Decodable {
+                let profile_id: String?
+                let endpoint_id: String?
+                var name: String? { profile_id ?? endpoint_id }
+            }
+            struct Targets: Decodable {
+                let primary: Binding?
+                let helper: Binding?
+            }
+            struct Defaults: Decodable {
+                let pi: String
+                let deshi: String
+            }
+            let roles: Targets?
+            let harness_roles: Defaults?
+            let error: Refusal?
+            var lines: [String] {
+                if let error { return ["Cannot read roles: \(error.message)"] }
+                guard let roles, let defaults = harness_roles else { return [] }
+                return ["Primary: \(roles.primary?.name ?? "not set")    Helper: \(roles.helper?.name ?? "uses Primary")",
+                        "Pi: \(defaults.pi)    Deshi: \(defaults.deshi)"]
+            }
+        }
+
         struct Instance: Decodable {
+            struct Pause: Decodable {
+                struct Release: Decodable { let message: String }
+                let release: Release?
+            }
+            let pause: Pause?
             let name: String
             let state: String
             let started_by: String
@@ -310,6 +345,7 @@ public enum RunnerControl {
         case .status(let status):
             let s = status.supervisor
             var rows = [Line("Runner supervisor \(s.version), process \(s.pid), running since \(s.startedAt).")]
+            rows += status.roleLines.map { Line($0) }
             rows += s.warnings.map { Line("Supervisor warning: \($0).", warns: true) }
             rows.append(Line(status.instances.isEmpty ? "It manages no Runner." : "Runners it manages: \(status.instances.count)."))
             for i in status.instances {
@@ -320,6 +356,7 @@ public enum RunnerControl {
                 if let version = i.runnerVersion { parts.append("Runner \(version)") }
                 parts.append(startedBy(i.startedBy))
                 rows.append(Line("\(i.name): \(parts.joined(separator: ", "))."))
+                if let release = i.release { rows.append(Line(release)) }
                 if let failure = i.failure { rows.append(Line("\(i.name) failed: \(failure)", warns: true)) }
                 rows += i.warnings.map { Line("\(i.name) warning: \($0).", warns: true) }
             }

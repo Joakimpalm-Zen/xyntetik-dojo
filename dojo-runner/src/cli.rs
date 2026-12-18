@@ -18,11 +18,17 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   start NAME [--profile P] [--port N] [--no-wait]
   stop NAME [--now] [--drain-timeout S] [--no-wait]
   restart NAME [--now] [--drain-timeout S] [--no-wait]
+  pause NAME [--now] [--no-wait]
+  resume NAME [--no-wait]
   remove NAME                    take a stopped instance off the list, with its logs
   logs NAME [--lines N] [--follow]
   watch                          everything that changes, until you stop it
   op ID [--wait]                 one operation
   cancel ID                      take an operation back
+  role list | clear helper
+  role resolve ROLE_OR_HARNESS    get its address, or the operation starting it
+  role set ROLE --profile P      point primary or helper at a profile, or use --endpoint E
+  role default HARNESS ROLE      default role for pi or deshi
   profile list | show P | resolve P
   profile save FILE              create or update from JSON with the current revision
   profile set P KEY=VALUE ...    edit named model or server settings
@@ -56,7 +62,7 @@ impl Args {
             match w.as_str() {
                 "--json" => a.json = true,
                 "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" => a.flags.push(w),
-                "--profile" | "--port" | "--drain-timeout" | "--name" | "--lines" => {
+                "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" => {
                     let v = all.next().ok_or(format!("{w} needs a value"))?;
                     a.values.push((w, v));
                 }
@@ -103,6 +109,15 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
         }
         ["stop", _] => stop("instance.stop"),
         ["restart", _] => stop("instance.restart"),
+        ["pause", name] => {
+            a.only(&["--now", "--no-wait"])?;
+            let when = if a.has("--now") { "now" } else { "idle" };
+            Ok(("instance.pause", json!({"instance_id": name, "when": when}), wait))
+        }
+        ["resume", name] => {
+            a.only(&["--no-wait"])?;
+            Ok(("instance.resume", json!({"instance_id": name}), wait))
+        }
         ["remove", name] => a.only(&[]).map(|_| ("instance.remove", json!({"instance_id": name}), false)),
         ["logs", name] => {
             a.only(&["--lines", "--follow"])?;
@@ -110,6 +125,28 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
         }
         ["watch"] => a.only(&[]).map(|_| ("watch", json!({}), false)),
         ["cancel", id] => a.only(&[]).map(|_| ("operation.cancel", json!({"operation_id": id}), false)),
+        ["role", "resolve", who] => {
+            a.only(&[])?;
+            let params = if matches!(*who, "pi" | "deshi") { json!({"harness":who}) } else { json!({"role":who}) };
+            Ok(("role.resolve", params, false))
+        }
+        ["role", "list"] => a.only(&[]).map(|_| ("role.list", json!({}), false)),
+        ["role", "set", role] => {
+            a.only(&["--profile", "--endpoint", "--revision"])?;
+            Ok((
+                "role.set",
+                json!({"role":role,"profile_id":a.value("--profile"),"endpoint_id":a.value("--endpoint"),"base_revision":a.number("--revision")?}),
+                false,
+            ))
+        }
+        ["role", "clear", role] => {
+            a.only(&["--revision"])?;
+            Ok(("role.clear", json!({"role":role,"base_revision":a.number("--revision")?}), false))
+        }
+        ["role", "default", harness, role] => {
+            a.only(&["--revision"])?;
+            Ok(("role.default", json!({"role":role,"harness":harness,"base_revision":a.number("--revision")?}), false))
+        }
         ["profile", "list"] => a.only(&[]).map(|_| ("profile.list", json!({}), false)),
         ["profile", verb @ ("show" | "resolve" | "delete"), id] => {
             a.only(&[])?;
@@ -311,6 +348,10 @@ fn operation(v: &Value) -> String {
             v["progress"]["total_bytes"].as_u64().map_or("?".into(), |n| (n / 1_000_000).to_string())
         );
     }
+    if let Some(waiting) = v["waiting_for"].as_array().filter(|w| !w.is_empty()) {
+        let names: Vec<_> = waiting.iter().map(word).collect();
+        t += &format!(", waiting for {}", names.join(", "));
+    }
     if let Some(m) = v["error"]["message"].as_str() {
         t += &format!(": {m}");
     }
@@ -321,6 +362,7 @@ fn describe_event(e: &Value) -> String {
     let v = &e["data"];
     match e["event"].as_str().unwrap_or_default() {
         "log" => log_lines(v),
+        "role" => describe("role.list", v),
         "operation" => operation(v),
         "instance" => describe("", &json!({"instances": [v]})),
         "endpoint" => describe("", &json!({"endpoints": [v]})),
@@ -335,7 +377,9 @@ fn describe(op: &str, v: &Value) -> String {
         Some(all) => format!("checked: {}", all.iter().map(word).collect::<Vec<_>>().join(", ")),
     };
     match op {
-        op if op.starts_with("profile.") => return format!("{}\n", serde_json::to_string_pretty(v).unwrap_or_default()),
+        op if op.starts_with("profile.") || op.starts_with("role.") => {
+            return format!("{}\n", serde_json::to_string_pretty(v).unwrap_or_default());
+        }
         "instance.logs" => return log_lines(v),
         "version.check" => {
             let have = if v["installed"] == json!(true) { "installed" } else { "not installed" };
@@ -355,14 +399,22 @@ fn describe(op: &str, v: &Value) -> String {
         t += "warning: ~/.dojo is on a network file system. Do not run Dojo for this account on two machines at once\n";
     }
     for i in v["instances"].as_array().into_iter().flatten() {
+        let paused = !i["pause"].is_null();
+        let state = if paused && i["state"] == json!("stopped") { "PAUSED".to_string() } else { word(&i["state"]).to_uppercase() };
         t += &format!(
             "{:<16} {:<9} {:<28} {:<24} {}\n",
             word(&i["name"]),
-            word(&i["state"]).to_uppercase(),
+            state,
             word(&i["resident_model"]),
             word(&i["url_here"]),
             word(&i["runner_version"])
         );
+        if let Some(since) = i["pause"]["since"].as_str() {
+            match i["pause"]["release"]["message"].as_str() {
+                Some(m) => t += &format!("                 paused since {since}: {m}\n"),
+                None => t += &format!("                 paused since {since}\n"),
+            }
+        }
         if let Some(m) = i["failure"]["message"].as_str() {
             t += &format!("                 {m} ({})\n", word(&i["failure"]["code"]));
         }
@@ -425,6 +477,12 @@ fn supervise(paths: Paths) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_refuses_an_unsupported_fit_override() {
+        let parsed = super::Args::parse(["resume", "local", "--force"].into_iter().map(String::from));
+        assert!(parsed.and_then(|a| super::request(&a)).is_err());
+    }
 
     #[test]
     fn the_list_says_why_an_instance_has_another_owner() {

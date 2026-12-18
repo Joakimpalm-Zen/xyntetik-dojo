@@ -28,7 +28,7 @@ pub fn fake_runner() -> PathBuf {
 /// the command line of each. This form of `ps` is the same on Linux and macOS. There `pgrep -a` means something
 /// else, and what follows the first `=` in one `-o` is all heading, so each column has an `-o` of its own.
 pub fn children(parent: &str) -> Vec<(String, String)> {
-    let o = guard::tool("ps").args(["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "command="]).output().unwrap();
+    let o = guard::output(guard::tool("ps").args(["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "command="]));
     children_in(&String::from_utf8_lossy(&o.stdout), o.status.success(), parent).unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -113,7 +113,11 @@ impl Home {
     }
 
     pub fn outside(&self) -> Outside {
-        Outside { runner: self.source.clone(), around: guard::env(self.dir.path(), &self.paths.run) }
+        Outside {
+            runner: self.source.clone(),
+            around: guard::env(self.dir.path(), &self.paths.run),
+            memory: dojo_runner::supervisor::MemoryProbe::none(),
+        }
     }
 
     pub fn supervisor(&self) -> Arc<Supervisor> {

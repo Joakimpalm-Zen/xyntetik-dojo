@@ -256,6 +256,39 @@ fn a_runner_that_survived_its_supervisor_is_listed_and_can_be_stopped() {
     assert_eq!(b.instance("a")["state"], json!("stopped"));
 }
 
+/// The first supervisor must really be gone. Two in-process supervisors bypass the
+/// records lock and race to replace managed.json when the old child exits.
+#[test]
+fn the_next_supervisor_can_pause_an_orphan_and_resume_on_the_same_port() {
+    let b = Desk::new(Home::new());
+    b.h.profile("orp", json!({"ignore_parent": true}), json!({}));
+    assert_eq!(b.json(&["start", "orp", "--profile", "orp"]).0, 0);
+    let initial = b.instance("orp");
+    let (runner, port) = (pid_of(&initial), initial["port"].as_u64().unwrap());
+    let first = b.supervisor_pid();
+    b.signal(first, nix::sys::signal::Signal::SIGKILL);
+    until("the first supervisor is gone", S5, || !alive(first));
+    let orphan = b.instance("orp");
+    assert_ne!(b.supervisor_pid(), first);
+    assert_eq!(orphan["failure"]["code"], "orphan");
+    assert_eq!(pid_of(&orphan), runner);
+    assert!(alive(runner));
+    let (code, pause) = b.json(&["pause", "orp"]);
+    assert_eq!((code, pause["phase"].as_str()), (0, Some("done")), "{:?}", pause["code"]);
+    assert!(!alive(runner));
+    let paused = b.instance("orp");
+    assert_eq!(paused["state"], "stopped");
+    assert_eq!(paused["pause"]["port"], port);
+    let (code, resume) = b.json(&["resume", "orp"]);
+    assert_eq!((code, resume["phase"].as_str()), (0, Some("done")), "{:?}", resume["code"]);
+    let resumed = b.instance("orp");
+    assert_eq!(resumed["state"], "serving");
+    assert_eq!(resumed["port"], port);
+    assert_eq!(resumed["pause"], Value::Null);
+    assert_ne!(pid_of(&resumed), runner);
+    assert!(alive(pid_of(&resumed)));
+}
+
 #[test]
 fn a_recorded_pid_that_is_another_process_now_is_left_alone() {
     let b = Desk::new(Home::new());
@@ -1178,4 +1211,45 @@ fn profile_commands_keep_revisions_and_reject_stale_or_invalid_edits() {
     assert_eq!(d.json(&["profile", "delete", "sample"]).0, 0);
     assert!(!stored.exists());
     assert_eq!(d.json(&["profile", "show", "sample"]).1["code"], "not_found");
+}
+
+#[test]
+fn roles_are_persistent_and_only_reference_known_targets() {
+    let h = Home::new();
+    h.profile("one", json!({}), json!({}));
+    h.profile("two", json!({}), json!({}));
+    let d = Desk::new(h);
+    let list = || d.json(&["role", "list"]).1;
+    let empty = list();
+    assert_eq!(d.json(&["role", "resolve", "pi"]).1["code"], "role_not_set");
+    assert_eq!(empty["revision"], 0);
+    assert_eq!(empty["harness_roles"]["deshi"], "primary");
+    let set = ["role", "set", "primary", "--profile", "one"];
+    assert_eq!(d.json(&set).1["revision"], 1);
+    assert_eq!(d.json(&["role", "default", "deshi", "helper"]).0, 0);
+    assert_eq!(d.json(&["role", "set", "helper", "--profile", "two"]).0, 0);
+    let had = list();
+    assert_eq!(had["revision"], 3);
+    assert_eq!(had["roles"]["primary"]["profile_id"], "one");
+    assert_eq!(had["roles"]["helper"]["profile_id"], "two");
+    assert_eq!(had["harness_roles"]["deshi"], "helper");
+    assert_eq!(had["harness_roles"]["pi"], "primary");
+    assert_eq!(d.json(&["status"]).1["roles"], had);
+    assert_eq!(d.json(&["profile", "delete", "one"]).1["code"], "profile_in_use");
+    for args in [
+        &["role", "clear", "primary"][..],
+        &["role", "default", "other", "helper"],
+        &["role", "set", "helper", "--profile", "missing"],
+        &["role", "set", "primary", "--endpoint", "unknown"],
+        &["role", "set", "primary", "--profile", "two", "--revision", "1"],
+    ] {
+        assert_ne!(d.run(args).status.code(), Some(0));
+        assert_eq!(list(), had);
+    }
+    assert_eq!(d.json(&["shutdown"]).0, 0);
+    assert_eq!(list(), had);
+    assert_eq!(d.json(&["role", "clear", "helper"]).0, 0);
+    assert_eq!(list()["roles"]["helper"], Value::Null);
+    assert_eq!(d.json(&["profile", "delete", "two"]).0, 0);
+    assert_eq!(d.json(&["list"]).1["instances"], json!([]));
 }

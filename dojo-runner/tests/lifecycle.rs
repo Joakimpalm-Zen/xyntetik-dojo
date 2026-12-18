@@ -1081,3 +1081,52 @@ fn profiles_are_serialized_and_an_instance_keeps_its_profile() {
     delete().unwrap();
     assert!(!h.paths.profiles().join("a.json").exists());
 }
+
+#[test]
+fn two_harnesses_share_a_start_and_role_changes_leave_them_running() {
+    use dojo_runner::roles::{Harness, Request, Resolve, Role};
+    let mut h = Home::new();
+    h.profile("one", json!({"load_ms":400}), json!({}));
+    h.profile("two", json!({}), json!({}));
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    h.limits.ports_managed = port..=port;
+    let s = h.supervisor();
+    let bind = |role, id: &str| {
+        s.role_request(Request::Set { role, profile_id: Some(id.into()), endpoint_id: None, base_revision: None }).unwrap()
+    };
+    bind(Role::Primary, "one");
+    s.role_request(Request::Default { role: Role::Helper, harness: Harness::Deshi, base_revision: None }).unwrap();
+    let resolve = |harness| s.resolve_role(Resolve { role: None, harness: Some(harness) }, StartedBy::Cli).unwrap();
+    let (a, b) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| resolve(Harness::Pi));
+        let second = resolve(Harness::Deshi);
+        (first.join().unwrap(), second)
+    });
+    assert_eq!(b["role"], "helper");
+    assert_eq!(b["effective_role"], "primary");
+    assert!(a["url"].is_null() && b["url"].is_null());
+    assert_eq!(a["instance_id"], b["instance_id"]);
+    assert_eq!(a["wait"], b["wait"]);
+    assert_eq!(s.operation(a["wait"].as_str().unwrap(), true).unwrap().phase, Phase::Done);
+    assert_eq!(a["instance_id"], instance(&s, "one").instance_id);
+    let running = resolve(Harness::Pi);
+    assert!(running["url"].is_string() && running["wait"].is_null());
+    bind(Role::Helper, "one");
+    let helper = resolve(Harness::Deshi);
+    assert_eq!(helper["effective_role"], "helper");
+    assert_eq!(running["url"], helper["url"]);
+    let pid = instance(&s, "one").pid;
+    bind(Role::Primary, "two");
+    assert_eq!(s.instances().unwrap().len(), 1);
+    assert_eq!(instance(&s, "one").pid, pid);
+    assert_eq!(resolve(Harness::Deshi)["url"], running["url"]);
+    let pause = s.pause("one", false).unwrap();
+    let blocked = || s.resolve_role(Resolve { role: Some(Role::Helper), harness: None }, StartedBy::Cli).unwrap_err().code;
+    assert_eq!(blocked(), Code::RolePaused);
+    assert_eq!(done(&s, &pause).phase, Phase::Done);
+    assert_eq!(blocked(), Code::RolePaused);
+    assert_eq!(instance(&s, "one").pid, None);
+    assert_eq!(done(&s, &s.resume("one", StartedBy::Cli).unwrap()).phase, Phase::Done);
+    assert_eq!(resolve(Harness::Deshi)["url"], running["url"]);
+    done(&s, &s.stop(Kind::Stop, "one", true, None).unwrap());
+}

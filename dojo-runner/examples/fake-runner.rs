@@ -22,6 +22,8 @@ struct Server {
     slots: u64,
     pid: u64,
     context: u64,
+    rss_bytes: Option<u64>,
+    phys_footprint_bytes: Option<u64>,
 }
 
 fn main() {
@@ -52,6 +54,8 @@ fn main() {
         slots: value("--parallel").map_or(1, |v| v.parse().unwrap()),
         pid: how["pid"].as_u64().unwrap_or(std::process::id().into()),
         context: value("-c").map_or(4096, |v| v.parse().unwrap()),
+        rss_bytes: how["rss_bytes"].as_u64(),
+        phys_footprint_bytes: how["phys_footprint_bytes"].as_u64(),
     });
     std::thread::spawn(move || {
         loop {
@@ -114,6 +118,12 @@ fn answer(s: &Server, mut stream: TcpStream) {
             }
             if s.loading.load(SeqCst) {
                 h["requests"] = json!([{"phase": "loading"}]);
+            }
+            if let Some(rss) = s.rss_bytes {
+                h["rss_bytes"] = json!(rss);
+            }
+            if let Some(fp) = s.phys_footprint_bytes {
+                h["phys_footprint_bytes"] = json!(fp);
             }
             h
         }

@@ -13,6 +13,7 @@ pub mod process;
 pub mod profile;
 pub mod profiles;
 pub mod releases;
+pub mod roles;
 pub mod server;
 pub mod setup;
 pub mod supervisor;
