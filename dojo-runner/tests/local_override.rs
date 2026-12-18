@@ -88,6 +88,9 @@ fn primary_serves_the_override_and_shows_and_keeps_nothing_private() {
     let status = s.status().unwrap();
     assert_eq!(status["local_override"]["state"], "active", "{status}");
     holds_no_secret("status", &status.to_string());
+    let roles = s.role_request(Request::List {}).unwrap();
+    assert_eq!(roles, status["roles"]);
+    assert_eq!(roles["local_override"], json!({"state": "active"}));
     holds_no_secret("the records", &std::fs::read_to_string(h.paths.managed()).unwrap());
     holds_no_secret("the events", &std::fs::read_to_string(h.paths.logs().join("events.jsonl")).unwrap_or_default());
 

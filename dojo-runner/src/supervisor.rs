@@ -3113,7 +3113,8 @@ impl Supervisor {
             st.roles = crate::roles::Stored(Ok(next));
             self.changed.notify_all();
         }
-        Ok(st.roles.status())
+        // The same object as status and the watch give for the roles.
+        Ok(self.roles_view(&st))
     }
 
     pub fn import_previous(&self) -> Result<Value, ApiError> {

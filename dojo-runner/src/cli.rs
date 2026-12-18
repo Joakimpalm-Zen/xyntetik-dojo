@@ -568,6 +568,12 @@ fn describe(op: &str, v: &Value) -> String {
     if v["supervisor"]["warnings"].as_array().is_some_and(|w| w.contains(&json!("home_on_network"))) {
         t += "warning: ~/.dojo is on a network file system. Do not run Dojo for this account on two machines at once\n";
     }
+    match v["local_override"]["state"].as_str() {
+        Some("active") => t += "Primary: local override active\n",
+        Some("invalid") => t += "Primary: local override invalid. Check the local file before starting.\n",
+        Some("saved") => t += "Primary: local override off\n",
+        _ => {}
+    }
     for i in v["instances"].as_array().into_iter().flatten() {
         let paused = !i["pause"].is_null();
         let state = if paused && i["state"] == json!("stopped") { "PAUSED".to_string() } else { word(&i["state"]).to_uppercase() };
@@ -579,6 +585,9 @@ fn describe(op: &str, v: &Value) -> String {
             word(&i["url_here"]),
             word(&i["runner_version"])
         );
+        if i["override"].is_object() {
+            t += "                 started with a local override\n";
+        }
         if let Some(since) = i["pause"]["since"].as_str() {
             match i["pause"]["release"]["message"].as_str() {
                 Some(m) => t += &format!("                 paused since {since}: {m}\n"),
@@ -761,6 +770,17 @@ mod tests {
             events_txt.contains("document_closed") && events_txt.contains("low_confidence") && events_txt.contains("budget_closed"),
             "{events_txt}"
         );
+    }
+
+    #[test]
+    fn override_status_distinguishes_the_current_file_from_an_older_start() {
+        let mut status = json!({"local_override":{"state":"active"}, "instances":[{"name":"old", "override":{"file":"local.gguf"}}]});
+        assert!(describe("status", &status).contains("Primary: local override active"));
+        status["local_override"]["state"] = json!("saved");
+        let text = describe("status", &status);
+        assert!(text.contains("local override off") && text.contains("started with a local override"), "{text}");
+        status["local_override"]["state"] = json!("invalid");
+        assert!(describe("status", &status).contains("Primary: local override invalid"));
     }
 
     #[test]
