@@ -2267,6 +2267,13 @@ impl Supervisor {
             .filter(|i| i.p.profile.as_ref() == Some(&profile))
             .min_by_key(|i| (!i.p.state.answers(), i.p.state != State::Starting));
         let name = if let Some(i) = existing {
+            // Pause is durable before the process starts draining. Even while it
+            // still answers, a new pane must not be sent to this server.
+            if let Some(pause) = &i.p.pause {
+                return Err(ApiError::new(Code::RolePaused, format!("{} is paused. Resume it before connecting", i.p.name))
+                    .with("instance_id", i.p.instance_id.clone())
+                    .with("since", pause.since.clone()));
+            }
             if i.orphan.is_some() || i.stuck {
                 return Err(ApiError::new(Code::Orphan, "resolve the previous process before using this role"));
             }

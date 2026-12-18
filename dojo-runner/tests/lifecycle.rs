@@ -1120,5 +1120,13 @@ fn two_harnesses_share_a_start_and_role_changes_leave_them_running() {
     assert_eq!(s.instances().unwrap().len(), 1);
     assert_eq!(instance(&s, "one").pid, pid);
     assert_eq!(resolve(Harness::Deshi)["url"], running["url"]);
+    let pause = s.pause("one", false).unwrap();
+    let blocked = || s.resolve_role(Resolve { role: Some(Role::Helper), harness: None }, StartedBy::Cli).unwrap_err().code;
+    assert_eq!(blocked(), Code::RolePaused);
+    assert_eq!(done(&s, &pause).phase, Phase::Done);
+    assert_eq!(blocked(), Code::RolePaused);
+    assert_eq!(instance(&s, "one").pid, None);
+    assert_eq!(done(&s, &s.resume("one", false, StartedBy::Cli).unwrap()).phase, Phase::Done);
+    assert_eq!(resolve(Harness::Deshi)["url"], running["url"]);
     done(&s, &s.stop(Kind::Stop, "one", true, None).unwrap());
 }
