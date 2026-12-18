@@ -1,0 +1,109 @@
+import Foundation
+
+/// A snapshot for a single explicit save. The supervisor validates every field
+/// and compares the original revision while holding the profile lock.
+public struct RunnerProfileForm: Sendable, Equatable {
+    public struct Field: Sendable, Equatable {
+        public let key, label: String
+        public var value: String
+        init(_ key: String, _ label: String, _ value: String = "") {
+            self.key = key
+            self.label = label
+            self.value = value
+        }
+    }
+
+    struct Invalid: Error { let message: String }
+    private static let identifier = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\z"#)
+    private let document: Data?
+    public let title: String
+    public private(set) var fields: [Field]
+
+    init(path: String = "") {
+        document = nil
+        title = "New local profile"
+        fields = [Field("id", "Profile ID"), Field("path", "Absolute GGUF path", path)] + Self.settings([:])
+    }
+
+    init(document: Data) throws {
+        guard let doc = try JSONSerialization.jsonObject(with: document) as? [String: Any],
+              doc["schema"] as? String == "dojo.runner.profile.v1",
+              let id = doc["profile_id"] as? String, doc["revision"] is UInt64,
+              let model = doc["model"] as? [String: Any], let path = model["path"] as? String else {
+            throw Invalid(message: "Cannot read this profile. Refresh to try again.")
+        }
+        self.document = document
+        title = RunnerControl.shown("Edit " + id + " · " + path)
+        fields = Self.settings(doc["server"] as? [String: Any] ?? [:])
+    }
+
+    private static func settings(_ server: [String: Any]) -> [Field] {
+        let context = server["context"] as? [String: Any]
+        let gpu = server["gpu"] as? [String: Any]
+        let placement = (gpu?["layers"] as? Int).map(String.init) ?? (gpu?["mode"] as? String)
+        return [
+            Field("context", "Context tokens (blank for default)", (context?["tokens"] as? Int).map(String.init) ?? ""),
+            Field("kv", "KV cache (auto, f16, q8, k8v4, fp4)", server["kv"] as? String ?? "auto"),
+            Field("gpu", "GPU layers (auto, off or a number)", placement ?? "auto"),
+            Field("slots", "Slots", String(server["slots"] as? Int ?? 1)),
+            Field("idle", "Idle unload in seconds (blank to disable)", (server["idle_unload_s"] as? Int).map(String.init) ?? "")
+        ]
+    }
+
+    func filled(_ values: [String: String]) -> Self {
+        var copy = self
+        for i in fields.indices {
+            if let value = values[fields[i].key] { copy.fields[i].value = value }
+        }
+        return copy
+    }
+
+    func request(_ values: [String: String] = [:]) throws -> Data {
+        let input = Dictionary(uniqueKeysWithValues: filled(values).fields.map { ($0.key, $0.value) })
+        func number(_ key: String, _ label: String, minimum: UInt32 = 1) throws -> UInt32 {
+            guard let n = input[key].flatMap(UInt32.init), n >= minimum else {
+                throw Invalid(message: "\(label) must be a whole number of at least \(minimum).")
+            }
+            return n
+        }
+        var body: [String: Any] = [:]
+        var doc: [String: Any]
+        if let document {
+            guard let original = try JSONSerialization.jsonObject(with: document) as? [String: Any],
+                  let revision = original["revision"] as? UInt64 else { throw Invalid(message: "Missing profile revision.") }
+            body["base_revision"] = revision
+            doc = original
+        } else {
+            guard let id = input["id"],
+                  Self.identifier.firstMatch(in: id, range: NSRange(id.startIndex..., in: id)) != nil
+                else { throw Invalid(message: "Use a short profile ID with letters, numbers, underscores, dots or hyphens.") }
+            guard let path = input["path"], path.hasPrefix("/"), !path.contains("="),
+                  path.rangeOfCharacter(from: .controlCharacters) == nil
+                else { throw Invalid(message: "Enter an absolute model path without equals signs or control characters.") }
+            doc = ["schema": "dojo.runner.profile.v1", "profile_id": id, "model": ["path": path]]
+        }
+        var server = doc["server"] as? [String: Any] ?? [:]
+        let slots = try number("slots", "Slots")
+        server["slots"] = slots
+        server.removeValue(forKey: "idle_unload_s")
+        if input["idle"] != "" {
+            guard slots == 1 else { throw Invalid(message: "Idle unload requires one slot.") }
+            server["idle_unload_s"] = try number("idle", "Idle unload", minimum: 0)
+        }
+        server.removeValue(forKey: "context")
+        if input["context"] != "" {
+            server["context"] = ["mode": "fixed", "tokens": try number("context", "Context")] as [String: Any]
+        }
+        guard let kv = input["kv"], ["auto", "f16", "q8", "k8v4", "fp4"].contains(kv)
+            else { throw Invalid(message: "Choose a listed KV cache format.") }
+        server["kv"] = kv
+        if let gpu = input["gpu"], ["auto", "off"].contains(gpu) {
+            server["gpu"] = ["mode": gpu]
+        } else {
+            server["gpu"] = ["mode": "layers", "layers": try number("gpu", "GPU layers", minimum: 0)] as [String: Any]
+        }
+        doc["server"] = server
+        body["profile"] = doc
+        return try JSONSerialization.data(withJSONObject: body)
+    }
+}

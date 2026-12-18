@@ -82,6 +82,7 @@ final class AppModel: NSObject, ObservableObject {
     let runnerTab: RunnerTab?
     /// The Runner tab's rows and whether a look is under way, as the tab has them, for the views.
     @Published private(set) var runnerRows: [RunnerControl.Line] = []
+    @Published var runnerValues: [String: String] = [:]
     @Published private(set) var runnerGroups: [RunnerRoles.Group] = []
     @Published private(set) var runnerLooking = false
     /// The tabs before the panes' own: the plan's when there is a plan, the Runner's when there is a control
@@ -201,6 +202,7 @@ final class AppModel: NSObject, ObservableObject {
         runnerTab?.onChange = { [weak self] in
             guard let self, let tab = self.runnerTab else { return }
             self.runnerRows = tab.rows
+            self.runnerValues = [:]
             self.runnerGroups = tab.groups
             self.runnerLooking = tab.looking
         }

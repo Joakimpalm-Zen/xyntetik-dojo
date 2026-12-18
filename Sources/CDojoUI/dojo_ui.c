@@ -627,6 +627,57 @@ void dojo_app_runner_line(DojoApp *app, const char *text, int warns) {
     gtk_box_append(GTK_BOX(app->runner_rows), row);
 }
 
+static void runner_model_chosen(GObject *source, GAsyncResult *result, gpointer entry) {
+    GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
+    if (file) {
+        char *path = g_file_get_path(file);
+        if (path) gtk_editable_set_text(GTK_EDITABLE(entry), path);
+        g_free(path);
+        g_object_unref(file);
+    }
+    g_object_unref(entry);
+}
+
+static void runner_browse(GtkButton *button, gpointer entry) {
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dialog, "Choose a local GGUF");
+    gtk_file_dialog_open(dialog, GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(button))), NULL,
+                         runner_model_chosen, g_object_ref(entry));
+    g_object_unref(dialog);
+}
+
+void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, const char *value) {
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *name = gtk_label_new(label);
+    GtkWidget *entry = gtk_entry_new();
+    gtk_widget_set_size_request(name, 285, -1);
+    gtk_label_set_xalign(GTK_LABEL(name), 0);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(name), entry);
+    gtk_widget_set_hexpand(entry, TRUE);
+    gtk_editable_set_text(GTK_EDITABLE(entry), value);
+    if (g_str_equal(key, "context")) gtk_widget_add_css_class(entry, "runner-context");
+    gtk_box_append(GTK_BOX(row), name);
+    gtk_box_append(GTK_BOX(row), entry);
+    g_object_set_data_full(G_OBJECT(row), "field", g_strdup(key), g_free);
+    g_object_set_data(G_OBJECT(row), "entry", entry);
+    if (g_str_equal(key, "path")) {
+        GtkWidget *choose = gtk_button_new_with_label("Browse…");
+        g_signal_connect_object(choose, "clicked", G_CALLBACK(runner_browse), entry, 0);
+        gtk_box_append(GTK_BOX(row), choose);
+    }
+    gtk_box_append(GTK_BOX(app->runner_rows), row);
+}
+
+const char *dojo_app_runner_value(DojoApp *app, const char *key) {
+    for (GtkWidget *row = gtk_widget_get_first_child(app->runner_rows); row; row = gtk_widget_get_next_sibling(row)) {
+        if (g_strcmp0(key, g_object_get_data(G_OBJECT(row), "field")) == 0) {
+            GtkEditable *entry = g_object_get_data(G_OBJECT(row), "entry");
+            return gtk_editable_get_text(entry);
+        }
+    }
+    return NULL;
+}
+
 static void runner_action_clicked(GtkButton *button, gpointer data) {
     DojoApp *app = data;
     int group = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "group"));
@@ -644,6 +695,8 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     if (!app->runner_actions) return;
     GtkWidget *button = gtk_button_new_with_label(title);
     gtk_widget_add_css_class(button, group < 0 ? "runner-manage" : "runner-choice");
+    if (g_str_equal(title, "Edit")) gtk_widget_add_css_class(button, "runner-edit");
+    if (g_str_equal(title, "Save profile")) gtk_widget_add_css_class(button, "runner-save");
     if (group < 0) gtk_widget_set_tooltip_text(button, "Connect to the local supervisor, starting it if needed");
     g_object_set_data(G_OBJECT(button), "group", GINT_TO_POINTER(group));
     g_object_set_data(G_OBJECT(button), "action", GINT_TO_POINTER(action));
@@ -653,7 +706,7 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
 
 static GtkWidget *test_find_class(GtkWidget *widget, const char *css_class) {
     if (!gtk_widget_get_mapped(widget)) return NULL;
-    if (GTK_IS_BUTTON(widget) && gtk_widget_has_css_class(widget, css_class)) return widget;
+    if ((GTK_IS_BUTTON(widget) || GTK_IS_ENTRY(widget)) && gtk_widget_has_css_class(widget, css_class)) return widget;
     for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
         GtkWidget *found = test_find_class(child, css_class);
         if (found) return found;
@@ -668,6 +721,9 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "planTab") == 0) widget = app->plan_tab;
     else if (g_strcmp0(what, "runnerTab") == 0) widget = app->runner_tab;
     else if (g_strcmp0(what, "runnerManage") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-manage");
+    else if (g_strcmp0(what, "runnerEdit") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-edit");
+    else if (g_strcmp0(what, "runnerContext") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-context");
+    else if (g_strcmp0(what, "runnerSave") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-save");
     else if (g_strcmp0(what, "runnerChoice") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-choice");
     else if (g_strcmp0(what, "runnerRefresh") == 0) widget = app->runner_refresh;
     else if (g_strcmp0(what, "allTab") == 0) widget = app->all_tab;

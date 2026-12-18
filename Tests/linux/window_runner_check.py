@@ -285,6 +285,19 @@ def managing(dojo, env, display, folder, hands, port):
                 reply("role.set", dict(role="primary", profile_id="example", base_revision=5), {})
                 menu(6, dict(profile_id="example"))
                 wait_for(ours, lambda s: "Primary · example" in s["runnerGroups"], "the role did not change")
+                hands.click(place(ours, "runnerEdit", "no profile editor"))
+                profile = dict(schema="dojo.runner.profile.v1", profile_id="example", revision=7, min_runner="1.25.0",
+                               model=dict(path="/tmp/model.gguf"), server=dict(kv="q8", slots=1))
+                reply("profile.get", dict(profile_id="example"), profile)
+                hands.click(place(ours, "runnerContext", "context field missing"))
+                hands.type("8192")
+                hands.click(place(ours, "runnerSave", "no Save button"))
+                profile["server"].update(context=dict(mode="fixed", tokens=8192), gpu=dict(mode="auto"))
+                reply("profile.save", dict(base_revision=7, profile=profile), dict(profile, revision=8))
+                menu(6, dict(profile_id="example"))
+                wait_for(ours, lambda s: any(row.startswith("Saved example.") for row in s["runnerGroups"]),
+                         "the profile was not saved")
+                print("%s: Edit preserved the model, version and cache format and saved the new context" % NAME)
                 if calls(helper) != [ASKED, "ensure --json"]:
                     failed("the control program was asked more than once for the same connection")
                 print("%s: Manage connected once and assigned a profile at the displayed revision" % NAME)

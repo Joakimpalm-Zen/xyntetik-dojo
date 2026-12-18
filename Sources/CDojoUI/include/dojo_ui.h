@@ -141,6 +141,8 @@ void dojo_app_show_runner(DojoApp *app);
 int dojo_app_shows_runner(DojoApp *app);
 // The tab's rows: none, then one after the other. `warns` is for a row the owner should not miss.
 void dojo_app_runner_clear(DojoApp *app);
+void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, const char *value);
+const char *dojo_app_runner_value(DojoApp *app, const char *key);
 void dojo_app_runner_action(DojoApp *app, const char *title, int group, int action);
 void dojo_app_runner_line(DojoApp *app, const char *text, int warns);
 // For a check that drives the real window with clicks and keys (DOJO_SMOKE_DRIVEN). The middle of one
