@@ -51,6 +51,11 @@ pub struct Limits {
     pub shell_env_timeout: Duration,
     /// How long `runner --version` may take.
     pub version_timeout: Duration,
+    /// How long `runner --info fit --format json` may take.
+    pub fit_timeout: Duration,
+    /// How long `runner cached --json` may take without and with digests.
+    pub inventory_timeout: Duration,
+    pub inventory_digest_timeout: Duration,
     /// How long a download may take to find the server, to connect, and between two pieces.
     pub download_stall: Duration,
     /// How often an operation's progress is told.
@@ -85,6 +90,9 @@ impl Default for Limits {
             operations_kept: 50,
             shell_env_timeout: Duration::from_secs(10),
             version_timeout: Duration::from_secs(10),
+            fit_timeout: Duration::from_secs(30),
+            inventory_timeout: Duration::from_secs(30),
+            inventory_digest_timeout: Duration::from_secs(600),
             download_stall: Duration::from_secs(30),
             progress_every: Duration::from_millis(250),
             log_poll: Duration::from_millis(200),

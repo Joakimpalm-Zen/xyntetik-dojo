@@ -326,7 +326,7 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream) -> bool {
 }
 
 fn can_take_long(op: &str) -> bool {
-    matches!(op, "operation.get" | "endpoint.add" | "supervisor.shutdown") || op.starts_with("version.")
+    matches!(op, "operation.get" | "endpoint.add" | "supervisor.shutdown" | "inventory.list" | "fit.check") || op.starts_with("version.")
 }
 
 /// Who asks, by the connection: the app said so on its own.
@@ -525,6 +525,19 @@ struct Shutdown {
     stop_instances: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InventoryList {
+    #[serde(default)]
+    digests: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FitCheck {
+    profile_id: String,
+}
+
 /// A parameter nobody knows is refused. Left out in silence, a newer client's word could change what happens:
 /// a `host` that is not read would start a Runner here that was meant for another machine.
 fn params<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ApiError> {
@@ -539,6 +552,8 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy) -> Result
         "role.resolve" => sup.resolve_role(params(v)?, by),
         op if op.starts_with("role.") => sup.role_request(params(json!({"op":op,"params":v}))?),
         op if op.starts_with("profile.") => sup.profile_request(params(json!({"op":op,"params":v}))?),
+        "inventory.list" => sup.inventory_list(params::<InventoryList>(v)?.digests),
+        "fit.check" => sup.fit_check(&params::<FitCheck>(v)?.profile_id),
         "instance.list" => {
             params::<Nothing>(v)?;
             Ok(json!({"instances": sup.instances()?}))

@@ -2356,6 +2356,23 @@ impl Supervisor {
         })
     }
 
+    /// List cached models via the selected Runner without holding the supervisor lock while waiting.
+    pub fn inventory_list(&self, digests: bool) -> Result<Value, ApiError> {
+        self.lock().open()?;
+        crate::fit::inventory(&self.paths, self.env(), &self.limits, digests)
+    }
+
+    /// Check whether an existing local-file profile fits on this machine without holding the supervisor lock while waiting.
+    pub fn fit_check(&self, profile_id: &str) -> Result<Value, ApiError> {
+        let running = {
+            let st = self.lock();
+            st.open()?;
+            st.instances.iter().filter(|i| i.running()).map(|i| i.p.instance_id.clone()).collect()
+        };
+        let profile = Profile::load(&self.paths.profiles(), profile_id)?;
+        crate::fit::check_profile(&self.paths, self.env(), &self.limits, &profile, running)
+    }
+
     pub fn status(&self) -> Result<Value, ApiError> {
         let st = self.lock();
         st.open()?;

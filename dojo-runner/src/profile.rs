@@ -7,7 +7,7 @@
 use crate::contract::{ApiError, Code};
 use crate::setup::{Open, open_own};
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -251,6 +251,38 @@ impl Profile {
         flag("--ttl", s.idle_unload_s.map(|n| n.to_string()));
         flag("--gpu", s.gpu.as_ref().map(|g| g.layers.map_or_else(|| g.mode.clone(), |n| n.to_string())));
         a
+    }
+
+    /// Runner's arguments for `--info fit --format json`.
+    /// Omits serve-only `--ttl` (which Runner refuses without `--serve`) and `kv: "auto"` (Runner's default planner choice).
+    pub(crate) fn fit_arguments(&self) -> Vec<std::ffi::OsString> {
+        let mut a: Vec<std::ffi::OsString> =
+            vec!["--info".into(), "fit".into(), "--format".into(), "json".into(), "-m".into(), self.model_path().into()];
+        let mut flag = |name: &str, value: Option<String>| {
+            if let Some(v) = value {
+                a.push(name.into());
+                a.push(v.into());
+            }
+        };
+        let s = &self.server;
+        flag("-c", s.context.as_ref().and_then(|c| c.tokens).map(|n| n.to_string()));
+        flag("--kv", s.kv.as_deref().filter(|k| *k != "auto").map(str::to_owned));
+        flag("--parallel", s.slots.filter(|n| *n > 1).map(|n| n.to_string()));
+        flag("--gpu", s.gpu.as_ref().map(|g| g.layers.map_or_else(|| g.mode.clone(), |n| n.to_string())));
+        a
+    }
+
+    pub(crate) fn fit_question(&self) -> Value {
+        let s = &self.server;
+        json!({
+            "profile_id": self.profile_id,
+            "revision": self.revision,
+            "model_path": self.model_path(),
+            "context": s.context.as_ref().and_then(|c| c.tokens),
+            "kv": s.kv,
+            "slots": s.slots.unwrap_or(1),
+            "gpu": s.gpu.as_ref().map(|g| g.layers.map_or_else(|| json!(g.mode), |n| json!(n))),
+        })
     }
 }
 

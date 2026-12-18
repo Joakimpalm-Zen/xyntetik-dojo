@@ -301,7 +301,8 @@ pub fn check_version(binary: &Path, min: Option<&str>, env: &Env, timeout: Durat
     }
     // What it printed counts only when it ended as it should.
     let text = if ended.code == Some(0) { String::from_utf8_lossy(&out) } else { Default::default() };
-    let version = text.trim().strip_prefix("runner ").unwrap_or("").to_string();
+    let raw_version = text.trim().strip_prefix("runner ").unwrap_or("");
+    let version = raw_version.strip_suffix(" (t3)").unwrap_or(raw_version).to_string();
     let Some(have) = parse_version(&version) else {
         return Err(ApiError::new(Code::NoBinary, format!("{} is not a Runner: it ended with {ended}", binary.display())));
     };
@@ -313,7 +314,8 @@ pub fn check_version(binary: &Path, min: Option<&str>, env: &Env, timeout: Durat
     }
     if have < need {
         let (a, b, c) = need;
-        return Err(ApiError::new(Code::BinaryTooOld, format!("Runner {version} is too old, {a}.{b}.{c} or later is needed")));
+        return Err(ApiError::new(Code::BinaryTooOld, format!("Runner {version} is too old, {a}.{b}.{c} or later is needed"))
+            .with("runner_version", version));
     }
     Ok(version)
 }
@@ -395,6 +397,12 @@ mod tests {
             check_version(&f, None, &env, Duration::from_secs(10))
         };
         assert_eq!(asks("exit 0").unwrap(), "1.25.1");
+        std::fs::write(&f, "#!/bin/sh\necho 'runner 1.25.2 (t3)'\nexit 0\n").unwrap();
+        let env = Env::from([("PATH".into(), "/usr/bin:/bin".into())]);
+        assert_eq!(check_version(&f, None, &env, Duration::from_secs(10)).unwrap(), "1.25.2");
+        std::fs::write(&f, "#!/bin/sh\necho 'runner 1.24.0'\nexit 0\n").unwrap();
+        let old = check_version(&f, None, &env, Duration::from_secs(10)).unwrap_err();
+        assert_eq!((old.code, &old.details["runner_version"]), (Code::BinaryTooOld, &serde_json::json!("1.24.0")));
         for end in ["exit 1", "kill -SEGV $$"] {
             assert_eq!(asks(end).unwrap_err().code, Code::NoBinary, "{end}");
         }

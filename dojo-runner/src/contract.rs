@@ -45,6 +45,7 @@ pub enum Code {
     InstancePaused,
     RolePaused,
     NothingToYield,
+    UnsupportedSchema,
 }
 
 impl Code {

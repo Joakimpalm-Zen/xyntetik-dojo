@@ -5,6 +5,7 @@
 pub mod cli;
 pub mod client;
 pub mod contract;
+pub mod fit;
 pub mod http;
 pub mod limits;
 pub mod logs;
