@@ -41,10 +41,17 @@ fn main() {
     }
     let value = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
     if args.get(1).map(String::as_str) == Some("cached") || value("--info").as_deref() == Some("cached") {
-        println!(r#"{{"schema_version":"xyntetik.runner.cached.v1","cache_root":null,"models":[],"errors":[]}}"#);
+        let root = std::env::var("RUNNER_HF_CACHE").ok();
+        println!("{}", json!({"schema_version": "xyntetik.runner.cached.v1", "cache_root": root, "models": [], "errors": []}));
         return;
     }
+    if let Some(target) = value("--pull") {
+        pull(&target, &args[1..]);
+    }
     let model = value("-m").expect("-m");
+    if value("--info").as_deref() == Some("fit") && header(std::path::Path::new(&model)).is_some() {
+        header_fit(std::path::Path::new(&model), &args[1..]);
+    }
     let how: Value = serde_json::from_str(&std::fs::read_to_string(&model).unwrap()).unwrap();
     if value("--info").as_deref() == Some("fit") {
         std::thread::sleep(Duration::from_millis(how["fit_ms"].as_u64().unwrap_or(0)));
@@ -111,6 +118,127 @@ fn main() {
         let s = server.clone();
         std::thread::spawn(move || answer(&s, stream));
     }
+}
+
+/// `--pull REPO:TAG --json`, as the pull tests ask for it in `$RUNNER_HF_CACHE/.fake-pull.json`: `files`, each a
+/// `name` in the repository, `bytes` of the byte `fill`, and how it is reported (`report_name`, `report_sha256`,
+/// `twice`, `unreported`); `step` bytes at a time with `step_ms` between; `hang` after the first step, with a
+/// child of its own, and with SIGTERM held off when `ignore_term` is set; `exit`, and `stderr` lines. It says it ran, with its number and its child's, in
+/// `.fake-pull-ran`. Files go where Runner puts them: `.part` first, renamed when whole.
+fn pull(target: &str, args: &[String]) -> ! {
+    use sha2::Digest;
+    let cache = std::path::PathBuf::from(std::env::var("RUNNER_HF_CACHE").expect("RUNNER_HF_CACHE"));
+    let how: Value = serde_json::from_str(&std::fs::read_to_string(cache.join(".fake-pull.json")).unwrap()).unwrap();
+    // `ignore_term`: SIGTERM is held off, here and in the child, which takes the mask along. Only SIGKILL ends them.
+    if how["ignore_term"] == json!(true) {
+        SigSet::from_iter([Signal::SIGTERM]).thread_block().unwrap();
+    }
+    let ran = |child: Option<u32>| {
+        let said = json!({"args": args, "pid": std::process::id(), "child": child});
+        std::fs::write(cache.join(".fake-pull-ran"), said.to_string()).unwrap();
+    };
+    ran(None);
+    let repo = target.split(':').next().unwrap().replace('/', "--");
+    let dir = cache.join(&repo);
+    let step = how["step"].as_u64().unwrap_or(u64::MAX);
+    let mut reported = vec![];
+    for f in how["files"].as_array().unwrap() {
+        let (name, bytes, fill) = (f["name"].as_str().unwrap(), f["bytes"].as_u64().unwrap(), f["fill"].as_u64().unwrap_or(0) as u8);
+        let file = dir.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let part = file.with_file_name(format!("{}.part", file.file_name().unwrap().to_string_lossy()));
+        let mut out = std::fs::File::create(&part).unwrap();
+        let mut written = 0;
+        while written < bytes {
+            let n = step.min(bytes - written);
+            out.write_all(&vec![fill; n as usize]).unwrap();
+            out.flush().unwrap();
+            written += n;
+            if how["hang"] == json!(true) {
+                // Like Runner with its curl: it waits for the child, and the child for nothing.
+                let mut child = std::process::Command::new("sleep").arg("300").spawn().unwrap();
+                ran(Some(child.id()));
+                let _ = child.wait();
+                loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(how["step_ms"].as_u64().unwrap_or(0)));
+        }
+        drop(out);
+        std::fs::rename(&part, &file).unwrap();
+        let digest: String = sha2::Sha256::digest(vec![fill; bytes as usize]).iter().map(|b| format!("{b:02x}")).collect();
+        let shown = dir.join(f["report_name"].as_str().unwrap_or(name));
+        let one = json!({
+            "path": shown, "size_bytes": bytes,
+            "sha256": f["report_sha256"].as_str().map_or(digest, str::to_owned), "verification": "hub_sha256",
+        });
+        if f["unreported"] != json!(true) {
+            reported.push(one.clone());
+        }
+        if f["twice"] == json!(true) {
+            reported.push(one);
+        }
+    }
+    for line in how["stderr"].as_array().into_iter().flatten() {
+        eprintln!("{}", line.as_str().unwrap());
+    }
+    let code = how["exit"].as_i64().unwrap_or(0) as i32;
+    if code == 0 {
+        let total: u64 = reported.iter().filter_map(|f| f["size_bytes"].as_u64()).sum();
+        println!("{}", json!({"path": reported.first().map(|f| f["path"].clone()), "size_bytes": total, "files": reported}));
+    }
+    std::process::exit(code);
+}
+
+/// A model file as the stand-in Hub of the fit tests serves it: `TESTGGUF`, the length of its header (eight
+/// bytes, little-endian), and `B` when it is broken. The length the header needs, whether it is broken, and
+/// how much of the file is here.
+fn header(path: &std::path::Path) -> Option<(u64, bool, u64)> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut b = [0u8; 17];
+    f.read_exact(&mut b).ok()?;
+    (b[..8] == *b"TESTGGUF").then(|| (u64::from_le_bytes(b[8..16].try_into().unwrap()), b[16] == b'B', f.metadata().unwrap().len()))
+}
+
+/// Runner's fit on such a file. Like Runner, it reads every part of a split model from the folder of the first,
+/// and says `unreadable` while any header is not all there, or is broken. It says what it was asked, in `args`.
+fn header_fit(first: &std::path::Path, args: &[String]) -> ! {
+    let name = first.file_name().unwrap().to_str().unwrap();
+    let parts: Vec<std::path::PathBuf> = match name.len().checked_sub(20).map(|at| name.split_at(at)) {
+        Some((prefix, tail)) if tail.starts_with("-00001-of-") => {
+            let n: u32 = tail[10..15].parse().unwrap();
+            (1..=n).map(|i| first.with_file_name(format!("{prefix}-{i:05}-of-{n:05}{}", &tail[15..]))).collect()
+        }
+        _ => vec![first.to_path_buf()],
+    };
+    let bad = parts.iter().find(|p| !header(p).is_some_and(|(needs, broken, has)| has >= needs && !broken));
+    let machine = json!({"available_ram_bytes": 34_359_738_368_u64, "gpu": null});
+    let (code, fit) = match bad {
+        Some(p) => (
+            1,
+            json!({
+                "schema_version": "xyntetik.runner.fit.v1", "runner_version": "1.25.1", "path": first,
+                "model": null, "context": null, "estimate": null, "machine": machine,
+                "verdict": {"code": "will_not_load", "plan": null, "kv_format": null},
+                "refusal": {"code": "unreadable", "message": format!("cannot read the header of {}", p.file_name().unwrap().to_string_lossy())},
+                "plans": null, "gates": [], "notes": [], "args": args,
+            }),
+        ),
+        None => (
+            0,
+            json!({
+                "schema_version": "xyntetik.runner.fit.v1", "runner_version": "1.25.1", "path": first,
+                "model": {"architecture": "test", "layers": 4, "split_parts": parts.len()},
+                "context": {"requested": null, "effective": 4096, "trained": 8192, "cap": null},
+                "estimate": null, "machine": machine,
+                "verdict": {"code": "fits", "plan": "host", "kv_format": "f16"},
+                "refusal": null, "plans": {"host": {"code": "fits"}, "device": null}, "gates": [], "notes": [], "args": args,
+            }),
+        ),
+    };
+    println!("{fit}");
+    std::process::exit(code);
 }
 
 fn answer(s: &Server, mut stream: TcpStream) {

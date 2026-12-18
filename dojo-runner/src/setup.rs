@@ -57,6 +57,10 @@ impl Paths {
     pub fn managed(&self) -> PathBuf {
         self.runner.join("managed.json")
     }
+    /// The first bytes that a fit before a download fetches, in one folder for each question.
+    pub fn fit(&self) -> PathBuf {
+        self.runner.join("fit")
+    }
 
     /// Make the folders, the socket's for this user alone.
     pub fn prepare(&self) -> Result<(), String> {

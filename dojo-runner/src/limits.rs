@@ -66,6 +66,9 @@ pub struct Limits {
     pub inventory_digest_timeout: Duration,
     /// How long a download may take to find the server, to connect, and between two pieces.
     pub download_stall: Duration,
+    /// How much of each part a fit before a download fetches, one step after the other while Runner cannot read
+    /// the model's header in what it has. After the last step it gives up.
+    pub header_steps: [u64; 4],
     /// How often an operation's progress is told.
     pub progress_every: Duration,
     /// How often a log that is followed is looked at.
@@ -110,6 +113,7 @@ impl Default for Limits {
             inventory_timeout: Duration::from_secs(30),
             inventory_digest_timeout: Duration::from_secs(600),
             download_stall: Duration::from_secs(30),
+            header_steps: [16 << 20, 32 << 20, 64 << 20, 128 << 20],
             progress_every: Duration::from_millis(250),
             log_poll: Duration::from_millis(200),
             yield_quiet_polls: 3,

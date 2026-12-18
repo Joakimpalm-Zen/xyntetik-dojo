@@ -98,7 +98,7 @@ fn failed(url: &str, why: impl std::fmt::Display) -> ApiError {
 }
 
 /// The proxy that the user's shell names, and not the one this process happened to be started with.
-fn proxy(env: &Env) -> Option<ureq::Proxy> {
+pub(crate) fn proxy(env: &Env) -> Option<ureq::Proxy> {
     let read = |names: &[&str]| names.iter().find_map(|n| env.get(OsStr::new(n))?.to_str().filter(|v| !v.is_empty()));
     let named = read(&["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"])?;
     let p = ureq::Proxy::new(named).ok()?;
