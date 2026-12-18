@@ -441,11 +441,14 @@ mod tests {
     fn controller_state_bounds_repeated_startup_errors() {
         let home = tempfile::tempdir().unwrap();
         let log = home.path().join("supervisor.err");
-        std::fs::write(&log, vec![b'x'; crate::limits::SAID_MAX as usize]).unwrap();
+        let half = crate::limits::SAID_MAX as usize / 2;
+        let old = "x".repeat(half);
+        let recent = "y".repeat(half);
+        std::fs::write(&log, format!("{old}{recent}")).unwrap();
         let mut f = open_own(&log, Open::Append).unwrap();
         f.write_all(b"new failure").unwrap();
         assert_eq!(f.metadata().unwrap().len(), crate::limits::SAID_MAX / 2 + 11);
-        assert_eq!(end_of_own(&log, crate::limits::SAID_MAX), "new failure");
+        assert_eq!(end_of_own(&log, crate::limits::SAID_MAX), format!("{recent}new failure"));
     }
 
     #[test]
