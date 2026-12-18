@@ -26,11 +26,12 @@ public struct OutlineIndex: Sendable {
                 while let at = id, withClosed.insert(at).inserted { id = store.item(at)?.parent }
             }
         }
+        // A partial plan can have children whose parent is missing.
         for item in store.items {
-            let children = store.children(of: item.id)
-            guard !children.isEmpty, open[item.id] == nil, completed[item.id] == nil else { continue }
-            open[item.id] = children.filter { withOpen.contains($0.id) }
-            completed[item.id] = children.filter { withClosed.contains($0.id) }
+            guard let parent = item.parent, open[parent] == nil else { continue }
+            let children = store.children(of: parent)
+            open[parent] = children.filter { withOpen.contains($0.id) }
+            completed[parent] = children.filter { withClosed.contains($0.id) }
         }
     }
 

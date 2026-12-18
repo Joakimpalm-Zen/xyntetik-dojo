@@ -11,7 +11,7 @@ import Testing
     /// For every item, and for a parent that is no item, the index lists what the plan's own walk lists.
     private func same(_ store: Store) {
         let index = OutlineIndex(store)
-        for id in store.items.map(\.id) + ["R", "nowhere"] {
+        for id in store.items.map(\.id) + ["R", "nowhere", "gone"] {
             #expect(index.openChildren(of: id).map(\.id) == store.outlineChildren(of: id, showClosed: false).map(\.id), "open under \(id)")
             #expect(index.completedChildren(of: id).map(\.id) == store.completedChildren(of: id).map(\.id), "completed under \(id)")
         }
