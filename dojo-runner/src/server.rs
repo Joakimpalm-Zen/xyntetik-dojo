@@ -607,6 +607,17 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy, conn_id: 
         "status" => params::<Nothing>(v).and_then(|_| sup.status()),
         "profile.import" => params::<Nothing>(v).and_then(|_| sup.import_previous()),
         "role.resolve" => sup.resolve_role(params(v)?, by),
+        // Before the other role.* requests: it is no edit of the roles, and returns an operation.
+        "role.switch" => {
+            if v.get("endpoint_id").is_some_and(|e| !e.is_null()) {
+                return Err(ApiError::new(Code::InvalidRequest, "a switch starts a profile; role set attaches a server"));
+            }
+            let mut v = v;
+            if let Some(o) = v.as_object_mut() {
+                o.remove("endpoint_id");
+            }
+            Ok(json!(sup.role_switch(params(v)?, by)?))
+        }
         op if op.starts_with("role.") => sup.role_request(params(json!({"op":op,"params":v}))?),
         op if op.starts_with("profile.") => sup.profile_request(params(json!({"op":op,"params":v}))?),
         "inventory.list" => sup.inventory_list(params::<InventoryList>(v)?.digests),

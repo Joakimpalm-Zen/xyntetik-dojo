@@ -758,6 +758,9 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     if (!app->runner_actions) return;
     GtkWidget *button = gtk_button_new_with_label(title);
     gtk_widget_add_css_class(button, group < 0 ? "runner-manage" : "runner-choice");
+    if (g_str_equal(title, "Review switch")) gtk_widget_add_css_class(button, "runner-switch");
+    if (g_str_equal(title, "Review")) gtk_widget_add_css_class(button, "runner-review");
+    if (g_str_equal(title, "Switch when they are idle")) gtk_widget_add_css_class(button, "runner-switch-confirm");
     if (g_str_equal(title, "Recent turns")) gtk_widget_add_css_class(button, "runner-history");
     if (g_str_equal(title, "Details")) gtk_widget_add_css_class(button, "runner-details");
     if (g_str_equal(title, "Versions")) gtk_widget_add_css_class(button, "runner-versions");
@@ -792,6 +795,9 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "planTab") == 0) widget = app->plan_tab;
     else if (g_strcmp0(what, "runnerTab") == 0) widget = app->runner_tab;
     else if (g_strcmp0(what, "runnerManage") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-manage");
+    else if (g_strcmp0(what, "runnerSwitch") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-switch");
+    else if (g_strcmp0(what, "runnerReview") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-review");
+    else if (g_strcmp0(what, "runnerSwitchConfirm") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-switch-confirm");
     else if (g_strcmp0(what, "runnerHistory") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-history");
     else if (g_strcmp0(what, "runnerDetails") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-details");
     else if (g_strcmp0(what, "runnerVersions") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-versions");

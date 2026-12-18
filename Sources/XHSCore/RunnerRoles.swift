@@ -122,10 +122,12 @@ public final class RunnerRoles {
         let params: [String: String]
         let revision: UInt64?
 
+        let change: RunnerSwitch?
         let download: RunnerDownload?
 
         init(_ title: String, _ op: String, _ params: [String: String] = [:], revision: UInt64? = nil,
-             download: RunnerDownload? = nil) {
+             download: RunnerDownload? = nil, change: RunnerSwitch? = nil) {
+            self.change = change
             self.download = download
             self.title = title
             self.op = op
@@ -188,6 +190,7 @@ public final class RunnerRoles {
             return await reconnect(action)
         }
         proposed = nil
+        if action?.op == "confirmSwitch", let change = action?.change { return change.confirmation() }
         if let action, action.op == "hubForm" {
             return editor(RunnerProfileForm(hubModel: action.params["model"] ?? "").filled(action.params))
         }
@@ -225,6 +228,16 @@ public final class RunnerRoles {
                 }
             }
             if let action, action.op != "cancelEdit" {
+                if action.op == "reviewSwitch" {
+                    let status = try await client.ask("status", [:])
+                    let profiles = try await client.ask("profile.list", [:])
+                    guard let role = action.params["role"], action.revision == status.roles?.revision,
+                          let current = Self.switchSource(role, status),
+                          current.instance_id == action.params["instance_id"] else {
+                        return [Group("The server or role changed. Update controls before switching.")]
+                    }
+                    return switchOptions(role, current, status, profiles.profiles ?? [])
+                }
                 if action.op == "history" {
                     let source = action.params.filter { ["instance_id", "endpoint_id"].contains($0.key) }
                     func request(_ limit: Int) throws -> Data {
@@ -252,7 +265,10 @@ public final class RunnerRoles {
                     return editor(try RunnerProfileForm(document: document))
                 }
                 let r: Reply.Result
-                if action.op == "model.pull" {
+                if action.op == "role.switch" {
+                    guard let change = action.change else { throw Failure.invalid }
+                    r = try await client.ask(action.op, [:], payload: JSONEncoder().encode(change.request))
+                } else if action.op == "model.pull" {
                     guard let selection = action.download else { throw Failure.invalid }
                     r = try await client.ask(action.op, [:], payload: JSONEncoder().encode(selection))
                 } else if action.op == "profile.save" {
@@ -314,6 +330,43 @@ public final class RunnerRoles {
         }
     }
 
+    private static func switchSource(_ role: String, _ status: Reply.Result) -> Reply.Instance? {
+        let bindings = status.roles?.roles
+        let primary = role == "primary"
+        guard primary || role == "helper",
+              !primary || status.local_override?.takesPrimary != true,
+              let old = (primary ? bindings?.primary : bindings?.helper)?.profile_id,
+              old != (primary ? bindings?.helper : bindings?.primary)?.profile_id,
+              status.operations?.contains(where: { $0.kind == "switch" && !$0.finished }) != true else { return nil }
+        let matches = (status.instances ?? []).filter {
+            $0.profile == old && $0.override == nil && !["stopped", "failed"].contains($0.state)
+        }
+        guard matches.count == 1, let instance = matches.first, instance.started_by == "desktop",
+              instance.origin == "managed", instance.pause == nil, instance.operation_id == nil,
+              ["serving", "unloaded"].contains(instance.state) else { return nil }
+        return instance
+    }
+
+    private func switchOptions(_ role: String, _ current: Reply.Instance, _ status: Reply.Result,
+                               _ profiles: [Reply.Profile]) -> [Group] {
+        guard let old = current.profile, let revision = status.roles?.revision else { return [] }
+        let local = registrations.values.filter { $0.target.instance == current.instance_id }.map(\.name)
+        let panes = Set(local).union(current.bound_panes ?? []).union(current.busy_panes ?? []).sorted()
+        let rows = profiles.compactMap { p -> Group? in
+            guard p.profile_id != old, let version = p.revision, p.error == nil,
+                  status.instances?.contains(where: {
+                      $0.profile == p.profile_id && $0.override == nil && ($0.pause != nil || !["stopped", "failed"].contains($0.state))
+                  }) != true else { return nil }
+            let request = RunnerSwitch.Request(role: role, profile_id: p.profile_id, instance_id: current.instance_id,
+                                               previous_started_at: current.started_at,
+                                               base_revision: revision, profile_revision: version)
+            let change = RunnerSwitch(request: request, previous: old, panes: panes)
+            return Group(RunnerControl.shown(p.profile_id), [Control("Review", "confirmSwitch", change: change)])
+        }
+        return [Group(rows.isEmpty ? "No other idle profile is available." : "Choose a profile to load after stopping the old server.",
+                      [Control("Cancel", "cancelEdit")])] + rows
+    }
+
     private static func controls(_ status: Reply.Result, profiles: [Reply.Profile]) -> [Group] {
         let show = RunnerControl.shown
         var rows: [Group] = []
@@ -336,6 +389,9 @@ public final class RunnerRoles {
                 let what = profile ?? endpoint ?? (name == "primary" ? "Choose a profile below" : "Uses Primary")
                 var choices: [Control] = []
                 if profile != nil { choices.append(Control("Start", "role.resolve", ["role": name], revision: revision)) }
+                if let source = switchSource(name, status) {
+                    choices.append(Control("Review switch", "reviewSwitch", ["role": name, "instance_id": source.instance_id], revision: revision))
+                }
                 if binding != nil && name == "helper" {
                     choices.append(Control("Use Primary", "role.clear", ["role": "helper"], revision: revision))
                 }
@@ -373,6 +429,31 @@ public final class RunnerRoles {
         }
         rows.append(Group("Runner on this computer", [Control("Versions", "version.list"),
                                                        Control("Check before download", "hubForm")]))
+        var seenSwitches = Set<String>()
+        for op in (status.operations ?? []).reversed() where op.kind == "switch" {
+            guard let role = op.target, seenSwitches.insert(role).inserted else { continue }
+            let prefix = show(role.capitalized) + " switch · "
+            let waiting = (op.waiting_for ?? []).map(show)
+            let cancel = Control("Cancel", "operation.cancel", ["operation_id": op.operation_id])
+            let cancellable = ["queued", "waiting", "draining"].contains(op.phase)
+            rows.append(Group(prefix + show(op.phase) + (waiting.isEmpty ? "" : " for " + waiting.joined(separator: ", ")),
+                              cancellable ? [cancel] : []))
+            if let error = op.error { rows.append(Group(show(error.message))) }
+            let recovery = op.error?.details?.`switch`
+            switch recovery?.rollback {
+            case "restored": rows.append(Group("The previous server was restored."))
+            case "failed":
+                rows.append(Group("Dojo could not restore the previous server."))
+                if let cleanup = recovery?.cleanup_error {
+                    rows.append(Group("The new server may still be running. Check its status before restarting."))
+                    if let reason = cleanup.message { rows.append(Group(show(reason))) }
+                } else if let reason = recovery?.restore_error?.message {
+                    rows.append(Group(show(reason)))
+                }
+            default: break
+            }
+            if op.phase == "done" { rows.append(Group("Review reconnect for the open panes below.")) }
+        }
         for op in status.operations ?? [] where op.kind == "install" || op.kind == "pull" {
             let pull = op.kind == "pull"
             let target = show(op.target ?? "Runner")
@@ -817,8 +898,21 @@ private enum Failure: Error {
 }
 
 private struct Reply: Decodable {
-    struct Problem: Decodable { let message: String; let code: String?; let part: Int? }
-    struct Profile: Decodable { let profile_id: String; let error: String? }
+    struct Problem: Decodable {
+        let message: String
+        let code: String?
+        let part: Int?
+        struct Details: Decodable {
+            struct Recovery: Decodable {
+                struct Reason: Decodable { let message: String? }
+                let rollback: String?
+                let restore_error, cleanup_error: Reason?
+            }
+            let `switch`: Recovery?
+        }
+        let details: Details?
+    }
+    struct Profile: Decodable { let profile_id: String; let revision: UInt64?; let error: String? }
     struct Binding: Decodable { let profile_id, endpoint_id: String? }
     struct Bindings: Decodable { let primary, helper: Binding? }
     struct Defaults: Decodable { let pi, deshi: String? }
@@ -827,6 +921,8 @@ private struct Reply: Decodable {
     struct Pause: Decodable { let release: Problem? }
     struct Instance: Decodable {
         let name, state, instance_id, started_by: String
+        let profile, origin, started_at: String?
+        let bound_panes, busy_panes: [String]?
         let operation_id: String?
         let pause: Pause?
         let failure: Problem?
@@ -839,6 +935,7 @@ private struct Reply: Decodable {
         let kind, target: String?
         struct Progress: Decodable { let done_bytes: UInt64; let total_bytes: UInt64? }
         let progress: Progress?
+        var finished: Bool { ["done", "cancelled", "failed"].contains(phase) }
         let result: RunnerDownload.Receipt?
         let error: Problem?
     }
