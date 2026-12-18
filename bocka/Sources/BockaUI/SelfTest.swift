@@ -1683,6 +1683,14 @@ final class SelfTest {
             model.undo()
             awaited = { [self] in item("K1")?.hold == nil }
         }
+        step("a jump draws a distant card", { [self] in
+            model.lastJumpDrawn == model.rows.last?.id ? nil : "the last card never drew"
+        }) { [self] in
+            guard let target = model.rows.last?.id else { throw SelfTestProblem("no row to jump to") }
+            model.lastJumpDrawn = nil
+            model.jump(to: target)
+            awaited = { [self] in model.lastJumpDrawn == target }
+        }
         step("the pauses are said", noMessage) { [self] in
             // Working the rows out, by itself: the window asks for them at every drawing.
             var rows = Int.max

@@ -1218,38 +1218,83 @@ struct HoldMenu: View {
     }
 }
 
+/// Only single-line outline cards share a fixed pitch. Keep one screen of
+/// cards and a few on either side while the scroll bar spans the whole plan.
+private final class OutlinePosition: ObservableObject {
+    @Published var first = 0
+}
+
 struct OutlineView: View {
     @EnvironmentObject private var model: AppModel
+    @StateObject private var position = OutlinePosition()
+    private let pitch: CGFloat = 26
+    private enum Anchor: Hashable { case viewport, destination }
 
     var body: some View {
         let rows = model.rows
         ScrollViewReader { proxy in
-            // The Mac list reuses visible rows. Keep one identity per item
-            // so a jump can also go straight to a row that has yet to draw.
-            List(rows) { row in
-                CardRow(row: row)
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .environment(\.defaultMinListRowHeight, 0)
-            .padding(.horizontal, 12)
-            .backToOverview(model)
-            .overlay {
-                if rows.isEmpty {
-                    EmptyPane(text: model.isSearching ? "No matches" : "No items")
+            GeometryReader { window in
+                ScrollView {
+                    if rows.count > 128 {
+                        visibleCards(rows, height: window.size.height)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: FlatRow.spacing) {
+                            ForEach(rows) { CardRow(row: $0) }
+                        }
+                        .padding(12)
+                    }
                 }
-            }
-            .onChange(of: model.scrollTarget, initial: true) { _, target in
-                guard let target else { return }
-                DispatchQueue.main.async {
-                    proxy.scrollTo(target, anchor: .center)
-                    model.scrollTarget = nil
+                .coordinateSpace(name: Anchor.viewport)
+                .backToOverview(model)
+                .overlay {
+                    if rows.isEmpty {
+                        EmptyPane(text: model.isSearching ? "No matches" : "No items")
+                    }
+                }
+                .onChange(of: model.scrollTarget, initial: true) { _, target in
+                    guard let target else { return }
+                    DispatchQueue.main.async {
+                        guard model.scrollTarget == target else { return }
+                        if rows.count > 128 {
+                            proxy.scrollTo(Anchor.destination, anchor: .center)
+                        } else {
+                            proxy.scrollTo(target, anchor: .center)
+                        }
+                        model.scrollTarget = nil
+                    }
                 }
             }
         }
+    }
+
+    private func visibleCards(_ rows: [OutlineRow], height: CGFloat) -> some View {
+        let visible = Int((height / pitch).rounded(.up)) + 1
+        let first = min(position.first, max(0, rows.count - visible))
+        let top = max(0, first - 3)
+        let end = min(rows.count, first + visible + 3)
+        return VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: CGFloat(top) * pitch)
+            ForEach(rows[top..<end]) { row in
+                CardRow(row: row).frame(height: pitch)
+                    .onAppear {
+                        if model.selfTestUsesThreads, model.selectedItem == row.id {
+                            model.lastJumpDrawn = row.id
+                        }
+                    }
+            }
+            Color.clear.frame(height: CGFloat(rows.count - end) * pitch)
+        }
+        .background(alignment: .top) {
+            // The target may be thousands of cards beyond the visible ones.
+            if let target = model.scrollTarget, let index = rows.firstIndex(where: { $0.id == target }) {
+                Color.clear.frame(height: pitch).id(Anchor.destination)
+                    .padding(.top, CGFloat(index) * pitch)
+            }
+        }
+        .onGeometryChange(for: Int.self, of: { frame in
+            Int(max(0, -frame.frame(in: .named(Anchor.viewport)).minY) / pitch)
+        }) { position.first = $0 }
+        .padding(12)
     }
 }
 

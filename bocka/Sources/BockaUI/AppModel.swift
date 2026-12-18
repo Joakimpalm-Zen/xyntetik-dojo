@@ -212,6 +212,7 @@ public final class AppModel: ObservableObject {
     var detailPaneFrame: CGRect?
     /// How tall the last outline row drew, for the self-test.
     var rowHeight: CGFloat?
+    var lastJumpDrawn: String?
     /// Whether the detail pane is showing the editor.
     var editorOpen = false
 
