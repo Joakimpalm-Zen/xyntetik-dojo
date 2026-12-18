@@ -14,11 +14,10 @@ enum SidebarEntry: Hashable {
     case note(String)
 }
 
-struct OutlineRow: Identifiable {
-    var item: Item
-    var depth: Int
-    var hasChildren: Bool
-    var id: String { item.id }
+struct OutlineRow: Identifiable, Equatable {
+    let id: String
+    let depth: Int
+    let hasChildren: Bool
 }
 
 /// What to ask before unsaved edits are dropped.
@@ -634,20 +633,26 @@ public final class AppModel: ObservableObject {
                           query: isSearching ? query : nil)
         if let kept = rowsKept, kept.key == key { return kept.rows }
         let rows = workRowsOut()
+        // Edits to titles, holds and other fields usually leave the row
+        // identities and positions intact. Keep the same array in that case.
+        if let kept = rowsKept, kept.rows == rows {
+            rowsKept = (key, kept.rows)
+            return kept.rows
+        }
         rowsKept = (key, rows)
         return rows
     }
 
     private func workRowsOut() -> [OutlineRow] {
         if isSearching {
-            return store.search(query).map { OutlineRow(item: $0, depth: 0, hasChildren: false) }
+            return store.search(query).map { OutlineRow(id: $0.id, depth: 0, hasChildren: false) }
         }
         guard let project = outlineProject else { return [] }
         var rows: [OutlineRow] = []
         func walk(_ parent: String, depth: Int) {
             for item in outlineChildren(of: parent) {
                 let children = !outlineChildren(of: item.id).isEmpty
-                rows.append(OutlineRow(item: item, depth: depth, hasChildren: children))
+                rows.append(OutlineRow(id: item.id, depth: depth, hasChildren: children))
                 if children, expanded.contains(item.id) { walk(item.id, depth: depth + 1) }
             }
         }
@@ -1049,7 +1054,7 @@ public final class AppModel: ObservableObject {
     /// Runs one operation of the mutation layer and keeps what it returned for undo.
     @discardableResult
     func perform(_ operation: @escaping (inout Mutator) throws -> ChangeSet) -> ChangeSet? {
-        notice = nil
+        if notice != nil { notice = nil }
         guard mayChangeNow() else { return nil }
         guard var working = mutator else { return nil }
         let plan = storeURL
@@ -1057,7 +1062,7 @@ public final class AppModel: ObservableObject {
         defer { takeAStepThatWaited() }
         let (result, beside) = change(&working, operation)
         sending = false
-        busyLine = nil
+        if busyLine != nil { busyLine = nil }
         // What was written goes out even when the operation refused after a write.
         let written = working.takeWritten()
         // The app went on meanwhile: if another plan was opened, the result is not shown over it.
@@ -1195,12 +1200,12 @@ public final class AppModel: ObservableObject {
     }
 
     func undo() {
-        notice = nil
+        if notice != nil { notice = nil }
         step { try $0.undo(with: &$1) }
     }
 
     func redo() {
-        notice = nil
+        if notice != nil { notice = nil }
         step { try $0.redo(with: &$1) }
     }
 
@@ -1227,7 +1232,7 @@ public final class AppModel: ObservableObject {
             try action(&held, &mutator)
         }
         sending = false
-        busyLine = nil
+        if busyLine != nil { busyLine = nil }
         let written = working.takeWritten()
         guard storeURL == plan else { return }
         listsWithTheRead = beside?.lists

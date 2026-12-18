@@ -1263,9 +1263,14 @@ struct CardRow: View {
     let row: OutlineRow
 
     var body: some View {
-        let item = row.item
+        // The row identifies its place. Read the current item for just
+        // the cards the lazy stack asks to display.
+        if let item = model.store.item(row.id) { card(item) }
+    }
+
+    private func card(_ item: Item) -> some View {
         let selected = model.selectedItem == item.id
-        HStack(spacing: 6) {
+        return HStack(spacing: 6) {
             Button { model.toggle(item.id) } label: {
                 Image(systemName: model.expanded.contains(item.id) ? "chevron.down" : "chevron.right")
                     .frame(width: 14, height: 14)

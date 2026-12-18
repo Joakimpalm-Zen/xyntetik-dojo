@@ -1078,7 +1078,7 @@ final class SelfTest {
         }) {}
         // The completed mirror replaced Show closed; there a header counts what is closed
         step("nothing closed: the header is not in the mirror", { [self] in
-            !model.rows.contains { $0.item.id == top } ? nil : "it is listed"
+            !model.rows.contains { $0.id == top } ? nil : "it is listed"
         }) { self.model.sidebar = .completed("T") }
         step("in the mirror a header counts the closed below it", { [self] in
             model.counterText(top) == "1" ? nil : "got \(model.counterText(top) ?? "nil")"
@@ -1086,7 +1086,7 @@ final class SelfTest {
             model.perform { try $0.setStatus(children[1], .done) }
         }
         step("the mirror shows the closed child and the open header above it", { [self] in
-            let ids = model.rows.map(\.item.id)
+            let ids = model.rows.map(\.id)
             guard ids.contains(top), ids.contains(children[1]) else { return "rows \(ids)" }
             return ids.contains(children[0]) || ids.contains(children[2]) ? "an open sibling is listed: \(ids)" : nil
         }) { self.model.expanded.insert(top) }
