@@ -588,7 +588,7 @@ public final class RunnerRoles {
         if statusWatch != nil, statusWatchPath == path { return }
         statusWatch?.cancel()
         statusWatchPath = path
-        let stream = RunnerStatusSocket(path: path).stream()
+        guard let stream = connection?.separate().watch(RunnerStatusState.self) else { return }
         statusWatch = Task { [weak self] in
             do {
                 for try await snapshot in stream {

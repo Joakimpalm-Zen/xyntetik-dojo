@@ -1,8 +1,3 @@
-#if canImport(Darwin)
-import Darwin
-#else
-import Glibc
-#endif
 import Foundation
 
 /// One local Runner status row at the bottom of the window.
@@ -163,7 +158,8 @@ public struct RunnerStatusLine: Equatable, Sendable {
 }
 
 /// Incremental state accumulated from one read-only `watch` stream without the `machine` topic.
-struct RunnerStatusState: Sendable {
+struct RunnerStatusState: RunnerWatch, Sendable {
+    var snapshot: Self? { initialized ? self : nil }
     static let topics = ["role", "instance", "endpoint", "operation", "telemetry", "turn"]
     static let maxTurnsPerTarget = 60
 
@@ -775,121 +771,5 @@ struct RunnerStatusState: Sendable {
         }
         return .init(kind: .yieldGPU, title: "Yield GPU", instanceID: instance.instance_id,
                      detail: "Yield GPU for \(shownName) when idle")
-    }
-}
-
-/// Independent read-only Unix socket stream for the bottom status line (`telemetry` + `turn` + status topics, no `machine`).
-final class RunnerStatusSocket: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "dojo.runner.status-line")
-    private let path: String
-    private var fd: Int32 = -1
-
-    init(path: String) { self.path = path }
-    deinit { if fd >= 0 { close(fd) } }
-
-    func stream() -> AsyncThrowingStream<RunnerStatusState, Error> {
-        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { output in
-            let stop = DispatchSemaphore(value: 0)
-            output.onTermination = { _ in stop.signal() }
-            queue.async {
-                defer { self.closeFD() }
-                do {
-                    try self.openFD()
-                    let id = try self.sendWatch()
-                    var state = RunnerStatusState(id: id)
-                    var pending = Data()
-                    var bytes = [UInt8](repeating: 0, count: 8192)
-                    let deadline = DispatchTime.now() + .seconds(10)
-                    while stop.wait(timeout: .now()) == .timedOut {
-                        if !state.initialized && DispatchTime.now() > deadline {
-                            throw RunnerStatusState.Problem.invalid
-                        }
-                        var poller = pollfd(fd: self.fd, events: Int16(POLLIN), revents: 0)
-                        let ready = poll(&poller, 1, 150)
-                        if ready == 0 || (ready < 0 && errno == EINTR) { continue }
-                        guard ready > 0 else { throw RunnerStatusState.Problem.invalid }
-                        let count = recv(self.fd, &bytes, bytes.count, 0)
-                        guard count > 0 else { throw RunnerStatusState.Problem.invalid }
-                        pending.append(contentsOf: bytes.prefix(count))
-                        var changed = false
-                        while let newline = pending.firstIndex(of: 10) {
-                            guard newline - pending.startIndex <= RunnerControl.answerMax else {
-                                throw RunnerStatusState.Problem.invalid
-                            }
-                            try state.receive(Data(pending[..<newline]))
-                            pending.removeSubrange(...newline)
-                            changed = true
-                        }
-                        guard pending.count <= RunnerControl.answerMax else {
-                            throw RunnerStatusState.Problem.invalid
-                        }
-                        if changed, state.initialized {
-                            output.yield(state)
-                        }
-                    }
-                    output.finish()
-                } catch {
-                    output.finish(throwing: error)
-                }
-            }
-        }
-    }
-
-    private func closeFD() {
-        if fd >= 0 {
-            close(fd)
-            fd = -1
-        }
-    }
-
-    private func openFD() throws {
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let bytes = path.utf8CString
-        guard path.hasPrefix("/"), !path.utf8.contains(0),
-              bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
-            throw RunnerStatusState.Problem.invalid
-        }
-        withUnsafeMutableBytes(of: &address.sun_path) {
-            $0.copyBytes(from: bytes.map { UInt8(bitPattern: $0) })
-        }
-        let length = socklen_t(MemoryLayout<sockaddr_un>.size)
-        #if canImport(Darwin)
-        address.sun_len = UInt8(length)
-        fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        var one: Int32 = 1
-        guard fd >= 0, fcntl(fd, F_SETFD, FD_CLOEXEC) == 0,
-              setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout.size(ofValue: one))) == 0 else {
-            throw RunnerStatusState.Problem.invalid
-        }
-        #else
-        fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0)
-        #endif
-        guard fd >= 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else {
-            throw RunnerStatusState.Problem.invalid
-        }
-        let connected = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, length) }
-        }
-        guard connected == 0 else { throw RunnerStatusState.Problem.invalid }
-    }
-
-    private func sendWatch() throws -> String {
-        let id = UUID().uuidString
-        var line = try JSONSerialization.data(withJSONObject: [
-            "schema": RunnerControl.schema,
-            "id": id,
-            "op": "watch",
-            "params": ["topics": RunnerStatusState.topics],
-        ])
-        line.append(10)
-        #if canImport(Darwin)
-        let flags: Int32 = 0
-        #else
-        let flags = Int32(MSG_NOSIGNAL)
-        #endif
-        let written = line.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, flags) }
-        guard written == line.count else { throw RunnerStatusState.Problem.invalid }
-        return id
     }
 }
