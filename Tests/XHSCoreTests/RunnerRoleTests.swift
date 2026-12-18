@@ -548,6 +548,25 @@ import Testing
         #expect(receipt.row().actions.first?.params["path"] == receipt.path)
     }
 
+    @Test func anOptionCheckAppliesOnlyToTheDraftItSaw() throws {
+        var draft = RunnerProfileForm(path: "/tmp/example.gguf").filled(["id": "test", "gpu": "off"])
+        let cpu = "server.cpu_moe"
+        let results = ["server.gpu", cpu].map {
+            RunnerProfileForm.Availability(field: $0, available: "no", reason: "Unavailable", choices: nil)
+        }
+        let payload = try draft.optionsRequest()
+        let input = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        #expect(input.count == 1 && input["profile"] != nil)
+        draft.checked(results)
+        #expect(!draft.visibleFields.contains { $0.key == cpu })
+        draft.page = 1
+        #expect(draft.visibleFields.first { $0.key == cpu }?.disabledReason == "Unavailable")
+        #expect(draft.visibleFields.first { $0.key == "gpu" }?.disabledReason == nil)
+        #expect(draft.filled(["gpu": "off"]) == draft)
+        let changed = draft.filled(["gpu": "auto"])
+        #expect(changed.visibleFields.allSatisfy { $0.disabledReason == nil })
+    }
+
     @Test func advancedProfileSettingsSurviveEditingAndCanBeCleared() throws {
         let form = RunnerProfileForm(path: "/tmp/example.gguf")
         var input = ["id": "test", "context": "auto", "server.cpu_moe": "auto",
@@ -575,6 +594,8 @@ import Testing
         let changed = try profile(edit.request(["server.lora.path": "", "server.lora.scale": ""]))
         #expect((changed["server"] as? [String: Any])?["lora"] == nil)
         for (key, bad) in [("slots", "17"), ("gpu", "0"), ("limits.reserve_vram_pct", "101"),
+                           ("context", "2147483648"), ("idle", "2147483648"), ("server.cpu_moe", "2147483648"),
+                           ("gpu", "off"), ("server.reasoning.budget_tokens", "2147483648"), ("server.lora.scale", "1e50"),
                            ("server.reasoning.temperature", "nan"), ("server.draft.k", "16"),
                            ("trust.public_key", ""), ("server.lora.path", "relative")] {
             var invalid = input
@@ -582,7 +603,12 @@ import Testing
             #expect(throws: RunnerProfileForm.Invalid.self) { try form.request(invalid) }
         }
         input = ["id": "alt", "gpu": "off", "adapter0": "style=/tmp/with space.gguf"]
-        let alt = try profile(form.request(input))
+        var alt = try profile(form.request(input))
+        alt["revision"] = 1
+        let more = try RunnerProfileForm(document: JSONSerialization.data(withJSONObject: alt))
+        #expect(throws: RunnerProfileForm.Invalid.self) {
+            try more.request(["adapter1": "style=/tmp/second.gguf"])
+        }
         let values = try #require(alt["server"] as? [String: Any])
         #expect(values["adapters"] as? [[String: String]] == [["name": "style", "path": "/tmp/with space.gguf"]])
     }

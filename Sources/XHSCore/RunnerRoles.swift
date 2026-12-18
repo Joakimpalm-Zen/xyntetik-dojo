@@ -181,9 +181,24 @@ public final class RunnerRoles {
         history = nil
         func editor(_ draft: RunnerProfileForm, problem: String? = nil, retry: Bool = false) -> [Group] {
             let submit = draft.isHub ? Control(retry ? "Try again" : "Check headers", "fit.check") : Control("Save profile", "profile.save")
-            var rows = [Group(draft.title, [submit, Control("Cancel", "cancelEdit")], form: draft)]
+            var buttons = [submit]
+            if !draft.isHub {
+                let page = draft.page
+                func go(_ name: String, _ to: Int) -> Control { Control(name, "editPage", ["page": String(to)]) }
+                if page > 0 { buttons.append(go("Back", page - 1)) }
+                if page + 1 < RunnerProfileForm.pages.count { buttons.append(go(page == 0 ? "More" : "Next", page + 1)) }
+                buttons.append(Control("Check options", "profile.options"))
+            }
+            buttons.append(Control("Cancel", "cancelEdit"))
+            var rows = [Group(draft.title, buttons, form: draft)]
+            if draft.page > 0 { rows.insert(Group(RunnerProfileForm.pages[draft.page]), at: 0) }
             if let problem { rows.insert(Group(problem), at: 0) }
             return rows
+        }
+        if action?.op == "editPage", var form, let page = action?.params["page"].flatMap(Int.init),
+           RunnerProfileForm.pages.indices.contains(page) {
+            form.page = page
+            return editor(form)
         }
         let batch = reviewed
         reviewed = nil
@@ -293,7 +308,7 @@ public final class RunnerRoles {
                 } else if action.op == "profile.save" {
                     guard let form else { throw Failure.invalid }
                     r = try await client.ask(action.op, [:], payload: form.request())
-                } else if ["fit.check", "inventory.list", "instance.resume", "version.list", "version.check", "version.select"].contains(action.op) {
+                } else if ["profile.options", "fit.check", "inventory.list", "instance.resume", "version.list", "version.check", "version.select"].contains(action.op) {
                     // A probe may run while the owner starts or finishes a turn.
                     // Never queue a pane activity update behind it.
                     // A control may outlive its original connection. Register
@@ -302,7 +317,22 @@ public final class RunnerRoles {
                     wire = nil
                     let probe = client.separate()
                     defer { probe.quit() }
-                    if action.op == "fit.check", let form, form.isHub {
+                    if action.op == "profile.options", var form {
+                        let check = try await probe.ask(action.op, [:], payload: form.optionsRequest())
+                        guard let fields = check.fields, let problems = check.problems else { throw Failure.invalid }
+                        form.checked(fields)
+                        var messages = problems.map { Group(RunnerControl.shown($0.field + " · " + $0.reason)) }
+                        for field in fields {
+                            if field.available != "yes", let reason = field.reason {
+                                messages.append(Group(RunnerControl.shown(field.field + " · " + field.available + " · " + reason)))
+                            }
+                            for choice in field.choices ?? [] where choice.available == "no" {
+                                messages.append(Group(RunnerControl.shown(field.field + " · " + choice.value + " · " + (choice.reason ?? "Unavailable"))))
+                            }
+                        }
+                        let fit = RunnerControl.shown(check.fit_answer ?? "unknown")
+                        return editor(form, problem: "Last check · fit " + fit + " · nothing saved") + messages
+                    } else if action.op == "fit.check", let form, form.isHub {
                         r = try await probe.checkHeaders(form.request())
                     } else {
                         r = try await probe.ask(action.op, action.params)
@@ -997,6 +1027,10 @@ private struct Reply: Decodable {
         let turns: [RunnerHistory.Turn]?
         let events: [RunnerHistory.Event]?
         let estimated_bars: [RunnerReadings.Estimate]?
+        struct OptionProblem: Decodable, Sendable { let field, reason: String }
+        let fields: [RunnerProfileForm.Availability]?
+        let problems: [OptionProblem]?
+        let fit_answer: String?
         var document: Data?
         let profile_id: String?
         let models: [Cached]?
@@ -1370,7 +1404,7 @@ private final class RunnerConnection: @unchecked Sendable {
         var line = Data()
         var bytes = [UInt8](repeating: 0, count: 8192)
         // The controller bounds a cold shell, version query and fit at 10 + 10 + 30 seconds.
-        let slow = name.hasPrefix("version.") || ["profile.import", "inventory.list", "fit.check", "instance.resume"].contains(name)
+        let slow = name.hasPrefix("version.") || ["profile.import", "profile.options", "inventory.list", "fit.check", "instance.resume"].contains(name)
         let seconds: UInt64 = cancelled != nil ? 600 : (slow ? 55 : 3)
         let until = DispatchTime.now().uptimeNanoseconds + seconds * 1_000_000_000
         while line.count < RunnerControl.answerMax {

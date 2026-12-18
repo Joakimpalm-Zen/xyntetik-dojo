@@ -720,13 +720,13 @@ static void runner_model_chosen(GObject *source, GAsyncResult *result, gpointer 
 
 static void runner_browse(GtkButton *button, gpointer entry) {
     GtkFileDialog *dialog = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dialog, "Choose a local GGUF");
+    gtk_file_dialog_set_title(dialog, "Choose a local file");
     gtk_file_dialog_open(dialog, GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(button))), NULL,
                          runner_model_chosen, g_object_ref(entry));
     g_object_unref(dialog);
 }
 
-void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, const char *value) {
+void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, const char *value, int file, int enabled) {
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget *name = gtk_label_new(label);
     GtkWidget *entry = gtk_entry_new();
@@ -735,13 +735,15 @@ void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, con
     gtk_label_set_mnemonic_widget(GTK_LABEL(name), entry);
     gtk_widget_set_hexpand(entry, TRUE);
     gtk_editable_set_text(GTK_EDITABLE(entry), value);
+    if (g_str_equal(key, "server.cpu_moe")) gtk_widget_add_css_class(entry, "runner-cpu");
     if (g_str_equal(key, "context")) gtk_widget_add_css_class(entry, "runner-context");
     if (g_str_equal(key, "model")) gtk_widget_add_css_class(entry, "runner-model");
     gtk_box_append(GTK_BOX(row), name);
     gtk_box_append(GTK_BOX(row), entry);
     g_object_set_data_full(G_OBJECT(row), "field", g_strdup(key), g_free);
     g_object_set_data(G_OBJECT(row), "entry", entry);
-    if (g_str_equal(key, "path")) {
+    gtk_widget_set_sensitive(row, enabled);
+    if (file) {
         GtkWidget *choose = gtk_button_new_with_label("Browse…");
         g_signal_connect_object(choose, "clicked", G_CALLBACK(runner_browse), entry, 0);
         gtk_box_append(GTK_BOX(row), choose);
@@ -789,6 +791,9 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     if (g_str_has_prefix(title, "Install ")) gtk_widget_add_css_class(button, "runner-install");
     if (g_str_equal(title, "Live readings")) gtk_widget_add_css_class(button, "runner-live");
     if (g_str_equal(title, "Edit")) gtk_widget_add_css_class(button, "runner-edit");
+    if (g_str_equal(title, "More")) gtk_widget_add_css_class(button, "runner-more");
+    if (g_str_equal(title, "Back")) gtk_widget_add_css_class(button, "runner-back");
+    if (g_str_equal(title, "Check options")) gtk_widget_add_css_class(button, "runner-options");
     if (g_str_equal(title, "Save profile")) gtk_widget_add_css_class(button, "runner-save");
     if (group < 0) gtk_widget_set_tooltip_text(button, "Connect to the local supervisor, starting it if needed");
     g_object_set_data(G_OBJECT(button), "group", GINT_TO_POINTER(group));
@@ -829,6 +834,10 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "runnerLive") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-live");
     else if (g_strcmp0(what, "runnerEdit") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-edit");
     else if (g_strcmp0(what, "runnerContext") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-context");
+    else if (g_strcmp0(what, "runnerMore") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-more");
+    else if (g_strcmp0(what, "runnerBack") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-back");
+    else if (g_strcmp0(what, "runnerOptions") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-options");
+    else if (g_strcmp0(what, "runnerCPU") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-cpu");
     else if (g_strcmp0(what, "runnerSave") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-save");
     else if (g_strcmp0(what, "runnerChoice") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-choice");
     else if (g_strcmp0(what, "runnerRefresh") == 0) widget = app->runner_refresh;

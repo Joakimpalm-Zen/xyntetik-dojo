@@ -414,8 +414,28 @@ def managing(dojo, env, display, folder, hands, port):
                 reply("profile.get", dict(profile_id="example"), profile)
                 hands.click(place(ours, "runnerContext", "context field missing"))
                 hands.type("8192")
+                hands.click(place(ours, "runnerMore", "placement page missing"))
+                hands.click(place(ours, "runnerCPU", "no CPU expert field"))
+                hands.type("auto")
+                hands.click(place(ours, "runnerOptions", "no draft check"))
+                profile["server"].update(context=dict(mode="fixed", tokens=8192), gpu=dict(mode="auto"), cpu_moe="auto")
+                probe, _ = server.accept()
+                probe.settimeout(4)
+                main = client, stream
+                with probe, probe.makefile("rb") as reader:
+                    client, stream = probe, reader
+                    reply("desktop.hello", {}, {})
+                    reply("profile.options", dict(profile=profile),
+                          dict(fields=[dict(field="server.inkling2_cuda", available="no", reason="Different model")],
+                               problems=[], fit_answer="fits"))
+                    if json.loads(stream.readline())["op"] != "desktop.quit":
+                        failed("draft check kept the probe open")
+                client, stream = main
+                wait_for(ours, lambda s: "Last check · fit fits · nothing saved" in s["runnerGroups"],
+                         "no answer for the unsaved draft")
+                hands.click(place(ours, "runnerBack", "no way back to context"))
+                place(ours, "runnerContext", "context page did not return")
                 hands.click(place(ours, "runnerSave", "no Save button"))
-                profile["server"].update(context=dict(mode="fixed", tokens=8192), gpu=dict(mode="auto"))
                 reply("profile.save", dict(base_revision=7, profile=profile), dict(profile, revision=8))
                 menu(6, dict(profile_id="example"))
                 wait_for(ours, lambda s: any(row.startswith("Saved example.") for row in s["runnerGroups"]),

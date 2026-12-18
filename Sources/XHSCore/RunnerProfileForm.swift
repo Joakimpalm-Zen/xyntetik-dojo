@@ -6,6 +6,34 @@ public struct RunnerProfileForm: Sendable, Equatable {
     public struct Field: Sendable, Equatable {
         public let key, label: String
         public var value: String
+        public var disabledReason: String?
+        public var file: Bool { ["path", "server.lora.path", "server.draft.path", "trust.public_key", "trust.bundle"].contains(key) }
+
+        var page: Int {
+            switch key {
+            case "gpu", "server.cpu_moe", "server.inkling2_cuda": return 1
+            default:
+                if key.hasPrefix("limits.") { return 1 }
+                if key.hasPrefix("server.lora.") || key.hasPrefix("adapter") { return 2 }
+                if key.hasPrefix("server.draft.") || key.hasPrefix("server.reasoning.") { return 3 }
+                if key.hasPrefix("trust.") { return 4 }
+                if key.hasPrefix("request_defaults.") { return 5 }
+                return 0
+            }
+        }
+
+        var option: String {
+            switch key {
+            case "gpu", "kv", "context", "slots": return "server." + key
+            case "idle": return "server.idle_unload_s"
+            case "path": return "model.path"
+            default:
+                if key.hasPrefix("adapter") { return "server.adapters" }
+                if key.hasPrefix("server.") { return key.split(separator: ".").prefix(2).joined(separator: ".") }
+                return key
+            }
+        }
+
         init(_ key: String, _ label: String, _ value: String = "") {
             self.key = key
             self.label = label
@@ -19,13 +47,45 @@ public struct RunnerProfileForm: Sendable, Equatable {
     public let title: String
     public private(set) var fields: [Field]
 
+    var page = 0
+    static let pages = ["Model", "Placement and memory", "LoRA and CPU adapters", "Drafting and reasoning",
+                        "Signature verification", "Request defaults · the harness decides which to send"]
+    public var visibleFields: [Field] { isHub ? fields : fields.filter { $0.page == page } }
+
+    struct Availability: Decodable, Equatable, Sendable {
+        let field, available: String
+        let reason: String?
+        let choices: [Choice]?
+        struct Choice: Decodable, Equatable, Sendable {
+            let value, available: String
+            let reason: String?
+        }
+    }
+
+    mutating func checked(_ results: [Availability]) {
+        for i in fields.indices {
+            let field = fields[i]
+            // A conflicting value must stay editable so the owner can remove it.
+            let denied = results.first { $0.field == field.option && $0.available == "no" }
+            fields[i].disabledReason = field.value.isEmpty ? denied.map { RunnerControl.shown($0.reason ?? "Unavailable") } : nil
+        }
+    }
+
+    func optionsRequest() throws -> Data {
+        guard let request = try JSONSerialization.jsonObject(with: request()) as? Object,
+              let doc = request["profile"] as? Object else { throw Invalid(message: "Enter a local model.") }
+        return try JSONSerialization.data(withJSONObject: ["profile": doc])
+    }
+
     var isHub: Bool { fields.first?.key == "model" }
 
     init(hubModel: String) {
         document = nil
         title = "Check on this computer · reads headers from Hugging Face"
         fields = [Field("model", "Model (owner/repository:TAG)", hubModel)]
-            + Self.settings([:]).filter { $0.key != "idle" }
+            + Self.settings([:]).filter { $0.key != "idle" }.map { field in
+                field.key == "context" ? Field("context", "Context (tokens or blank)") : field
+            }
     }
 
     init(path: String = "") {
@@ -64,6 +124,9 @@ public struct RunnerProfileForm: Sendable, Equatable {
         for i in fields.indices {
             if let value = values[fields[i].key] { copy.fields[i].value = value }
         }
+        if copy.fields != fields {
+            for i in copy.fields.indices { copy.fields[i].disabledReason = nil }
+        }
         return copy
     }
 
@@ -73,6 +136,7 @@ public struct RunnerProfileForm: Sendable, Equatable {
             guard let n = input[key].flatMap(UInt32.init), n >= minimum else {
                 throw Invalid(message: "\(label) must be a whole number of at least \(minimum).")
             }
+            guard n <= Int32.max else { throw Invalid(message: "\(label) must be at most \(Int32.max).") }
             return n
         }
         let slots = try number("slots", "Slots")
@@ -91,7 +155,7 @@ public struct RunnerProfileForm: Sendable, Equatable {
                   model.utf8.allSatisfy({ (33...126).contains($0) && ![64, 63, 35, 92].contains($0) })
             else { throw Invalid(message: "Enter owner/repository with an optional :TAG, without a URL or credentials.") }
             var question: [String: Any] = ["model": model, "slots": slots, "kv": kv, "gpu": placement]
-            if auto { question["context"] = "auto" }
+            if auto { throw Invalid(message: "Use a token count or leave context blank for a header check.") }
             if let tokens { question["context"] = tokens }
             if let layers { question["gpu"] = layers }
             return try JSONSerialization.data(withJSONObject: question)

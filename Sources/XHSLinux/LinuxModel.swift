@@ -170,7 +170,7 @@ final class LinuxModel {
                 guard let tab = model.runnerTab, let app = model.app else { return }
                 var values: [String: String] = [:]
                 if tab.groups.indices.contains(Int(group)), let form = tab.groups[Int(group)].form {
-                    for field in form.fields {
+                    for field in form.visibleFields {
                         guard let text = dojo_app_runner_value(app, field.key) else { return }
                         values[field.key] = String(cString: text)
                     }
@@ -334,8 +334,9 @@ final class LinuxModel {
                     dojo_app_runner_line(app, group.title, 0)
                 }
                 if let meter = group.meter { dojo_app_runner_meter(app, meter.runner, meter.other) }
-                for field in group.form?.fields ?? [] {
-                    dojo_app_runner_field(app, field.key, field.label, field.value)
+                for field in group.form?.visibleFields ?? [] {
+                    dojo_app_runner_field(app, field.key, field.label, field.value, field.file ? 1 : 0, field.disabledReason == nil ? 1 : 0)
+                    if let reason = field.disabledReason { dojo_app_runner_line(app, reason, 0) }
                 }
                 for (key, action) in group.actions.enumerated() {
                     dojo_app_runner_action(app, action.title, Int32(index), Int32(key))
@@ -428,7 +429,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerSave", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }

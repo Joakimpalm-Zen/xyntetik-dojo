@@ -147,7 +147,7 @@ int dojo_app_shows_runner(DojoApp *app);
 // The tab's rows: none, then one after the other. `warns` is for a row the owner should not miss.
 void dojo_app_runner_clear(DojoApp *app);
 void dojo_app_runner_meter(DojoApp *app, double runner, double other);
-void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, const char *value);
+void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, const char *value, int file, int enabled);
 const char *dojo_app_runner_value(DojoApp *app, const char *key);
 void dojo_app_runner_action(DojoApp *app, const char *title, int group, int action);
 void dojo_app_runner_comparison(DojoApp *app, const char *label, const char *requested, const char *loaded, int heading);

@@ -32,7 +32,7 @@ extension RunnerProfileForm {
                 if text.hasPrefix("/"), text.rangeOfCharacter(from: .controlCharacters) == nil { return text }
             case .moe:
                 if ["auto", "all"].contains(text) { return text }
-                if let n = UInt32(text), n > 0 { return n }
+                if let n = Int32(text), n > 0 { return n }
             case .count(let range):
                 if let n = Int(text), range.contains(n) { return n }
             case .real(let range):
@@ -52,11 +52,11 @@ extension RunnerProfileForm {
         Option("limits.reserve_ram_pct", "Reserve RAM (0 to 100%)", .count(0...100)),
         Option("limits.vram_priority", "VRAM priority (-1000 to 1000)", .count(-1000...1000)),
         Option("server.lora.path", "LoRA file", .path),
-        Option("server.lora.scale", "LoRA scale (0 or more)", .real(0...Double.greatestFiniteMagnitude)),
+        Option("server.lora.scale", "LoRA scale (0 or more)", .real(0...Double(Float.greatestFiniteMagnitude))),
         Option("server.draft.source", "Draft (model, mtp, mtp_file, lookup)", .choice(["model", "mtp", "mtp_file", "lookup"])),
         Option("server.draft.path", "Draft file (model or mtp_file)", .path),
         Option("server.draft.k", "Draft tokens (1 to 15)", .count(1...15)),
-        Option("server.reasoning.budget_tokens", "Reasoning tokens (0 or more)", .count(0...Int(UInt32.max))),
+        Option("server.reasoning.budget_tokens", "Reasoning tokens (0 or more)", .count(0...Int(Int32.max))),
         Option("server.reasoning.temperature", "Reasoning temperature (0 to 2)", .real(0...2)),
         Option("server.reasoning.loop_guard", "Loop guard (yes/no)", .flag),
         Option("trust.require_signed", "Require a signature (yes/no)", .flag),
@@ -101,7 +101,16 @@ extension RunnerProfileForm {
             guard pair.count == 2, !pair[0].isEmpty, pair[1].hasPrefix("/") else {
                 throw Invalid(message: "Enter the adapter name, an equals sign and its absolute path.")
             }
-            adapters.append(["name": String(pair[0]), "path": String(pair[1])])
+            let name = String(pair[0])
+            guard name.utf8.count <= 63, name.utf8.allSatisfy({
+                (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0)
+            }), !adapters.contains(where: { $0["name"] == name }) else {
+                throw Invalid(message: "Use a different name for each adapter, with up to 63 letters, digits, dots, underscores or hyphens.")
+            }
+            adapters.append(["name": name, "path": String(pair[1])])
+        }
+        if input["gpu"] == "off", server["cpu_moe"] != nil {
+            throw Invalid(message: "Clear CPU experts when the GPU is off.")
         }
         if adapters != previous { server["adapters"] = adapters.isEmpty ? nil : adapters }
         if let lora = server["lora"] as? Object, lora["scale"] is NSNumber, !(lora["path"] is String) {
