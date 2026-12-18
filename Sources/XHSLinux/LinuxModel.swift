@@ -157,7 +157,18 @@ final class LinuxModel {
         }
         callbacks.runner_manage = { ctx, group, action in
             guard let ctx else { return }
-            MainActor.assumeIsolated { LinuxModel.from(ctx).runnerTab?.manage(group: Int(group), action: Int(action)) }
+            MainActor.assumeIsolated {
+                let model = LinuxModel.from(ctx)
+                guard let tab = model.runnerTab, let app = model.app else { return }
+                var values: [String: String] = [:]
+                if tab.groups.indices.contains(Int(group)), let form = tab.groups[Int(group)].form {
+                    for field in form.fields {
+                        guard let text = dojo_app_runner_value(app, field.key) else { return }
+                        values[field.key] = String(cString: text)
+                    }
+                }
+                tab.manage(group: Int(group), action: Int(action), values: values)
+            }
         }
         callbacks.may_close = { ctx in
             guard let ctx else { return 1 }
@@ -292,6 +303,9 @@ final class LinuxModel {
             }
             for (index, group) in tab.groups.enumerated() {
                 dojo_app_runner_line(app, group.title, 0)
+                for field in group.form?.fields ?? [] {
+                    dojo_app_runner_field(app, field.key, field.label, field.value)
+                }
                 for (key, action) in group.actions.enumerated() {
                     dojo_app_runner_action(app, action.title, Int32(index), Int32(key))
                 }
@@ -374,7 +388,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerEdit", "runnerContext", "runnerSave", "allTab", "pane", "paneClose", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }

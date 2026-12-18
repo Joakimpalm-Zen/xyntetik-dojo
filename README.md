@@ -68,7 +68,9 @@ Choose **Manage** to connect to the supervisor or start it. Assign a saved profi
 
 The controller is bundled with Dojo. The inference engine and model files are separate. To use a compatible `runner` already on your PATH, run `dojo runner version select path`. Other options are listed by `dojo runner --help`. Commands that manage instances start a per-user supervisor as needed.
 
-To start a model, put this example in `local.json` and replace the path with the absolute path to your GGUF.
+Under **Manage**, select **New profile** and browse to a local GGUF, or pick a complete model under **List cached models**. Enter a profile ID, then set the context, KV cache, GPU layers, slot count and idle unload timer as needed. **Save profile** keeps the settings for the next start. It does not load a model or change any role. Use **Edit** to change the settings of a saved profile. If someone else has saved it meanwhile, cancel and reopen the editor to see their changes.
+
+To create a profile from a terminal, put this example in `local.json` and replace the path with the absolute path to your GGUF.
 
 ```json
 {

@@ -152,4 +152,31 @@ import Testing
         mock.outputEnded()
         #expect(mock.exitCode(timeout: .now() + 5) == 0)
     }
+    @Test func profileEditsKeepOtherFieldsAndRequireTheDisplayedRevision() throws {
+        let doc = Data(#"{"schema":"dojo.runner.profile.v1","profile_id":"code","revision":4,"model":{"path":"/tmp/my model.gguf","source":"local"},"min_runner":"1.0.0","server":{"slots":1,"kv":"f16","context":{"mode":"fixed","tokens":4096}}}"#.utf8)
+        let form = try RunnerProfileForm(document: doc)
+        #expect(form.fields.first(where: { $0.key == "context" })?.value == "4096")
+        let saved = try form.request(["context": "", "kv": "q8", "gpu": "12", "id": "other", "path": "/elsewhere"])
+        let json = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        #expect(json["base_revision"] as? Int == 4)
+        let profile = try #require(json["profile"] as? [String: Any])
+        #expect(profile["min_runner"] as? String == "1.0.0")
+        #expect(profile["profile_id"] as? String == "code")
+        #expect((profile["model"] as? [String: String]) == ["path": "/tmp/my model.gguf", "source": "local"])
+        let server = try #require(profile["server"] as? [String: Any])
+        #expect(server["context"] == nil)
+        #expect(server["kv"] as? String == "q8")
+        #expect((server["gpu"] as? [String: Any])?["layers"] as? Int == 12)
+        #expect(throws: Error.self) { try form.request(["slots": "2", "idle": "30"]) }
+        #expect(throws: Error.self) { try form.request(["context": "-1"]) }
+        let fresh = RunnerProfileForm(path: "/tmp/example.gguf")
+        #expect(throws: Error.self) { try fresh.request(["id": "../outside"]) }
+        #expect(throws: Error.self) { try fresh.request(["id": "new", "path": "relative"]) }
+        let create = try fresh.request(["id": "new"])
+        let params = try #require(JSONSerialization.jsonObject(with: create) as? [String: Any])
+        #expect(params["base_revision"] == nil)
+        let value = try #require(params["profile"] as? [String: Any])
+        #expect((value["model"] as? [String: String])?["path"] == "/tmp/example.gguf")
+        #expect((value["server"] as? [String: Any])?["slots"] as? Int == 1)
+    }
 }

@@ -463,9 +463,10 @@ public final class RunnerTab {
     }
 
     /// One explicit click. A stale selection cannot be applied to a different instance.
-    public func manage(group: Int = -1, action: Int = -1) {
+    public func manage(group: Int = -1, action: Int = -1, values: [String: String] = [:]) {
         guard !looking, let roles else { return }
         let choice: RunnerRoles.Control?
+        let form = groups.indices.contains(group) ? groups[group].form?.filled(values) : nil
         if group == -1 && action == -1 { choice = nil }
         else {
             guard groups.indices.contains(group), groups[group].actions.indices.contains(action) else { return }
@@ -474,7 +475,7 @@ public final class RunnerTab {
         groups = []
         set([RunnerControl.Line("Contacting the local supervisor…")], looking: true)
         task = Task { [weak self] in
-            let groups = await roles.manage(choice)
+            let groups = await roles.manage(choice, form: form)
             guard let self else { return }
             if Task.isCancelled { self.looking = false; return }
             self.groups = groups

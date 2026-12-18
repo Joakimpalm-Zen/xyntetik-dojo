@@ -49,10 +49,12 @@ public final class RunnerRoles {
     public struct Group: Equatable, Sendable {
         public let title: String
         public let actions: [Control]
+        public let form: RunnerProfileForm?
 
-        init(_ title: String, _ actions: [Control] = []) {
+        init(_ title: String, _ actions: [Control] = [], form: RunnerProfileForm? = nil) {
             self.title = title
             self.actions = actions
+            self.form = form
         }
     }
 
@@ -72,7 +74,13 @@ public final class RunnerRoles {
 
     /// Called only by a press in the Manage view. All writes go over the
     /// desktop connection, including starting a server for a selected role.
-    func manage(_ action: Control?) async -> [Group] {
+    func manage(_ action: Control?, form: RunnerProfileForm? = nil) async -> [Group] {
+        func editor(_ draft: RunnerProfileForm, problem: String? = nil) -> [Group] {
+            var rows = [Group(draft.title, [Control("Save profile", "profile.save"), Control("Cancel", "cancelEdit")], form: draft)]
+            if let problem { rows.insert(Group(problem), at: 0) }
+            return rows
+        }
+        if action?.op == "newProfile" { return editor(RunnerProfileForm(path: action?.params["path"] ?? "")) }
         guard let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
             return [Group("The local controller is unavailable.")]
         }
@@ -82,9 +90,19 @@ public final class RunnerRoles {
             let wasConnected = connection != nil
             let client = try await channel(using: helper)
             wire = client
-            if let action {
+            if let action, action.op != "cancelEdit" {
+                if action.op == "profile.get" {
+                    let result = try await client.ask(action.op, action.params)
+                    guard let document = result.document, result.profile_id == action.params["profile_id"] else {
+                        throw Failure.invalid
+                    }
+                    return editor(try RunnerProfileForm(document: document))
+                }
                 let r: Reply.Result
-                if ["fit.check", "inventory.list", "instance.resume"].contains(action.op) {
+                if action.op == "profile.save" {
+                    guard let form else { throw Failure.invalid }
+                    r = try await client.ask(action.op, [:], payload: form.request())
+                } else if ["fit.check", "inventory.list", "instance.resume"].contains(action.op) {
                     // A probe may run while the owner starts or finishes a turn.
                     // Never queue a pane activity update behind it.
                     // A control may outlive its original connection. Register
@@ -98,6 +116,10 @@ public final class RunnerRoles {
                     r = try await client.ask(action.op, action.params, revision: action.revision)
                 }
                 switch action.op {
+                case "profile.save":
+                    let id = r.profile_id ?? ""
+                    receipt = [Group("Saved " + RunnerControl.shown(id) + ". Running instances have not changed.",
+                                     [Control("Check fit", "fit.check", ["profile_id": id])])]
                 case "inventory.list": receipt = try r.inventory()
                 case "fit.check": receipt = try r.fitReport(action.params["profile_id"] ?? "")
                 default:
@@ -111,7 +133,12 @@ public final class RunnerRoles {
             let list = try await client.ask("profile.list", [:])
             return receipt + Self.controls(status, profiles: list.profiles ?? [])
         } catch {
+            if let invalid = error as? RunnerProfileForm.Invalid {
+                if let form { return editor(form, problem: invalid.message) }
+                return [Group(invalid.message)]
+            }
             if case Failure.refused(let why) = error {
+                if let form { return editor(form, problem: RunnerControl.shown(why)) }
                 return receipt + [Group(RunnerControl.shown(why))]
             }
             if wire === connection { connection = nil }
@@ -147,11 +174,15 @@ public final class RunnerRoles {
                 }
             }
             rows.append(Group("Saved profiles · changes apply to new panes"))
-            if profiles.isEmpty { rows.append(Group("Save a local model with dojo runner profile save FILE.")) }
+
             for p in profiles {
                 let label = show(p.profile_id)
-                rows.append(p.error == nil ? Group(label, assign("profile_id", p.profile_id) + [Control("Check fit", "fit.check", ["profile_id": p.profile_id])]) : Group(label + " · invalid profile"))
+                let params = ["profile_id": p.profile_id]
+                let actions = assign("profile_id", p.profile_id) +
+                    [Control("Check fit", "fit.check", params), Control("Edit", "profile.get", params)]
+                rows.append(p.error == nil ? Group(label, actions) : Group(label + " · invalid profile"))
             }
+            rows.append(Group("Local GGUF file", [Control("New profile", "newProfile")]))
             for e in status.endpoints ?? [] {
                 rows.append(Group(show(e.name) + " · attached, managed elsewhere", assign("endpoint_id", e.endpoint_id)))
             }
@@ -294,12 +325,14 @@ private struct Reply: Decodable {
     struct Cached: Decodable {
         let path, repo: String?
         let size_bytes: UInt64?
-        let complete: Bool?
+        let complete, auxiliary: Bool?
         let used_by: [String]?
     }
     struct CacheProblem: Decodable { let error: String? }
     struct Fit: Decodable { let refusal: Problem? }
     struct Result: Decodable, Sendable {
+        var document: Data?
+        let profile_id: String?
         let models: [Cached]?
         let errors: [CacheProblem]?
         let answer, checked_at, runner_version, kv_format: String?
@@ -309,18 +342,24 @@ private struct Reply: Decodable {
 
         func inventory() throws -> [RunnerRoles.Group] {
             guard let models else { throw Failure.invalid }
-            var lines = ["Runner cache · sizes only"]
+            var rows = [RunnerRoles.Group("Runner cache · sizes only")]
             for model in models {
                 let file = model.path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Unknown file"
                 let size = model.size_bytes.map { String(format: "%.2f GiB", Double($0) / 1_073_741_824) } ?? "size unknown"
                 let state = model.complete == true ? "complete" : "incomplete"
                 var parts = [file, model.repo, size, state].compactMap { $0 }
                 if let names = model.used_by, !names.isEmpty { parts.append("used by " + names.joined(separator: ", ")) }
-                lines.append(parts.joined(separator: " · "))
+                var choices: [RunnerRoles.Control] = []
+                if model.auxiliary == true { parts.append("auxiliary") }
+                if let path = model.path, path.hasPrefix("/"), model.complete == true, model.auxiliary == false,
+                   path.rangeOfCharacter(from: .controlCharacters) == nil {
+                    choices.append(.init("New profile", "newProfile", ["path": path]))
+                }
+                rows.append(.init(RunnerControl.shown(parts.joined(separator: " · ")), choices))
             }
-            for error in errors ?? [] { lines.append(error.error ?? "Could not read a cache entry.") }
-            if lines.count == 1 { lines.append("No cached models found.") }
-            return lines.map { RunnerRoles.Group(RunnerControl.shown($0)) }
+            for error in errors ?? [] { rows.append(.init(RunnerControl.shown(error.error ?? "Could not read a cache entry."))) }
+            if rows.count == 1 { rows.append(.init("No cached models found.")) }
+            return rows
         }
 
         func fitReport(_ name: String) throws -> [RunnerRoles.Group] {
@@ -392,7 +431,7 @@ private final class RunnerConnection: @unchecked Sendable {
     func separate() -> RunnerConnection { RunnerConnection(path: path) }
     deinit { if fd >= 0 { close(fd) } }
 
-    func ask(_ name: String, _ params: [String: String], revision: UInt64? = nil) async throws -> Reply.Result {
+    func ask(_ name: String, _ params: [String: String], revision: UInt64? = nil, payload: Data? = nil) async throws -> Reply.Result {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
@@ -402,6 +441,10 @@ private final class RunnerConnection: @unchecked Sendable {
                         _ = try self.call("desktop.hello", [:])
                     }
                     var body: [String: Any] = params
+                    if let payload {
+                        guard let dict = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else { throw Failure.invalid }
+                        body = dict
+                    }
                     if let revision { body["base_revision"] = revision }
                     continuation.resume(returning: try self.call(name, body))
                 } catch Failure.refused(let why) {
@@ -500,7 +543,13 @@ private final class RunnerConnection: @unchecked Sendable {
             if line.last == 10 {
                 let reply = try JSONDecoder().decode(Reply.self, from: line)
                 guard reply.id == id else { throw Failure.invalid }
-                return try reply.checked()
+                var result = try reply.checked()
+                // Preserve fields the form does not edit, including version constraints.
+                if name == "profile.get", let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
+                   let profile = object["result"] as? [String: Any] {
+                    result.document = try JSONSerialization.data(withJSONObject: profile)
+                }
+                return result
             }
         }
         throw Failure.invalid

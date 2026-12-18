@@ -200,10 +200,28 @@ struct RunnerRows: View {
                     ForEach(Array(model.runnerGroups.enumerated()), id: \.offset) { index, group in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(verbatim: group.title).textSelection(.enabled)
+                            ForEach(group.form?.fields ?? [], id: \.key) { field in
+                                HStack {
+                                    Text(verbatim: field.label).frame(width: 260, alignment: .leading)
+                                    TextField(field.label, text: Binding(
+                                        get: { model.runnerValues[field.key] ?? field.value },
+                                        set: { model.runnerValues[field.key] = $0 }
+                                    )).labelsHidden()
+                                    if field.key == "path" {
+                                        Button("Browse…") {
+                                            let panel = NSOpenPanel()
+                                            panel.title = "Choose a local GGUF"
+                                            if panel.runModal() == .OK, let url = panel.url {
+                                                model.runnerValues[field.key] = url.path
+                                            }
+                                        }.buttonStyle(.quiet)
+                                    }
+                                }
+                            }
                             if !group.actions.isEmpty {
                                 HStack {
                                     ForEach(Array(group.actions.enumerated()), id: \.offset) { key, action in
-                                        Button(action.title) { model.runnerTab?.manage(group: index, action: key) }
+                                        Button(action.title) { model.runnerTab?.manage(group: index, action: key, values: model.runnerValues) }
                                             .buttonStyle(.quiet)
                                     }
                                 }
