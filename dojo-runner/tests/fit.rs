@@ -871,3 +871,50 @@ fn stale_profile_edit_during_delayed_resume_fit_or_launch_is_refused_and_preserv
     assert_eq!((resumed.port, resumed.pause), (Some(saved_port), None));
     assert!(resumed.state.answers());
 }
+
+#[test]
+fn the_previous_model_is_restored_only_from_a_complete_cache_entry() {
+    let h = Home::new();
+    let old = h.dir.path().join(".dojo/runner");
+    std::fs::create_dir(&old).unwrap();
+    let gguf = h.dir.path().join("model-Q8_0.gguf");
+    let list = h.dir.path().join("cached.json");
+    std::fs::write(&gguf, b"gguf").unwrap();
+    std::fs::write(old.join("model"), "org/sample:Q8_0\n").unwrap();
+    std::fs::write(old.join("context"), "65536\n").unwrap();
+    let mut inventory = json!({"schema_version":"xyntetik.runner.cached.v1","cache_root":h.dir.path(),"models":[],"errors":[]});
+    std::fs::write(&list, inventory.to_string()).unwrap();
+    for file in [&gguf, &list, &old.join("model"), &old.join("context")] {
+        h.made(file);
+    }
+    install_script(
+        &h,
+        "1.25.2",
+        &format!(
+            r#"
+case "$*" in
+    --version) echo "runner 1.25.2";;
+    "cached --json --sizes-only") cat "{}";;
+    *) exit 5;;
+esac"#,
+            list.display()
+        ),
+    );
+    let (_sup, _guard, mut client) = serve_in_background(&h, h.outside());
+    let ask = |c: &mut Client| c.ask("profile.import", json!({})).unwrap().unwrap();
+    let pending = ask(&mut client);
+    assert_eq!(pending, json!({"previous_model":"org/sample:Q8_0","previous_context":65536,"imported":false}));
+    assert!(!h.paths.runner.join("roles.json").exists());
+    inventory["models"] = json!([{"repo":"org/sample","complete":true,"auxiliary":false,"path":gguf,
+                                "files":[{"path":gguf,"relative_path":"model-Q8_0.gguf"}]}]);
+    std::fs::write(&list, inventory.to_string()).unwrap();
+    assert_eq!(ask(&mut client)["imported"], true);
+    assert_eq!(ask(&mut client), json!({}));
+    let roles = client.ask("role.list", json!({})).unwrap().unwrap();
+    assert_eq!(roles["roles"]["primary"]["profile_id"], "previous");
+    let doc = client.ask("profile.get", json!({"profile_id":"previous"})).unwrap().unwrap();
+    assert_eq!(doc["server"]["context"]["tokens"], 65536);
+    assert_eq!(doc["model"]["path"], json!(gguf));
+    assert_eq!(std::fs::read_to_string(old.join("model")).unwrap(), "org/sample:Q8_0\n");
+    assert_eq!(std::fs::read_to_string(old.join("context")).unwrap(), "65536\n");
+}

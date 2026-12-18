@@ -33,6 +33,7 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   role resolve ROLE_OR_HARNESS    get its address, or the operation starting it
   role set ROLE --profile P      point primary or helper at a profile, or use --endpoint E
   role default HARNESS ROLE      default role for pi or deshi
+  profile import                 restore the previous local choice from cache on first use
   profile list | show P | resolve P
   profile save FILE              create or update from JSON with the current revision
   profile set P KEY=VALUE ...    edit named model or server settings
@@ -224,6 +225,7 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
             a.only(&["--revision"])?;
             Ok(("role.default", json!({"role":role,"harness":harness,"base_revision":a.number("--revision")?}), false))
         }
+        ["profile", "import"] => a.only(&[]).map(|_| ("profile.import", json!({}), false)),
         ["profile", "list"] => a.only(&[]).map(|_| ("profile.list", json!({}), false)),
         ["profile", verb @ ("show" | "resolve" | "delete"), id] => {
             a.only(&[])?;

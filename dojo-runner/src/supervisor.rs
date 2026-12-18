@@ -2780,6 +2780,34 @@ impl Supervisor {
         Ok(st.roles.status())
     }
 
+    pub fn import_previous(&self) -> Result<Value, ApiError> {
+        let previous = {
+            let st = self.lock();
+            st.open()?;
+            if st.roles.get()?.revision != 0 {
+                return Ok(json!({}));
+            }
+            crate::previous::Choice::read(&self.paths)?
+        };
+        let Some(previous) = previous else {
+            return Ok(json!({}));
+        };
+        // Runner's inventory can take time. Recheck both the choice and the empty destination afterwards.
+        let inventory = self.inventory_list(false)?;
+        let Some(path) = previous.select(&inventory) else {
+            return Ok(previous.describe(false));
+        };
+        let mut st = self.lock();
+        st.open()?;
+        if st.roles.get()?.revision != 0 {
+            return Ok(json!({}));
+        }
+        st.roles = crate::roles::Stored(Ok(previous.save(&self.paths, &path)?));
+        self.changed.notify_all();
+        self.events.write("previous_model_imported", json!({"profile_id":"previous"}));
+        Ok(previous.describe(true))
+    }
+
     pub fn profile_request(&self, request: crate::profiles::Request) -> Result<Value, ApiError> {
         let st = self.lock();
         st.open()?;

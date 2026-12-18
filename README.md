@@ -86,6 +86,8 @@ Review the revision, files and disk estimate before choosing **Download model**.
 
 From the terminal, use `dojo runner fit owner/repository:TAG -c 8192`, then `dojo runner pull owner/repository:TAG --revision REV` with the full revision printed by the fit.
 
+On first use of **Manage**, Dojo looks for the model and context remembered by the previous local picker. If no profiles or roles exist and the cache contains one complete match, Dojo saves it as `previous` and assigns it to Primary. A fixed context is retained. With no valid context the profile uses Runner's default. The original files stay in place. If the model is missing or ambiguous, review the selection before downloading. You can try the import from a terminal with `dojo runner profile import`.
+
 Under **Manage**, select **New profile** and browse to a local GGUF, or pick a complete model under **List cached models**. Enter a profile ID, then set the context, KV cache, GPU layers, slot count and idle unload timer as needed. **Save profile** keeps the settings for the next start. It does not load a model or change any role. Use **Edit** to change the settings of a saved profile. If someone else has saved it meanwhile, cancel and reopen the editor to see their changes.
 
 To create a profile from a terminal, put this example in `local.json` and replace the path with the absolute path to your GGUF.

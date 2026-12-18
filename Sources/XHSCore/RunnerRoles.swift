@@ -44,6 +44,8 @@ public final class RunnerRoles {
 
     private let program: URL?
     private let record: URL?
+    private let previousFile: URL?
+    private var checkedPrevious = false
     private var connection: RunnerConnection?
     private var generation = 0
     /// Called only on the main actor after a second, matching resolution.
@@ -108,6 +110,7 @@ public final class RunnerRoles {
 
     public init(program: URL? = RunnerControl.ownProgram(), home: String? = ProcessInfo.processInfo.environment["HOME"]) {
         self.program = program
+        previousFile = home.map { URL(fileURLWithPath: $0).appendingPathComponent(".dojo/runner/model") }
         record = home.map { URL(fileURLWithPath: $0).appendingPathComponent(".dojo/runner-control/roles.json") }
     }
 
@@ -175,7 +178,9 @@ public final class RunnerRoles {
             return await reconnect(action)
         }
         proposed = nil
-        if action?.op == "hubForm" { return editor(RunnerProfileForm(hubModel: action?.params["model"] ?? "")) }
+        if let action, action.op == "hubForm" {
+            return editor(RunnerProfileForm(hubModel: action.params["model"] ?? "").filled(action.params))
+        }
         if action?.op == "reviewPull", let download = action?.download {
             return download.rows(answer: "", diskShort: nil, confirming: true)
         }
@@ -191,6 +196,24 @@ public final class RunnerRoles {
             let wasConnected = connection != nil
             let client = try await channel(using: helper)
             wire = client
+            // No files are imported by a passive tab look. The controller checks
+            // the old choice again after inventory and serializes the two saves.
+            if action == nil, !checkedPrevious, let record, let previousFile,
+               !FileManager.default.fileExists(atPath: record.path),
+               FileManager.default.fileExists(atPath: previousFile.path) {
+                checkedPrevious = true
+                do {
+                    if wasConnected {
+                        let probe = client.separate()
+                        defer { probe.quit() }
+                        receipt = try await probe.ask("profile.import", [:]).previousRows()
+                    } else {
+                        receipt = try await client.ask("profile.import", [:]).previousRows()
+                    }
+                } catch Failure.refused(let why) {
+                    receipt = [Group("Previous model unavailable · " + RunnerControl.shown(why))]
+                }
+            }
             if let action, action.op != "cancelEdit" {
                 if action.op == "history" {
                     let source = action.params.filter { ["instance_id", "endpoint_id"].contains($0.key) }
@@ -725,6 +748,20 @@ private struct Reply: Decodable {
         let gpu_layers, layers, context: Int?
         let missing: [Problem]?
         let fit: Fit?
+        let previous_model: String?
+        let previous_context: UInt32?
+        let imported: Bool?
+
+        func previousRows() -> [RunnerRoles.Group] {
+            guard let previous_model, let imported else { return [] }
+            var input = ["model": previous_model]
+            if let previous_context { input["context"] = String(previous_context) }
+            let model = RunnerControl.shown(previous_model) + " · context " + (input["context"] ?? "auto")
+            if imported { return [.init("Restored previous selection as Primary · " + model)] }
+            return [.init("Previous selection needs a complete, unique cached model · " + model,
+                          [.init("Review model", "hubForm", input)])]
+        }
+
         let question: RunnerDownload.Selection?
         let download_bytes, free_disk_bytes, header_bytes, available_ram_bytes: UInt64?
         let disk_short: Bool?
@@ -1076,7 +1113,7 @@ private final class RunnerConnection: @unchecked Sendable {
         var line = Data()
         var bytes = [UInt8](repeating: 0, count: 8192)
         // The controller bounds a cold shell, version query and fit at 10 + 10 + 30 seconds.
-        let slow = name.hasPrefix("version.") || ["inventory.list", "fit.check", "instance.resume"].contains(name)
+        let slow = name.hasPrefix("version.") || ["profile.import", "inventory.list", "fit.check", "instance.resume"].contains(name)
         let seconds: UInt64 = cancelled != nil ? 600 : (slow ? 55 : 3)
         let until = DispatchTime.now().uptimeNanoseconds + seconds * 1_000_000_000
         while line.count < RunnerControl.answerMax {
