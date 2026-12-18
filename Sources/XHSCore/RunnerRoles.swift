@@ -53,7 +53,9 @@ public final class RunnerRoles {
     /// The local session ID stays in the window. It is never part of a role lookup.
     public var sessionForReview: ((Binding) -> String?)?
     private var history: RunnerHistory?
-    private var proposed: (Binding, Target, UInt64?, String)?
+    private typealias Move = (pane: Binding, target: Target, used: UInt64?, session: String)
+    private var proposed: Move?
+    private var reviewed: (token: String, moves: [Move])?
     private var usage: [String: UInt64] = [:]
     private var registrations: [String: Binding] = [:]
     private var observesDelivery = false
@@ -173,6 +175,14 @@ public final class RunnerRoles {
             var rows = [Group(draft.title, [submit, Control("Cancel", "cancelEdit")], form: draft)]
             if let problem { rows.insert(Group(problem), at: 0) }
             return rows
+        }
+        let batch = reviewed
+        reviewed = nil
+        if let action, action.op == "previewAll" || action.op == "moveAll" {
+            proposed = nil
+            if action.op == "previewAll", let role = action.params["role"] { return await previewAll(role) }
+            guard let batch, batch.token == action.params["token"] else { return [Group("Review the panes again.")] }
+            return await moveAll(batch.moves)
         }
         if let action, action.op == "preview" || action.op == "move" {
             return await reconnect(action)
@@ -498,7 +508,15 @@ public final class RunnerRoles {
 
     private func reconnectRows() -> [Group] {
         guard reopen != nil else { return [] }
-        return registrations.values.sorted { $0.name < $1.name }.map { pane in
+        var rows: [Group] = []
+        for role in ["primary", "helper"] {
+            let count = registrations.values.filter { $0.target.role == role }.count
+            if count > 1 {
+                rows.append(Group(role.capitalized + " · " + String(count) + " panes",
+                                  [Control("Review all", "previewAll", ["role": role])]))
+            }
+        }
+        return rows + registrations.values.sorted { $0.name < $1.name }.map { pane in
             let current = pane.target.role.capitalized + " · " + RunnerControl.shown(pane.target.model)
             let label = RunnerControl.shown(pane.name) + " · " + current
             return Group(label, [Control("Review reconnect", "preview", ["id": pane.id])])
@@ -522,8 +540,75 @@ public final class RunnerRoles {
         return lines.joined(separator: " ")
     }
 
-    private func reconnect(_ action: Control) async -> [Group] {
-        let saved = proposed
+    /// Only panes in this review can move. A late arrival or a replacement session
+    /// should never inherit a decision made for the old pane.
+    private func previewAll(_ role: String) async -> [Group] {
+        let panes = registrations.values.filter { $0.target.role == role }.sorted { $0.name < $1.name }
+        var moves: [Move] = []
+        var rows: [Group] = []
+        for pane in panes {
+            guard !Task.isCancelled else { return [] }
+            guard let current = registrations[pane.id], current.target == pane.target, current.name == pane.name else {
+                rows.append(Group(RunnerControl.shown(pane.name) + " changed. Review it separately."))
+                continue
+            }
+            let result = await reconnect(Control("Review", "preview", ["id": pane.id]))
+            if let move = proposed {
+                moves.append(move)
+                rows.append(Group(Self.changeNote(from: move.pane, to: move.target, used: move.used)))
+                proposed = nil
+            } else if let why = result.first {
+                rows.append(Group(RunnerControl.shown(pane.name) + " · " + why.title))
+            }
+        }
+        guard !Task.isCancelled, !moves.isEmpty else { return rows + reconnectRows() }
+        let token = UUID().uuidString
+        reviewed = (token, moves)
+        let question = moves.count == 1 ? "Move the reviewed pane after its turn?"
+            : "Move " + String(moves.count) + " reviewed panes, one at a time after their turns?"
+        rows.append(Group(question,
+                          [Control("Stay", "cancelEdit"), Control("Reconnect all", "moveAll", ["token": token])]))
+        return rows
+    }
+
+    private func moveAll(_ moves: [Move]) async -> [Group] {
+        var rows: [Group] = []
+        for move in moves {
+            guard !Task.isCancelled else { break }
+            let pane = move.pane
+            let name = RunnerControl.shown(pane.name)
+            guard let current = registrations[pane.id], current.target == pane.target, current.name == pane.name,
+                  current.kind == pane.kind, sessionForReview?(current) == move.session else {
+                rows.append(Group(name + " changed. Review it again."))
+                continue
+            }
+            var started = false
+            let result = await reconnect(Control("Move", "move", ["id": pane.id]), reviewedMove: move) { started = true }
+            if !started {
+                let reason = proposed == nil ? result.first?.title : "The selection changed. Review it again."
+                proposed = nil
+                rows.append(Group(name + " · " + (reason ?? "Stayed on its server.")))
+                continue
+            }
+            // The native window reopens the session from the old process's exit
+            // callback. Observe the new binding before asking it to move another.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+            while (registrations[pane.id] == nil || registrations[pane.id]?.target == pane.target),
+                  ContinuousClock.now < deadline {
+                do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return [] }
+            }
+            guard let updated = registrations[pane.id], updated.target == move.target,
+                  updated.name == pane.name, sessionForReview?(updated) == move.session else {
+                rows.append(Group("Could not confirm the new connection for " + name + ". Remaining panes stayed in place."))
+                break
+            }
+            rows.append(Group("Reconnected " + name + " · " + RunnerControl.shown(move.target.model)))
+        }
+        return rows + reconnectRows()
+    }
+
+    private func reconnect(_ action: Control, reviewedMove: Move? = nil, didStart: () -> Void = {}) async -> [Group] {
+        let saved = reviewedMove ?? proposed
         proposed = nil
         guard let id = action.params["id"], let pane = registrations[id], let reopen else {
             return [Group("This pane is no longer connected.")]
@@ -558,6 +643,7 @@ public final class RunnerRoles {
                 guard !current.busy, reopen(current, next) else {
                     return [Group("The pane needs a saved session, an idle turn and an empty input. Review again when ready.")] + reconnectRows()
                 }
+                didStart()
                 return [Group("Reconnecting " + RunnerControl.shown(current.name) + " with the same session.")]
             }
             proposed = (current, next, used, session)
@@ -594,6 +680,7 @@ public final class RunnerRoles {
     }
 
     func waitingForTurn(_ choice: Control?) -> Bool {
+        if choice?.op == "moveAll" { return reviewed != nil }
         guard choice?.op == "move", let id = choice?.params["id"] else { return false }
         return registrations[id]?.busy == true
     }

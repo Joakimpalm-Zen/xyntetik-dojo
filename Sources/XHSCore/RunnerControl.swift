@@ -505,7 +505,9 @@ public final class RunnerTab {
             return
         }
         if roles.waitingForTurn(choice) {
-            groups = [.init("Reconnecting after this turn. Stay cancels the move.", [.init("Stay", "cancelEdit")])]
+            let note = choice?.op == "moveAll" ? "Reconnecting one pane at a time. Stay cancels the remaining moves."
+                : "Reconnecting after this turn. Stay cancels the move."
+            groups = [.init(note, [.init("Stay", "cancelEdit")])]
             set([], looking: false)
         } else {
             groups = []

@@ -129,6 +129,8 @@ By default both Pi and Deshi use Primary. Helper uses Primary until you give it 
 
 Resolving a role from the command line can start the selected profile. Clients asking at the same time share one start. When the result includes a `wait` ID, run `dojo runner op ID --wait` and resolve again for the address. An attached endpoint must already be running. The desktop tab displays these settings.
 
+When several panes share a role, **Review all** lists the proposed destinations and context limits. Choose **Reconnect all** to move the reviewed sessions one at a time after their turns. Dojo rechecks each destination and leaves a changed session in place. **Stay** cancels the remaining moves.
+
 To move an existing local pane to its new role or address, choose **Manage**, then **Review reconnect** beside that pane. Reviewing can load the selected model. Check the context limit, then choose **Stay** or move the saved session. A move waits for the current turn to finish and requires an empty input and queue. A changed session or target needs a fresh review.
 
 Once you configure roles, opening a local Pi or Deshi pane connects it to the selected server. Dojo waits for the model to load. If the role is paused or unavailable, the pane shows the reason. Resume or repair that role and reopen the pane. A running turn holds a pause even between model requests. Quitting the last window stops the servers the app started. Servers started from a terminal remain under your control.

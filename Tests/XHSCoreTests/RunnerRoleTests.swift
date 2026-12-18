@@ -182,6 +182,17 @@ import Testing
                 ask('pane.use',{},dict(pane,pane_name='renamed',busy=True))
                 ask('pane.use',{},dict(pane,pane_name='renamed',busy=False))
             ask('role.resolve',dict(instance_id='i-2',url='http://127.0.0.1:9002',target=target,effective_role='helper'),dict(harness='pi'))
+        second = dict(pane, pane_id='second', pane_name='second', harness='deshi', busy=False)
+        ask('pane.use',{},second)
+        def resolve(harness):
+            ask('role.resolve',dict(instance_id='i-2',url='http://127.0.0.1:9002',target=target,effective_role='helper'),dict(harness=harness))
+        resolve('pi')
+        resolve('deshi')
+        ask('pane.use',{},dict(pane,pane_name='renamed',busy=True))
+        ask('pane.use',{},dict(pane,pane_name='renamed',busy=False))
+        resolve('pi')
+        ask('pane.use',{},dict(pane,pane_name='renamed',busy=False,role='helper',instance_id='i-2'))
+        ask('pane.release',{},dict(pane_id='second'))
         ask('pane.release',{},dict(pane_id='stable'))
         ask('role.resolve',params=dict(harness='deshi'),error=dict(message='Helper is paused'))
         def menu(paused):
@@ -311,6 +322,37 @@ import Testing
         roles.activity([.init(id: "stable", name: "renamed", kind: .pi, target: target, busy: false)])
         _ = await work.value
         #expect(moved == [2048])
+
+        let first = RunnerRoles.Binding(id: "stable", name: "renamed", kind: .pi, target: target, busy: false)
+        let second = RunnerRoles.Binding(id: "second", name: "second", kind: .deshi, target: target, busy: false)
+        roles.activity([first, second])
+        let previewAll = RunnerRoles.Control("Review all", "previewAll", ["role": "primary"])
+        let reviewedPanes = await roles.manage(previewAll)
+        #expect(reviewedPanes.filter { $0.title.contains("2048") }.count == 2)
+        let moveAll = try #require(reviewedPanes.flatMap(\.actions).first { $0.op == "moveAll" })
+        var secondSession = session
+        roles.sessionForReview = { $0.id == "second" ? secondSession : session }
+        secondSession = "replaced"
+        roles.reopen = { pane, target in
+            guard pane.id == first.id else { Issue.record("The second session changed."); return false }
+            moved.append(target.context ?? 0)
+            roles.activity([.init(id: pane.id, name: pane.name, kind: pane.kind, target: target, busy: false), second])
+            return true
+        }
+        roles.activity([busyBinding, second])
+        #expect(roles.waitingForTurn(moveAll))
+        let batch = Task { await roles.manage(moveAll) }
+        await Task.yield()
+        #expect(moved == [2048])
+        roles.activity([first, second])
+        let receipt = await batch.value
+        #expect(receipt.contains { $0.title.contains("renamed") && $0.title.contains("Reconnected") })
+        #expect(receipt.contains { $0.title.contains("second") && $0.title.contains("changed") })
+        #expect(moved == [2048, 2048])
+        _ = await roles.manage(moveAll)
+        #expect(moved == [2048, 2048])
+        roles.reopen = nil
+        roles.activity([.init(id: first.id, name: first.name, kind: .pi, target: .init(url: "http://127.0.0.1:9002/v1", model: "new", role: "helper", instance: "i-2", context: 2048, tools: "first"), busy: false)])
         roles.activity([])
         #expect(await resolve(.deshi) == .blocked("Helper is paused"))
         let menu = await roles.manage(nil)
