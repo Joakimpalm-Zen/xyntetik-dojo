@@ -21,8 +21,16 @@ public final class RunnerRoles {
         var started: String? = nil
 
         public func contextWarning(for harness: HarnessKind) -> String? {
-            guard harness == .pi, let context, context > 0, context < 32768 else { return nil }
-            return "Pi may compact often at \(context) tokens"
+            harness == .pi ? Self.piWarning(context) : nil
+        }
+
+        // Match contextProblem in dojo-pi.ts. Only the extension knows the
+        // actual project and model overrides, so this is advice about defaults.
+        static func piWarning(_ context: Int?) -> String? {
+            guard let context, context > 0 else { return nil }
+            if context < 8192 { return "Pi needs at least 8192 tokens" }
+            guard context < 16384 + 20000 + 4096 else { return nil }
+            return "Pi defaults need 40480 tokens"
         }
     }
 
@@ -691,7 +699,7 @@ public final class RunnerRoles {
             } else { lines.append("Context: \(size) tokens.") }
         } else { lines.append("Context limit unknown.") }
         if let warning = next.contextWarning(for: pane.kind) {
-            lines.append(warning + ". Check Pi’s reserveTokens setting.")
+            lines.append(warning + ". Check the context and Pi’s compaction settings.")
         }
         if used == nil { lines.append("Session size unknown.") }
         if next.tools == nil { lines.append("Tool support unknown.") }
@@ -1171,6 +1179,9 @@ private struct Reply: Decodable {
             var lines = [parts.joined(separator: " · ")]
             if let kv_format, let asked = question?.kv, asked != "auto", asked != kv_format {
                 lines.append("Runner estimated memory for KV \(kv_format). You requested \(asked).")
+            }
+            if let warning = RunnerRoles.Target.piWarning(context) {
+                lines.append(warning + ". Check the context and Pi’s compaction settings.")
             }
             if let reason = fit?.refusal?.message { lines.append(reason) }
             for issue in missing ?? [] {

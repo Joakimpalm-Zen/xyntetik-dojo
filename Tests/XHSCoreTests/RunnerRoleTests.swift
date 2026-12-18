@@ -487,6 +487,7 @@ import Testing
         #expect(missing.contains { $0.title == "missing file" })
         let partial = await roles.manage(check)
         #expect(partial.first?.title.contains("7 of 12 layers on GPU") == true)
+        #expect(partial.contains { $0.title.contains("40480") && $0.title.contains("Pi") })
         #expect(partial.contains { $0.title == "Runner estimated memory for KV f16. You requested q8." })
         let hub = try #require(after.flatMap(\.actions).first { $0.op == "hubForm" })
         let editor = await roles.manage(hub)
@@ -724,10 +725,12 @@ import Testing
         let words = RunnerRoles.changeNote(from: binding, to: next, used: used)
         #expect(words.contains("4100") && words.contains("4096") && words.contains("compaction"))
         #expect(words.contains("Tool support unknown"))
-        #expect(words.contains("Pi may compact often"))
+        #expect(words.contains("Pi needs at least 8192 tokens"))
         next.context = 32768
+        #expect(next.contextWarning(for: .pi)?.contains("40480") == true)
+        next.context = 40480
         #expect(next.contextWarning(for: .pi) == nil)
-        next.context = 32767
+        next.context = 40479
         #expect(next.contextWarning(for: .pi) != nil)
         #expect(next.contextWarning(for: .deshi) == nil)
         next.context = nil
