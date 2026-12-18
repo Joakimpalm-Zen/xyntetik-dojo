@@ -1228,7 +1228,7 @@ struct OutlineView: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var position = OutlinePosition()
     private let pitch: CGFloat = 26
-    private enum Anchor: Hashable { case viewport, destination }
+    private enum Anchor: Hashable { case viewport }
 
     var body: some View {
         let rows = model.rows
@@ -1255,11 +1255,7 @@ struct OutlineView: View {
                     guard let target else { return }
                     DispatchQueue.main.async {
                         guard model.scrollTarget == target else { return }
-                        if rows.count > 128 {
-                            proxy.scrollTo(Anchor.destination, anchor: .center)
-                        } else {
-                            proxy.scrollTo(target, anchor: .center)
-                        }
+                        proxy.scrollTo(target, anchor: .center)
                         model.scrollTarget = nil
                     }
                 }
@@ -1272,8 +1268,9 @@ struct OutlineView: View {
         let first = min(position.first, max(0, rows.count - visible))
         let top = max(0, first - 3)
         let end = min(rows.count, first + visible + 3)
+        let target = model.scrollTarget.flatMap { id in rows.firstIndex { $0.id == id } }
         return VStack(alignment: .leading, spacing: 0) {
-            Color.clear.frame(height: CGFloat(top) * pitch)
+            gap(0..<top, target: target, rows: rows)
             ForEach(rows[top..<end]) { row in
                 CardRow(row: row).frame(height: pitch)
                     .onAppear {
@@ -1282,19 +1279,27 @@ struct OutlineView: View {
                         }
                     }
             }
-            Color.clear.frame(height: CGFloat(rows.count - end) * pitch)
-        }
-        .background(alignment: .top) {
-            // The target may be thousands of cards beyond the visible ones.
-            if let target = model.scrollTarget, let index = rows.firstIndex(where: { $0.id == target }) {
-                Color.clear.frame(height: pitch).id(Anchor.destination)
-                    .padding(.top, CGFloat(index) * pitch)
-            }
+            gap(end..<rows.count, target: target, rows: rows)
         }
         .onGeometryChange(for: Int.self, of: { frame in
             Int(max(0, -frame.frame(in: .named(Anchor.viewport)).minY) / pitch)
-        }) { position.first = $0 }
+        }) { first in
+            position.first = first
+            if model.selfTestUsesThreads { print("selftest: first outline row \(first), height \(height)") }
+        }
         .padding(12)
+    }
+
+    /// A scroll target outside the current slice needs a real place in the
+    /// stack. Split the spacer at the requested row until it comes into view.
+    @ViewBuilder private func gap(_ range: Range<Int>, target: Int?, rows: [OutlineRow]) -> some View {
+        if let target, range.contains(target) {
+            Color.clear.frame(height: CGFloat(target - range.lowerBound) * pitch)
+            Color.clear.frame(height: pitch).id(rows[target].id)
+            Color.clear.frame(height: CGFloat(range.upperBound - target - 1) * pitch)
+        } else {
+            Color.clear.frame(height: CGFloat(range.count) * pitch)
+        }
     }
 }
 
