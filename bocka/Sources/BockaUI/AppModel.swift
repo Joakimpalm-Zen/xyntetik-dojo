@@ -456,7 +456,7 @@ public final class AppModel: ObservableObject {
         if busyLine?.hasPrefix("Reading the plan in ") == true { busyLine = nil }
         do {
             let read = try result.get()
-            var opened = Mutator(dir: url, store: read.store, actor: Actor.app)
+            var opened = Mutator(dir: url, store: read.store, actor: Actor.app, keeper: reader.keeper)
             opened.host = session
             guard mayDropUnsaved() else { return }
             // A run with no person never touches the owner's remembered folder.

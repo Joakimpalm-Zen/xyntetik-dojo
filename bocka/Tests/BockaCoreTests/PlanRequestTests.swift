@@ -346,7 +346,7 @@ import Testing
         try Data("""
         #!/bin/sh
         echo login >> '\(calls.path)'
-        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' '\(binary.path)' remote
+        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' BOCKA_CACHE_DIR='\(f.base.path)/host-cache' '\(binary.path)' remote
 
         """.utf8).write(to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
@@ -386,7 +386,7 @@ import Testing
         try Data("""
         #!/bin/sh
         test -e '\(down.path)' && { echo 'ssh: connect to host host.example.org: no route' >&2; exit 255; }
-        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' '\(binary.path)' remote
+        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' BOCKA_CACHE_DIR='\(f.base.path)/host-cache' '\(binary.path)' remote
 
         """.utf8).write(to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
@@ -444,7 +444,7 @@ import Testing
         try Data("""
         #!/bin/sh
         test -e '\(down.path)' && { echo 'ssh: connect to host host.example.org: no route' >&2; exit 255; }
-        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' '\(binary.path)' remote
+        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' BOCKA_CACHE_DIR='\(f.base.path)/host-cache' '\(binary.path)' remote
 
         """.utf8).write(to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
@@ -508,7 +508,7 @@ import Testing
         let script = f.base.appendingPathComponent("ssh-standin")
         try Data("""
         #!/bin/sh
-        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' '\(binary.path)' remote
+        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' BOCKA_CACHE_DIR='\(f.base.path)/host-cache' '\(binary.path)' remote
 
         """.utf8).write(to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
@@ -554,7 +554,7 @@ import Testing
         try Data("""
         #!/usr/bin/python3
         import os, subprocess, sys, time
-        env = {"PATH": "/usr/bin:/bin", "HOME": "\(f.base.path)", "BOCKA_CONFIG_DIR": "\(f.base.path)/host-config", "BOCKA_LOCK_DIR": "\(f.locks.path)"}
+        env = {"PATH": "/usr/bin:/bin", "HOME": "\(f.base.path)", "BOCKA_CONFIG_DIR": "\(f.base.path)/host-config", "BOCKA_LOCK_DIR": "\(f.locks.path)", "BOCKA_CACHE_DIR": "\(f.base.path)/host-cache"}
         host = subprocess.Popen(["\(binary.path)", "remote"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
         while True:
             line = sys.stdin.buffer.readline()
@@ -619,7 +619,7 @@ import Testing
         try Data("""
         #!/bin/sh
         test -e '\(down.path)' && exit 255
-        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' '\(binary.path)' remote
+        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' BOCKA_CACHE_DIR='\(f.base.path)/host-cache' '\(binary.path)' remote
 
         """.utf8).write(to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)

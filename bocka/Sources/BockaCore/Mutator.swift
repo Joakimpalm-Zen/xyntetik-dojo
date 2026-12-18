@@ -153,28 +153,33 @@ public struct Mutator {
         "\(id) done needs evidence: add evidence=pr:<n> (or commit:<sha>, test:<target>, file:<path>), or evidence=none with note=\"why\""
     }
     private var writing = false
+    /// Keeps each read of the plan for the next, so that a read takes again what did not change. Nil
+    /// reads every file each time.
+    public let keeper: ReadKeeper?
     private let lockDirectory: URL?
     private let actor: String
     private let today: () -> String
     private let now: () -> String
 
     public init(dir: URL, actor: String = "cli", today: @escaping () -> String = Mutator.utcDate,
-                now: @escaping () -> String = Mutator.utcTimestamp, lockDirectory: URL? = nil) throws {
+                now: @escaping () -> String = Mutator.utcTimestamp, lockDirectory: URL? = nil, keeper: ReadKeeper? = nil) throws {
         self.dir = dir
+        self.keeper = keeper
         // Explicit injection for library callers; the environment also reaches child CLI processes.
         let override = ProcessInfo.processInfo.environment["BOCKA_LOCK_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
         self.lockDirectory = lockDirectory ?? override
         self.actor = actor
         self.today = today
         self.now = now
-        store = try Store.load(dir)
+        store = try keeper?.load(dir) ?? Store.load(dir)
     }
 
     /// The same, on a plan that was read already (`PlanRead`): for a window, which has the plan read
     /// off its own thread and must not read it again here.
     public init(dir: URL, store: Store, actor: String = "cli", today: @escaping () -> String = Mutator.utcDate,
-                now: @escaping () -> String = Mutator.utcTimestamp, lockDirectory: URL? = nil) {
+                now: @escaping () -> String = Mutator.utcTimestamp, lockDirectory: URL? = nil, keeper: ReadKeeper? = nil) {
         self.dir = dir
+        self.keeper = keeper
         let override = ProcessInfo.processInfo.environment["BOCKA_LOCK_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
         self.lockDirectory = lockDirectory ?? override
         self.actor = actor
@@ -198,7 +203,7 @@ public struct Mutator {
     }
 
     public mutating func reload() throws {
-        store = try Store.load(dir)
+        store = try keeper?.load(dir) ?? Store.load(dir)
     }
 
     /// Takes a plan that was read elsewhere in place of reading it here: what `reload` does, for a
@@ -1014,7 +1019,7 @@ public struct Mutator {
     private mutating func beginWrite(refresh: Bool = false) throws -> StoreWriteLock? {
         if writing { return nil }
         let lock = try StoreWriteLock(dir: dir, lockDirectory: lockDirectory)
-        let current = try Store.load(dir)
+        let current = try keeper?.load(dir) ?? Store.load(dir)
         if let reason = current.readOnlyReason { throw MutationError.refused(reason) }
         if refresh { store = current }
         writing = true
@@ -1247,7 +1252,8 @@ public struct Mutator {
     }
 
     private mutating func stale(_ path: String) throws -> Never {
-        try reload()
+        // Whole, and kept so: a file that was other than it was read is never taken again from what was kept.
+        store = try keeper?.loadWhole(dir) ?? Store.load(dir)
         throw MutationError.changedOnDisk(path)
     }
 

@@ -207,6 +207,15 @@ The kernel releases the lock when its holder exits, including after a crash. Tes
 lock directory through the library or `BOCKA_LOCK_DIR`; every writer sharing a store must use the
 same lock directory.
 
+A read keeps what it read for the next one, which then reads only the files that changed. A file
+is taken again only while it has the same device, inode, size, modification time and change time
+as when it was read, and a file written in the two seconds before the read is always read again.
+The window keeps this in memory. The CLI keeps it in `reads/` in Bocka's cache folder
+(`BOCKA_CACHE_DIR` moves it), one index per plan path, readable by the user alone and never in the
+plan folder. An index that is damaged or belongs to another folder is not used, and deleting it
+costs one whole read. A write still compares each file it replaces with the bytes the shown item
+was made from, so a stale index cannot cause a write over a newer file.
+
 Each operation validates, then writes temp files and renames them in, touching as few files as it
 can. A store
 remembers each file's content hash at load; a write re-reads the file first, and if it changed it

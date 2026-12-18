@@ -88,7 +88,12 @@ public struct PlanRead: @unchecked Sendable {
     /// Reads the plan's files as they are now. This is the whole cost of showing a plan that grows
     /// with its size: every item file is read. `since` is the owner's last look, for the news.
     public static func now(_ dir: URL, since lastLook: String?) throws -> PlanRead {
-        let store = try Store.load(dir)
+        try now(dir, since: lastLook, keeper: nil)
+    }
+
+    /// The same, taking again what `keeper` kept of the files that did not change since its last read.
+    public static func now(_ dir: URL, since lastLook: String?, keeper: ReadKeeper?) throws -> PlanRead {
+        let store = try keeper?.load(dir) ?? Store.load(dir)
         let news = ChangeLog.read(dir, since: lastLook, limit: lastLook == nil ? 100 : nil)
         return PlanRead(store: store, log: ChangeLog.read(dir, limit: logLimit), places: Live.places(dir),
                         overview: Overview(log: news, since: lastLook, store: store))
@@ -162,10 +167,15 @@ public final class PlanReader: @unchecked Sendable {
     }
 
     private let shared: Shared
+    /// What each read kept for the next: the window's writes read through it too.
+    public let keeper: ReadKeeper
 
-    /// `reading` is how a plan is read; a test gives its own to hold a read where it wants it.
-    public init(reading: @escaping @Sendable (URL, String?) throws -> PlanRead = PlanRead.now) {
-        shared = Shared(reading: reading)
+    /// `reading` is how a plan is read; a test gives its own to hold a read where it wants it. Without
+    /// one, each read takes again what the last kept of the files that did not change.
+    public init(reading: (@Sendable (URL, String?) throws -> PlanRead)? = nil) {
+        let keeper = ReadKeeper()
+        self.keeper = keeper
+        shared = Shared(reading: reading ?? { dir, since in try PlanRead.now(dir, since: since, keeper: keeper) })
     }
 
     deinit {

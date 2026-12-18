@@ -7,7 +7,8 @@ set -u
 OLD=$1; NEW=$2
 W=$(mktemp -d "${TMPDIR:-/tmp}/bocka-older.XXXXXX")
 trap 'rm -rf "$W"' EXIT
-export BOCKA_CONFIG_DIR="$W/config" BOCKA_LOCK_DIR="$W/locks"
+# A Mac's caches folder is the real one whatever HOME says: the read index goes in the scratch folder.
+export BOCKA_CONFIG_DIR="$W/config" BOCKA_LOCK_DIR="$W/locks" BOCKA_CACHE_DIR="$W/cache"
 unset BOCKA_STORE BOCKA_ACTOR DOJO_PANE
 T="$W/plan"
 fails=0

@@ -99,9 +99,14 @@ func location(_ options: [String: String]) -> StoreLocation {
     return found
 }
 
+/// Reads a plan, taking again from this machine's private index what did not change since the last read.
+func keptLoad(_ url: URL) throws -> Store {
+    try ReadKeeper.commandLine(for: url, environment: environment).load(url)
+}
+
 func loadStore(_ url: URL, warn: Bool = true) -> Store {
     do {
-        let store = try Store.load(url)
+        let store = try keptLoad(url)
         if warn, let reason = store.readOnlyReason { FileHandle.standardError.write(Data("warning: \(reason)\n".utf8)) }
         return store
     } catch {
@@ -323,7 +328,8 @@ func runRemote() {
             var reply = RemoteCall.Answer(exit: 0)
             do {
                 let plan = URL(fileURLWithPath: request.plan)
-                var mutator = try Mutator(dir: plan, actor: request.actor.flatMap { $0.isEmpty ? nil : $0 } ?? Actor.app)
+                var mutator = try Mutator(dir: plan, actor: request.actor.flatMap { $0.isEmpty ? nil : $0 } ?? Actor.app,
+                                          keeper: ReadKeeper.commandLine(for: plan, environment: environment))
                 defer { tellPanes(mutator.takeWritten(), plan: plan) }
                 reply.change = try mutator.apply(operation, based: request.based ?? [:])
             } catch let error as MutationError {
@@ -386,7 +392,7 @@ func runRemote() {
 /// this machine nothing is sent.
 func tellPanes(_ written: [LogEntry], plan: URL) {
     let owner = written.filter { $0.actor == Actor.app }
-    guard !owner.isEmpty, let machine = config.machine, let store = try? Store.load(plan) else { return }
+    guard !owner.isEmpty, let machine = config.machine, let store = try? keptLoad(plan) else { return }
     let messages = Push.messages(owner, plan: plan, store: store, machine: machine, coordinator: config.coordinator(at: plan))
     guard !messages.isEmpty else { return }
     let dojo = DojoSend.standard(environment: environment)
@@ -1065,7 +1071,7 @@ func runLog(_ arguments: [String]) {
     }
     let url = location(args.options).url
     let entries = ChangeLog.read(url, id: args.positional.first, since: args.options["since"], limit: limit)
-    if entries.isEmpty, let id = args.positional.first, let store = try? Store.load(url),
+    if entries.isEmpty, let id = args.positional.first, let store = try? keptLoad(url),
        store.item(id) == nil, !store.retired.contains(id) {
         fail("refused: no item \(id)")
     }
@@ -1125,7 +1131,7 @@ func claimPlace() -> ClaimPlace? {
 func relabelPane(_ options: [String: String]) {
     guard !isRelay, environment["DOJO_TOKEN"]?.isEmpty == false, let place = claimPlace() else { return }
     let url = location(options).url
-    guard let store = try? Store.load(url) else { return }
+    guard let store = try? keptLoad(url) else { return }
     DojoLabel.set(Live.label(Live.claims(from: place, store: store, places: Live.places(url, of: Set(store.claims().map(\.id))))))
 }
 
@@ -1134,7 +1140,8 @@ func mutate<Result>(_ options: [String: String], _ operation: (inout Mutator) th
     for attempt in 1...attempts {
         do {
             let name = actor(options["as"])
-            var mutator = try Mutator(dir: location(options).url, actor: name)
+            let url = location(options).url
+            var mutator = try Mutator(dir: url, actor: name, keeper: ReadKeeper.commandLine(for: url, environment: environment))
             mutator.relayed = isRelay
             // From the command line a done carries evidence, unless the owner writes it
             mutator.requiresEvidence = name != Actor.app

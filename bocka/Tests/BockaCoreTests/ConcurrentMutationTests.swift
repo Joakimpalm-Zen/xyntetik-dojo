@@ -22,7 +22,8 @@ import Testing
             process.executableURL = binary
             process.arguments = ["set", id, field, "--dir", dir.path]
             process.environment = ProcessInfo.processInfo.environment.merging(
-                ["BOCKA_LOCK_DIR": dir.appendingPathComponent(".test-locks").path]) { _, new in new }
+                ["BOCKA_LOCK_DIR": dir.appendingPathComponent(".test-locks").path,
+                 "BOCKA_CACHE_DIR": dir.appendingPathComponent(".test-cache").path]) { _, new in new }
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
             try process.run()
@@ -70,7 +71,8 @@ extension ConcurrentMutationTests {
         process.executableURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent(".build/debug/bocka")
         process.arguments = ["set", "R1", "title=Changed", "--dir", dir.path]
-        process.environment = ProcessInfo.processInfo.environment.merging(["BOCKA_LOCK_DIR": locks.path]) { _, new in new }
+        process.environment = ProcessInfo.processInfo.environment.merging(["BOCKA_LOCK_DIR": locks.path,
+                                                                           "BOCKA_CACHE_DIR": dir.appendingPathComponent("test-cache").path]) { _, new in new }
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         try process.run()

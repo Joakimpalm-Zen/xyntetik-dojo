@@ -17,7 +17,8 @@ import Testing
             let p = Process(), out = Pipe(), err = Pipe()
             p.executableURL = binary
             p.arguments = args + ["--json", "--dir", dir.path]
-            p.environment = ProcessInfo.processInfo.environment.merging(["BOCKA_LOCK_DIR": dir.appendingPathComponent(".test-locks").path]) { _, n in n }
+            p.environment = ProcessInfo.processInfo.environment.merging(["BOCKA_LOCK_DIR": dir.appendingPathComponent(".test-locks").path,
+                                                                     "BOCKA_CACHE_DIR": dir.appendingPathComponent(".test-cache").path]) { _, n in n }
             p.standardOutput = out; p.standardError = err
             try p.run(); p.waitUntilExit()
             return (p.terminationStatus, out.fileHandleForReading.readDataToEndOfFile(),
