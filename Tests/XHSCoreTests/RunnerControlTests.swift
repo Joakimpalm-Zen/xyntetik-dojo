@@ -246,17 +246,26 @@ import Testing
         }
     }
 
-    @Test func aProgramThatDoesNotAnswerIsEndedWithWhatItStarted() async throws {
+    /// The bounds here and in the test of a look that is given up are on the look, whose answer and timer run
+    /// on threads of their own. The caller is resumed by the threads the tests share: on a hosted Mac with
+    /// three cores, in the whole suite, that came 14.8 seconds after a limit of one, and the test had waited
+    /// 11.7 seconds more before its clock began. So both run in a process of their own, timed by a clock that
+    /// only goes forward.
+    @Test func aProgramThatDoesNotAnswerIsEndedWithWhatItStarted() async {
+        await #expect(processExitsWith: .success) { try await RunnerControlTests().aProgramThatDoesNotAnswerIsEndedWithWhatItStartedApart() }
+    }
+
+    func aProgramThatDoesNotAnswerIsEndedWithWhatItStartedApart() async throws {
         // It starts a program of its own, writes down both numbers, and never answers.
         let (app, helper) = try Self.standIn(#"sleep 60 & echo "$$ $!" > "$0.pids"; wait"#)
         defer { try? FileManager.default.removeItem(at: app.deletingLastPathComponent()) }
-        let began = Date()
+        let began = DispatchTime.now()
         #expect(await Self.ask(helper, timeout: 1) == .silent(seconds: 1))
-        #expect(Date().timeIntervalSince(began) < 10)
+        #expect(DispatchTime.now() < began + 10)
         let numbers = try String(contentsOfFile: helper.path + ".pids", encoding: .utf8).split(whereSeparator: { $0 == " " || $0 == "\n" }).compactMap { pid_t($0) }
         #expect(numbers.count == 2)
-        let until = Date().addingTimeInterval(10)
-        while numbers.contains(where: Self.runs), Date() < until { usleep(20_000) }
+        let until = DispatchTime.now() + 10
+        while numbers.contains(where: Self.runs), DispatchTime.now() < until { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(!numbers.contains(where: Self.runs), "the program or what it started still runs")
     }
 
@@ -273,25 +282,29 @@ import Testing
 
     /// The window closes while a look is under way: the question is given up, and the program that was asked
     /// is ended at once with what it started, long before its time limit.
-    @Test func aLookThatIsGivenUpEndsTheProgramItAsked() async throws {
+    @Test func aLookThatIsGivenUpEndsTheProgramItAsked() async {
+        await #expect(processExitsWith: .success) { try await RunnerControlTests().aLookThatIsGivenUpEndsTheProgramItAskedApart() }
+    }
+
+    func aLookThatIsGivenUpEndsTheProgramItAskedApart() async throws {
         let (app, helper) = try Self.standIn(#"sleep 60 & echo "$$ $!" > "$0.pids"; wait"#)
         defer { try? FileManager.default.removeItem(at: app.deletingLastPathComponent()) }
         let look = Task { await Self.ask(helper, timeout: 60) }
         // Once it has written its numbers down it runs.
         var numbers: [pid_t] = []
-        let until = Date().addingTimeInterval(20)
-        while numbers.count != 2, Date() < until {
-            usleep(20_000)
+        let until = DispatchTime.now() + 20
+        while numbers.count != 2, DispatchTime.now() < until {
+            try await Task.sleep(nanoseconds: 20_000_000)
             numbers = ((try? String(contentsOfFile: helper.path + ".pids", encoding: .utf8)) ?? "")
                 .split(whereSeparator: { $0 == " " || $0 == "\n" }).compactMap { pid_t($0) }
         }
         #expect(numbers.count == 2)
-        let began = Date()
+        let began = DispatchTime.now()
         look.cancel()
         _ = await look.value
-        while numbers.contains(where: Self.runs), Date().timeIntervalSince(began) < 10 { usleep(20_000) }
+        while numbers.contains(where: Self.runs), DispatchTime.now() < began + 10 { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(!numbers.contains(where: Self.runs), "the program or what it started still runs")
-        #expect(Date().timeIntervalSince(began) < 10)
+        #expect(DispatchTime.now() < began + 10)
     }
 
     @Test func anAnswerThatIsTooLongOrNoneIsSaidAndNotRead() async throws {
