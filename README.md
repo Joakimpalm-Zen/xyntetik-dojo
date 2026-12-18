@@ -107,11 +107,17 @@ Once you configure roles, opening a local Pi or Deshi pane connects it to the se
 
 With no roles configured, Dojo continues to look for an existing Runner. Panes on SSH hosts always use the Runner on that host.
 
+#### Checking a local model
+
+Under **Manage**, choose **List cached models** to see file sizes, incomplete downloads and the profiles that use each file. The command `dojo runner models` shows the same inventory. Add `--digests` to read the files and check their digests.
+
+Choose **Check fit** beside a profile or run `dojo runner fit --profile local`. The selected Runner estimates placement for the local file and its configured context. An incomplete estimate lists what is missing. Neither command downloads a model.
+
 #### Pausing an instance
 
 Use `dojo runner pause coding --no-wait` to block new role connections, wait for the instance to go quiet and stop its process. The pause survives a supervisor restart. Check progress with `dojo runner op ID` or cancel the pause with `dojo runner cancel ID` before stopping begins. Use `--now` only if you intend to interrupt active work.
 
-Status shows whether memory release could be measured. Use `dojo runner resume coding` to reload the profile. The controller tries the previous port first. If that port is in use, check the new address before reconnecting. A failed reload leaves the instance paused.
+Status shows whether memory release could be measured. Use `dojo runner resume coding` to reload the profile. The controller tries the previous port first. If that port is in use, check the new address before reconnecting. A failed reload leaves the instance paused. If Runner reports insufficient memory, resume stops before loading. Use `dojo runner resume coding --force` to override that memory check. An incomplete estimate does not block a reload.
 
 A normal stop waits for work in progress. To attach an existing local server, use `dojo runner endpoint add URL --name NAME`. The local supervisor keeps its files in `~/.dojo/runner-control`. Existing Runner panes, including those on SSH hosts, keep their current setup.
 

@@ -77,22 +77,42 @@ public final class RunnerRoles {
             return [Group("The local controller is unavailable.")]
         }
         var wire: RunnerConnection?
-        var receipt: Group?
+        var receipt: [Group] = []
         do {
+            let wasConnected = connection != nil
             let client = try await channel(using: helper)
             wire = client
             if let action {
-                let r = try await client.ask(action.op, action.params, revision: action.revision)
-                let op = r.wait ?? r.operation_id
-                receipt = Group(op.map { "Operation " + RunnerControl.shown($0) + " requested. Check progress below." }
-                                ?? "Controller accepted the change.")
+                let r: Reply.Result
+                if ["fit.check", "inventory.list", "instance.resume"].contains(action.op) {
+                    // A probe may run while the owner starts or finishes a turn.
+                    // Never queue a pane activity update behind it.
+                    // A control may outlive its original connection. Register
+                    // this window first so the probe can never be its only owner.
+                    if !wasConnected { _ = try await client.ask("status", [:]) }
+                    wire = nil
+                    let probe = client.separate()
+                    defer { probe.quit() }
+                    r = try await probe.ask(action.op, action.params)
+                } else {
+                    r = try await client.ask(action.op, action.params, revision: action.revision)
+                }
+                switch action.op {
+                case "inventory.list": receipt = try r.inventory()
+                case "fit.check": receipt = try r.fitReport(action.params["profile_id"] ?? "")
+                default:
+                    let op = r.wait ?? r.operation_id
+                    receipt = [Group(op.map { "Operation " + RunnerControl.shown($0) + " requested. Check progress below." }
+                                     ?? "Controller accepted the change.")]
+                }
             }
+            wire = client
             let status = try await client.ask("status", [:])
             let list = try await client.ask("profile.list", [:])
-            return [receipt].compactMap { $0 } + Self.controls(status, profiles: list.profiles ?? [])
+            return receipt + Self.controls(status, profiles: list.profiles ?? [])
         } catch {
             if case Failure.refused(let why) = error {
-                return [receipt, Group(RunnerControl.shown(why))].compactMap { $0 }
+                return receipt + [Group(RunnerControl.shown(why))]
             }
             if wire === connection { connection = nil }
             return [Group("Cannot confirm controller status. Refresh before trying again.")]
@@ -130,7 +150,7 @@ public final class RunnerRoles {
             if profiles.isEmpty { rows.append(Group("Save a local model with dojo runner profile save FILE.")) }
             for p in profiles {
                 let label = show(p.profile_id)
-                rows.append(p.error == nil ? Group(label, assign("profile_id", p.profile_id)) : Group(label + " · invalid profile"))
+                rows.append(p.error == nil ? Group(label, assign("profile_id", p.profile_id) + [Control("Check fit", "fit.check", ["profile_id": p.profile_id])]) : Group(label + " · invalid profile"))
             }
             for e in status.endpoints ?? [] {
                 rows.append(Group(show(e.name) + " · attached, managed elsewhere", assign("endpoint_id", e.endpoint_id)))
@@ -138,6 +158,7 @@ public final class RunnerRoles {
         } else {
             rows.append(Group("Cannot read the configured roles."))
         }
+        rows.append(Group("Runner cache on this computer", [Control("List cached models", "inventory.list")]))
         for i in status.instances ?? [] {
             let id = ["instance_id": i.instance_id]
             var actions: [Control] = []
@@ -270,7 +291,63 @@ private struct Reply: Decodable {
         let failure: Problem?
     }
     struct Operation: Decodable { let operation_id, phase: String; let waiting_for: [String]? }
+    struct Cached: Decodable {
+        let path, repo: String?
+        let size_bytes: UInt64?
+        let complete: Bool?
+        let used_by: [String]?
+    }
+    struct CacheProblem: Decodable { let error: String? }
+    struct Fit: Decodable { let refusal: Problem? }
     struct Result: Decodable, Sendable {
+        let models: [Cached]?
+        let errors: [CacheProblem]?
+        let answer, checked_at, runner_version, kv_format: String?
+        let gpu_layers, layers, context: Int?
+        let missing: [Problem]?
+        let fit: Fit?
+
+        func inventory() throws -> [RunnerRoles.Group] {
+            guard let models else { throw Failure.invalid }
+            var lines = ["Runner cache · sizes only"]
+            for model in models {
+                let file = model.path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Unknown file"
+                let size = model.size_bytes.map { String(format: "%.2f GiB", Double($0) / 1_073_741_824) } ?? "size unknown"
+                let state = model.complete == true ? "complete" : "incomplete"
+                var parts = [file, model.repo, size, state].compactMap { $0 }
+                if let names = model.used_by, !names.isEmpty { parts.append("used by " + names.joined(separator: ", ")) }
+                lines.append(parts.joined(separator: " · "))
+            }
+            for error in errors ?? [] { lines.append(error.error ?? "Could not read a cache entry.") }
+            if lines.count == 1 { lines.append("No cached models found.") }
+            return lines.map { RunnerRoles.Group(RunnerControl.shown($0)) }
+        }
+
+        func fitReport(_ name: String) throws -> [RunnerRoles.Group] {
+            guard let answer else { throw Failure.invalid }
+            let verdict: String
+            switch answer {
+            case "fits": verdict = "Fits on this computer"
+            case "fits_with_kv": verdict = "Fits with a compressed KV cache"
+            case "partial_gpu": verdict = "Fits with some layers on the GPU"
+            case "pages": verdict = "Would page from disk"
+            case "does_not_fit": verdict = "Does not fit"
+            case "will_not_load": verdict = "Will not load"
+            case "incomplete": verdict = "Incomplete estimate"
+            default: verdict = "Fit unknown"
+            }
+            var parts = [name, verdict]
+            if let context { parts.append("\(context) tokens") }
+            if let kv_format { parts.append("KV " + kv_format) }
+            if let gpu_layers, let layers { parts.append("\(gpu_layers) of \(layers) layers on GPU") }
+            if let runner_version { parts.append("Runner " + runner_version) }
+            if let checked_at { parts.append(checked_at) }
+            var lines = [parts.joined(separator: " · ")]
+            if let reason = fit?.refusal?.message { lines.append(reason) }
+            lines += (missing ?? []).map(\.message)
+            return lines.map { RunnerRoles.Group(RunnerControl.shown($0)) }
+        }
+
         let profiles: [Profile]?
         let roles: Roles?
         let endpoints: [Endpoint]?
@@ -312,6 +389,7 @@ private final class RunnerConnection: @unchecked Sendable {
     private var ended = false
 
     init(path: String) { self.path = path }
+    func separate() -> RunnerConnection { RunnerConnection(path: path) }
     deinit { if fd >= 0 { close(fd) } }
 
     func ask(_ name: String, _ params: [String: String], revision: UInt64? = nil) async throws -> Reply.Result {
@@ -409,7 +487,9 @@ private final class RunnerConnection: @unchecked Sendable {
         let id = try write(name, params)
         var line = Data()
         var bytes = [UInt8](repeating: 0, count: 8192)
-        let until = DispatchTime.now().uptimeNanoseconds + 3_000_000_000
+        // The controller bounds a cold shell, version query and fit at 10 + 10 + 30 seconds.
+        let slow = ["inventory.list", "fit.check", "instance.resume"].contains(name)
+        let until = DispatchTime.now().uptimeNanoseconds + (slow ? 55_000_000_000 : 3_000_000_000)
         while line.count < RunnerControl.answerMax {
             let now = DispatchTime.now().uptimeNanoseconds
             var polling = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
