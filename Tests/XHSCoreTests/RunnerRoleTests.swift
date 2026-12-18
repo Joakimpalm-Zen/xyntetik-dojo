@@ -198,7 +198,7 @@ import Testing
         def switch_menu(ops, who='desktop'):
             choices = dict(roles=dict(primary=dict(profile_id='saved')), revision=5)
             old = dict(instance_id='i-1', origin='managed', profile='saved', name='coder', state='serving', started_by=who,
-                       started_at='2026-01-01T10:00:00Z', busy_panes=['other-window'])
+                       started_at='2026-01-01T10:00:00Z', busy_panes=['other-window'], bound_panes=['idle-pane', 'other-window'])
             ask('status', dict(roles=choices,instances=[old],operations=ops))
             ask('profile.list', dict(profiles=[dict(profile_id='saved',revision=1), dict(profile_id='large',revision=7)]))
         switch_menu([], 'cli')
@@ -388,6 +388,8 @@ import Testing
         let warning = await roles.manage(destination)
         #expect(warning.contains { $0.title.contains("saved") && $0.title.contains("large") })
         #expect(warning.contains { $0.title.contains("other-window") })
+        #expect(warning.contains { $0.title.contains("idle-pane") })
+        #expect(warning.filter { $0.title.contains("other-window") }.count == 1)
         let confirmSwitch = try #require(warning.flatMap(\.actions).first { $0.op == "role.switch" })
         let pending = await roles.manage(confirmSwitch)
         let waiting = try #require(pending.first { $0.title.contains("waiting") && $0.title.contains("desk") })

@@ -351,7 +351,7 @@ public final class RunnerRoles {
                                _ profiles: [Reply.Profile]) -> [Group] {
         guard let old = current.profile, let revision = status.roles?.revision else { return [] }
         let local = registrations.values.filter { $0.target.instance == current.instance_id }.map(\.name)
-        let panes = Set(local).union(current.busy_panes ?? []).sorted()
+        let panes = Set(local).union(current.bound_panes ?? []).union(current.busy_panes ?? []).sorted()
         let rows = profiles.compactMap { p -> Group? in
             guard p.profile_id != old, let version = p.revision, p.error == nil,
                   status.instances?.contains(where: {
@@ -922,7 +922,7 @@ private struct Reply: Decodable {
     struct Instance: Decodable {
         let name, state, instance_id, started_by: String
         let profile, origin, started_at: String?
-        let busy_panes: [String]?
+        let bound_panes, busy_panes: [String]?
         let operation_id: String?
         let pause: Pause?
         let failure: Problem?

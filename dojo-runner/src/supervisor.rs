@@ -587,6 +587,7 @@ impl Inst {
                 pause: None,
                 local_override: None,
                 busy_panes: vec![],
+                bound_panes: vec![],
             },
             fixed_port: None,
             port: None,
@@ -2883,6 +2884,9 @@ impl Supervisor {
                 let mut p = i.p.clone();
                 if let Some(at) = st.instances.all.iter().find(|(_, x)| x.p.instance_id == i.p.instance_id).map(|(at, _)| *at) {
                     p.busy_panes = Self::effective_busy_panes(st, at);
+                    let target = PaneTarget::Instance(p.instance_id.clone());
+                    p.bound_panes = st.panes.values().filter(|pane| pane.target == target).map(|pane| pane.pane_name.clone()).collect();
+                    p.bound_panes.sort_unstable();
                 }
                 if i.orphan.as_ref().is_some_and(|o| !o.has_handle()) {
                     p.warnings.push("no_process_handle".into());
@@ -6167,6 +6171,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(Supervisor::effective_busy_panes(&b.me.lock(), b.at), vec!["legacy-pane".to_string(), "pi-1".to_string()]);
+
+        let status = b.me.status().unwrap();
+        assert_eq!(status["instances"][0]["bound_panes"], json!(["deshi-1", "pi-1"]));
+        assert_eq!(status["instances"][0]["busy_panes"], json!(["legacy-pane", "pi-1"]));
 
         // 3. One open request + 1 busy slot -> `slot == Some(0)` attributed to `pi-1` (`unclaimed_slots == Some(0)`).
         b.me.turn_report(

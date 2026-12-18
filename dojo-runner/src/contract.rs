@@ -226,6 +226,9 @@ pub struct Instance {
     /// The panes that the app says are in a turn on it: what a stop after the turns, a pause or a role switch waits for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub busy_panes: Vec<String>,
+    /// All panes bound to this instance, including idle sessions that will need a reconnect.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bound_panes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
