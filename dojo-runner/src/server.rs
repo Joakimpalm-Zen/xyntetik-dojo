@@ -268,7 +268,7 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
                 });
                 send(&writer, id.as_deref(), &r);
             }
-            "pane.use" if desktop => {
+            "pane.use" if desktop && request.params.get("busy").is_some_and(Value::is_object) => {
                 let r = params::<PaneUse>(request.params).map(|p| {
                     sup.window_activity(conn_id, p.busy);
                     json!({})

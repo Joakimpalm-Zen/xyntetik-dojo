@@ -3221,6 +3221,9 @@ impl Supervisor {
             }
             _ => return Err(ApiError::new(Code::InvalidRequest, "choose one instance_id or endpoint_id")),
         };
+        if st.panes.get(&p.pane_id).is_some_and(|old| old.conn_id != conn_id) {
+            return Err(ApiError::new(Code::Busy, "another connection has registered this pane"));
+        }
         if st.panes.get(&p.pane_id).is_some_and(|old| old.target != target) {
             Self::drop_open_requests_for_pane(&mut st, &p.pane_id);
         }
@@ -4082,16 +4085,23 @@ mod tests {
         let premature = ask(&mut one, "pane.use", snapshot("first"));
         let hello = ask(&mut one, "desktop.hello", json!({})) && ask(&mut two, "desktop.hello", json!({}));
         let sent = ask(&mut one, "pane.use", snapshot("first")) && ask(&mut two, "pane.use", snapshot("second"));
+        let detail = json!({"pane_id":"pane-owned","pane_name":"busy","harness":"deshi","role":"primary","instance_id":"i-1","busy":true});
+        let registered = ask(&mut one, "pane.use", detail.clone());
+        let stolen = ask(&mut two, "pane.use", detail);
+        let holds = Supervisor::effective_busy_panes(&b.me.lock(), b.at);
         let first = b.me.lock().instances[b.at].busy_panes.clone();
         let cleared = ask(&mut two, "pane.use", json!({"busy":{}}));
         let next = b.me.lock().instances[b.at].busy_panes.clone();
         drop(one);
         t1.join().unwrap();
-        let last = b.me.lock().instances[b.at].busy_panes.clone();
+        let last = Supervisor::effective_busy_panes(&b.me.lock(), b.at);
         let quit = ask(&mut two, "desktop.quit", json!({}));
         drop(two);
         t2.join().unwrap();
         assert!(!premature && hello && sent && cleared && quit);
+        assert!(registered);
+        assert!(!stolen);
+        assert!(holds.iter().any(|name| name == "busy"));
         assert_eq!(first, ["first", "second"]);
         assert_eq!(next, ["first"]);
         assert!(last.is_empty());
