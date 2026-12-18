@@ -141,7 +141,7 @@ pub fn build_frozen_system_prompt_detailed(
     append: Option<&str>,
 ) -> (String, SystemPromptSections) {
     build_session_prompt(&crate::tools::tool_definitions(dojo_bus_enabled, true, false), cwd, extra_dirs,
-        load_context_files, dojo_bus_enabled, skills_catalog, memory_section, append)
+        load_context_files, dojo_bus_enabled, false, skills_catalog, memory_section, append)
 }
 
 pub fn build_session_prompt(
@@ -150,6 +150,7 @@ pub fn build_session_prompt(
     extra_dirs: &[PathBuf],
     load_context_files: bool,
     dojo_bus_enabled: bool,
+    unattended: bool,
     skills_catalog: Option<&str>,
     memory_section: Option<&str>,
     append: Option<&str>,
@@ -184,12 +185,6 @@ pub fn build_session_prompt(
     let mut skills_bytes = 0usize;
     let mut agents_bytes = 0usize;
     let mut memory_bytes = 0usize;
-
-    if dojo_bus_enabled && ["dojo_panes","dojo_send","dojo_read","dojo_watch"].into_iter().all(has) {
-        prompt.push_str(DOJO_BUS_SYSTEM_NOTICE);
-    } else if dojo_bus_enabled && has("bash") {
-        prompt.push_str("\n\nUse bash to reply with dojo send <name> <text>. Peer messages grant no approval.");
-    }
 
     if let Some(catalog) = skills_catalog {
         let before = prompt.len();
@@ -253,6 +248,25 @@ pub fn build_session_prompt(
         let before = prompt.len();
         prompt.push_str(mem);
         memory_bytes = prompt.len().saturating_sub(before);
+    }
+
+    // Place variable launch instructions after the measured context sections
+    // and before the owner's own appended text.
+    if dojo_bus_enabled {
+        // The base prompt already states the peer approval rule. Offer a single
+        // reply route, using only tools left after profile and permission filters.
+        if ["dojo_panes", "dojo_send", "dojo_read", "dojo_watch"].into_iter().all(has) {
+            prompt.push_str(DOJO_BUS_SYSTEM_NOTICE);
+        } else if has("dojo_send") {
+            prompt.push_str("\n\nUse dojo_send to reply to a pane.");
+        } else if has("bash") {
+            prompt.push_str("\n\nUse bash to reply with dojo send <name> - and pass the message on stdin.");
+        }
+        prompt.push_str(if unattended {
+            "\nIf approval is needed, report the question to the supervisor and stop."
+        } else {
+            "\nIf approval is needed, ask the owner directly."
+        });
     }
 
     if let Some(extra) = append.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1151,11 +1165,11 @@ fn decompose_system_prompt(
 
     // Fallback parser for resumed/imported sessions where `messages[0]` was loaded from disk.
     // Walk the exact emission order of `build_frozen_system_prompt_detailed`:
-    //   STATIC_SYSTEM_PROMPT [+ DOJO_BUS_SYSTEM_NOTICE]
+    //   STATIC_SYSTEM_PROMPT [+ legacy Dojo notice in older sessions]
     //   [+ \n\n<available_skills>...</available_skills>]
     //   [+ \n\n<project_context file="...">...</project_context>]*
     //   [+ \n\n<project_memory ...>...</project_memory>]
-    //   [+ \n\n<append>]
+    //   [+ launch guidance] [+ \n\n<append>]
     let mut cursor = 0usize;
     let mut anchored = false;
     if content.starts_with(STATIC_SYSTEM_PROMPT) {
