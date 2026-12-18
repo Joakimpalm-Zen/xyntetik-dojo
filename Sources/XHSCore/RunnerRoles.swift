@@ -117,7 +117,11 @@ public final class RunnerRoles {
         let params: [String: String]
         let revision: UInt64?
 
-        init(_ title: String, _ op: String, _ params: [String: String] = [:], revision: UInt64? = nil) {
+        let download: RunnerDownload?
+
+        init(_ title: String, _ op: String, _ params: [String: String] = [:], revision: UInt64? = nil,
+             download: RunnerDownload? = nil) {
+            self.download = download
             self.title = title
             self.op = op
             self.params = params
@@ -161,8 +165,9 @@ public final class RunnerRoles {
             return history?.rows(action.params, at: Date()) ?? [Group("Open recent turns again.")]
         }
         history = nil
-        func editor(_ draft: RunnerProfileForm, problem: String? = nil) -> [Group] {
-            var rows = [Group(draft.title, [Control("Save profile", "profile.save"), Control("Cancel", "cancelEdit")], form: draft)]
+        func editor(_ draft: RunnerProfileForm, problem: String? = nil, retry: Bool = false) -> [Group] {
+            let submit = draft.isHub ? Control(retry ? "Try again" : "Check headers", "fit.check") : Control("Save profile", "profile.save")
+            var rows = [Group(draft.title, [submit, Control("Cancel", "cancelEdit")], form: draft)]
             if let problem { rows.insert(Group(problem), at: 0) }
             return rows
         }
@@ -170,6 +175,10 @@ public final class RunnerRoles {
             return await reconnect(action)
         }
         proposed = nil
+        if action?.op == "hubForm" { return editor(RunnerProfileForm(hubModel: action?.params["model"] ?? "")) }
+        if action?.op == "reviewPull", let download = action?.download {
+            return download.rows(answer: "", diskShort: nil, confirming: true)
+        }
         if action?.op == "newProfile" { return editor(RunnerProfileForm(path: action?.params["path"] ?? "")) }
         guard let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
             return [Group("The local controller is unavailable.")]
@@ -210,7 +219,10 @@ public final class RunnerRoles {
                     return editor(try RunnerProfileForm(document: document))
                 }
                 let r: Reply.Result
-                if action.op == "profile.save" {
+                if action.op == "model.pull" {
+                    guard let selection = action.download else { throw Failure.invalid }
+                    r = try await client.ask(action.op, [:], payload: JSONEncoder().encode(selection))
+                } else if action.op == "profile.save" {
                     guard let form else { throw Failure.invalid }
                     r = try await client.ask(action.op, [:], payload: form.request())
                 } else if ["fit.check", "inventory.list", "instance.resume", "version.list", "version.check", "version.select"].contains(action.op) {
@@ -222,7 +234,11 @@ public final class RunnerRoles {
                     wire = nil
                     let probe = client.separate()
                     defer { probe.quit() }
-                    r = try await probe.ask(action.op, action.params)
+                    if action.op == "fit.check", let form, form.isHub {
+                        r = try await probe.checkHeaders(form.request())
+                    } else {
+                        r = try await probe.ask(action.op, action.params)
+                    }
                 } else {
                     r = try await client.ask(action.op, action.params, revision: action.revision)
                 }
@@ -233,7 +249,14 @@ public final class RunnerRoles {
                                      [Control("Check fit", "fit.check", ["profile_id": id])])]
                 case "version.list", "version.check", "version.select": receipt = try r.versionRows()
                 case "inventory.list": receipt = try r.inventory()
-                case "fit.check": receipt = try r.fitReport(action.params["profile_id"] ?? "")
+                case "fit.check":
+                    if let form, form.isHub, let model = form.fields.first?.value.trimmingCharacters(in: .whitespacesAndNewlines) {
+                        receipt = try r.fitReport(model)
+                        receipt += r.downloadRows(for: model)
+                        if r.answer == "incomplete" { receipt += editor(form, retry: true) }
+                    } else {
+                        receipt = try r.fitReport(action.params["profile_id"] ?? "")
+                    }
                 default:
                     let op = r.wait ?? r.operation_id
                     receipt = [Group(op.map { "Operation " + RunnerControl.shown($0) + " requested. Check progress below." }
@@ -301,10 +324,12 @@ public final class RunnerRoles {
         } else {
             rows.append(Group("Cannot read the configured roles."))
         }
-        rows.append(Group("Runner on this computer", [Control("Versions", "version.list")]))
-        for op in status.operations ?? [] where op.kind == "install" {
-            let version = show(op.target ?? "Runner")
-            var line = "Install " + version + " · " + show(op.phase)
+        rows.append(Group("Runner on this computer", [Control("Versions", "version.list"),
+                                                       Control("Check before download", "hubForm")]))
+        for op in status.operations ?? [] where op.kind == "install" || op.kind == "pull" {
+            let pull = op.kind == "pull"
+            let target = show(op.target ?? "Runner")
+            var line = (pull ? "Download " : "Install ") + target + " · " + show(op.phase)
             if let progress = op.progress {
                 line += " · " + String(progress.done_bytes)
                 if let total = progress.total_bytes { line += " of " + String(total) }
@@ -313,6 +338,14 @@ public final class RunnerRoles {
             if let error = op.error { line += " · " + show(error.message) }
             let cancel = Control("Cancel", "operation.cancel", ["operation_id": op.operation_id])
             rows.append(Group(line, ["queued", "fetching"].contains(op.phase) ? [cancel] : []))
+            if pull, op.phase == "done" {
+                rows.append(op.result?.row() ?? Group("Unverified download · no verification result."))
+            } else if pull, op.error?.code == "model_changed" {
+                rows.append(Group("Selection changed. Check the current revision before downloading again.",
+                                  [Control("Check again", "hubForm", ["model": op.target ?? ""])]))
+            } else if pull, op.phase == "cancelled" {
+                rows.append(Group("Any partial files remain in the local cache."))
+            }
         }
         rows.append(Group("Local activity and memory", [Control("Live readings", "live")]))
         for instance in status.instances ?? [] {
@@ -646,7 +679,7 @@ private enum Failure: Error {
 }
 
 private struct Reply: Decodable {
-    struct Problem: Decodable { let message: String }
+    struct Problem: Decodable { let message: String; let code: String?; let part: Int? }
     struct Profile: Decodable { let profile_id: String; let error: String? }
     struct Binding: Decodable { let profile_id, endpoint_id: String? }
     struct Bindings: Decodable { let primary, helper: Binding? }
@@ -667,6 +700,7 @@ private struct Reply: Decodable {
         let kind, target: String?
         struct Progress: Decodable { let done_bytes: UInt64; let total_bytes: UInt64? }
         let progress: Progress?
+        let result: RunnerDownload.Receipt?
         let error: Problem?
     }
     struct Installed: Decodable { let version: String; let binary_checks: [String] }
@@ -691,6 +725,25 @@ private struct Reply: Decodable {
         let gpu_layers, layers, context: Int?
         let missing: [Problem]?
         let fit: Fit?
+        let question: RunnerDownload.Selection?
+        let download_bytes, free_disk_bytes, header_bytes, available_ram_bytes: UInt64?
+        let disk_short: Bool?
+
+        func downloadRows(for model: String) -> [RunnerRoles.Group] {
+            func amount(_ bytes: UInt64?) -> String {
+                guard let bytes else { return "unknown" }
+                return ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .binary)
+            }
+            var rows = [RunnerRoles.Group("Headers " + amount(header_bytes) + " · to download " + amount(download_bytes)
+                                          + " · free disk " + amount(free_disk_bytes))]
+            if let available_ram_bytes { rows.append(.init("Available memory " + amount(available_ram_bytes))) }
+            if disk_short == true { rows.append(.init("Not enough free space in the Runner cache.")) }
+            guard let request = question?.accepted(for: model) else {
+                rows.append(.init("No revision and file selection available. Check the model again."))
+                return rows
+            }
+            return rows + request.rows(answer: answer ?? "", diskShort: disk_short)
+        }
 
         let versions: [Installed]?
         let offers: [Offer]?
@@ -777,8 +830,15 @@ private struct Reply: Decodable {
             if let checked_at { parts.append(checked_at) }
             var lines = [parts.joined(separator: " · ")]
             if let reason = fit?.refusal?.message { lines.append(reason) }
-            lines += (missing ?? []).map(\.message)
-            return lines.map { RunnerRoles.Group(RunnerControl.shown($0)) } + (estimated_bars ?? []).map { $0.row(at: Date()) }
+            for issue in missing ?? [] {
+                if let part = issue.part, part > 0, let files = question?.files, part <= files.count {
+                    lines.append("Part \(part) · " + files[part - 1] + " · " + issue.message)
+                } else {
+                    lines.append(issue.message)
+                }
+            }
+            let bars = answer == "incomplete" ? [] : (estimated_bars ?? []).map { $0.row(at: Date()) }
+            return lines.map { RunnerRoles.Group(RunnerControl.shown($0)) } + bars
         }
 
         let profiles: [Profile]?
@@ -837,7 +897,17 @@ private final class RunnerConnection: @unchecked Sendable {
     func separate() -> RunnerConnection { RunnerConnection(path: path) }
     deinit { if fd >= 0 { close(fd) } }
 
-    func ask(_ name: String, _ params: [String: String], revision: UInt64? = nil, payload: Data? = nil) async throws -> Reply.Result {
+    /// Only the dedicated header probe may interrupt a socket. Closing it
+    /// cancels the supervisor's temporary download without losing pane holds.
+    func checkHeaders(_ payload: Data) async throws -> Reply.Result {
+        let cancelled = DispatchSemaphore(value: 0)
+        return try await withTaskCancellationHandler {
+            try await ask("fit.check", [:], payload: payload, cancelled: cancelled)
+        } onCancel: { cancelled.signal() }
+    }
+
+    func ask(_ name: String, _ params: [String: String], revision: UInt64? = nil, payload: Data? = nil,
+             cancelled: DispatchSemaphore? = nil) async throws -> Reply.Result {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
@@ -854,7 +924,7 @@ private final class RunnerConnection: @unchecked Sendable {
                         body = dict
                     }
                     if let revision { body["base_revision"] = revision }
-                    continuation.resume(returning: try self.call(name, body))
+                    continuation.resume(returning: try self.call(name, body, cancelled: cancelled))
                 } catch Failure.refused(let why) {
                     continuation.resume(throwing: Failure.refused(why))
                 } catch {
@@ -1000,17 +1070,24 @@ private final class RunnerConnection: @unchecked Sendable {
         return id
     }
 
-    private func call(_ name: String, _ params: [String: Any]) throws -> Reply.Result {
+    private func call(_ name: String, _ params: [String: Any], cancelled: DispatchSemaphore? = nil) throws -> Reply.Result {
+        if cancelled?.wait(timeout: .now()) == .success { throw CancellationError() }
         let id = try write(name, params)
         var line = Data()
         var bytes = [UInt8](repeating: 0, count: 8192)
         // The controller bounds a cold shell, version query and fit at 10 + 10 + 30 seconds.
         let slow = name.hasPrefix("version.") || ["inventory.list", "fit.check", "instance.resume"].contains(name)
-        let until = DispatchTime.now().uptimeNanoseconds + (slow ? 55_000_000_000 : 3_000_000_000)
+        let seconds: UInt64 = cancelled != nil ? 600 : (slow ? 55 : 3)
+        let until = DispatchTime.now().uptimeNanoseconds + seconds * 1_000_000_000
         while line.count < RunnerControl.answerMax {
             let now = DispatchTime.now().uptimeNanoseconds
             var polling = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            guard now < until, poll(&polling, 1, Int32((until - now) / 1_000_000)) > 0 else { throw Failure.invalid }
+            guard now < until else { throw Failure.invalid }
+            if cancelled?.wait(timeout: .now()) == .success { throw CancellationError() }
+            let left = Int32((until - now) / 1_000_000)
+            let ready = poll(&polling, 1, cancelled == nil ? left : min(250, left))
+            if ready == 0, cancelled != nil { continue }
+            guard ready > 0 else { throw Failure.invalid }
             let count = recv(fd, &bytes, bytes.count, 0)
             guard count > 0, line.count + count <= RunnerControl.answerMax else { throw Failure.invalid }
             line.append(contentsOf: bytes.prefix(count))

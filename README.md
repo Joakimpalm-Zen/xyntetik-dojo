@@ -80,6 +80,12 @@ While connected to the local supervisor, a compact status row at the bottom of t
 
 A local Pi pane using a configured Runner role sends a request ID and timing and usage measurements to Dojo. The controller keeps these in memory. Tool calls can produce several requests during one reply. A turn in this view is one request. Pi 1.7 reports compaction on the following request because it does not expose the summary stream to the extension. Other providers and panes without a Runner role skip this reporting.
 
+To check a Hugging Face model, choose **Manage → Check before download**. Enter `owner/repository` or `owner/repository:TAG` and choose the intended settings. **Check headers** reads metadata and the first bytes of each part. It estimates the fit on this computer. An estimate can be incomplete, especially for large headers.
+
+Review the revision, files and disk estimate before choosing **Download model**. Use **Update controls** to see progress or cancel. Runner fetches the current files, so the controller checks the revision before download and compares the reported digests with that revision afterwards. A size-only result is unverified. If the selection changed, check again. Partial or rejected files can remain in the cache. Downloading never starts inference.
+
+From the terminal, use `dojo runner fit owner/repository:TAG -c 8192`, then `dojo runner pull owner/repository:TAG --revision REV` with the full revision printed by the fit.
+
 Under **Manage**, select **New profile** and browse to a local GGUF, or pick a complete model under **List cached models**. Enter a profile ID, then set the context, KV cache, GPU layers, slot count and idle unload timer as needed. **Save profile** keeps the settings for the next start. It does not load a model or change any role. Use **Edit** to change the settings of a saved profile. If someone else has saved it meanwhile, cancel and reopen the editor to see their changes.
 
 To create a profile from a terminal, put this example in `local.json` and replace the path with the absolute path to your GGUF.

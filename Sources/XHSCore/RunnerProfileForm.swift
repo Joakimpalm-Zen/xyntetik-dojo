@@ -19,6 +19,15 @@ public struct RunnerProfileForm: Sendable, Equatable {
     public let title: String
     public private(set) var fields: [Field]
 
+    var isHub: Bool { fields.first?.key == "model" }
+
+    init(hubModel: String) {
+        document = nil
+        title = "Check on this computer · reads headers from Hugging Face"
+        fields = [Field("model", "Model (owner/repository:TAG)", hubModel)]
+            + Self.settings([:]).filter { $0.key != "idle" }
+    }
+
     init(path: String = "") {
         document = nil
         title = "New local profile"
@@ -66,6 +75,23 @@ public struct RunnerProfileForm: Sendable, Equatable {
             }
             return n
         }
+        let slots = try number("slots", "Slots")
+        let tokens = input["context"] == "" ? nil : try number("context", "Context")
+        guard let kv = input["kv"], ["auto", "f16", "q8", "k8v4", "fp4"].contains(kv)
+            else { throw Invalid(message: "Choose a listed KV cache format.") }
+        let placement = input["gpu"] ?? ""
+        let layers = ["auto", "off"].contains(placement) ? nil : try number("gpu", "GPU layers", minimum: 0)
+        if isHub {
+            let model = input["model"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard model.split(separator: "/", omittingEmptySubsequences: false).count == 2,
+                  !model.hasPrefix("/"), !model.hasSuffix("/"),
+                  model.utf8.allSatisfy({ (33...126).contains($0) && ![64, 63, 35, 92].contains($0) })
+            else { throw Invalid(message: "Enter owner/repository with an optional :TAG, without a URL or credentials.") }
+            var question: [String: Any] = ["model": model, "slots": slots, "kv": kv, "gpu": placement]
+            if let tokens { question["context"] = tokens }
+            if let layers { question["gpu"] = layers }
+            return try JSONSerialization.data(withJSONObject: question)
+        }
         var body: [String: Any] = [:]
         var doc: [String: Any]
         if let document {
@@ -83,7 +109,6 @@ public struct RunnerProfileForm: Sendable, Equatable {
             doc = ["schema": "dojo.runner.profile.v1", "profile_id": id, "model": ["path": path]]
         }
         var server = doc["server"] as? [String: Any] ?? [:]
-        let slots = try number("slots", "Slots")
         server["slots"] = slots
         server.removeValue(forKey: "idle_unload_s")
         if input["idle"] != "" {
@@ -91,16 +116,12 @@ public struct RunnerProfileForm: Sendable, Equatable {
             server["idle_unload_s"] = try number("idle", "Idle unload", minimum: 0)
         }
         server.removeValue(forKey: "context")
-        if input["context"] != "" {
-            server["context"] = ["mode": "fixed", "tokens": try number("context", "Context")] as [String: Any]
-        }
-        guard let kv = input["kv"], ["auto", "f16", "q8", "k8v4", "fp4"].contains(kv)
-            else { throw Invalid(message: "Choose a listed KV cache format.") }
+        if let tokens { server["context"] = ["mode": "fixed", "tokens": tokens] as [String: Any] }
         server["kv"] = kv
-        if let gpu = input["gpu"], ["auto", "off"].contains(gpu) {
-            server["gpu"] = ["mode": gpu]
+        if let layers {
+            server["gpu"] = ["mode": "layers", "layers": layers] as [String: Any]
         } else {
-            server["gpu"] = ["mode": "layers", "layers": try number("gpu", "GPU layers", minimum: 0)] as [String: Any]
+            server["gpu"] = ["mode": placement]
         }
         doc["server"] = server
         body["profile"] = doc
