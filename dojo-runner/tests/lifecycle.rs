@@ -1086,7 +1086,7 @@ fn profiles_are_serialized_and_an_instance_keeps_its_profile() {
 fn two_harnesses_share_a_start_and_role_changes_leave_them_running() {
     use dojo_runner::roles::{Harness, Request, Resolve, Role};
     let mut h = Home::new();
-    h.profile("one", json!({"load_ms":400}), json!({}));
+    h.profile("one", json!({"load_ms":400,"tool_protocol":"qwen3_xml"}), json!({}));
     h.profile("two", json!({}), json!({}));
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     h.limits.ports_managed = port..=port;
@@ -1114,6 +1114,7 @@ fn two_harnesses_share_a_start_and_role_changes_leave_them_running() {
     bind(Role::Helper, "one");
     let helper = resolve(Harness::Deshi);
     assert_eq!(helper["effective_role"], "helper");
+    assert_eq!(helper["target"]["tool_protocol"], "qwen3_xml");
     assert_eq!(running["url"], helper["url"]);
     let pid = instance(&s, "one").pid;
     s.client_came();

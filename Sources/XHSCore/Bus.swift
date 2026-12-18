@@ -518,6 +518,12 @@ public final class Bus {
         }
     }
 
+    /// A quiet screen between tools is not proof of a completed turn.
+    public func hasOpenTurn(_ name: String) -> Bool {
+        guard let pane = pane(named: name) else { return false }
+        return pane.turnOpen || pane.state == .running || pane.state == .prompt
+    }
+
     public func setModel(_ name: String, _ model: String) {
         guard let p = pane(named: name), p.model != model else { return }
         p.model = model

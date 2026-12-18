@@ -2689,7 +2689,8 @@ impl Supervisor {
                 return Err(ApiError::new(Code::Unreachable, "the attached server does not answer").retryable());
             }
             answer["url"] = json!(e.url);
-            answer["target"] = json!({"model":e.resident_model,"context":e.context,"slots":e.slots});
+            answer["target"] = json!({"model":e.resident_model,"context":e.context,"slots":e.slots,
+                "tool_protocol":st.endpoint_telemetry.get(id).and_then(|t| t.tool_protocol.as_deref())});
             return Ok(answer);
         }
         let profile = target.profile_id.clone().ok_or_else(|| ApiError::new(Code::RoleNotSet, "no profile for this role"))?;
@@ -2713,7 +2714,7 @@ impl Supervisor {
                 answer["url"] = json!(i.p.url_here);
                 answer["instance_id"] = json!(i.p.instance_id);
                 answer["target"] = json!({"model":i.p.resident_model,"context":i.p.context,"slots":i.p.slots,
-                    "load_generation":i.load_generation,"started_at":i.p.started_at});
+                    "load_generation":i.load_generation,"started_at":i.p.started_at,"tool_protocol":i.tool_protocol});
                 return Ok(answer);
             }
             i.p.name.clone()

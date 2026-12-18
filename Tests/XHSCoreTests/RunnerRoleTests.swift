@@ -79,8 +79,10 @@ import Testing
         ask('operation.get', dict(phase='loading'), dict(operation_id='load'))
         ask('operation.get', dict(phase='done'), dict(operation_id='load'))
         ask('role.resolve', dict(instance_id='i-1',url='http://127.0.0.1:9001',target=dict(model='small'),effective_role='primary'),dict(harness='pi'))
-        ask('pane.use',{},dict(busy={'i-1':['active']}))
-        ask('pane.use',{},dict(busy={}))
+        pane = dict(pane_id='stable', pane_name='active', harness='pi', role='primary', instance_id='i-1', busy=True)
+        ask('pane.use',{},pane)
+        ask('pane.use',{},dict(pane,pane_name='renamed',busy=False))
+        ask('pane.release',{},dict(pane_id='stable'))
         ask('role.resolve',params=dict(harness='deshi'),error=dict(message='Helper is paused'))
         def menu(paused):
             local = dict(instance_id='i-1', name='coder', state='stopped' if paused else 'serving', started_by='cli',
@@ -119,9 +121,12 @@ import Testing
         try #require(mock.output.availableData == Data("ready\n".utf8))
         let found = await resolve(.pi)
         #expect(found == .selected(.init(url: "http://127.0.0.1:9001/v1", model: "small", role: "primary", instance: "i-1")))
-        roles.activity(["i-1": ["active"]])
-        roles.activity(["i-1": ["active"]])
-        roles.activity([:])
+        guard case .selected(let target) = found else { return }
+        let binding = RunnerRoles.Binding(id: "stable", name: "active", kind: .pi, target: target, busy: true)
+        roles.activity([binding])
+        roles.activity([binding])
+        roles.activity([.init(id: "stable", name: "renamed", kind: .pi, target: target, busy: false)])
+        roles.activity([])
         #expect(await resolve(.deshi) == .blocked("Helper is paused"))
         let menu = await roles.manage(nil)
         let start = try #require(menu.first?.actions.first)
