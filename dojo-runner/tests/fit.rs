@@ -272,9 +272,34 @@ exit $(cat "{}")"#,
 }
 
 #[test]
-fn fit_check_reuses_selected_runner_and_launch_settings_maps_all_verdicts_and_reports_incomplete_honestly() {
+fn a_fit_timeout_reports_the_limit_and_reaps_the_stalled_runner() {
     let mut h = Home::new();
-    h.limits.fit_timeout = Duration::from_millis(400);
+    h.limits.fit_timeout = Duration::from_millis(1500);
+    h.profile("stalled", json!({}), json!({}));
+    let pid_path = h.dir.path().join("stalled.pid");
+    install_script(
+        &h,
+        "1.25.2",
+        &format!(
+            r#"if [ "$1" = "--version" ]; then echo "runner 1.25.2"; exit 0; fi
+echo $$ > "{}"
+exec sleep 30"#,
+            pid_path.display(),
+        ),
+    );
+    let (sup, _guard, mut client) = serve_in_background(&h, h.outside());
+    client.ask("version.select", json!({"version": "1.25.2"})).unwrap().unwrap();
+    let error = client.ask("fit.check", json!({"profile_id": "stalled"})).unwrap().unwrap_err();
+    let pid = std::fs::read_to_string(&pid_path).unwrap().trim().parse::<u32>().unwrap();
+    assert!(!alive(pid), "the timed out Runner is still alive");
+    assert!(error.message.contains("did not answer within 1.5 s"), "wrong time limit");
+    sup.shutdown(true).unwrap();
+    sup.end();
+}
+
+#[test]
+fn fit_check_reuses_selected_runner_and_launch_settings_maps_all_verdicts_and_reports_incomplete_honestly() {
+    let h = Home::new();
 
     // Keep a serving instance on `1.25.1` (`fake-runner`) so `running` is populated during fit checks!
     h.profile("live", json!({}), json!({}));
@@ -311,8 +336,8 @@ fn fit_check_reuses_selected_runner_and_launch_settings_maps_all_verdicts_and_re
     let seen_env = h.dir.path().join("fit.env");
     let fit_payload = h.dir.path().join("fit.json");
     let fit_rc = h.dir.path().join("fit.rc");
-    let fit_sleep = h.dir.path().join("fit.sleep");
-    for f in [&seen_args, &seen_env, &fit_payload, &fit_rc, &fit_sleep] {
+    let hold = h.dir.path().join("fit.hold");
+    for f in [&seen_args, &seen_env, &fit_payload, &fit_rc, &hold] {
         std::fs::write(f, "").unwrap();
         h.made(f);
     }
@@ -338,13 +363,16 @@ for a in "$@"; do
 done
 printf '%s\n' "$@" > "{}"
 printf 'CUDA=%s\nSECRET=%s\n' "${{CUDA_VISIBLE_DEVICES:-}}" "${{UNLISTED_SECRET:-}}" > "{}"
-s=$(cat "{}")
-if [ -n "$s" ]; then sleep "$s"; fi
+hold="{}"
+if [ -s "$hold" ]; then
+  echo waiting > "$hold"
+  while [ -s "$hold" ]; do sleep 0.02; done
+fi
 cat "{}"
 exit $(cat "{}")"#,
             seen_args.display(),
             seen_env.display(),
-            fit_sleep.display(),
+            hold.display(),
             fit_payload.display(),
             fit_rc.display()
         ),
@@ -536,24 +564,22 @@ exit $(cat "{}")"#,
         String::from_utf8(guard::command(h.dir.path(), DOJO_RUNNER).args(["fit", "--profile", "coding"]).output().unwrap().stdout).unwrap();
     assert!(cli_human.contains("Fits on this computer"), "{cli_human}");
 
-    // No lock held while waiting on a slow fit subprocess: concurrent `status` answers immediately,
-    // and a subprocess exceeding `fit_timeout` is killed and reported as an error.
-    std::fs::write(&fit_sleep, "0.25").unwrap();
+    // Keep the fit blocked until a concurrent status request has returned.
+    // Normal probes get the production deadline even on a loaded builder.
+    std::fs::write(&hold, "hold").unwrap();
     let paths_bg = h.paths.clone();
     let slow_fit = std::thread::spawn(move || {
         let mut c2 = Client::find(&paths_bg).unwrap().unwrap();
         c2.ask("fit.check", json!({"profile_id": "coding"})).unwrap()
     });
-    std::thread::sleep(Duration::from_millis(50));
-    let t_status = Instant::now();
+    until("fit command reached its barrier", Duration::from_secs(5), || {
+        std::fs::read_to_string(&hold).is_ok_and(|s| s.trim() == "waiting")
+    });
     let st = client.ask("status", json!({})).unwrap().unwrap();
-    assert!(t_status.elapsed() < Duration::from_millis(120), "status blocked on fit subprocess: {:?}", t_status.elapsed());
     assert!(st["supervisor"]["pid"].is_u64());
+    assert!(!slow_fit.is_finished());
+    std::fs::write(&hold, "").unwrap();
     assert_eq!(slow_fit.join().unwrap().unwrap()["answer"], json!("fits"));
-
-    std::fs::write(&fit_sleep, "2").unwrap();
-    assert!(client.ask("fit.check", json!({"profile_id": "coding"})).unwrap().is_err(), "hung fit subprocess must time out");
-    std::fs::write(&fit_sleep, "").unwrap();
 
     // Missing or unreadable JSON object on stdout is an error, never a guessed verdict.
     std::fs::write(&fit_payload, "not json").unwrap();
