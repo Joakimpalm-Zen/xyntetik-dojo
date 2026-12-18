@@ -219,18 +219,19 @@ import Testing
         failed_switch(rollback='failed',cleanup_error=dict(message='stop timed out'))
         switch_menu([dict(pending, phase='done', waiting_for=[], result=dict(
             role='primary', to=dict(profile_id='large', instance_id='i-2', profile_revision=7), rollback=None))])
-        def previous(panes, draining=False):
+        def previous(panes, phase=None):
             old = dict(instance_id='i-1', origin='managed', profile='saved', name='coder', state='serving',
                        started_by='desktop', displaced_since='2026-01-01T10:00:00Z', bound_panes=panes)
             ops = []
-            if draining:
+            if phase:
                 old['operation_id'] = 'retire-1'
-                ops.append(dict(operation_id='retire-1', kind='stop', phase='draining', target='i-1'))
+                ops.append(dict(operation_id='retire-1', kind='stop', phase=phase, target='i-1'))
             ask('status', dict(roles=dict(roles={},revision=6),instances=[old],operations=ops))
             ask('profile.list', dict(profiles=[]))
         previous(['idle-pane'])
         previous([])
-        previous([], True)
+        previous([], 'queued')
+        previous([], 'draining')
         def menu(paused):
             local = dict(instance_id='i-1', name='coder', state='stopped' if paused else 'serving', started_by='cli',
                          pause=dict(release=dict(message='Memory released')) if paused else None)
@@ -423,6 +424,9 @@ import Testing
         #expect(displaced.contains { $0.title.contains("coder") && $0.title.contains("idle-pane") })
         let quiet = await roles.manage(nil)
         #expect(quiet.contains { $0.title.contains("coder") && $0.title.contains("stop after") })
+        let queuedStop = await roles.manage(nil)
+        #expect(!queuedStop.flatMap(\.actions).contains { $0.op == "operation.cancel" })
+        #expect(!queuedStop.contains { $0.title.contains("Cancelling") })
         let retiring = await roles.manage(nil)
         #expect(retiring.contains { $0.title.contains("Cancelling") && $0.title.contains("running") })
         #expect(retiring.flatMap(\.actions).contains { $0.op == "operation.cancel" && $0.params["operation_id"] == "retire-1" })

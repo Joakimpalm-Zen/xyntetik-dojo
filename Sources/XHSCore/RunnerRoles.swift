@@ -490,7 +490,8 @@ public final class RunnerRoles {
             let displaced = i.displaced_since != nil && i.started_by == "desktop" && i.pause == nil
             if let op = status.operations?.first(where: { $0.operation_id == i.operation_id }),
                !["done","cancelled","failed"].contains(op.phase) {
-                if ["queued", "waiting", "draining"].contains(op.phase) {
+                let cancellable = op.kind == "stop" ? op.phase == "draining" : ["queued", "waiting", "draining"].contains(op.phase)
+                if cancellable {
                     actions.append(Control("Cancel", "operation.cancel", ["operation_id": op.operation_id]))
                 }
                 if displaced && op.kind == "stop" && !actions.isEmpty {
