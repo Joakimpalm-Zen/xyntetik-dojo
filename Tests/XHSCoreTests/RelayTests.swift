@@ -58,7 +58,48 @@ private final class Rig {
     @Test func aUserProgramInAPrivateGroupFolderStillWorks() throws {
         let rig = try Rig()
         chmod(rig.dir.path, 0o775)
+        if !Relay.ownsGroup(getgid()) {
+            guard case .failure(let why)? = Relay.program(config: rig.config) else {
+                Issue.record("accepted a shared folder")
+                return
+            }
+            #expect(why.contains("folder"))
+            return
+        }
         #expect(Relay.program(config: rig.config) == .success(rig.program.path))
+    }
+
+    @Test func sharedAndForeignFoldersAreRefusedByName() {
+        var info = stat()
+        info.st_uid = getuid()
+        info.st_gid = getgid()
+        info.st_mode = S_IFDIR | 0o775
+        #expect(Relay.unsafeFolder(info, path: "/dir", privateGroup: { $0 == getgid() }) == nil)
+        #expect(Relay.unsafeFolder(info, path: "/dir", privateGroup: { _ in false })?.contains("/dir") == true)
+        info.st_mode = S_IFDIR | 0o777
+        #expect(Relay.unsafeFolder(info, path: "/dir", privateGroup: { _ in true })?.contains("/dir") == true)
+        info.st_mode = S_IFDIR | 0o755
+        info.st_uid = getuid() == 501 ? 502 : 501
+        #expect(Relay.unsafeFolder(info, path: "/dir", privateGroup: { _ in true })?.contains("/dir") == true)
+    }
+
+    @Test func theProgramAndConfigCannotBeReplacedThroughAnAncestor() throws {
+        for what in ["config", "program"] {
+            let rig = try Rig()
+            let shared = rig.dir.appendingPathComponent("shared")
+            let inside = shared.appendingPathComponent("nested")
+            try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+            let file = what == "config" ? rig.config : rig.program
+            let moved = inside.appendingPathComponent("file")
+            try FileManager.default.moveItem(at: file, to: moved)
+            try FileManager.default.createSymbolicLink(at: file, withDestinationURL: moved)
+            chmod(shared.path, 0o777)
+            guard case .failure(let why)? = Relay.program(config: rig.config) else {
+                Issue.record("accepted a replaceable \(what)")
+                continue
+            }
+            #expect(why.contains("/shared"))
+        }
     }
 
     @Test func aLinkInAReplaceableFolderCannotAuthorizeARootProgram() throws {
