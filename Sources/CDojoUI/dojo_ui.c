@@ -643,6 +643,11 @@ int dojo_app_shows_runner(DojoApp *app) {
 
 void dojo_app_runner_clear(DojoApp *app) {
     if (!app->runner_rows) return;
+    // The scrolled window follows keyboard focus across layout changes.
+    // Move it to a stable control before removing a focused row.
+    GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(app->window));
+    if (focus && gtk_widget_is_ancestor(focus, app->runner_rows))
+        gtk_widget_grab_focus(app->runner_refresh);
     app->runner_actions = NULL;
     for (GtkWidget *row = gtk_widget_get_first_child(app->runner_rows); row; row = gtk_widget_get_first_child(app->runner_rows))
         gtk_box_remove(GTK_BOX(app->runner_rows), row);

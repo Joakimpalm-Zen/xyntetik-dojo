@@ -89,8 +89,8 @@ def wait_for(path, what, said, seconds=15):
 
 
 def start(dojo, env, display, ours, port):
-    shown = subprocess.Popen([dojo], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             env=dict(env, DISPLAY=display, GDK_BACKEND="x11", GSK_RENDERER="cairo",
+    shown = subprocess.Popen([dojo], stdout=subprocess.DEVNULL,
+                             env=dict(env, DISPLAY=display, GDK_BACKEND="x11", GSK_RENDERER="cairo", G_DEBUG="fatal-criticals",
                                       DBUS_SESSION_BUS_ADDRESS="disabled:", GTK_A11Y="none", GIO_USE_VFS="local",
                                       GTK_IM_MODULE="gtk-im-context-simple", DOJO_SMOKE="1", DOJO_SMOKE_DRIVEN="1",
                                       DOJO_PORT=port, DOJO_TEST_STATE=ours))
