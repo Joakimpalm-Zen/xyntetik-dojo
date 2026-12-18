@@ -332,6 +332,7 @@ final class LinuxModel {
         lastPanes = SavedPanes.load(state.panesFile)
         // D21.2: one line per bus operation, in the app's own folder (a smoke's is an isolated one).
         bus.record = BusRecord(directory: state.auditFolder)
+        bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
         bus.onChange = { [weak self] in
             guard let self else { return }
             self.refreshHeaders()

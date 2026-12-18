@@ -311,6 +311,11 @@ public final class RunnerRoles {
         channel.activity(changed, released: released)
     }
 
+    public func report(_ data: Data, from name: String) {
+        guard let pane = registrations.values.first(where: { $0.name == name }) else { return }
+        connection?.report(data, pane: pane.id)
+    }
+
     func readings() -> AsyncThrowingStream<RunnerReadings, Error>? {
         connection?.separate().readings()
     }
@@ -536,6 +541,20 @@ private final class RunnerConnection: @unchecked Sendable {
                     output.finish()
                 } catch { output.finish(throwing: error) }
             }
+        }
+    }
+
+    private let capacity = DispatchSemaphore(value: 64)
+
+    func report(_ data: Data, pane: String) {
+        guard capacity.wait(timeout: .now()) == .success else { return }
+        queue.async {
+            defer { self.capacity.signal() }
+            guard self.fd >= 0, var fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+            fields["pane_id"] = pane
+            do { _ = try self.call("turn.report", fields) }
+            catch Failure.refused { return }
+            catch { self.end() }
         }
     }
 

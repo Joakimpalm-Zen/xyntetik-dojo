@@ -901,6 +901,9 @@ public final class Bus {
 
     // MARK: HTTP entry point
 
+    /// Optional local measurements keyed by the authenticated pane.
+    public var onRunnerTurn: ((String, Data) -> Void)?
+
     /// Handles one request. `path` is the operation: /panes, /send, /read, /state, /watch, /label or /hook.
     public func handle(path: String, token: String?, body: Data) -> (status: Int, body: Data) {
         let op = path.split(separator: "?").first.map { String($0) }?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
@@ -921,6 +924,14 @@ public final class Bus {
         }
         // A hook is the pane reporting on itself; the state change it causes is what the record keeps.
         if op == "hook" {
+            if args["hook_event_name"] as? String == "RunnerTurn" {
+                guard sender.host.isEmpty, sender.kind.usesRunner, sender.state != .exited else {
+                    return error(403, "Turn reports require a local Runner pane")
+                }
+                guard let report = RunnerTurn.filtered(args["turn"]) else { return error(400, "Invalid turn measurements") }
+                onRunnerTurn?(sender.name, report)
+                return (200, Data())
+            }
             // D38: an event `dojo hook agy` or `dojo statusline agy` posted, from a pane that is not agy's: an agy
             // run as a tool there, with that pane's token. Refused, and the record says so.
             if args["harness"] as? String == HarnessKind.agy.rawValue, sender.kind != .agy {

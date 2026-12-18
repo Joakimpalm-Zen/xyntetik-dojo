@@ -87,6 +87,7 @@ import Testing
         ask('role.resolve', dict(instance_id='i-1',url='http://127.0.0.1:9001',target=dict(model='small'),effective_role='primary'),dict(harness='pi'))
         pane = dict(pane_id='stable', pane_name='active', harness='pi', role='primary', instance_id='i-1', busy=True)
         ask('pane.use',{},pane)
+        ask('turn.report',{},dict(pane_id='stable',request_id='sample',context_tokens=1024))
         ask('pane.use',{},dict(pane,pane_name='renamed',busy=False))
         ask('pane.release',{},dict(pane_id='stable'))
         ask('role.resolve',params=dict(harness='deshi'),error=dict(message='Helper is paused'))
@@ -130,6 +131,9 @@ import Testing
         guard case .selected(let target) = found else { return }
         let binding = RunnerRoles.Binding(id: "stable", name: "active", kind: .pi, target: target, busy: true)
         roles.activity([binding])
+        let report = try #require(RunnerTurn.filtered(["pane_id": "spoof", "request_id": "sample", "context_tokens": 1024]))
+        roles.report(report, from: "absent")
+        roles.report(report, from: "active")
         roles.activity([binding])
         roles.activity([.init(id: "stable", name: "renamed", kind: .pi, target: target, busy: false)])
         roles.activity([])
@@ -189,5 +193,29 @@ import Testing
         let value = try #require(params["profile"] as? [String: Any])
         #expect((value["model"] as? [String: String])?["path"] == "/tmp/example.gguf")
         #expect((value["server"] as? [String: Any])?["slots"] as? Int == 1)
+    }
+
+    @Test @MainActor func onlyLocalHarnessMeasurementsLeaveTheBus() throws {
+        let r = PromptHookLostTests.Rig(kind: .pi)
+        var reports: [Data] = []
+        r.bus.onRunnerTurn = { name, data in
+            #expect(name == "worker")
+            reports.append(data)
+        }
+        let remote = r.bus.add(name: "away", kind: .pi, host: "example.org", io: MockIO())
+        func send(_ token: String, _ id: String) -> Int {
+            let fields: [String: Any] = ["request_id": id, "pane_id": "foreign", "prompt": "private",
+                "runner_telemetry": ["timing": ["prefill_tokens": 20, "content": "private"], "unknown": "private"]]
+            return r.bus.handle(path: "/hook", token: token, body: body(["hook_event_name":"RunnerTurn", "turn": fields])).status
+        }
+        #expect(send(r.sender, "test") == 403)
+        #expect(send(remote, "test") == 403)
+        #expect(send(r.target, "bad id") == 400)
+        #expect(send(r.target, "test") == 200)
+        #expect(reports.count == 1)
+        let data = try #require(reports.first)
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(!text.contains("private") && !text.contains("foreign"))
+        #expect(try JSONDecoder().decode(RunnerTurn.self, from: data).runner_telemetry?.timing?.prefill_tokens == 20)
     }
 }
