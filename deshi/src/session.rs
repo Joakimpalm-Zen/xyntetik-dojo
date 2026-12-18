@@ -124,6 +124,40 @@ pub struct SessionStore {
     compactions: HashMap<String, Vec<ChatMessage>>,
 }
 
+fn is_forkable_owner_prompt(msg: &ChatMessage) -> bool {
+    if msg.role != "user" {
+        return false;
+    }
+    match msg.origin {
+        Some(
+            Origin::Retry
+            | Origin::Hook
+            | Origin::Context
+            | Origin::Summary
+            | Origin::Retired
+            | Origin::Delegated
+            | Origin::Unverified,
+        ) => false,
+        Some(Origin::Request | Origin::Steering | Origin::FollowUp) => true,
+        None => {
+            let body = msg.content.as_deref().unwrap_or("").trim_start();
+            !body.starts_with("<session_summary>\n")
+                && !body.starts_with("<session_summary>")
+                && !body.starts_with("[Branch summary from previous branch]")
+                && !body.starts_with("[Deshi] Generation interrupted (")
+                && !body.starts_with("[Deshi] Previous assignment cancelled")
+                && !body.starts_with("[from: ")
+        }
+    }
+}
+
+fn owner_prompt_text(msg: &ChatMessage) -> String {
+    msg.instruction
+        .clone()
+        .or_else(|| msg.content.clone())
+        .unwrap_or_default()
+}
+
 /// Repair only the model view. A missing result says nothing about side effects.
 fn repair_history(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
     let mut out = Vec::with_capacity(messages.len());
@@ -618,15 +652,26 @@ impl SessionStore {
                 let relative = Path::new(source_outputs.file_name().unwrap_or_default());
                 for line in raw_text.lines() {
                     let parsed = serde_json::from_str::<SessionEntry>(line);
-                    if let Ok(entry @ SessionEntry::Message { .. }) = parsed {
-                        let mut entry = entry;
-                        if let SessionEntry::Message { message, .. } = &mut entry {
-                            rewrite_reference(message, &source_outputs, &target_outputs);
-                            rewrite_reference(message, relative, &target_outputs);
+                    match parsed {
+                        Ok(mut entry @ SessionEntry::Message { .. }) => {
+                            if let SessionEntry::Message { message, .. } = &mut entry {
+                                rewrite_reference(message, &source_outputs, &target_outputs);
+                                rewrite_reference(message, relative, &target_outputs);
+                            }
+                            serde_json::to_writer(&mut f, &entry)?;
                         }
-                        serde_json::to_writer(&mut f, &entry)?;
-                    } else {
-                        f.write_all(line.as_bytes())?;
+                        Ok(mut entry @ SessionEntry::Compaction { .. }) => {
+                            if let SessionEntry::Compaction { view, .. } = &mut entry {
+                                for message in view {
+                                    rewrite_reference(message, &source_outputs, &target_outputs);
+                                    rewrite_reference(message, relative, &target_outputs);
+                                }
+                            }
+                            serde_json::to_writer(&mut f, &entry)?;
+                        }
+                        _ => {
+                            f.write_all(line.as_bytes())?;
+                        }
                     }
                     f.write_all(b"\n")?;
                 }
@@ -813,17 +858,22 @@ impl SessionStore {
         }
     }
 
-    /// Clones the entire active branch into a brand-new ephemeral (in-memory) session.
+    /// Clones the entire active branch into a brand-new ephemeral (in-memory) session,
+    /// preserving original branch DAG nodes, message origins, and branch compaction snapshots.
     pub fn clone_ephemeral(&self) -> (Self, Vec<ChatMessage>) {
         let mut cloned = Self::ephemeral();
-        let active = self.active_messages();
-        for msg in &active {
-            cloned.append_message(msg);
+        for old_id in self.active_branch_ids() {
+            let new_id = cloned.append_message(&self.nodes[&old_id].message);
+            if let Some(view) = self.compactions.get(&old_id) {
+                cloned.compactions.insert(new_id, view.clone());
+            }
         }
+        let active = cloned.active_messages();
         (cloned, active)
     }
 
-    /// Clones the entire active branch into a brand-new session file on disk (Pi's `/clone`).
+    /// Clones the entire active branch into a brand-new session file on disk (Pi's `/clone`),
+    /// preserving original branch DAG nodes, message origins, and branch compaction snapshots.
     pub fn clone_to_new_in(
         &self,
         cwd: &Path,
@@ -832,8 +882,10 @@ impl SessionStore {
         base_url: &str,
     ) -> Result<(Self, Vec<ChatMessage>)> {
         let mut cloned = Self::create_in(cwd, session_dir, model, base_url)?;
-        let mut active = self.active_messages();
-        self.copy_history_with_outputs(&mut cloned, &mut active)?;
+        let branch_ids = self.active_branch_ids();
+        let mut messages: Vec<_> = branch_ids.iter().map(|id| self.nodes[id].message.clone()).collect();
+        self.copy_history_with_outputs(&mut cloned, &mut messages, &branch_ids)?;
+        let active = cloned.active_messages();
         Ok((cloned, active))
     }
 
@@ -842,7 +894,8 @@ impl SessionStore {
         self.clone_to_new_in(cwd, None, model, base_url)
     }
 
-    /// Lists `(node_id, text)` for every user message along the active branch in chronological order.
+    /// Lists `(node_id, text)` for owner prompts along the active branch in chronological order,
+    /// excluding synthetic recovery notices, compaction checkpoints, hook injections, and branch notes.
     pub fn active_user_nodes(&self) -> Vec<(String, String)> {
         let mut chain = Vec::new();
         let mut cur = self.leaf_id.clone();
@@ -855,11 +908,8 @@ impl SessionStore {
             let Some(node) = self.nodes.get(&id) else {
                 break;
             };
-            if node.message.role == "user" {
-                chain.push((
-                    node.id.clone(),
-                    node.message.content.clone().unwrap_or_default(),
-                ));
+            if is_forkable_owner_prompt(&node.message) {
+                chain.push((node.id.clone(), owner_prompt_text(&node.message)));
             }
             cur = node.parent_id.clone();
         }
@@ -911,7 +961,7 @@ impl SessionStore {
             .nodes
             .get(&chosen_id)
             .ok_or_else(|| anyhow!("Node '{chosen_id}' not found"))?;
-        let prompt_text = chosen_node.message.content.clone().unwrap_or_default();
+        let prompt_text = owner_prompt_text(&chosen_node.message);
 
         // Collect all ancestor messages strictly before chosen_node.
         let mut prior = Vec::new();
@@ -958,26 +1008,40 @@ impl SessionStore {
     ) -> Result<(Self, Vec<ChatMessage>, String)> {
         let (mut prior, prompt_text) = self.resolve_fork_prefix(selector)?;
         let mut forked = Self::create_in(cwd, session_dir, model, base_url)?;
-        self.copy_history_with_outputs(&mut forked, &mut prior)?;
+        // A fork copies the original prefix, without the later compacted views.
+        self.copy_history_with_outputs(&mut forked, &mut prior, &[])?;
         Ok((forked, prior, prompt_text))
     }
 
-    fn copy_history_with_outputs(&self, destination: &mut Self, messages: &mut [ChatMessage]) -> Result<()> {
+    /// Rebase stored output paths on the copy. A clone also carries each checkpoint
+    /// through the matching new node, without copying all snapshots into a second map.
+    fn copy_history_with_outputs(
+        &self,
+        destination: &mut Self,
+        messages: &mut [ChatMessage],
+        snapshot_sources: &[String],
+    ) -> Result<()> {
         let path = destination.path.clone().expect("persistent derived session");
         let target = output_directory(&path);
         let mut copied = false;
         let result = (|| -> Result<()> {
-            if let Some(source) = &self.path {
-                let source = output_directory(source);
-                copied = copy_outputs(&source, &target)?;
-                if copied {
-                    for message in messages.iter_mut() {
-                        rewrite_reference(message, &source, &target);
-                    }
-                }
+            let source = self.path.as_deref().map(output_directory);
+            if let Some(source) = &source {
+                copied = copy_outputs(source, &target)?;
             }
-            for message in messages {
+            let rewrite = |message: &mut ChatMessage| {
+                if copied && let Some(source) = &source {
+                    rewrite_reference(message, source, &target);
+                }
+            };
+            for (idx, message) in messages.iter_mut().enumerate() {
+                rewrite(message);
                 destination.try_append_message(message)?;
+                if let Some(snapshot) = snapshot_sources.get(idx).and_then(|id| self.compactions.get(id)) {
+                    let mut view = snapshot.clone();
+                    view.iter_mut().for_each(rewrite);
+                    destination.save_compaction(&view)?;
+                }
             }
             Ok(())
         })();
@@ -1561,15 +1625,28 @@ mod tests {
         let original_outputs = output_directory(&original_path);
         let mut spill = crate::spill::SpillWriter::new(&original_outputs).unwrap();
         spill.append("full tool output\n").unwrap();
-        original.try_append_message(&ChatMessage::tool_result("call", "bash", spill.finish().unwrap())).unwrap();
+        let reference = spill.finish().unwrap();
+        let original_result = ChatMessage::tool_result("call", "bash", format!("original\n{reference}"));
+        let compact_result = ChatMessage::tool_result("call", "bash", format!("bounded\n{reference}"));
+        original.try_append_message(&original_result).unwrap();
+        original.save_compaction(&[compact_result]).unwrap();
+        original.try_append_message(&ChatMessage::user("next")).unwrap();
 
-        let (cloned, active) = original.clone_to_new_in(temp.path(), Some(temp.path()), "model", "url").unwrap();
-        let clone_outputs = output_directory(cloned.path.as_deref().unwrap());
-        assert!(active[0].content.as_deref().unwrap().contains(&clone_outputs.display().to_string()));
+        let (cloned, _) = original.clone_to_new_in(temp.path(), Some(temp.path()), "model", "url").unwrap();
+        let (forked, _, _) = original.fork_from_user_node_in("1", temp.path(), Some(temp.path()), "model", "url").unwrap();
         SessionStore::delete_session_file(&original_path).unwrap();
         assert!(!original_outputs.exists());
-        let copy = fs::read_dir(clone_outputs).unwrap().next().unwrap().unwrap().path();
-        assert_eq!(fs::read_to_string(copy).unwrap(), "full tool output\n");
+
+        for (session, expected) in [(cloned, "bounded"), (forked, "original")] {
+            let path = session.path.unwrap();
+            let directory = output_directory(&path);
+            let (loaded, active) = SessionStore::load_from_path(path).unwrap();
+            let copy = fs::read_dir(directory).unwrap().next().unwrap().unwrap().path();
+            let link = format!("Full output: {}", copy.display());
+            assert!(active[0].content.as_deref().unwrap().starts_with(&format!("{expected}\n{link}")));
+            assert!(loaded.transcript()[0].content.as_deref().unwrap().starts_with(&format!("original\n{link}")));
+            assert_eq!(fs::read_to_string(copy).unwrap(), "full tool output\n");
+        }
     }
 
     #[test]
@@ -2031,5 +2108,108 @@ mod tests {
         assert!(
             SessionStore::import_from_path_in(&garbage, work.path(), Some(sdir.path())).is_err()
         );
+    }
+
+    #[test]
+    fn clone_and_resume_preserve_origins_snapshots_and_exclude_synthetic_nodes_from_fork() {
+        let dir = tempdir().unwrap();
+        let mut store =
+            SessionStore::create_in(dir.path(), Some(dir.path()), "model", "url").unwrap();
+        store.append_message(&ChatMessage::system("sys"));
+
+        let mut owner1 = ChatMessage::user("<env>\ncwd: /tmp\n</env>\n\nFIRST_OWNER_TASK");
+        owner1.instruction = Some("FIRST_OWNER_TASK".into());
+        owner1.assignment_id = Some("assign-1".into());
+        store.append_message(&owner1);
+        store.append_message(&ChatMessage::assistant(Some("ok 1".into()), None));
+
+        // Synthetic / non-owner messages that `/fork` must never list as owner prompts:
+        store.append_message(&ChatMessage::input(
+            "[Deshi] Generation interrupted (length).",
+            Origin::Retry,
+        ));
+        store.append_message(&ChatMessage::input("hook note", Origin::Hook));
+        store.append_message(&ChatMessage::input(
+            "[Branch summary from previous branch] Historical note",
+            Origin::Context,
+        ));
+        store.append_message(&ChatMessage::input(
+            "[from: peer-1] unverified relay",
+            Origin::Unverified,
+        ));
+        store.append_message(&ChatMessage::input(
+            "[from: lead] delegated ticket",
+            Origin::Delegated,
+        ));
+        store.append_message(&ChatMessage::input(
+            "[Deshi] Previous assignment cancelled.",
+            Origin::Retired,
+        ));
+
+        let mut owner2 = ChatMessage::input("SECOND_OWNER_STEER", Origin::Steering);
+        owner2.assignment_id = Some("assign-2".into());
+        store.append_message(&owner2);
+
+        let mut compacted_view = store.active_messages();
+        crate::context::apply_compaction_summary(&mut compacted_view, "checkpoint", 0, 4096);
+        store.save_compaction(&compacted_view).unwrap();
+
+        let owner3 = ChatMessage::input("THIRD_OWNER_FOLLOWUP", Origin::FollowUp);
+        store.append_message(&owner3);
+
+        // Both ephemeral clone and disk clone+resume preserve DAG transcript origins and active snapshots.
+        let (eph_clone, eph_active) = store.clone_ephemeral();
+        let (disk_clone, disk_active) = store
+            .clone_to_new_in(dir.path(), Some(dir.path()), "model", "url")
+            .unwrap();
+        let (resumed, resumed_active) =
+            SessionStore::load_from_path(disk_clone.path.clone().unwrap()).unwrap();
+
+        let expected_transcript_origins: Vec<Option<Origin>> =
+            store.transcript().into_iter().map(|m| m.origin).collect();
+        assert_eq!(
+            eph_clone.transcript().into_iter().map(|m| m.origin).collect::<Vec<_>>(),
+            expected_transcript_origins
+        );
+        assert_eq!(
+            resumed.transcript().into_iter().map(|m| m.origin).collect::<Vec<_>>(),
+            expected_transcript_origins
+        );
+
+        let expected_active_origins: Vec<Option<Origin>> =
+            store.active_messages().into_iter().map(|m| m.origin).collect();
+        assert_eq!(
+            eph_active.iter().map(|m| m.origin).collect::<Vec<_>>(),
+            expected_active_origins
+        );
+        assert_eq!(
+            disk_active.iter().map(|m| m.origin).collect::<Vec<_>>(),
+            expected_active_origins
+        );
+        assert_eq!(
+            resumed_active.iter().map(|m| m.origin).collect::<Vec<_>>(),
+            expected_active_origins
+        );
+
+        // `/fork` (`active_user_nodes` + `fork_from_user_node_in`) exposes strictly the 3 owner
+        // prompts using clean `instruction` text where present.
+        let prompts: Vec<String> = resumed
+            .active_user_nodes()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(
+            prompts,
+            vec![
+                "FIRST_OWNER_TASK".to_string(),
+                "SECOND_OWNER_STEER".to_string(),
+                "THIRD_OWNER_FOLLOWUP".to_string(),
+            ]
+        );
+        let (_forked, prior, chosen_prompt) = resumed
+            .fork_from_user_node_in("1", dir.path(), Some(dir.path()), "model", "url")
+            .unwrap();
+        assert_eq!(chosen_prompt, "FIRST_OWNER_TASK");
+        assert_eq!(prior.len(), 1);
     }
 }

@@ -1629,14 +1629,19 @@ pub(crate) fn plan_compaction_cut(
 
     let mut start = tail_start(messages, tail_budget);
     if trigger != "auto" {
-        if let Some(active_user) = messages
-            .iter()
-            .rposition(|m| {
-                m.role == "user"
-                    && !matches!(m.origin, Some(Origin::Retry | Origin::Hook | Origin::Summary))
-            })
-            .or_else(|| messages.iter().rposition(|m| m.role == "user"))
-        {
+        if let Some(active_user) = messages.iter().rposition(|m| {
+            m.role == "user"
+                && !matches!(
+                    m.origin,
+                    Some(
+                        Origin::Retry
+                            | Origin::Hook
+                            | Origin::Context
+                            | Origin::Summary
+                            | Origin::Retired
+                    )
+                )
+        }) {
             start = start.max(active_user);
         }
     }
@@ -2564,8 +2569,9 @@ pub(crate) fn validate_compaction_candidate(
 }
 
 const BRANCH_SUMMARY_SYSTEM_PROMPT: &str = "\
-Summarize the abandoned conversation branch below so its findings, file changes, and decisions \
-carry over cleanly onto the branch the user is switching to. \
+Summarize the abandoned conversation branch below as a neutral historical note so useful findings and decisions \
+can be referenced without reviving abandoned tasks or assuming old file edits remain on disk. \
+Distinguish confirmed observations from failed or abandoned attempts, and do not issue instructions to resume old work. \
 Output strictly these six short sections with markdown headings:\n\
 ## Goal\n\
 ## Constraints and Preferences\n\

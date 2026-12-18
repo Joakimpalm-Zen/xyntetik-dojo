@@ -1406,8 +1406,25 @@ impl Agent {
         let excerpt = self
             .messages
             .iter()
-            .rposition(|m| m.role == "user")
-            .and_then(|i| self.messages[i].content.as_deref())
+            .rposition(|m| {
+                m.role == "user"
+                    && !matches!(
+                        m.origin,
+                        Some(
+                            Origin::Retry
+                                | Origin::Hook
+                                | Origin::Context
+                                | Origin::Summary
+                                | Origin::Retired
+                        )
+                    )
+            })
+            .and_then(|i| {
+                self.messages[i]
+                    .instruction
+                    .as_deref()
+                    .or_else(|| self.messages[i].content.as_deref())
+            })
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(|t| t.chars().take(256).collect::<String>());
@@ -6988,22 +7005,24 @@ Suggest a short session title.")),
         Some(false)
     }
 
-    /// Generates a structured six-section summary for messages from an abandoned `/tree` branch.
-    pub async fn summarize_branch(
+    /// Generates a validated six-section historical summary for messages from an abandoned
+    /// `/tree` branch, applying the ordinary auxiliary completion checks for cancellation,
+    /// interruption, empty output, and unexpected tool calls.
+    pub async fn summarize_branch_checked(
         &mut self,
         abandoned: &[ChatMessage],
         instructions: Option<&str>,
-    ) -> Result<String> {
+    ) -> Result<Option<String>> {
         if abandoned.is_empty() {
-            return Ok(String::new());
+            return Ok(None);
         }
         let req = StreamRequest {
             request_id: format!("branch-{}", &Uuid::new_v4().simple().to_string()[..8]),
             model: self.model.clone(),
             messages: build_branch_summary_request(abandoned, instructions),
             tools: vec![],
-            max_tokens: 1024,
-            temperature: self.temperature,
+            max_tokens: if self.mini { self.max_tokens.min(2048) } else { 1024 },
+            temperature: None,
             reasoning_budget: None,
             reasoning_effort: None,
             enable_thinking: Some(false),
@@ -7012,9 +7031,11 @@ Suggest a short session title.")),
             context_id: None,
             response_format: None,
         };
+        self.helper_probe_failed = false;
         let t0 = Instant::now();
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let comp = self.client.stream_chat(req, tx).await?;
+        let Some(comp) = self.stream_preferred_helper_turn(req).await? else {
+            return Ok(None);
+        };
         let tm = TurnMetrics::from_turn(
             comp.usage.as_ref(),
             comp.telemetry.as_ref(),
@@ -7024,19 +7045,74 @@ Suggest a short session title.")),
             comp.content.len(),
         );
         self.metrics.record_aux_turn(&tm);
-        Ok(comp.content.trim().to_string())
+        if !comp.tool_calls.is_empty() {
+            anyhow::bail!("Branch summary emitted unexpected tool calls");
+        }
+        let cleaned = sanitize_summary_text(&comp.content);
+        if cleaned.is_empty() {
+            anyhow::bail!("No usable branch summary returned");
+        }
+        Ok(Some(cleaned))
     }
 
-    /// Appends a branch summary message onto the active checked-out branch and persists it
-    /// to the session store.
+    /// Generates a structured six-section summary for messages from an abandoned `/tree` branch.
+    pub async fn summarize_branch(
+        &mut self,
+        abandoned: &[ChatMessage],
+        instructions: Option<&str>,
+    ) -> Result<String> {
+        if abandoned.is_empty() {
+            return Ok(String::new());
+        }
+        self.summarize_branch_checked(abandoned, instructions)
+            .await?
+            .ok_or_else(|| anyhow!("Branch summary cancelled by user"))
+    }
+
+    /// Appends a neutral historical branch note onto the active checked-out branch without
+    /// displacing the destination assignment.
     pub fn attach_branch_summary(&mut self, summary: &str) {
-        let trimmed = summary.trim();
-        if trimmed.is_empty() {
+        self.attach_branch_summary_from(None, summary, false, None);
+    }
+
+    /// Appends a neutral historical note tied to `source_leaf` and the actual workspace file
+    /// checkout outcome onto the active destination branch.
+    pub fn attach_branch_summary_from(
+        &mut self,
+        source_leaf: Option<&str>,
+        summary: &str,
+        restore_files: bool,
+        file_report: Option<&FileRestoreReport>,
+    ) {
+        let cleaned = sanitize_summary_text(summary);
+        if cleaned.is_empty() {
             return;
         }
-        let msg = ChatMessage::input(format!(
-            "[Branch summary from previous branch]\n{trimmed}\n\nContinue from this branch with the context above in mind."
-        ), Origin::Context);
+        let header = match source_leaf.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(src) => format!(
+                "[Branch summary from previous branch] Historical note from abandoned branch {src} (reference only, not an active instruction)."
+            ),
+            None => "[Branch summary from previous branch] Historical note from abandoned branch (reference only, not an active instruction).".to_string(),
+        };
+        // A checkout covers only recorded file changes. Skipped and untracked files
+        // can still contain edits made on the abandoned branch.
+        let file_note = match file_report {
+            Some(report) => format!(
+                "File checkpoint results ({}). Skipped and untracked files may still contain earlier edits.",
+                report.summary_line()
+            ),
+            None if restore_files => "Checkout found no recorded file checkpoint differences. Other file contents are unverified.".into(),
+            None => "Workspace files were kept as-is on disk. No file checkpoint was restored.".into(),
+        };
+        let authority_note = if self.session.active_turn_user_node_id().is_some() {
+            "Keep following the active destination branch assignment; tasks from the abandoned branch remain closed."
+        } else {
+            "No active assignment is open on this branch; wait for a new owner request and do not start work from this historical note."
+        };
+        let msg = ChatMessage::input(
+            format!("{header}\n{cleaned}\n\n{file_note} {authority_note}"),
+            Origin::Context,
+        );
         self.record_input(msg);
         self.last_measured_msg_count = 0;
     }
@@ -7557,6 +7633,7 @@ Suggest a short session title.")),
                     );
                 } else {
                     let opts = parse_tree_options(rest);
+                    let prev_leaf = self.session.leaf_id.clone();
                     let abandoned = self
                         .session
                         .abandoned_branch_messages(&opts.prefix)
@@ -7587,7 +7664,7 @@ Suggest a short session title.")),
                                     self.session.leaf_id.as_deref().unwrap_or("?")
                                 ))
                             );
-                            if let Some(report) = file_report {
+                            if let Some(report) = &file_report {
                                 println!(
                                     "{}",
                                     self.theme.green(&format!(
@@ -7611,11 +7688,16 @@ Suggest a short session title.")),
                                 };
                                 if let Some(extra_instr) = want_summary {
                                     match self
-                                        .summarize_branch(&abandoned, extra_instr.as_deref())
+                                        .summarize_branch_checked(&abandoned, extra_instr.as_deref())
                                         .await
                                     {
-                                        Ok(summary) if !summary.is_empty() => {
-                                            self.attach_branch_summary(&summary);
+                                        Ok(Some(summary)) => {
+                                            self.attach_branch_summary_from(
+                                                prev_leaf.as_deref(),
+                                                &summary,
+                                                restore_files,
+                                                file_report.as_ref(),
+                                            );
                                             println!(
                                                 "{}",
                                                 self.theme.dim(&format!(
@@ -7625,9 +7707,9 @@ Suggest a short session title.")),
                                                 ))
                                             );
                                         }
-                                        Ok(_) => println!(
+                                        Ok(None) => println!(
                                             "{}",
-                                            self.theme.dim("branch summary was empty; skipped")
+                                            self.theme.dim("branch summary cancelled; skipped")
                                         ),
                                         Err(e) => println!(
                                             "{} branch summary failed: {e}",
