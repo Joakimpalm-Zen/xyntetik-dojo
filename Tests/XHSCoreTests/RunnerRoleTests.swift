@@ -270,6 +270,29 @@ import Testing
         #expect(try JSONDecoder().decode(RunnerTurn.self, from: data).runner_telemetry?.timing?.prefill_tokens == 20)
     }
 
+    @Test @MainActor func aTurnKeepsCorrelationAndOnlySafeFieldNames() throws {
+        let r = PromptHookLostTests.Rig(kind: .pi)
+        var reports: [Data] = []
+        r.bus.onRunnerTurn = { _, data in reports.append(data) }
+        let fields = ["synthesized": ["/items/0/name", "/items/" + r.target, "/raw text"], "completed": ["/items/0/note"]]
+        let payload: [String: Any] = ["request_id": "test", "run_id": "run-1", "session_id": "s_2",
+            "runner_telemetry": ["context": ["id": "pinned", "tokens": 300, "content": "private"],
+                                 "closure": ["fields": fields, "content": "private"]]]
+        #expect(r.bus.handle(path: "/hook", token: r.target, body: body(["hook_event_name":"RunnerTurn", "turn": payload])).status == 200)
+        let data = try #require(reports.first)
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(!text.contains("private") && !text.contains(r.target))
+        let sent = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(sent["run_id"] as? String == "run-1")
+        #expect(sent["session_id"] as? String == "s_2")
+        let engine = try #require(sent["runner_telemetry"] as? [String: Any])
+        #expect((engine["context"] as? [String: Any])?["tokens"] as? Int == 300)
+        let closure = try #require(engine["closure"] as? [String: Any])
+        let paths = try #require(closure["fields"] as? [String: [String]])
+        #expect(paths["synthesized"] == ["/items/0/name"])
+        #expect(paths["completed"] == ["/items/0/note"])
+    }
+
     @Test @MainActor func aReconnectProtectsTheOwnerDraftAndMessagesDuringRelaunch() {
         let r = CompactTests().rig(.deshi)
         r.bus.setSession("worker", "same")
