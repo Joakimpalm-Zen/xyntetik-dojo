@@ -6,7 +6,7 @@ final class TestScratch {
     let url: URL
 
     init(_ name: String) {
-        url = FileManager.default.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString)")
+        url = fixtureDirectory.appendingPathComponent("\(name)-\(UUID().uuidString)")
     }
 
     deinit { try? FileManager.default.removeItem(at: url) }

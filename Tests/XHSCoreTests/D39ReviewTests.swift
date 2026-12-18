@@ -144,7 +144,7 @@ import Testing
     /// The outside route's token, on a screen or in a message, leaves the bus as it is.
     @Test func theOutsideTokenIsRedactedLikeAPanesToken() {
         let bus = Bus()
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("d39-outside-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("d39-outside-\(UUID().uuidString)")
         bus.record = BusRecord(directory: folder)
         defer { try? FileManager.default.removeItem(at: folder) }
         let outside = "outside-" + UUID().uuidString

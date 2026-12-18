@@ -12,7 +12,7 @@ import Testing
 
 /// A folder with a config and a program, removed with the test.
 private final class Rig {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("relay-\(UUID().uuidString)")
+    let dir = fixtureDirectory.appendingPathComponent("relay-\(UUID().uuidString)")
     var config: URL { dir.appendingPathComponent("relay") }
     var program: URL { dir.appendingPathComponent("tool") }
 
@@ -287,7 +287,7 @@ private final class Counter: @unchecked Sendable {
     /// left behind on a normal exit lives on. The child sees it: it writes a line every fifth of a second,
     /// and the first write after the close fails.
     @Test func theRunsEndsOfThePipesAreClosedWithTheAnswer() async throws {
-        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("relay-closed-\(UUID().uuidString)")
+        let marker = fixtureDirectory.appendingPathComponent("relay-closed-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: marker) }
         let child = "trap '' PIPE; i=0; while [ $i -lt 100 ]; do echo line 2>/dev/null || { : > \"$1\"; exit 0; }; sleep 0.2; i=$((i+1)); done"
         let out = await run(try Rig(script: "#!/bin/sh\n(\(child)) &\n"), [marker.path], timeout: 5)
@@ -304,7 +304,7 @@ private final class Counter: @unchecked Sendable {
     /// purpose, the plain way, while the program runs, and the program then exits normally leaving a child
     /// writing to the pipe.
     @Test func aProcessStartedMeanwhileDoesNotKeepTheRelaysPipes() async throws {
-        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("relay-kept-\(UUID().uuidString)")
+        let marker = fixtureDirectory.appendingPathComponent("relay-kept-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: marker) }
         let child = "trap '' PIPE; i=0; while [ $i -lt 100 ]; do echo line 2>/dev/null || { : > \"$1\"; exit 0; }; sleep 0.2; i=$((i+1)); done"
         let rig = try Rig(script: "#!/bin/sh\n(\(child)) &\nsleep 1\n")
@@ -361,7 +361,7 @@ private final class Counter: @unchecked Sendable {
     }
 
     func aProgramPastItsTimeEndsItsChildrenApart() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("relay-children-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("relay-children-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let ownGroup = """
@@ -422,7 +422,7 @@ private final class Counter: @unchecked Sendable {
     /// MUST KEEP: a program past its time gets SIGTERM first, so a cooperative program can clean up before
     /// SIGKILL ends the session a second later.
     @Test func aProgramPastItsTimeGetsTermBeforeKill() async throws {
-        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("relay-term-\(UUID().uuidString)")
+        let marker = fixtureDirectory.appendingPathComponent("relay-term-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: marker) }
         // The program says when it is ready to be told, and the limit is one it has reached ready: a
         // shell that had not yet set its trap when the limit came says nothing about the order of the

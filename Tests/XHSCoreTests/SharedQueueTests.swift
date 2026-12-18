@@ -53,7 +53,7 @@ import Testing
 
     private static func askBusApart() async {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("dojo-queue-\(UUID().uuidString)")
+        let root = fixtureDirectory.appendingPathComponent("dojo-queue-\(UUID().uuidString)")
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
         let tool = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
