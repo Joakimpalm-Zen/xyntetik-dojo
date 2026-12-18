@@ -232,15 +232,17 @@ fn fit_runner(paths: &Paths, env: &Env, limits: &Limits, min_runner: Option<&str
 
 /// Runner's fit object. One is the answer whatever the exit code: only a missing or unreadable
 /// object is an error. A schema this program does not read is something missing.
-fn run_fit(
+pub(crate) fn run_fit(
     binary: &Path,
     args: Vec<std::ffi::OsString>,
     env: &Env,
+    extra: &[(String, String)],
     limits: &Limits,
     runner_version: &str,
 ) -> Result<Result<Value, Missing>, ApiError> {
     let mut cmd = Command::new(binary);
-    cmd.args(args).env_clear().envs(env).current_dir("/");
+    // The same environment as the start that follows: the profile's own variables change the plan.
+    cmd.args(args).env_clear().envs(env).envs(extra.iter().map(|(k, v)| (k, v))).current_dir("/");
     let (ended, out) = process::output_within(cmd, limits.fit_timeout)
         .map_err(|e| ApiError::new(Code::Internal, e).with("runner_version", runner_version))?;
     if ended.illegal_instruction() {
@@ -294,7 +296,7 @@ pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profil
         }
     }
 
-    match run_fit(&binary, profile.fit_arguments(), env, limits, &runner_version)? {
+    match run_fit(&binary, profile.fit_arguments(), env, &profile.environment(), limits, &runner_version)? {
         Ok(raw) => Ok(interpret_fit_v1(question, runner_version, running, raw)),
         Err(m) => Ok(incomplete_fit(question, Some(runner_version), running, m.code, m.message, m.part)),
     }
@@ -305,8 +307,8 @@ pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profil
 /// A model on the Hub, and the settings that change the answer.
 ///
 /// The settings mean what they mean in a profile's `server`, and become Runner's flags by the profile's own
-/// code: the answer is for what a start with the same settings asks of Runner. What a start cannot do yet
-/// (`context` `auto`, `cpu_moe`, `inkling2_cuda`) is refused here too, in the profile's words.
+/// code: the answer is for what a start with the same settings asks of Runner, in the same environment. A
+/// context of `auto` is chosen at each start from questions like this one, so this one asks for a number.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ask {
@@ -340,9 +342,11 @@ impl Ask {
         let wrong = |field: &str, why: &str| ApiError::new(Code::InvalidRequest, format!("{field}: {why}")).with("field", field);
         let context = match &self.context {
             None => Value::Null,
-            Some(Value::String(s)) if s == "auto" => json!({"mode": "auto"}),
+            Some(Value::String(s)) if s == "auto" => {
+                return Err(wrong("context", "auto is chosen at each start from questions like this one: ask with a number of tokens"));
+            }
             Some(n @ Value::Number(_)) => json!({"mode": "fixed", "tokens": n}),
-            Some(_) => return Err(wrong("context", "is a number of tokens or auto")),
+            Some(_) => return Err(wrong("context", "is a number of tokens")),
         };
         let gpu = match &self.gpu {
             None => Value::Null,
@@ -535,7 +539,7 @@ pub fn check_model(
             return stopped(Stop::Cancelled, &question);
         }
         let profile = ask.profile(&folder.0.join(names[0]))?;
-        let raw = match run_fit(&binary, profile.fit_arguments(), env, limits, &version)? {
+        let raw = match run_fit(&binary, profile.fit_arguments(), env, &profile.environment(), limits, &version)? {
             Ok(raw) => raw,
             Err(m) => return stopped(m.into(), &question),
         };

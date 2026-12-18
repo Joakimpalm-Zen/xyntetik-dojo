@@ -819,6 +819,14 @@ fn alternate_name(profile: &str, suffix: u64) -> String {
     format!("{}{end}", &profile[..profile.len().min(64 - end.len())])
 }
 
+/// What the profile asks the harness to send with each request: Runner has no default of its own for these. Said
+/// only when the profile asks something, and only as asked: nobody here knows whether the harness sends it.
+fn asked_of_harness(answer: &mut Value, profile: Option<&Profile>) {
+    if let Some(d) = profile.map(Profile::request_defaults).filter(|d| !d.is_null()) {
+        answer["request_defaults"] = d;
+    }
+}
+
 /// A name that somebody gives. One that looks like an id is nobody's: a stop of the one would reach the other.
 fn check_name(name: &str) -> Result<(), ApiError> {
     if !plain_name(name) {
@@ -2405,7 +2413,7 @@ impl Supervisor {
             Serves::Profile(p) => {
                 let a = p.arguments(number, std::process::id());
                 let kept = a.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-                (a, kept, vec![])
+                (a, kept, p.environment())
             }
             Serves::Local(o) => (o.arguments(number, std::process::id()), o.recorded(number, std::process::id()), o.env.clone()),
         };
@@ -3022,7 +3030,8 @@ impl Supervisor {
                         p.restart_needed.push("version".into());
                     }
                     if let (Some(id), Some(was)) = (&p.profile, &i.profile)
-                        && Profile::load(&self.paths.profiles(), id).is_ok_and(|now| now.arguments(0, 0) != was.arguments(0, 0))
+                        && Profile::load(&self.paths.profiles(), id)
+                            .is_ok_and(|now| now.arguments(0, 0) != was.arguments(0, 0) || now.environment() != was.environment())
                     {
                         p.restart_needed.push("profile".into());
                     }
@@ -3245,6 +3254,7 @@ impl Supervisor {
                 answer["instance_id"] = json!(i.p.instance_id);
                 answer["target"] = json!({"model":i.p.resident_model,"context":i.p.context,"slots":i.p.slots,
                     "load_generation":i.load_generation,"started_at":i.p.started_at,"tool_protocol":i.tool_protocol});
+                asked_of_harness(&mut answer, i.profile.as_ref());
                 return Ok(answer);
             }
             i.p.name.clone()
@@ -3261,6 +3271,7 @@ impl Supervisor {
         let op = self.start_locked(&mut st, &name, Some(&profile), None, by)?;
         answer["instance_id"] = json!(op.target);
         answer["wait"] = json!(op.operation_id);
+        asked_of_harness(&mut answer, Profile::load(&self.paths.profiles(), &profile).ok().as_ref());
         Ok(answer)
     }
 

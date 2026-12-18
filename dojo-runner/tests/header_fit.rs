@@ -459,13 +459,20 @@ fn settings_are_a_profiles_and_what_a_start_cannot_do_is_refused() {
     // Their defaults ask for nothing.
     let plain = s.fit_model(&ask(json!({"model": "o/m", "cpu_moe": null, "inkling2_cuda": false})), &|| false).unwrap();
     assert_eq!(plain["fit"]["args"].as_array().unwrap().len(), 6, "{plain}");
+    // The expert banks and Inkling 2's CUDA switch: words and a variable, as a start has them.
+    let moe = s.fit_model(&ask(json!({"model": "o/m", "cpu_moe": "auto", "inkling2_cuda": true})), &|| false).unwrap();
+    let args: Vec<&str> = moe["fit"]["args"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(args[6..], ["--cpu-moe", "auto"], "{args:?}");
+    assert_eq!(moe["fit"]["inkling2_cuda"], json!("1"), "the fit runs in the start's environment");
+    assert_eq!(plain["fit"]["inkling2_cuda"], Value::Null);
     let asked = hub.seen().len();
 
     for (params, field) in [
         (json!({"model": "o/m", "context": "auto"}), "context"),
         (json!({"model": "o/m", "context": "long"}), "context"),
         (json!({"model": "o/m", "cpu_moe": true}), "cpu_moe"),
-        (json!({"model": "o/m", "inkling2_cuda": true}), "inkling2_cuda"),
+        (json!({"model": "o/m", "inkling2_cuda": "yes"}), "inkling2_cuda"),
+        (json!({"model": "o/m", "cpu_moe": 0}), "cpu_moe"),
         (json!({"model": "o/m", "kv": "q2"}), "kv"),
         (json!({"model": "o/m", "slots": 0}), "slots"),
         (json!({"model": "o/m", "gpu": "half"}), "gpu"),

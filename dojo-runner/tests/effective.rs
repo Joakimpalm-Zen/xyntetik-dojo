@@ -5,7 +5,6 @@ use common::*;
 use dojo_runner::contract::*;
 use dojo_runner::supervisor::Supervisor;
 use serde_json::{Value, json};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,8 +34,9 @@ fn shaped(provenance_ms: u64) -> Value {
     })
 }
 
-fn asked_times(model: &Path) -> u64 {
-    std::fs::read_to_string(format!("{}.provenance", model.display())).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0)
+/// How often the stand-in serving `main` was asked for provenance.
+fn asked_times(s: &Arc<Supervisor>) -> u64 {
+    instance(s, "main").port.map_or(0, |p| get(p, "/test/provenance-asked").trim().parse().unwrap_or(0))
 }
 
 fn listed(s: &Arc<Supervisor>, name: &str) -> Value {
@@ -80,14 +80,14 @@ fn the_effective_settings_come_from_both_halves_and_name_what_differs() {
     no_secret("status", &s.status().unwrap());
     // Asked once for the load, however often the keeper looks.
     std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(asked_times(&model), 1);
+    assert_eq!(asked_times(&s), 1);
 }
 
 /// A slow provenance holds up nothing: the instance serves, its first half is there, the second is pending.
 #[test]
 fn a_slow_provenance_does_not_hold_up_the_start() {
     let h = Home::new();
-    let model = h.profile("main", shaped(4000), json!({}));
+    h.profile("main", shaped(4000), json!({}));
     let s = h.supervisor();
     let started = std::time::Instant::now();
     serving(&s, "main");
@@ -96,7 +96,7 @@ fn a_slow_provenance_does_not_hold_up_the_start() {
     let v = listed(&s, "main");
     assert_eq!((&v["effective"]["provenance"], &v["effective"]["device"]), (&json!("pending"), &Value::Null), "{v}");
     assert_eq!(v["artifact"]["sha256_state"], json!("unknown"));
-    until("it was asked", Duration::from_secs(5), || asked_times(&model) == 1);
+    until("it was asked", Duration::from_secs(5), || asked_times(&s) == 1);
 }
 
 /// An answer for an earlier load is not kept: the first load's answer comes late, after an unload, a reload and the
@@ -107,10 +107,10 @@ fn an_answer_for_an_earlier_load_is_not_kept() {
     let mut how = shaped(3000);
     how["caps"]["provenance_first_only"] = json!(true);
     how["caps"]["number_answers"] = json!(true);
-    let model = h.profile("main", how, json!({}));
+    h.profile("main", how, json!({}));
     let s = h.supervisor();
     let i = serving(&s, "main");
-    until("the first load's provenance is asked", Duration::from_secs(5), || asked_times(&model) == 1);
+    until("the first load's provenance is asked", Duration::from_secs(5), || asked_times(&s) == 1);
     let port = i.port.unwrap();
     get(port, "/unload");
     until("nothing loaded, nothing effective", Duration::from_secs(5), || listed(&s, "main")["effective"].is_null());
@@ -122,7 +122,7 @@ fn an_answer_for_an_earlier_load_is_not_kept() {
     std::thread::sleep(Duration::from_millis(3500));
     let v = listed(&s, "main");
     assert_eq!((&v["effective"]["device"], &v["effective"]["load_generation"]), (&json!("Test GPU #2"), &json!(2)), "{v}");
-    assert_eq!(asked_times(&model), 2, "each load asked once");
+    assert_eq!(asked_times(&s), 2, "each load asked once");
 }
 
 /// A stopped instance keeps no effective settings or artifact; its next start reads its own.

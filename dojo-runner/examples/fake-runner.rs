@@ -27,12 +27,12 @@ struct Server {
     tool_protocol: Option<String>,
     /// `caps`: more fields of `/v1/capabilities`, as Runner 1.26.0 has them (draft, batching, sampling, template).
     caps: Value,
-    /// `provenance`: the body of `/v1/runner/provenance`, its `model.load_generation` set to the load's; asked so many
-    /// times, written beside the model; answered after `provenance_ms`.
+    /// `provenance`: the body of `/v1/runner/provenance`, its `model.load_generation` set to the load's; answered
+    /// after `provenance_ms`. How often it was asked is told at `/test/provenance-asked`, and written nowhere: a
+    /// file beside the model could be written while a test's home is taken away.
     provenance: Option<Value>,
     provenance_ms: u64,
     asked_provenance: AtomicU64,
-    model: String,
 }
 
 fn main() {
@@ -104,7 +104,6 @@ fn main() {
         provenance: how.get("provenance").cloned(),
         provenance_ms: how["provenance_ms"].as_u64().unwrap_or(0),
         asked_provenance: AtomicU64::new(0),
-        model: model.clone(),
     });
     std::thread::spawn(move || {
         loop {
@@ -245,7 +244,7 @@ fn header_fit(first: &std::path::Path, args: &[String]) -> ! {
                 "model": null, "context": null, "estimate": null, "machine": machine,
                 "verdict": {"code": "will_not_load", "plan": null, "kv_format": null},
                 "refusal": {"code": "unreadable", "message": format!("cannot read the header of {}", p.file_name().unwrap().to_string_lossy())},
-                "plans": null, "gates": [], "notes": [], "args": args,
+                "plans": null, "gates": [], "notes": [], "args": args, "inkling2_cuda": std::env::var("RUNNER_INKLING2_CUDA").ok(),
             }),
         ),
         None => (
@@ -256,7 +255,7 @@ fn header_fit(first: &std::path::Path, args: &[String]) -> ! {
                 "context": {"requested": null, "effective": 4096, "trained": 8192, "cap": null},
                 "estimate": null, "machine": machine,
                 "verdict": {"code": "fits", "plan": "host", "kv_format": "f16"},
-                "refusal": null, "plans": {"host": {"code": "fits"}, "device": null}, "gates": [], "notes": [], "args": args,
+                "refusal": null, "plans": {"host": {"code": "fits"}, "device": null}, "gates": [], "notes": [], "args": args, "inkling2_cuda": std::env::var("RUNNER_INKLING2_CUDA").ok(),
             }),
         ),
     };
@@ -281,6 +280,7 @@ fn answer(s: &Server, mut stream: TcpStream) {
     let loaded = s.loaded.load(SeqCst);
     let resident = if loaded && s.slots == 1 { json!("fake.gguf") } else { Value::Null };
     let body = match path.split('?').next().unwrap() {
+        "/test/provenance-asked" => json!(s.asked_provenance.load(SeqCst)),
         "/health" => {
             let mut h = json!({"status": "ok", "version": "1.25.1", "active_requests": s.active.load(SeqCst), "load_generation": s.generation.load(SeqCst)});
             if s.slots == 1 {
@@ -310,7 +310,6 @@ fn answer(s: &Server, mut stream: TcpStream) {
         }
         "/v1/runner/provenance" => {
             let n = s.asked_provenance.fetch_add(1, SeqCst) + 1;
-            let _ = std::fs::write(format!("{}.provenance", s.model), n.to_string());
             // `provenance_first_only`: only the first answer is slow, so that a later one can come before it.
             if n == 1 || s.caps["provenance_first_only"] != json!(true) {
                 std::thread::sleep(Duration::from_millis(s.provenance_ms));
