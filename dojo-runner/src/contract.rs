@@ -39,6 +39,9 @@ pub enum Code {
     InvalidRequest,
     SupervisorEnded,
     DownloadFailed,
+    InstancePaused,
+    RolePaused,
+    NothingToYield,
 }
 
 impl Code {
@@ -141,6 +144,44 @@ pub struct OwnerChange {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PauseMethod {
+    Stop,
+    Native,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseResult {
+    Confirmed,
+    ProcessGone,
+    NotConfirmed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Release {
+    pub result: ReleaseResult,
+    pub measured_at: String,
+    pub gpu_used_before_bytes: Option<u64>,
+    pub gpu_used_after_bytes: Option<u64>,
+    pub process_gpu_bytes: Option<u64>,
+    pub process_rss_bytes: Option<u64>,
+    pub process_footprint_bytes: Option<u64>,
+    pub ram_available_before_bytes: Option<u64>,
+    pub ram_available_after_bytes: Option<u64>,
+    pub released_bytes: Option<u64>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pause {
+    pub since: String,
+    pub method: PauseMethod,
+    pub port: Option<u16>,
+    pub release: Option<Release>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Instance {
     pub instance_id: String,
@@ -167,6 +208,8 @@ pub struct Instance {
     pub active_requests: Option<u64>,
     pub failure: Option<Failure>,
     pub operation_id: Option<String>,
+    #[serde(default)]
+    pub pause: Option<Pause>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -190,6 +233,8 @@ pub enum Kind {
     Start,
     Stop,
     Restart,
+    Pause,
+    Resume,
     /// Of a Runner version. The target is the version.
     Install,
 }
@@ -199,8 +244,10 @@ pub enum Kind {
 pub enum Phase {
     Queued,
     Fetching,
+    Waiting,
     Draining,
     Stopping,
+    Measuring,
     Loading,
     Done,
     Failed,
@@ -254,6 +301,8 @@ pub struct Operation {
     pub error: Option<ApiError>,
     /// Added to the design: it asks for this to be recorded and names no place for it.
     pub ended_by: Option<EndedBy>,
+    #[serde(default)]
+    pub waiting_for: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

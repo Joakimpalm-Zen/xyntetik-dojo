@@ -57,6 +57,12 @@ pub struct Limits {
     pub progress_every: Duration,
     /// How often a log that is followed is looked at.
     pub log_poll: Duration,
+    /// Readings of zero active requests in a row before a pause stops the server, and the time between them.
+    pub yield_quiet_polls: u32,
+    pub yield_quiet_interval: Duration,
+    /// How long memory is read after a pause stops the server, and the time between two readings.
+    pub release_measure_limit: Duration,
+    pub release_measure_poll: Duration,
 }
 
 impl Default for Limits {
@@ -82,6 +88,10 @@ impl Default for Limits {
             download_stall: Duration::from_secs(30),
             progress_every: Duration::from_millis(250),
             log_poll: Duration::from_millis(200),
+            yield_quiet_polls: 3,
+            yield_quiet_interval: Duration::from_secs(1),
+            release_measure_limit: Duration::from_secs(10),
+            release_measure_poll: Duration::from_millis(250),
         }
     }
 }

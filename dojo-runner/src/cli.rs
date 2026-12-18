@@ -18,6 +18,8 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   start NAME [--profile P] [--port N] [--no-wait]
   stop NAME [--now] [--drain-timeout S] [--no-wait]
   restart NAME [--now] [--drain-timeout S] [--no-wait]
+  pause NAME [--now] [--no-wait]
+  resume NAME [--force] [--no-wait]
   remove NAME                    take a stopped instance off the list, with its logs
   logs NAME [--lines N] [--follow]
   watch                          everything that changes, until you stop it
@@ -55,7 +57,7 @@ impl Args {
         while let Some(w) = all.next() {
             match w.as_str() {
                 "--json" => a.json = true,
-                "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" => a.flags.push(w),
+                "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" | "--force" => a.flags.push(w),
                 "--profile" | "--port" | "--drain-timeout" | "--name" | "--lines" => {
                     let v = all.next().ok_or(format!("{w} needs a value"))?;
                     a.values.push((w, v));
@@ -103,6 +105,15 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
         }
         ["stop", _] => stop("instance.stop"),
         ["restart", _] => stop("instance.restart"),
+        ["pause", name] => {
+            a.only(&["--now", "--no-wait"])?;
+            let when = if a.has("--now") { "now" } else { "idle" };
+            Ok(("instance.pause", json!({"instance_id": name, "when": when}), wait))
+        }
+        ["resume", name] => {
+            a.only(&["--force", "--no-wait"])?;
+            Ok(("instance.resume", json!({"instance_id": name, "force": a.has("--force")}), wait))
+        }
         ["remove", name] => a.only(&[]).map(|_| ("instance.remove", json!({"instance_id": name}), false)),
         ["logs", name] => {
             a.only(&["--lines", "--follow"])?;
@@ -311,6 +322,10 @@ fn operation(v: &Value) -> String {
             v["progress"]["total_bytes"].as_u64().map_or("?".into(), |n| (n / 1_000_000).to_string())
         );
     }
+    if let Some(waiting) = v["waiting_for"].as_array().filter(|w| !w.is_empty()) {
+        let names: Vec<_> = waiting.iter().map(word).collect();
+        t += &format!(", waiting for {}", names.join(", "));
+    }
     if let Some(m) = v["error"]["message"].as_str() {
         t += &format!(": {m}");
     }
@@ -355,14 +370,22 @@ fn describe(op: &str, v: &Value) -> String {
         t += "warning: ~/.dojo is on a network file system. Do not run Dojo for this account on two machines at once\n";
     }
     for i in v["instances"].as_array().into_iter().flatten() {
+        let paused = !i["pause"].is_null();
+        let state = if paused && i["state"] == json!("stopped") { "PAUSED".to_string() } else { word(&i["state"]).to_uppercase() };
         t += &format!(
             "{:<16} {:<9} {:<28} {:<24} {}\n",
             word(&i["name"]),
-            word(&i["state"]).to_uppercase(),
+            state,
             word(&i["resident_model"]),
             word(&i["url_here"]),
             word(&i["runner_version"])
         );
+        if let Some(since) = i["pause"]["since"].as_str() {
+            match i["pause"]["release"]["message"].as_str() {
+                Some(m) => t += &format!("                 paused since {since}: {m}\n"),
+                None => t += &format!("                 paused since {since}\n"),
+            }
+        }
         if let Some(m) = i["failure"]["message"].as_str() {
             t += &format!("                 {m} ({})\n", word(&i["failure"]["code"]));
         }

@@ -113,7 +113,11 @@ impl Home {
     }
 
     pub fn outside(&self) -> Outside {
-        Outside { runner: self.source.clone(), around: guard::env(self.dir.path(), &self.paths.run) }
+        Outside {
+            runner: self.source.clone(),
+            around: guard::env(self.dir.path(), &self.paths.run),
+            memory: dojo_runner::supervisor::MemoryProbe::none(),
+        }
     }
 
     pub fn supervisor(&self) -> Arc<Supervisor> {

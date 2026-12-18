@@ -23,6 +23,140 @@ use std::process::{Child, Command};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// One sample of GPU and host memory before or after a stop.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryReading {
+    pub gpu_used_bytes: Option<u64>,
+    pub process_gpu_bytes: Option<u64>,
+    pub other_gpu_processes: Vec<String>,
+    pub process_rss_bytes: Option<u64>,
+    pub process_footprint_bytes: Option<u64>,
+    pub ram_available_bytes: Option<u64>,
+}
+
+impl MemoryReading {
+    /// Parse recorded `nvidia-smi` CSV outputs (`--query-gpu=memory.used` and
+    /// `--query-compute-apps=pid,process_name,used_gpu_memory`, in MiB without units).
+    pub fn from_nvidia_smi(gpu_csv: &str, apps_csv: Option<&str>, pid: Option<u32>) -> Self {
+        let mut gpu_total = 0u64;
+        let mut saw_gpu = false;
+        for line in gpu_csv.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let Ok(mib) = line.parse::<u64>() else {
+                saw_gpu = false;
+                break;
+            };
+            gpu_total = gpu_total.saturating_add(mib.saturating_mul(1024 * 1024));
+            saw_gpu = true;
+        }
+        let mut proc_gpu = None;
+        let mut others = Vec::new();
+        if saw_gpu && let Some(apps) = apps_csv {
+            let mut my_bytes = 0u64;
+            let mut saw_apps_ok = true;
+            for line in apps.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                let mut parts = line.split(',').map(str::trim);
+                let (Some(p_s), Some(name), Some(m_s)) = (parts.next(), parts.next(), parts.next()) else {
+                    saw_apps_ok = false;
+                    break;
+                };
+                let (Ok(app_pid), Ok(mib)) = (p_s.parse::<u32>(), m_s.parse::<u64>()) else {
+                    saw_apps_ok = false;
+                    break;
+                };
+                if Some(app_pid) == pid {
+                    my_bytes = my_bytes.saturating_add(mib.saturating_mul(1024 * 1024));
+                } else if mib > 0 {
+                    let base = std::path::Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or(name);
+                    others.push(format!("{base} (pid {app_pid})"));
+                }
+            }
+            if saw_apps_ok && pid.is_some() {
+                proc_gpu = Some(my_bytes);
+            }
+        }
+        Self { gpu_used_bytes: saw_gpu.then_some(gpu_total), process_gpu_bytes: proc_gpu, other_gpu_processes: others, ..Self::default() }
+    }
+}
+
+/// How GPU and system memory are read before and after a stop.
+#[derive(Clone)]
+pub struct MemoryProbe(Arc<dyn Fn(Option<u32>) -> MemoryReading + Send + Sync>);
+
+impl std::fmt::Debug for MemoryProbe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MemoryProbe(..)")
+    }
+}
+
+impl Default for MemoryProbe {
+    fn default() -> Self {
+        Self::none()
+    }
+}
+
+impl MemoryProbe {
+    pub fn none() -> Self {
+        Self(Arc::new(|_| MemoryReading::default()))
+    }
+    pub fn from_fn(f: impl Fn(Option<u32>) -> MemoryReading + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+    pub fn real() -> Self {
+        Self::from_fn(read_real_memory)
+    }
+    pub fn read(&self, pid: Option<u32>) -> MemoryReading {
+        (self.0)(pid)
+    }
+}
+
+fn read_real_memory(pid: Option<u32>) -> MemoryReading {
+    let mut r = MemoryReading::default();
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
+            for line in meminfo.lines() {
+                if let Some(rest) = line.strip_prefix("MemAvailable:")
+                    && let Some(kb) = rest.split_whitespace().next().and_then(|w| w.parse::<u64>().ok())
+                {
+                    r.ram_available_bytes = Some(kb.saturating_mul(1024));
+                    break;
+                }
+            }
+        }
+        if let Some(p) = pid
+            && let Ok(status) = std::fs::read_to_string(format!("/proc/{p}/status"))
+        {
+            for line in status.lines() {
+                if let Some(rest) = line.strip_prefix("VmRSS:")
+                    && let Some(kb) = rest.split_whitespace().next().and_then(|w| w.parse::<u64>().ok())
+                {
+                    r.process_rss_bytes = Some(kb.saturating_mul(1024));
+                    break;
+                }
+            }
+        }
+    }
+    let smi = std::path::Path::new("/usr/bin/nvidia-smi");
+    if smi.is_file() {
+        let query = |flag: &str| {
+            let mut c = Command::new(smi);
+            c.args([flag, "--format=csv,noheader,nounits"]).env_clear().env("PATH", "/usr/bin:/bin");
+            process::output_within(c, Duration::from_secs(2))
+                .ok()
+                .filter(|(e, _)| e.code == Some(0))
+                .and_then(|(_, b)| String::from_utf8(b).ok())
+        };
+        if let Some(gpu_csv) = query("--query-gpu=memory.used") {
+            let apps_csv = query("--query-compute-apps=pid,process_name,used_gpu_memory");
+            let gpu = MemoryReading::from_nvidia_smi(&gpu_csv, apps_csv.as_deref(), pid);
+            r.gpu_used_bytes = gpu.gpu_used_bytes;
+            r.process_gpu_bytes = gpu.process_gpu_bytes;
+            r.other_gpu_processes = gpu.other_gpu_processes;
+        }
+    }
+    r
+}
+
 /// What a supervisor uses that is not its own. Tests put stand-ins here.
 #[derive(Debug, Clone)]
 pub struct Outside {
@@ -30,11 +164,13 @@ pub struct Outside {
     pub runner: Source,
     /// The environment it was started in. The login shell begins with this, and with nothing else.
     pub around: Env,
+    /// How GPU and system memory are read before and after a stop.
+    pub memory: MemoryProbe,
 }
 
 impl Outside {
     pub fn real() -> Self {
-        Self { runner: Source::shipped(), around: std::env::vars_os().collect() }
+        Self { runner: Source::shipped(), around: std::env::vars_os().collect(), memory: MemoryProbe::real() }
     }
 }
 
@@ -216,6 +352,10 @@ struct Inst {
     arguments: Vec<String>,
     environment_names: Vec<String>,
     process_start: Option<String>,
+    last_rss_bytes: Option<u64>,
+    last_footprint_bytes: Option<u64>,
+    busy_panes: Vec<String>,
+    resume_port: Option<u16>,
 }
 
 /// One instance in `managed.json`. Environment variables by name only: HF_TOKEN is one of them.
@@ -240,6 +380,8 @@ struct Record {
     arguments: Vec<String>,
     environment_names: Vec<String>,
     failure: Option<Failure>,
+    #[serde(default)]
+    pause: Option<Pause>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -282,6 +424,7 @@ impl Inst {
                 active_requests: None,
                 failure: None,
                 operation_id: None,
+                pause: None,
             },
             fixed_port: None,
             port: None,
@@ -303,6 +446,10 @@ impl Inst {
             arguments: vec![],
             environment_names: vec![],
             process_start: None,
+            last_rss_bytes: None,
+            last_footprint_bytes: None,
+            busy_panes: vec![],
+            resume_port: None,
         }
     }
 
@@ -343,6 +490,7 @@ impl Inst {
         (p.resident_model, p.context, p.slots, p.active_requests) = (None, None, None, None);
         (p.started_at, p.warnings) = (None, vec![]);
         self.process_start = None;
+        (self.last_rss_bytes, self.last_footprint_bytes) = (None, None);
     }
 }
 
@@ -454,6 +602,82 @@ fn what_became(looked: std::io::Result<Option<std::process::ExitStatus>>, there:
 
 fn cancelled() -> ApiError {
     ApiError::new(Code::Cancelled, "it was cancelled")
+}
+
+fn paused_error(name: &str, pause: &Pause, what: &str) -> ApiError {
+    ApiError::new(Code::InstancePaused, format!("{name} is paused since {}. Use resume before {what}", pause.since))
+        .with("since", pause.since.clone())
+}
+
+fn format_gib(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+}
+
+fn judge_release(before: &MemoryReading, after: &MemoryReading) -> Release {
+    let measured_at = now();
+    if let (Some(b_gpu), Some(a_gpu), Some(held)) = (before.gpu_used_bytes, after.gpu_used_bytes, before.process_gpu_bytes)
+        && held > 0
+    {
+        let dropped = b_gpu.saturating_sub(a_gpu);
+        let (result, message) = if u128::from(dropped) * 5 >= u128::from(held) * 4 {
+            (ReleaseResult::Confirmed, format!("{} of GPU memory released", format_gib(dropped)))
+        } else {
+            let others =
+                if after.other_gpu_processes.is_empty() { String::new() } else { format!(" ({})", after.other_gpu_processes.join(", ")) };
+            (ReleaseResult::NotConfirmed, format!("Runner has stopped, but the card still shows {} in use{others}", format_gib(a_gpu)))
+        };
+        return Release {
+            result,
+            measured_at,
+            gpu_used_before_bytes: Some(b_gpu),
+            gpu_used_after_bytes: Some(a_gpu),
+            process_gpu_bytes: Some(held),
+            process_rss_bytes: before.process_rss_bytes,
+            process_footprint_bytes: before.process_footprint_bytes,
+            ram_available_before_bytes: before.ram_available_bytes,
+            ram_available_after_bytes: after.ram_available_bytes,
+            released_bytes: Some(dropped),
+            message,
+        };
+    }
+    if before.gpu_used_bytes.is_none()
+        && let (Some(fp), Some(b_ram), Some(a_ram)) =
+            (before.process_footprint_bytes, before.ram_available_bytes, after.ram_available_bytes)
+        && fp > 0
+    {
+        let gained = a_ram.saturating_sub(b_ram);
+        let (result, message) = if u128::from(gained) * 5 >= u128::from(fp) * 4 {
+            (ReleaseResult::Confirmed, format!("{} of GPU memory released", format_gib(gained)))
+        } else {
+            (ReleaseResult::NotConfirmed, format!("Runner has stopped, and available memory rose by {}", format_gib(gained)))
+        };
+        return Release {
+            result,
+            measured_at,
+            gpu_used_before_bytes: None,
+            gpu_used_after_bytes: None,
+            process_gpu_bytes: None,
+            process_rss_bytes: before.process_rss_bytes,
+            process_footprint_bytes: Some(fp),
+            ram_available_before_bytes: Some(b_ram),
+            ram_available_after_bytes: Some(a_ram),
+            released_bytes: Some(gained),
+            message,
+        };
+    }
+    Release {
+        result: ReleaseResult::ProcessGone,
+        measured_at,
+        gpu_used_before_bytes: before.gpu_used_bytes,
+        gpu_used_after_bytes: after.gpu_used_bytes,
+        process_gpu_bytes: before.process_gpu_bytes,
+        process_rss_bytes: before.process_rss_bytes,
+        process_footprint_bytes: before.process_footprint_bytes,
+        ram_available_before_bytes: before.ram_available_bytes,
+        ram_available_after_bytes: after.ram_available_bytes,
+        released_bytes: None,
+        message: "Runner has stopped. The GPU memory could not be measured".into(),
+    }
 }
 
 /// Nothing has the port. Binding alone does not say so on macOS, where a server on all addresses and one on
@@ -571,6 +795,7 @@ impl Supervisor {
                     arguments: i.arguments.clone(),
                     environment_names: i.environment_names.clone(),
                     failure: i.p.failure.clone(),
+                    pause: i.p.pause.clone(),
                 })
                 .collect(),
             endpoints: st.endpoints.iter().map(|e| (e.endpoint_id.clone(), e.name.clone(), e.url.clone())).collect(),
@@ -610,6 +835,7 @@ impl Supervisor {
             i.arguments = r.arguments;
             i.environment_names = r.environment_names;
             i.p.failure = r.failure;
+            i.p.pause = r.pause;
             i.p.state = State::Stopped;
             if let Some(pid) = r.pid {
                 let was = Held::new(pid, r.process_start.clone(), r.binary.unwrap_or_default().into());
@@ -699,6 +925,7 @@ impl Supervisor {
             progress: None,
             error: None,
             ended_by: None,
+            waiting_for: vec![],
         };
         st.operations.push_back(Op { p: p.clone(), now: now_, cancel: false, settled: false, asked: None, lost: None });
         let over = st.operations.iter().filter(|o| o.p.phase.over()).count();
@@ -736,9 +963,17 @@ impl Supervisor {
             if o.p.kind == Kind::Stop && o.p.phase != Phase::Draining {
                 return Err(ApiError::new(Code::Busy, "a stop can be taken back only while it waits for the running turns"));
             }
+            if o.p.kind == Kind::Pause && !matches!(o.p.phase, Phase::Queued | Phase::Waiting | Phase::Draining) {
+                return Err(ApiError::new(Code::Busy, "a pause can be taken back only before the server is stopped"));
+            }
             o.cancel = true;
-            let (lost, p) = (o.lost.take().is_some(), o.p.clone());
-            if lost && let Some(i) = st.instances.all.values_mut().find(|i| i.p.instance_id == p.target) {
+            o.p.waiting_for.clear();
+            let (kind, target, lost, p) = (o.p.kind, o.p.target.clone(), o.lost.take().is_some(), o.p.clone());
+            if kind == Kind::Pause
+                && let Some(at) = st.instances.all.iter().find(|(_, i)| i.p.instance_id == target).map(|(at, _)| *at)
+            {
+                self.undo_pause_locked(&mut st, at);
+            } else if lost && let Some(i) = st.instances.all.values_mut().find(|i| i.p.instance_id == target) {
                 i.kept_by_a_person();
                 self.save_or_say(&st);
             }
@@ -746,6 +981,16 @@ impl Supervisor {
             return Ok(p);
         }
         Ok(o.p.clone())
+    }
+
+    fn undo_pause_locked(&self, st: &mut St, at: usize) {
+        let i = &mut st.instances[at];
+        i.p.pause = None;
+        if i.orphan.is_none() && i.p.state == State::Draining {
+            let back = i.active;
+            self.set_state(i, back);
+        }
+        self.save_or_say(st);
     }
 
     /// `by` says who asks for it. What the app starts ends with the app.
@@ -771,6 +1016,9 @@ impl Supervisor {
         };
         Profile::load(&self.paths.profiles(), &profile)?;
         if let Some(at) = at {
+            if let Some(pz) = &st.instances[at].p.pause {
+                return Err(paused_error(name, pz, "starting it"));
+            }
             let i = &st.instances[at];
             let same = i.p.profile.as_deref() == Some(&profile) && port.is_none_or(|p| i.fixed_port == Some(p) || i.p.port == Some(p));
             let running = i.running();
@@ -829,6 +1077,11 @@ impl Supervisor {
         st = self.when_settled(st, at);
         st.open()?;
         let at = st.find(who)?;
+        if kind == Kind::Restart
+            && let Some(pz) = &st.instances[at].p.pause
+        {
+            return Err(paused_error(&st.instances[at].p.name, pz, "restarting it"));
+        }
         let brings_back = kind == Kind::Restart && !st.instances[at].running() && st.current_op(at).is_none();
         if brings_back {
             st.may_own(by)?;
@@ -887,6 +1140,338 @@ impl Supervisor {
         Ok(p)
     }
 
+    /// Drain active work, stop the managed server, measure the memory release, and hold the instance paused until Resume.
+    pub fn pause(self: &Arc<Self>, who: &str, now_: bool) -> Result<Operation, ApiError> {
+        let mut st = self.lock();
+        st.open()?;
+        let at = st.find(who)?;
+        st = self.when_settled(st, at);
+        st.open()?;
+        let at = st.find(who)?;
+        if let Some(op) = st.current_op(at) {
+            if op.p.kind == Kind::Pause && !op.cancel && !op.settled {
+                op.now |= now_;
+                let p = op.p.clone();
+                self.changed.notify_all();
+                return Ok(p);
+            }
+            if !op.settled {
+                let id = op.p.operation_id.clone();
+                return Err(ApiError::new(Code::Busy, "another operation runs on it").retryable().with("operation_id", id));
+            }
+        }
+        if st.instances[at].p.pause.is_some() && !st.instances[at].running() {
+            let op = self.begin(&mut st, at, Kind::Pause, now_, None, |_, _| Ok(Some(EndedBy::AlreadyStopped)));
+            st.settle(&op.operation_id);
+            return Ok(op);
+        }
+        let remembered_port = st.instances[at]
+            .p
+            .port
+            .or_else(|| st.instances[at].port.as_ref().map(|p| p.number))
+            .or(st.instances[at].fixed_port)
+            .or_else(|| st.instances[at].p.pause.as_ref().and_then(|pz| pz.port));
+        let prev_pause = st.instances[at].p.pause.clone();
+        if !st.instances[at].running() {
+            let ts = now();
+            st.instances[at].p.pause = Some(Pause {
+                since: ts.clone(),
+                method: PauseMethod::Stop,
+                port: remembered_port,
+                release: Some(Release {
+                    result: ReleaseResult::ProcessGone,
+                    measured_at: ts,
+                    gpu_used_before_bytes: None,
+                    gpu_used_after_bytes: None,
+                    process_gpu_bytes: None,
+                    process_rss_bytes: None,
+                    process_footprint_bytes: None,
+                    ram_available_before_bytes: None,
+                    ram_available_after_bytes: None,
+                    released_bytes: None,
+                    message: "Nothing to release".into(),
+                }),
+            });
+            if let Err(e) = self.save(&st) {
+                st.instances[at].p.pause = prev_pause;
+                return Err(ApiError::internal("managed.json", e));
+            }
+            let op = self.begin(&mut st, at, Kind::Pause, now_, None, |_, _| Ok(Some(EndedBy::AlreadyStopped)));
+            st.settle(&op.operation_id);
+            return Ok(op);
+        }
+        st.instances[at].p.pause = Some(Pause { since: now(), method: PauseMethod::Stop, port: remembered_port, release: None });
+        if let Err(e) = self.save(&st) {
+            st.instances[at].p.pause = prev_pause;
+            return Err(ApiError::internal("managed.json", e));
+        }
+        Ok(self.begin(&mut st, at, Kind::Pause, now_, None, move |me, op| me.do_pause(at, op).map(Some)))
+    }
+
+    /// End a pause by starting the instance with its profile on the same port when free, or another managed port when taken.
+    pub fn resume(self: &Arc<Self>, who: &str, _force: bool, by: StartedBy) -> Result<Operation, ApiError> {
+        let mut st = self.lock();
+        st.open()?;
+        let at = st.find(who)?;
+        st = self.when_settled(st, at);
+        st.open()?;
+        let at = st.find(who)?;
+        if let Some(op) = st.current_op(at) {
+            if op.p.kind == Kind::Resume && !op.cancel && !op.settled {
+                return Ok(op.p.clone());
+            }
+            if !op.settled {
+                let id = op.p.operation_id.clone();
+                return Err(ApiError::new(Code::Busy, "another operation runs on it").retryable().with("operation_id", id));
+            }
+        }
+        if st.instances[at].p.pause.is_none() {
+            if st.instances[at].running() && st.instances[at].orphan.is_none() {
+                let op = self.begin(&mut st, at, Kind::Resume, false, None, |_, _| Ok(None));
+                st.settle(&op.operation_id);
+                return Ok(op);
+            }
+            return Err(ApiError::new(Code::InvalidRequest, format!("{} is not paused. Use start to start it", st.instances[at].p.name)));
+        }
+        if st.instances[at].stuck && st.instances[at].running() {
+            let m = format!(
+                "the last process of {} could not be ended, and is there still. Stop {} before it starts again",
+                st.instances[at].p.name, st.instances[at].p.name
+            );
+            return Err(ApiError::new(Code::Busy, m));
+        }
+        let profile = st.instances[at]
+            .p
+            .profile
+            .clone()
+            .ok_or_else(|| ApiError::new(Code::InvalidRequest, format!("{} has no profile", st.instances[at].p.name)))?;
+        Profile::load(&self.paths.profiles(), &profile)?;
+        if st.instances[at].p.started_by == StartedBy::Desktop {
+            if by == StartedBy::Desktop {
+                st.may_own(StartedBy::Desktop)?;
+                st.instances[at].belongs_to(StartedBy::Desktop);
+            } else if st.desktop.is_none() {
+                st.instances[at].belongs_to(StartedBy::Cli);
+            }
+        }
+        st.instances[at].resume_port = st.instances[at].p.pause.as_ref().and_then(|pz| pz.port);
+        Ok(self.begin(&mut st, at, Kind::Resume, false, None, move |me, op| {
+            let r = me.do_start(at, op);
+            let mut st = me.lock();
+            st.instances[at].resume_port = None;
+            if r.is_ok() && st.instances[at].p.pause.is_some() {
+                st.instances[at].p.pause = None;
+                me.save_or_say(&st);
+                me.changed.notify_all();
+            }
+            r.map(|_| None)
+        }))
+    }
+
+    /// Record the names of panes that are currently busy on `who`, so a pause waits for them between requests.
+    pub fn set_busy_panes(&self, who: &str, panes: Vec<String>) -> Result<(), ApiError> {
+        let mut st = self.lock();
+        st.open()?;
+        let at = st.find(who)?;
+        st.instances[at].busy_panes = panes;
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    fn pause_drain<'a>(&'a self, mut st: MutexGuard<'a, St>, at: usize, op: &str) -> Result<MutexGuard<'a, St>, ApiError> {
+        let began = Instant::now();
+        let orphan = st.instances[at].orphan.is_some();
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, st.instances[at].p.port.unwrap_or(0)));
+        let pid = st.instances[at].p.pid;
+        let (mut orphan_idle, mut silent) = (false, 0u32);
+        let (mut quiet_polls, mut last_quiet_at, mut last_fresh) = (0u32, None::<Instant>, None::<Instant>);
+        if !orphan {
+            self.set_state(&mut st.instances[at], State::Draining);
+        }
+        let init_panes = st.instances[at].busy_panes.clone();
+        if let Some(o) = st.op(op) {
+            o.p.phase = if init_panes.is_empty() { Phase::Draining } else { Phase::Waiting };
+            o.p.waiting_for = init_panes;
+        }
+        self.changed.notify_all();
+        loop {
+            if orphan {
+                drop(st);
+                let other = || probe::capabilities(addr, self.limits.health_timeout).is_ok_and(|c| c.pid.is_some() && c.pid != pid);
+                match probe::health(addr, self.limits.health_timeout) {
+                    Ok(_) if other() => silent += 1,
+                    Ok(h) => (orphan_idle, silent) = (h.active_requests == Some(0), 0),
+                    Err(_) => silent += 1,
+                }
+                st = self.lock();
+            }
+            if st.cancelled(op) {
+                self.undo_pause_locked(&mut st, at);
+                st.settle(op);
+                self.changed.notify_all();
+                return Err(cancelled());
+            }
+            if !st.instances[at].running() || (!orphan && st.instances[at].p.state != State::Draining) {
+                if let Some(o) = st.op(op) {
+                    o.p.waiting_for.clear();
+                }
+                return Ok(st);
+            }
+            let (now_flag, lost) = st.op(op).map_or((false, None), |o| (o.now, o.lost));
+            if now_flag || lost.is_some_and(|w| w.over(began)) {
+                if let Some(o) = st.op(op) {
+                    o.p.waiting_for.clear();
+                }
+                return Ok(st);
+            }
+            let panes = st.instances[at].busy_panes.clone();
+            if !panes.is_empty() {
+                (quiet_polls, last_quiet_at) = (0, None);
+                let mut changed_meta = false;
+                if let Some(o) = st.op(op)
+                    && (o.p.phase != Phase::Waiting || o.p.waiting_for != panes)
+                {
+                    o.p.phase = Phase::Waiting;
+                    o.p.waiting_for = panes;
+                    changed_meta = true;
+                }
+                if changed_meta {
+                    self.changed.notify_all();
+                }
+                st = self.wait(st, Duration::from_millis(50));
+                continue;
+            }
+            let unresponsive =
+                (!orphan && st.instances[at].missed >= self.limits.missed_polls) || (orphan && silent >= self.limits.missed_polls);
+            if unresponsive {
+                if let Some(o) = st.op(op) {
+                    o.p.waiting_for.clear();
+                }
+                return Ok(st);
+            }
+            let (active, fresh) = (st.instances[at].p.active_requests, st.instances[at].fresh);
+            let mut want_waiting: Vec<String> = Vec::new();
+            if active.is_some_and(|n| n > 0) || (orphan && !orphan_idle) {
+                (quiet_polls, last_quiet_at) = (0, None);
+                want_waiting.push("active_requests".into());
+            } else if (orphan && orphan_idle) || (active == Some(0) && fresh.is_some_and(|t| t >= began)) {
+                let ready = match last_quiet_at {
+                    None => true,
+                    Some(prev) => prev.elapsed() >= self.limits.yield_quiet_interval && (orphan || fresh > last_fresh),
+                };
+                if ready {
+                    quiet_polls += 1;
+                    last_quiet_at = Some(Instant::now());
+                    last_fresh = fresh;
+                    if quiet_polls >= self.limits.yield_quiet_polls.max(1) {
+                        if let Some(o) = st.op(op) {
+                            o.p.waiting_for.clear();
+                        }
+                        return Ok(st);
+                    }
+                }
+            }
+            let mut changed_meta = false;
+            if let Some(o) = st.op(op)
+                && (o.p.phase != Phase::Draining || o.p.waiting_for != want_waiting)
+            {
+                o.p.phase = Phase::Draining;
+                o.p.waiting_for = want_waiting;
+                changed_meta = true;
+            }
+            if changed_meta {
+                self.changed.notify_all();
+            }
+            st = self.wait(st, Duration::from_millis(50));
+        }
+    }
+
+    fn do_pause(&self, at: usize, op: &str) -> Result<EndedBy, ApiError> {
+        let mut st = self.lock();
+        if st.cancelled(op) {
+            self.undo_pause_locked(&mut st, at);
+            st.settle(op);
+            self.changed.notify_all();
+            return Err(cancelled());
+        }
+        if let Some(o) = st.instances[at].orphan.clone() {
+            drop(st);
+            let seen = o.seen();
+            st = self.lock();
+            if let Seen::Unknown(why) = seen {
+                return Err(self.cannot_be_known(&mut st, at, op, &why));
+            }
+        }
+        let should_drain = {
+            let i = &st.instances[at];
+            i.running() && i.p.state != State::Unloaded && (i.p.state.answers() || i.orphan.is_some()) && !st.op(op).is_some_and(|o| o.now)
+        };
+        if should_drain {
+            st = self.pause_drain(st, at, op)?;
+        }
+        if st.cancelled(op) {
+            self.undo_pause_locked(&mut st, at);
+            st.settle(op);
+            self.changed.notify_all();
+            return Err(cancelled());
+        }
+        let still_running = st.instances[at].running();
+        let pid = st.instances[at].p.pid;
+        let health_rss = st.instances[at].last_rss_bytes;
+        let health_fp = st.instances[at].last_footprint_bytes;
+        if let Some(o) = st.op(op) {
+            o.p.waiting_for.clear();
+            o.p.phase = if still_running { Phase::Stopping } else { Phase::Measuring };
+        }
+        self.changed.notify_all();
+        drop(st);
+
+        let mut before = if still_running { self.outside.memory.read(pid) } else { MemoryReading::default() };
+        before.process_rss_bytes = health_rss.or(before.process_rss_bytes);
+        before.process_footprint_bytes = health_fp.or(before.process_footprint_bytes);
+
+        let mut st = self.lock();
+        let ended = if st.instances[at].running() {
+            let e = self.bring_down(st, at, op, Signal::SIGTERM)?;
+            st = self.lock();
+            e
+        } else {
+            ended_by(st.instances[at].ended, st.instances[at].sigkilled)
+        };
+        st.phase(op, Phase::Measuring);
+        self.changed.notify_all();
+        drop(st);
+
+        let measure_began = Instant::now();
+        let mut prev_after: Option<MemoryReading> = None;
+        let release = loop {
+            let after = self.outside.memory.read(None);
+            let rel = judge_release(&before, &after);
+            let no_gpu_signal = before.gpu_used_bytes.is_none() && before.process_footprint_bytes.is_none();
+            let steady = prev_after
+                .as_ref()
+                .is_some_and(|p| p.gpu_used_bytes == after.gpu_used_bytes && p.ram_available_bytes == after.ram_available_bytes);
+            if rel.result == ReleaseResult::Confirmed
+                || no_gpu_signal
+                || steady
+                || measure_began.elapsed() >= self.limits.release_measure_limit
+            {
+                break rel;
+            }
+            prev_after = Some(after);
+            std::thread::sleep(self.limits.release_measure_poll);
+        };
+
+        let mut st = self.lock();
+        if let Some(pz) = &mut st.instances[at].p.pause {
+            pz.release = Some(release);
+        }
+        st.settle(op);
+        self.save_or_say(&st);
+        self.changed.notify_all();
+        Ok(ended)
+    }
+
     /// Take a stopped or failed instance off the list, with its logs: nothing would name them any more.
     pub fn remove(&self, who: &str) -> Result<(), ApiError> {
         let mut st = self.lock();
@@ -896,6 +1481,9 @@ impl Supervisor {
         st.open()?;
         let at = st.find(who)?;
         let i = &st.instances[at];
+        if let Some(pz) = &i.p.pause {
+            return Err(paused_error(&i.p.name, pz, "removing it"));
+        }
         let given_up = i.orphan.is_some() && i.stuck;
         if i.running() && !given_up || i.p.operation_id.is_some() || !matches!(i.p.state, State::Stopped | State::Failed) {
             return Err(ApiError::new(Code::Busy, format!("{} is not stopped. Stop it before it is removed", i.p.name)));
@@ -1070,7 +1658,9 @@ impl Supervisor {
                     i.forget_process();
                     i.p.failure = None;
                     self.set_state(i, State::Stopped);
-                    st.settle(op);
+                    if st.op(op).is_none_or(|o| o.p.kind != Kind::Pause) {
+                        st.settle(op);
+                    }
                     self.save_or_say(&st);
                     break;
                 }
@@ -1176,10 +1766,14 @@ impl Supervisor {
 
     /// Everything up to a running process. What can be refused is refused before anything is started.
     fn launch(self: &Arc<Self>, at: usize, op: &str) -> Result<(), ApiError> {
-        let (profile_id, fixed) = {
+        let (profile_id, fixed, resume_port) = {
             let st = self.lock();
             let i = &st.instances[at];
-            (i.p.profile.clone().unwrap_or_default(), i.fixed_port)
+            (i.p.profile.clone().unwrap_or_default(), i.fixed_port, i.resume_port)
+        };
+        let is_resume = {
+            let mut st = self.lock();
+            st.op(op).is_some_and(|o| o.p.kind == Kind::Resume)
         };
         let profile = Profile::load(&self.paths.profiles(), &profile_id)?;
         if !profile.model_path().is_file() {
@@ -1195,33 +1789,44 @@ impl Supervisor {
         if st.cancelled(op) {
             return Err(cancelled());
         }
-        // A restart has its port still, and wants that one or none.
-        let (wanted, held) = match st.instances[at].port.take() {
-            Some(p) => (Some(p.number), Some(p).filter(|p| port_free(p.number))),
-            None => (fixed, None),
-        };
-        let port = match (held, wanted) {
-            (Some(p), _) => p,
-            (None, Some(p)) => match Port::claim_this(p) {
-                Some(p) => p,
-                None => {
-                    let ours = st.instances.iter().find(|i| i.port.as_ref().is_some_and(|had| had.number == p));
-                    if let Some(i) = ours {
-                        return Err(ApiError::new(Code::PortInUse, format!("port {p} is taken by {}", i.p.name))
-                            .retryable()
-                            .with("port", p));
-                    }
-                    drop(st);
-                    return Err(self.who_has(p));
-                }
-            },
-            (None, None) => self.limits.ports_managed.clone().find_map(Port::claim).ok_or_else(|| {
+        // A restart has its port still, and wants that one or none. A resume tries its paused port first, and
+        // takes another free managed port when something else took that one meanwhile.
+        let any_managed = || {
+            self.limits.ports_managed.clone().find_map(Port::claim).ok_or_else(|| {
                 ApiError::new(
                     Code::PortInUse,
                     format!("no port is free from {} to {}", self.limits.ports_managed.start(), self.limits.ports_managed.end()),
                 )
                 .retryable()
-            })?,
+            })
+        };
+        let port = if is_resume {
+            match resume_port.or(fixed).and_then(Port::claim_this) {
+                Some(p) => p,
+                None => any_managed()?,
+            }
+        } else {
+            let (wanted, held) = match st.instances[at].port.take() {
+                Some(p) => (Some(p.number), Some(p).filter(|p| port_free(p.number))),
+                None => (fixed, None),
+            };
+            match (held, wanted) {
+                (Some(p), _) => p,
+                (None, Some(p)) => match Port::claim_this(p) {
+                    Some(p) => p,
+                    None => {
+                        let ours = st.instances.iter().find(|i| i.port.as_ref().is_some_and(|had| had.number == p));
+                        if let Some(i) = ours {
+                            return Err(ApiError::new(Code::PortInUse, format!("port {p} is taken by {}", i.p.name))
+                                .retryable()
+                                .with("port", p));
+                        }
+                        drop(st);
+                        return Err(self.who_has(p));
+                    }
+                },
+                (None, None) => any_managed()?,
+            }
         };
         let number = port.number;
         st.instances[at].port = Some(port);
@@ -1312,7 +1917,12 @@ impl Supervisor {
                     return self.finish(at, ended);
                 }
                 let (tick, every) = match i.p.state {
-                    State::Starting | State::Draining => (50, Some(self.limits.health_poll_starting)),
+                    State::Starting => (50, Some(self.limits.health_poll_starting)),
+                    State::Draining => {
+                        let poll =
+                            self.limits.health_poll_starting.min(self.limits.yield_quiet_interval / 2).max(Duration::from_millis(10));
+                        (25, Some(poll))
+                    }
                     s if s.answers() => (250, Some(self.limits.health_poll_serving)),
                     // The port closes at SIGTERM, so there is nothing to ask. Only the end is waited for.
                     _ => (20, None),
@@ -1385,6 +1995,8 @@ impl Supervisor {
         i.missed = 0;
         i.p.warnings.clear();
         i.p.active_requests = h.active_requests;
+        i.last_rss_bytes = h.rss_bytes.or(i.last_rss_bytes);
+        i.last_footprint_bytes = h.phys_footprint_bytes.or(i.last_footprint_bytes);
         i.fresh = Some(asked);
         if let Some(c) = more {
             i.load_generation = h.load_generation;
@@ -1409,6 +2021,10 @@ impl Supervisor {
             self.set_state(i, is);
         }
         if first {
+            let resumed = st.current_op(at).is_some_and(|o| o.p.kind == Kind::Resume);
+            if resumed {
+                st.instances[at].p.pause = None;
+            }
             if let Some(o) = st.current_op(at).filter(|o| o.p.phase == Phase::Loading) {
                 o.settled = true;
             }
@@ -1433,11 +2049,10 @@ impl Supervisor {
         };
         i.forget_process();
         self.set_state(i, next);
-        // The stop inside a restart is only its first half.
+        // The stop inside a restart is only its first half, and a pause still measures memory after the stop.
         if next == State::Failed || st.current_op(at).is_none_or(|o| o.p.kind != Kind::Restart) {
             st.instances[at].port = None;
-            // One whose turn has not come yet was not at work on this process.
-            if let Some(o) = st.current_op(at).filter(|o| o.p.phase != Phase::Queued) {
+            if let Some(o) = st.current_op(at).filter(|o| o.p.phase != Phase::Queued && o.p.kind != Kind::Pause) {
                 o.settled = true;
             }
         }
@@ -1507,6 +2122,21 @@ impl Supervisor {
             .collect();
         let mut ops = vec![];
         for at in which {
+            if let Some(op) = st.current_op(at)
+                && op.p.kind == Kind::Pause
+                && !op.cancel
+                && !op.settled
+            {
+                if lost {
+                    let wait = Wait { since: Instant::now(), limit: self.limits.drain_timeout_default };
+                    op.lost = op.lost.or(Some(wait));
+                } else {
+                    op.now = true;
+                }
+                ops.push(op.p.clone());
+                self.changed.notify_all();
+                continue;
+            }
             ops.extend(self.stop_at(st, at, Kind::Stop, !lost, None, lost));
         }
         ops
@@ -1872,6 +2502,15 @@ impl Supervisor {
             for at in st.instances.all.keys().copied().collect::<Vec<_>>() {
                 let i = &st.instances[at];
                 if i.running() && !i.stuck || i.p.operation_id.is_some() {
+                    if let Some(op) = st.current_op(at)
+                        && op.p.kind == Kind::Pause
+                        && !op.cancel
+                        && !op.settled
+                    {
+                        op.now = true;
+                        self.changed.notify_all();
+                        continue;
+                    }
                     let _ = self.stop_at(&mut st, at, Kind::Stop, true, None, false);
                 }
             }
@@ -2006,7 +2645,7 @@ mod tests {
             let paths = Paths { runner: dir.path().join("runner"), run: dir.path().join("run") };
             paths.prepare().unwrap();
             let none = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
-            let outside = Outside { runner: none, around: Env::new() };
+            let outside = Outside { runner: none, around: Env::new(), memory: MemoryProbe::none() };
             let me = Supervisor::new(paths, "/no/program".into(), limits, outside);
             let child = process::spawn(process::bare("sleep").arg("60")).unwrap();
             let pid = child.id();
@@ -2451,7 +3090,15 @@ mod tests {
                 b.me.finish(b.at, Ended { code: None, signal: Some(9) });
             } else {
                 b.me.lock().instances[b.at].p.state = State::Starting;
-                let h = Health { ok: true, resident: Resident::NotSaid, loading: false, load_generation: None, active_requests: Some(0) };
+                let h = Health {
+                    ok: true,
+                    resident: Resident::NotSaid,
+                    loading: false,
+                    load_generation: None,
+                    active_requests: Some(0),
+                    rss_bytes: None,
+                    phys_footprint_bytes: None,
+                };
                 b.me.apply(
                     b.at,
                     Instant::now(),

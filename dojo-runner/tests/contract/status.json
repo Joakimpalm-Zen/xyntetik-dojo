@@ -9,7 +9,7 @@
       "url_here": "http://127.0.0.1:18200",
       "runner_version": "1.25.1", "binary": "/opt/runner/1.25.1/runner", "binary_checks": ["release_sums", "built_in_digest"], "restart_needed": ["version"],
       "warnings": ["not_answering"], "resident_model": "model.gguf", "context": 4096, "slots": 1, "active_requests": null,
-      "failure": null, "operation_id": null
+      "failure": null, "operation_id": null, "pause": null
     },
     {
       "instance_id": "i-1a27bbc0ab9-2", "name": "helper", "origin": "managed", "started_by": "desktop", "owner_change": null,
@@ -19,7 +19,7 @@
       "resident_model": null, "context": null, "slots": null, "active_requests": null,
       "failure": {"code": "exited_at_start", "message": "error: small.gguf is not a GGUF file", "exit_code": 1, "signal": null,
                   "log_tail": ["error: small.gguf is not a GGUF file"]},
-      "operation_id": "op-1a27bbc0ab9-5"
+      "operation_id": "op-1a27bbc0ab9-5", "pause": null
     }
   ],
   "endpoints": [
@@ -29,12 +29,12 @@
   ],
   "operations": [
     {"operation_id": "op-1a27bbc0ab9-4", "kind": "restart", "target": "i-1a27bbc0ab9-1", "phase": "done",
-     "started_at": "2026-12-15T22:04:30.000Z", "progress": null, "error": null, "ended_by": "itself"},
+     "started_at": "2026-12-15T22:04:30.000Z", "progress": null, "error": null, "ended_by": "itself", "waiting_for": []},
     {"operation_id": "op-1a27bbc0ab9-5", "kind": "stop", "target": "i-1a27bbc0ab9-2", "phase": "failed",
-     "started_at": "2026-12-15T22:05:00.000Z", "progress": null, "ended_by": null,
+     "started_at": "2026-12-15T22:05:00.000Z", "progress": null, "ended_by": null, "waiting_for": [],
      "error": {"code": "drain_timeout", "message": "it still had work after 600 s, and goes on serving", "retryable": true, "details": {}}},
     {"operation_id": "op-1a27bbc0ab9-6", "kind": "install", "target": "1.25.1", "phase": "fetching",
      "started_at": "2026-12-15T22:06:00.000Z", "progress": {"done_bytes": 1048576, "total_bytes": 36196736}, "error": null,
-     "ended_by": null}
+     "ended_by": null, "waiting_for": []}
   ]
 }

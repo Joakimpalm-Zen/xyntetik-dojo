@@ -22,6 +22,8 @@ pub struct Health {
     pub load_generation: Option<u64>,
     /// A request waits for its model to be loaded.
     pub loading: bool,
+    pub rss_bytes: Option<u64>,
+    pub phys_footprint_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +74,8 @@ fn read_health(v: &Value) -> Health {
             .get("requests")
             .and_then(Value::as_array)
             .is_some_and(|a| a.iter().any(|r| r.get("phase").and_then(Value::as_str) == Some("loading"))),
+        rss_bytes: v.get("rss_bytes").and_then(Value::as_u64),
+        phys_footprint_bytes: v.get("phys_footprint_bytes").and_then(Value::as_u64),
     }
 }
 
