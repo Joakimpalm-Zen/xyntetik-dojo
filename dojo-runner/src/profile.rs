@@ -235,7 +235,16 @@ impl Profile {
         a
     }
     pub(crate) fn model_arguments(&self) -> Vec<std::ffi::OsString> {
-        let mut a = Vec::new();
+        self.placement_arguments(true)
+    }
+
+    pub(crate) fn fit_arguments(&self) -> Vec<std::ffi::OsString> {
+        self.placement_arguments(false)
+    }
+
+    // Runner selects the cache format when --kv is omitted. Only serving accepts --ttl.
+    fn placement_arguments(&self, serve: bool) -> Vec<std::ffi::OsString> {
+        let mut a = if serve { Vec::new() } else { vec!["--info".into(), "fit".into(), "--format".into(), "json".into()] };
         a.push("-m".into());
         a.push(self.model_path().into());
         let mut flag = |name: &str, value: Option<String>| {
@@ -246,28 +255,11 @@ impl Profile {
         };
         let s = &self.server;
         flag("-c", s.context.as_ref().and_then(|c| c.tokens).map(|n| n.to_string()));
-        flag("--kv", s.kv.clone());
-        flag("--parallel", s.slots.filter(|n| *n > 1).map(|n| n.to_string()));
-        flag("--ttl", s.idle_unload_s.map(|n| n.to_string()));
-        flag("--gpu", s.gpu.as_ref().map(|g| g.layers.map_or_else(|| g.mode.clone(), |n| n.to_string())));
-        a
-    }
-
-    /// Runner's arguments for `--info fit --format json`.
-    /// Omits serve-only `--ttl` (which Runner refuses without `--serve`) and `kv: "auto"` (Runner's default planner choice).
-    pub(crate) fn fit_arguments(&self) -> Vec<std::ffi::OsString> {
-        let mut a: Vec<std::ffi::OsString> =
-            vec!["--info".into(), "fit".into(), "--format".into(), "json".into(), "-m".into(), self.model_path().into()];
-        let mut flag = |name: &str, value: Option<String>| {
-            if let Some(v) = value {
-                a.push(name.into());
-                a.push(v.into());
-            }
-        };
-        let s = &self.server;
-        flag("-c", s.context.as_ref().and_then(|c| c.tokens).map(|n| n.to_string()));
         flag("--kv", s.kv.as_deref().filter(|k| *k != "auto").map(str::to_owned));
         flag("--parallel", s.slots.filter(|n| *n > 1).map(|n| n.to_string()));
+        if serve {
+            flag("--ttl", s.idle_unload_s.map(|n| n.to_string()));
+        }
         flag("--gpu", s.gpu.as_ref().map(|g| g.layers.map_or_else(|| g.mode.clone(), |n| n.to_string())));
         a
     }
@@ -290,6 +282,23 @@ impl Profile {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn fit_and_serve_agree_on_automatic_and_explicit_cache_formats() {
+        for kv in ["auto", "k8v4"] {
+            let text = json!({"schema":PROFILE_SCHEMA,"profile_id":"p","model":{"path":"/example.gguf"},
+                              "server":{"kv":kv,"idle_unload_s":30}})
+            .to_string();
+            let p = Profile::parse("p", &text).unwrap();
+            let mut expected = vec!["-m", "/example.gguf"];
+            if kv != "auto" {
+                expected.extend(["--kv", kv]);
+            }
+            assert_eq!(p.fit_arguments()[4..], expected);
+            expected.extend(["--ttl", "30"]);
+            assert_eq!(p.model_arguments(), expected);
+        }
+    }
+
     #[test]
     fn only_a_bounded_private_profile_can_start_a_server() {
         let home = tempfile::tempdir().unwrap();
