@@ -121,6 +121,7 @@ enum RunnerSettings {
             fact("Model", artifact.path.map(RunnerControl.shown))
             fact("File size", artifact.size_bytes.map { String($0) + " bytes" })
             switch artifact.check {
+            case "hub_sha256": fact("Download", "All files matched the Hub SHA-256 digests")
             case "signed": fact("Model signature", "Verified by Runner")
             case "signature_unverified": fact("Model signature", "Not verified")
             case "none": fact("Model signature", "No check reported")

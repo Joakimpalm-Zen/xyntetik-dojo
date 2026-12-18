@@ -51,6 +51,12 @@ import Testing
         }
     }
 
+    @Test func checkingTheDownloadIsNotASignatureCheck() throws {
+        let rows = try view(#"{"artifact":{"check":"hub_sha256","sha256_state":"hashing"}}"#)
+        #expect(rows.contains { $0.title == "Download · All files matched the Hub SHA-256 digests" })
+        #expect(!rows.contains { $0.title.contains("Verified by Runner") })
+    }
+
     @Test func pendingDeviceDetailsDoNotHideCapabilities() throws {
         let rows = try view(#"""
         {"effective":{"provenance":"pending","context":8192,"gpu_layers":null,
