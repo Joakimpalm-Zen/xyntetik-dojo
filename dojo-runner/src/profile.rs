@@ -5,8 +5,11 @@
 //! machine, the context as a number or Runner's default, the KV format, slots, idle unload and the GPU
 //! switch. A profile that asks for more is refused by the name of the field. Nothing is left out in silence.
 use crate::contract::{ApiError, Code};
+use crate::setup::{Open, open_own};
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub const PROFILE_SCHEMA: &str = "dojo.runner.profile.v1";
@@ -123,10 +126,24 @@ impl Profile {
             return Err(ApiError::new(Code::InvalidRequest, "a profile's name has letters, digits, '-', '_' and '.', at most 64"));
         }
         let path = folder.join(format!("{id}.json"));
-        let text = std::fs::read_to_string(&path).map_err(|e| match e.kind() {
+        // This read can be made while the supervisor owns the state lock.
+        // Never follow a link, wait on a pipe or read an unbounded file here.
+        let text = (|| -> std::io::Result<String> {
+            let dir = folder.symlink_metadata()?;
+            if !dir.is_dir() || dir.uid() != nix::unistd::geteuid().as_raw() {
+                return Err(std::io::Error::other("expected your own profiles directory"));
+            }
+            let mut text = String::new();
+            open_own(&path, Open::Look)?.take(crate::limits::LINE_MAX as u64 + 1).read_to_string(&mut text)?;
+            Ok(text)
+        })()
+        .map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => ApiError::new(Code::NotFound, format!("no profile {id}")).with("profile", id),
             _ => ApiError::internal(&format!("the profile {id}"), e),
         })?;
+        if text.len() > crate::limits::LINE_MAX {
+            return Err(invalid("profile", "exceeds the request size limit"));
+        }
         let p: Profile = serde_json::from_str(&text).map_err(|e| invalid("profile", e))?;
         if p.profile_id != id {
             return Err(invalid("profile_id", format!("is {} in the file {id}.json", p.profile_id)));
@@ -223,6 +240,30 @@ impl Profile {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn only_a_bounded_private_profile_can_start_a_server() {
+        let home = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let file = other.path().join("p.json");
+        let text = json!({"schema":PROFILE_SCHEMA,"profile_id":"p","model":{"path":"/example.gguf"}}).to_string();
+        std::fs::write(&file, &text).unwrap();
+        let folder = home.path().join("profiles");
+        std::os::unix::fs::symlink(other.path(), &folder).unwrap();
+        assert!(Profile::load(&folder, "p").is_err());
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let profile = folder.join("p.json");
+        std::os::unix::fs::symlink(&file, &profile).unwrap();
+        assert!(Profile::load(&folder, "p").is_err());
+        std::fs::remove_file(&profile).unwrap();
+        std::fs::hard_link(&file, &profile).unwrap();
+        assert!(Profile::load(&folder, "p").is_err());
+        std::fs::remove_file(&profile).unwrap();
+        std::fs::write(&profile, format!("{}{}", text, " ".repeat(crate::limits::LINE_MAX))).unwrap();
+        assert!(Profile::load(&folder, "p").is_err());
+        std::fs::write(&profile, &text).unwrap();
+        assert!(Profile::load(&folder, "p").is_ok());
+    }
 
     fn load(v: Value) -> Result<Profile, ApiError> {
         let d = tempfile::tempdir().unwrap();
