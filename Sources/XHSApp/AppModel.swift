@@ -59,6 +59,7 @@ final class AppModel: NSObject, ObservableObject {
         let unrestricted: Bool
         let unattended: Bool
         let view: TerminalPane
+        var runnerInstance: String? = nil
         var issue: IssueLink? = nil
         /// The start folder as given, empty for the home folder.
         let directory: String
@@ -78,6 +79,7 @@ final class AppModel: NSObject, ObservableObject {
     /// The Runner tab, for the control program beside this app's own program. Nil: there is none,
     /// and the window has no such tab. It only looks (`RunnerControl`), and only when the tab is opened or
     /// its Refresh is pressed.
+    private let runnerRoles = RunnerRoles()
     let runnerTab: RunnerTab?
     /// The Runner tab's rows and whether a look is under way, as the tab has them, for the views.
     @Published private(set) var runnerRows: [RunnerControl.Line] = []
@@ -216,6 +218,10 @@ final class AppModel: NSObject, ObservableObject {
             guard let self else { return }
             self.revision &+= 1
             self.syncPowerHold()
+            self.runnerRoles.activity(self.items.reduce(into: [String: [String]]()) { result, item in
+                guard let id = item.runnerInstance, self.bus.info(item.name)?.state == .running else { return }
+                result[id, default: []].append(item.name)
+            })
             // D15: the panes as a file other tools can read (LiveState), at most once a second.
             self.live.changed { [weak self] in self?.bus.all ?? [] }
         }
@@ -600,18 +606,38 @@ final class AppModel: NSObject, ObservableObject {
         if smoke, HarnessKind.pickable.contains(kind) { return }
         var model: String?
         var piRunnerURL: String?
+        var runnerRole: String?
         if kind.usesRunner, host.isEmpty {
-            let runner = await runnerForLocalPi()
-            guard items.contains(where: { $0.view === view }) else { return }
-            guard let runner else {
-                bus.setModel(view.paneName, "Runner offline")
-                start(view, Launcher.runnerOfflinePlan(kind: kind))
+            let open = { self.items.contains(where: { $0.view === view }) }
+            let choice: RunnerRoles.Choice = policy == .app
+                ? await runnerRoles.resolve(kind, stillOpen: open, loading: { self.bus.setModel(view.paneName, $0) })
+                : .legacy
+            guard open() else { return }
+            switch choice {
+            case .legacy:
+                let runner = await runnerForLocalPi()
+                guard open() else { return }
+                guard let runner else {
+                    bus.setModel(view.paneName, "Runner offline")
+                    start(view, Launcher.runnerOfflinePlan(kind: kind))
+                    return
+                }
+                model = runner.model
+                if runner.url != Launcher.runnerURL { piRunnerURL = runner.url }
+                bus.setModel(view.paneName, runner.model)
+            case .blocked(let why):
+                bus.setModel(view.paneName, "Runner unavailable")
+                start(view, Launcher.runnerRoleError(why))
                 return
+            case .selected(let target):
+                if let index = items.firstIndex(where: { $0.view === view }) {
+                    items[index].runnerInstance = target.instance
+                }
+                runnerRole = target.role
+                model = target.model
+                piRunnerURL = target.url
+                bus.setModel(view.paneName, target.role.capitalized + " · " + target.model)
             }
-            model = runner.model
-            // this Mac's own Runner needs no variable; a remote one is named by its forward
-            if runner.url != Launcher.runnerURL { piRunnerURL = runner.url }
-            bus.setModel(view.paneName, runner.model)
         }
         // A local-runner pane on a host with a Dojo Runner pane uses that Runner, on Dojo's port there (D12); without
         // one it uses the host's own 8080, as before.
@@ -643,7 +669,7 @@ final class AppModel: NSObject, ObservableObject {
         start(view, Launcher.plan(kind: kind, paneName: view.paneName, host: host.isEmpty ? nil : host, port: port,
                                   token: token, runnerModel: model, loginShell: loginShell, remoteShell: remoteShell,
                                   directory: directory, unrestricted: unrestricted, unattended: unattended, remotePort: remotePort, session: session,
-                                  runnerForward: runnerForward, runnerURL: piRunnerURL, msysBash: msysBash,
+                                  runnerForward: runnerForward, runnerURL: piRunnerURL, runnerRole: runnerRole, msysBash: msysBash,
                                   runnerHome: state.runnerHome.path, runnerTray: policy != .stage,
                                   issue: items.first { $0.view === view }?.issue))
     }
@@ -720,6 +746,7 @@ final class AppModel: NSObject, ObservableObject {
     func closeAll() {
         // A look at the Runner control plane that is under way is given up, which ends the program it asked.
         runnerTab?.giveUp()
+        runnerRoles.quit()
         timer?.invalidate()
         timer = nil
         keepingList = true

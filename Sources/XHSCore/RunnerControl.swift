@@ -130,11 +130,25 @@ public enum RunnerControl {
     /// started, and so does giving the question up (a task that is cancelled, as when the window closes):
     /// nothing that was started to look outlives whoever wanted to know. `words` is for a test.
     public static func look(helper: URL, words: [String] = RunnerControl.words, timeout: TimeInterval = RunnerControl.timeout) async -> Seen {
+        switch await invoke(helper: helper, words: words, timeout: timeout) {
+        case .response(let data, let exit): return read(data, exit: exit)
+        case .failure(let why): return .unreadable(why)
+        case .silent(let seconds): return .silent(seconds: seconds)
+        }
+    }
+
+    enum Invocation: Sendable {
+        case response(Data, Int32)
+        case failure(String)
+        case silent(Int)
+    }
+
+    static func invoke(helper: URL, words: [String], timeout: TimeInterval) async -> Invocation {
         let child: Launcher.Detached
         do {
             child = try Launcher.Detached(spawning: helper.path, words)
         } catch {
-            return .unreadable("the control program could not be started")
+            return .failure("the control program could not be started")
         }
         return await withTaskCancellationHandler {
           await withCheckedContinuation { continuation in
@@ -149,16 +163,16 @@ public enum RunnerControl {
                     data.append(more)
                 }
                 if data.count > answerMax {
-                    answer.give(.unreadable("the control program's answer is longer than this Dojo reads"))
+                    answer.give(.failure("the control program's answer is longer than this Dojo reads"))
                     child.stop()
                     return
                 }
                 child.outputEnded()
-                answer.give(read(data, exit: child.exitCode()))
+                answer.give(.response(data, child.exitCode()))
             }
             child.ifStillThere(after: timeout) { child in
                 // Answered first, so that this is the answer, and not how the ended program looks.
-                answer.give(.silent(seconds: Int(timeout.rounded(.up))))
+                answer.give(.silent(Int(timeout.rounded(.up))))
                 child.stop()
             }
           }

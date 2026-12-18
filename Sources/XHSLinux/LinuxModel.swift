@@ -31,6 +31,7 @@ final class LinuxModel {
         let unrestricted: Bool
         let unattended: Bool
         let pane: LinuxPane
+        var runnerInstance: String? = nil
         var issue: IssueLink? = nil
         /// The start folder as given, empty for the home folder.
         let directory: String
@@ -59,6 +60,7 @@ final class LinuxModel {
     private var app: OpaquePointer?
     /// The Runner tab, for the control program beside this program. Nil: there is none, and the
     /// window has no such tab.
+    private let runnerRoles = RunnerRoles()
     private var runnerTab: RunnerTab?
     /// D77: the screen's state, which says whether the window paints.
     private var screenPower = ScreenPower()
@@ -301,6 +303,10 @@ final class LinuxModel {
             guard let self else { return }
             self.refreshHeaders()
             self.syncPowerHold()
+            self.runnerRoles.activity(self.items.reduce(into: [String: [String]]()) { result, item in
+                guard let id = item.runnerInstance, self.bus.info(item.name)?.state == .running else { return }
+                result[id, default: []].append(item.name)
+            })
             // D15: the panes as a file other tools can read (LiveState), at most once a second.
             self.live.changed { [weak self] in self?.bus.all ?? [] }
         }
@@ -895,18 +901,38 @@ final class LinuxModel {
         if smoke, kind != .shell { return }
         var model: String?
         var piRunnerURL: String?
+        var runnerRole: String?
         if kind.usesRunner, host.isEmpty {
-            let runner = await runnerForLocalPi()
-            guard items.contains(where: { $0.pane === pane }) else { return }
-            guard let runner else {
-                bus.setModel(pane.paneName, "Runner offline")
-                start(pane, Launcher.runnerOfflinePlan(kind: kind))
+            let open = { self.items.contains(where: { $0.pane === pane }) }
+            let choice: RunnerRoles.Choice = !smoke
+                ? await runnerRoles.resolve(kind, stillOpen: open, loading: { self.bus.setModel(pane.paneName, $0) })
+                : .legacy
+            guard open() else { return }
+            switch choice {
+            case .legacy:
+                let runner = await runnerForLocalPi()
+                guard open() else { return }
+                guard let runner else {
+                    bus.setModel(pane.paneName, "Runner offline")
+                    start(pane, Launcher.runnerOfflinePlan(kind: kind))
+                    return
+                }
+                model = runner.model
+                if runner.url != Launcher.runnerURL { piRunnerURL = runner.url }
+                bus.setModel(pane.paneName, runner.model)
+            case .blocked(let why):
+                bus.setModel(pane.paneName, "Runner unavailable")
+                start(pane, Launcher.runnerRoleError(why))
                 return
+            case .selected(let target):
+                if let index = items.firstIndex(where: { $0.pane === pane }) {
+                    items[index].runnerInstance = target.instance
+                }
+                runnerRole = target.role
+                model = target.model
+                piRunnerURL = target.url
+                bus.setModel(pane.paneName, target.role.capitalized + " · " + target.model)
             }
-            model = runner.model
-            // this machine's own Runner needs no variable; a remote one is named by its forward
-            if runner.url != Launcher.runnerURL { piRunnerURL = runner.url }
-            bus.setModel(pane.paneName, runner.model)
         }
         // A local-runner pane on a host with a Dojo Runner pane uses that Runner, on Dojo's port there (D12).
         if kind.usesRunner, !host.isEmpty, runnerPane(host: host) != nil { piRunnerURL = Launcher.hostRunnerURL }
@@ -937,7 +963,7 @@ final class LinuxModel {
         start(pane, Launcher.plan(kind: kind, paneName: pane.paneName, host: host.isEmpty ? nil : host, port: port,
                                   token: token, runnerModel: model, loginShell: loginShell, remoteShell: remoteShell,
                                   directory: directory, unrestricted: unrestricted, unattended: unattended, remotePort: remotePort, session: session,
-                                  runnerForward: runnerForward, runnerURL: piRunnerURL, msysBash: msysBash,
+                                  runnerForward: runnerForward, runnerURL: piRunnerURL, runnerRole: runnerRole, msysBash: msysBash,
                                   runnerHome: state.runnerHome.path, issue: items.first { $0.pane === pane }?.issue))
     }
 
@@ -1007,6 +1033,7 @@ final class LinuxModel {
 
     /// Quitting, and the end of a smoke. The list stays: this is what the next launch offers to reopen.
     private func closeAll() {
+        runnerRoles.quit()
         // The plan remembers the last look, and what the owner changed in the last seconds still goes out.
         plan?.leave()
         plan = nil

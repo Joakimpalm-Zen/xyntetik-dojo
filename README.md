@@ -99,7 +99,11 @@ dojo runner role resolve deshi
 
 By default both Pi and Deshi use Primary. Helper uses Primary until you give it its own target, for example with `dojo runner role set helper --endpoint NAME`. Use `dojo runner role list` to see the choices. Changing a role leaves existing connections alone.
 
-Resolving a role from the command line can start the selected profile. Clients asking at the same time share one start. When the result includes a `wait` ID, run `dojo runner op ID --wait` and resolve again for the address. An attached endpoint must already be running. The desktop tab displays these settings. Pane launchers still use their existing connection settings.
+Resolving a role from the command line can start the selected profile. Clients asking at the same time share one start. When the result includes a `wait` ID, run `dojo runner op ID --wait` and resolve again for the address. An attached endpoint must already be running. The desktop tab displays these settings.
+
+Once you configure roles, opening a local Pi or Deshi pane connects it to the selected server. Dojo waits for the model to load. If the role is paused or unavailable, the pane shows the reason. Resume or repair that role and reopen the pane. A running turn holds a pause even between model requests. Quitting the last window stops the servers the app started. Servers started from a terminal remain under your control.
+
+With no roles configured, Dojo continues to look for an existing Runner. Panes on SSH hosts always use the Runner on that host.
 
 #### Pausing an instance
 
@@ -202,7 +206,7 @@ You need macOS 14 or later, or Ubuntu as above; `python3` on every host that run
   <img src="packaging/readme/picker.png" alt="The picker: Claude, Codex, pi and Antigravity with host, folder and name and an Open button, the Skip permission prompts box with what it does; under them the local model card with Runner's state and a Start Runner button" width="540">
 </p>
 
-Press plus, pick Claude, Codex, pi, Antigravity or Deshi, and press Open. Fill in a host to run it on another machine, a folder to start in, or a name if `claude-1` is not it. A pane keeps its harness's own permission prompts unless you tick **Skip permission prompts**, and the picker remembers that per agent. The Runner card below starts the local model Pi and Deshi panes use.
+Press plus, pick Claude, Codex, pi, Antigravity or Deshi, and press Open. Fill in a host to run it on another machine, a folder to start in, or a name if `claude-1` is not it. A pane keeps its harness's own permission prompts unless you tick **Skip permission prompts**, and the picker remembers that per agent. With no roles configured, use the Runner card below to start a local model for Pi and Deshi.
 
 <a id="how-harnesses-talk"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> How they talk

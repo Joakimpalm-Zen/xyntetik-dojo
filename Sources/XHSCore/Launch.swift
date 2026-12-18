@@ -341,12 +341,13 @@ public enum Launcher {
     public static func plan(kind: HarnessKind, paneName: String, host: String?, port: Int, token: String,
                             runnerModel: String?, loginShell: String, remoteShell: RemoteShell = .posix,
                             directory: String? = nil, unrestricted: Bool = false, unattended: Bool = false, remotePort: Int? = nil,
-                            session: String? = nil, runnerForward: Int? = nil, runnerURL: String? = nil,
+                            session: String? = nil, runnerForward: Int? = nil, runnerURL: String? = nil, runnerRole: String? = nil,
                             msysBash: String? = nil, runnerHome: String? = nil, runnerTray: Bool = true, issue: IssueLink? = nil) -> LaunchPlan {
         let local = host == nil || host!.isEmpty
         // The port the harness calls: on a host, its end of this pane's forward.
         let busPort = local ? port : remotePort ?? port
         var env = ["DOJO_PANE": paneName, "DOJO_PORT": String(busPort), "DOJO_TOKEN": token]
+        if local, kind.usesRunner, let runnerRole { env["DOJO_RUNNER_ROLE"] = runnerRole }
         if let runnerURL { env["DOJO_RUNNER_URL"] = runnerURL }
         if kind == .runner, !local {
             // A Runner pane on a host serves on Dojo's port there, not the host's own 8080, and raises no
@@ -943,7 +944,7 @@ public enum Launcher {
     /// With those inherited, the pane's Claude thinks it is a child session and stops saving its transcript.
     /// The login shell the pane runs re-sets what the owner's profile exports.
     public static func paneEnvironment(from base: [String: String], adding extra: [String: String]) -> [String: String] {
-        var env = base.filter { !$0.key.hasPrefix("CLAUDE") }
+        var env = base.filter { !$0.key.hasPrefix("CLAUDE") && $0.key != "DOJO_RUNNER_ROLE" }
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
         if env["LANG"] == nil { env["LANG"] = "en_US.UTF-8" }
@@ -988,6 +989,11 @@ public enum Launcher {
             sys.exit(1)
         print(model)
         """
+
+    /// Keep a controller's answer out of shell syntax, even for an instance with an unusual name.
+    public static func runnerRoleError(_ why: String) -> LaunchPlan {
+        LaunchPlan(executable: "/bin/sh", args: ["-c", #"printf '%s\n' "$1""#, "dojo", RunnerControl.shown(why)], environment: [:])
+    }
 
     /// What a local coding pane shows when Runner does not answer.
     public static func runnerOfflinePlan(kind: HarnessKind) -> LaunchPlan {
