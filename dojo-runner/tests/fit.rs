@@ -19,7 +19,16 @@ fn install_script(h: &Home, version: &str, body: &str) {
     h.made(&bin);
 }
 
-fn serve_in_background(h: &Home, outside: Outside) -> (Arc<Supervisor>, Client) {
+struct ServerGuard(Arc<Supervisor>);
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(true);
+        self.0.end();
+    }
+}
+
+fn serve_in_background(h: &Home, outside: Outside) -> (Arc<Supervisor>, ServerGuard, Client) {
     guard::clear(h.dir.path());
     let only = server::only_one(&h.paths).unwrap().expect("free lock");
     let sup = Supervisor::new(h.paths.clone(), DOJO_RUNNER.into(), h.limits.clone(), outside);
@@ -30,7 +39,8 @@ fn serve_in_background(h: &Home, outside: Outside) -> (Arc<Supervisor>, Client) 
     });
     until("socket answers", Duration::from_secs(5), || Client::find(&h.paths).ok().flatten().is_some());
     let client = Client::find(&h.paths).unwrap().unwrap();
-    (sup, client)
+    let guard = ServerGuard(sup.clone());
+    (sup, guard, client)
 }
 
 fn recorded_fit(verdict: Value, model_layers: Option<i64>, gpu: Option<&str>, device_plan: Value, refusal: Value) -> Value {
@@ -211,7 +221,7 @@ exit $(cat "{}")"#,
     let mut outside = h.outside();
     outside.around.insert("RUNNER_HF_CACHE".into(), cache_dir.clone().into_os_string());
     outside.around.insert("UNLISTED_SECRET".into(), "must-not-pass".into());
-    let (sup, mut client) = serve_in_background(&h, outside);
+    let (sup, _guard, mut client) = serve_in_background(&h, outside);
 
     // 1. Default `inventory.list` uses `--sizes-only` on the selected (newest 1.25.2) Runner in the start env.
     write_cached_doc("xyntetik.runner.cached.v1", None, "not_requested", json!([]));
@@ -343,7 +353,7 @@ exit $(cat "{}")"#,
     let mut outside = h.outside();
     outside.around.insert("CUDA_VISIBLE_DEVICES".into(), "0".into());
     outside.around.insert("UNLISTED_SECRET".into(), "do-not-leak".into());
-    let (sup, mut client) = serve_in_background(&h, outside);
+    let (sup, _guard, mut client) = serve_in_background(&h, outside);
 
     // Start `live` using selected `1.25.1` (`fake-runner`) first, then select `1.25.2` for fit probes.
     client.ask("version.select", json!({"version": "1.25.1"})).unwrap().unwrap();
@@ -590,4 +600,248 @@ exit $(cat "{}")"#,
 
     sup.shutdown(true).unwrap();
     sup.end();
+}
+
+#[test]
+fn pre_resume_fit_refuses_confirmed_insufficient_memory_keeps_pause_supports_force_and_preserves_compatibility() {
+    let mut h = Home::new();
+    h.limits.yield_quiet_interval = Duration::from_millis(80);
+    h.limits.health_poll_starting = Duration::from_millis(40);
+    h.limits.health_poll_serving = Duration::from_millis(80);
+    h.limits.release_measure_poll = Duration::from_millis(40);
+    h.limits.release_measure_limit = Duration::from_millis(200);
+
+    // `fail` in `fake-runner` triggers only when `--serve` actually runs. While refused before launch, no process starts.
+    let model = h.profile("m", json!({}), json!({"context": {"mode": "fixed", "tokens": 16384}}));
+    let (sup, _guard, mut client) = serve_in_background(&h, h.outside());
+
+    let started = serving(&sup, "m");
+    let saved_port = started.port.unwrap();
+    done(&sup, &sup.pause("m", true).unwrap());
+    assert_eq!(instance(&sup, "m").pause.as_ref().and_then(|p| p.port), Some(saved_port));
+
+    let set_how = |how: Value| {
+        std::fs::write(&model, how.to_string()).unwrap();
+    };
+    let run_cli = |args: &[&str]| {
+        let mut all = args.to_vec();
+        all.push("--json");
+        let o = guard::command(h.dir.path(), DOJO_RUNNER).args(&all).output().unwrap();
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{args:?}: {e}: {o:?}"));
+        (o.status.code().unwrap(), v)
+    };
+
+    // 1. Confirmed insufficient memory (`pages`) is refused before launch and keeps `pause` + `saved_port` intact.
+    let pages_fit = recorded_fit(
+        json!({"code": "pages", "plan": "host", "kv_format": "fp4", "spare_bytes": -6_000_000_000_i64}),
+        Some(40),
+        None,
+        Value::Null,
+        Value::Null,
+    );
+    set_how(json!({"fit": pages_fit, "fail": "error: should never have launched"}));
+    let err_pages = client.ask("instance.resume", json!({"instance_id": "m"})).unwrap().expect_err("pages must refuse automatic resume");
+    assert_eq!(err_pages.code.word(), "does_not_fit");
+    assert_eq!(err_pages.details.get("answer"), Some(&json!("pages")));
+    assert!(err_pages.message.contains("--force"), "{err_pages}");
+    let after_pages = instance(&sup, "m");
+    assert_eq!((after_pages.state.answers(), after_pages.pid, after_pages.failure), (false, None, None));
+    assert_eq!(after_pages.pause.as_ref().and_then(|p| p.port), Some(saved_port));
+
+    // 2. Confirmed insufficient memory (`does_not_fit` with exit code 1, as `inkling2_loop` emits) is refused on CLI too.
+    let dnf_fit = recorded_fit(
+        json!({"code": "does_not_fit", "plan": "host", "kv_format": "f32", "spare_bytes": -8_000_000_000_i64}),
+        Some(28),
+        None,
+        Value::Null,
+        Value::Null,
+    );
+    set_how(json!({"fit": dnf_fit, "fit_exit": 1, "fail": "error: should never have launched"}));
+    let (rc, cli_dnf) = run_cli(&["resume", "m"]);
+    assert_eq!(rc, 1, "{cli_dnf}");
+    assert_eq!(cli_dnf["error"]["code"], json!("does_not_fit"));
+    assert_eq!(cli_dnf["error"]["details"]["answer"], json!("does_not_fit"));
+    assert_eq!(instance(&sup, "m").pause.as_ref().and_then(|p| p.port), Some(saved_port));
+    let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.managed()).unwrap()).unwrap();
+    assert_eq!(on_disk["instances"][0]["pause"]["port"], json!(saved_port));
+
+    // 3. `will_not_load` due to `mtp_partial_split` (VRAM too full for CUDA MTP full offload) is also refused before launch.
+    let mtp_fit = recorded_fit(
+        json!({"code": "will_not_load", "plan": "device", "kv_format": "f16", "spare_bytes": null}),
+        Some(40),
+        Some("Test GPU 16GB"),
+        device_plan_with(40, 20, 24, "will_not_load", "f16"),
+        json!({"code": "mtp_partial_split", "message": "MTP on CUDA requires full offload", "part": null, "part_count": null}),
+    );
+    set_how(json!({"fit": mtp_fit, "fit_exit": 1, "fail": "error: should never have launched"}));
+    let err_mtp = client.ask("instance.resume", json!({"instance_id": "m"})).unwrap().expect_err("mtp_partial_split must refuse");
+    assert_eq!(err_mtp.code.word(), "does_not_fit");
+    assert_eq!(instance(&sup, "m").pause.as_ref().and_then(|p| p.port), Some(saved_port));
+
+    // 4. Explicit `resume m --force` overrides `does_not_fit`, launches on the remembered port, and clears `pause`.
+    set_how(json!({"fit": dnf_fit, "fit_exit": 1}));
+    let (rc_force, cli_force) = run_cli(&["resume", "m", "--force"]);
+    assert_eq!((rc_force, &cli_force["ok"]), (0, &json!(true)), "{cli_force}");
+    let resumed = instance(&sup, "m");
+    assert_eq!((resumed.port, resumed.pause), (Some(saved_port), None));
+    assert!(resumed.state.answers());
+
+    // 5. Slow pre-resume fit check holds no supervisor lock (`status` stays responsive), and `partial_gpu` resumes without `--force`.
+    done(&sup, &sup.pause("m", true).unwrap());
+    let partial_fit = recorded_fit(
+        json!({"code": "fits", "plan": "device", "kv_format": "f16", "spare_bytes": 100}),
+        Some(40),
+        Some("Test GPU 16GB"),
+        device_plan_with(40, 22, 40, "fits", "f16"),
+        Value::Null,
+    );
+    set_how(json!({"fit": partial_fit, "fit_ms": 250}));
+    let paths_bg = h.paths.clone();
+    let resume_bg = std::thread::spawn(move || {
+        let mut c2 = Client::find(&paths_bg).unwrap().unwrap();
+        c2.ask("instance.resume", json!({"instance_id": "m"})).unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let t_st = Instant::now();
+    assert!(client.ask("status", json!({})).unwrap().is_ok());
+    assert!(t_st.elapsed() < Duration::from_millis(120), "status blocked during pre-resume fit: {:?}", t_st.elapsed());
+    let op_partial = resume_bg.join().unwrap().expect("partial_gpu resumes");
+    let done_partial = client.ask("operation.get", json!({"operation_id": op_partial["operation_id"], "wait": true})).unwrap().unwrap();
+    assert_eq!(done_partial["phase"], json!("done"));
+    assert_eq!(instance(&sup, "m").port, Some(saved_port));
+
+    // 6. Unknown, incomplete (`unsupported_schema`), and absent fit results stay honest in `fit.check` while preserving `resume` compatibility.
+    let unknown_fit = recorded_fit(
+        json!({"code": "unknown", "plan": "host", "kv_format": null, "spare_bytes": null}),
+        Some(40),
+        None,
+        Value::Null,
+        Value::Null,
+    );
+    let mut unsupported_fit = unknown_fit.clone();
+    unsupported_fit["schema_version"] = json!("xyntetik.runner.fit.v2");
+
+    for (how_val, expected_fit_answer) in
+        [(json!({"fit": unknown_fit}), Some("unknown")), (json!({"fit": unsupported_fit}), Some("incomplete")), (json!({}), None)]
+    {
+        done(&sup, &sup.pause("m", true).unwrap());
+        set_how(how_val);
+        let fit_res = client.ask("fit.check", json!({"profile_id": "m"})).unwrap();
+        match expected_fit_answer {
+            Some(ans) => assert_eq!(fit_res.unwrap()["answer"], json!(ans)),
+            None => assert!(fit_res.is_err(), "absent fit must not fabricate a fits answer"),
+        }
+        let (rc_compat, v_compat) = run_cli(&["resume", "m"]);
+        assert_eq!((rc_compat, &v_compat["ok"]), (0, &json!(true)), "{v_compat}");
+        assert_eq!(instance(&sup, "m").port, Some(saved_port));
+    }
+
+    sup.shutdown(true).unwrap();
+    sup.end();
+}
+
+#[test]
+fn stale_profile_edit_during_delayed_resume_fit_or_launch_is_refused_and_preserves_pause() {
+    let mut h = Home::new();
+    h.limits.yield_quiet_interval = Duration::from_millis(80);
+    h.limits.health_poll_starting = Duration::from_millis(40);
+    h.limits.health_poll_serving = Duration::from_millis(80);
+    h.limits.release_measure_poll = Duration::from_millis(40);
+    h.limits.release_measure_limit = Duration::from_millis(200);
+
+    let small_model = h.profile("m", json!({}), json!({"context": {"mode": "fixed", "tokens": 8192}, "slots": 1}));
+    let huge_model = h.dir.path().join("huge.gguf");
+    let dnf_fit = recorded_fit(
+        json!({"code": "does_not_fit", "plan": "host", "kv_format": "f32", "spare_bytes": -8_000_000_000_i64}),
+        Some(40),
+        None,
+        Value::Null,
+        Value::Null,
+    );
+    std::fs::write(&huge_model, json!({"fit": dnf_fit, "fit_exit": 1, "fail": "error: launched unapproved huge model"}).to_string())
+        .unwrap();
+    h.made(&huge_model);
+
+    let version_ms_file = h.paths.versions().join("1.25.1/version_ms");
+    std::fs::write(&version_ms_file, "0").unwrap();
+    h.made(&version_ms_file);
+
+    let (sup, _guard, mut client) = serve_in_background(&h, h.outside());
+    let started = serving(&sup, "m");
+    let (orig_id, saved_port) = (started.instance_id.clone(), started.port.unwrap());
+    done(&sup, &sup.pause("m", true).unwrap());
+
+    // Window 1: `m` starts fitting (`small_model`, delayed 250 ms in `--info fit`).
+    // Mid-fit, another client edits profile `m` to point at `huge_model` (`does_not_fit`).
+    // The stale fit result must be refused (`profile_conflict`), spawning zero server and keeping `pause`.
+    let fits_fit = recorded_fit(
+        json!({"code": "fits", "plan": "host", "kv_format": "f16", "spare_bytes": 4_000_000_000_i64}),
+        Some(32),
+        None,
+        Value::Null,
+        Value::Null,
+    );
+    std::fs::write(&small_model, json!({"fit": fits_fit, "fit_ms": 250}).to_string()).unwrap();
+
+    let paths_bg = h.paths.clone();
+    let resume_during_fit = std::thread::spawn(move || {
+        let mut c2 = Client::find(&paths_bg).unwrap().unwrap();
+        c2.ask("instance.resume", json!({"instance_id": "m"})).unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(60));
+    let edit1 = client
+        .ask("profile.set", json!({"profile_id": "m", "changes": [format!("model.path={}", huge_model.display()), "server.slots=2"]}))
+        .unwrap()
+        .expect("profile.set must not wait on unlocked fit subprocess");
+    assert_eq!(edit1["revision"], json!(1));
+
+    let stale_err = resume_during_fit.join().unwrap().expect_err("stale profile after fit must be refused");
+    assert_eq!(stale_err.code.word(), "profile_conflict", "{stale_err}");
+    let after1 = instance(&sup, "m");
+    assert_eq!((after1.instance_id.as_str(), after1.pid, after1.failure), (orig_id.as_str(), None, None));
+    assert_eq!(after1.pause.as_ref().and_then(|p| p.port), Some(saved_port));
+
+    // Asking `resume` again now checks the updated `huge_model` profile and refuses with `does_not_fit`.
+    let fresh_err = client.ask("instance.resume", json!({"instance_id": "m"})).unwrap().expect_err("huge_model does not fit");
+    assert_eq!(fresh_err.code.word(), "does_not_fit");
+    assert_eq!(instance(&sup, "m").pause.as_ref().and_then(|p| p.port), Some(saved_port));
+
+    // Window 2: Point `m` back at `small_model` (fast fit), but delay `do_start` -> `launch` (`version_ms = 250`)
+    // and edit profile `m` to `huge_model` after `instance.resume` returns the queued operation!
+    client
+        .ask("profile.set", json!({"profile_id": "m", "changes": [format!("model.path={}", small_model.display()), "server.slots=1"]}))
+        .unwrap()
+        .unwrap();
+    std::fs::write(&small_model, json!({"fit": fits_fit, "fit_ms": 0}).to_string()).unwrap();
+
+    let res_op = {
+        // Trigger `resume` with `version_ms` active for `launch`'s `check_version` step:
+        // first run fit quickly (0 ms), then delay `--version` in `launch` by setting `version_ms` right as `launch` runs,
+        // or set `version_ms` to 180 ms (fast enough for fit's check_version + launch's check_version).
+        std::fs::write(&version_ms_file, "220").unwrap();
+        let op = client.ask("instance.resume", json!({"instance_id": "m"})).unwrap().expect("fit passed before launch");
+        // Now `Kind::Resume` is in `do_start` -> `launch`'s 220 ms `check_version`; edit profile `m` to `huge_model`!
+        client
+            .ask("profile.set", json!({"profile_id": "m", "changes": [format!("model.path={}", huge_model.display())]}))
+            .unwrap()
+            .unwrap();
+        op
+    };
+    let waited = client.ask("operation.get", json!({"operation_id": res_op["operation_id"], "wait": true})).unwrap().unwrap();
+    std::fs::write(&version_ms_file, "0").unwrap();
+    assert_eq!(waited["phase"], json!("failed"), "{waited}");
+    assert_eq!(waited["error"]["code"], json!("profile_conflict"), "{waited}");
+    let after2 = instance(&sup, "m");
+    assert_eq!((after2.pid, after2.failure), (None, None));
+    assert_eq!(after2.pause.as_ref().and_then(|p| p.port), Some(saved_port));
+
+    // Once the profile stops changing and fits (`small_model`), `resume` succeeds on `saved_port` and clears `pause`.
+    client.ask("profile.set", json!({"profile_id": "m", "changes": [format!("model.path={}", small_model.display())]})).unwrap().unwrap();
+    // Also verify `Client::ask` / CLI waits cleanly across a multi-second fit (e.g. 1.2s) with no premature timeout.
+    std::fs::write(&small_model, json!({"fit": fits_fit, "fit_ms": 1200}).to_string()).unwrap();
+    let cli_ok = guard::command(h.dir.path(), DOJO_RUNNER).args(["resume", "m", "--json"]).output().unwrap();
+    assert_eq!(cli_ok.status.code(), Some(0));
+    let resumed = instance(&sup, "m");
+    assert_eq!((resumed.port, resumed.pause), (Some(saved_port), None));
+    assert!(resumed.state.answers());
 }

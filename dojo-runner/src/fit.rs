@@ -264,6 +264,22 @@ pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profil
     Ok(interpret_fit_v1(question, runner_version, running, raw))
 }
 
+/// Return a human explanation when `fit_view` is a confirmed insufficient-memory verdict, or `None` when the
+/// profile fits or the memory fit is unknown or incomplete.
+pub fn confirmed_insufficient_memory(fit_view: &Value) -> Option<String> {
+    match fit_view["answer"].as_str()? {
+        "does_not_fit" => Some("Runner reports that the profile does not fit in available memory".into()),
+        "pages" => Some("Runner reports that the profile exceeds available memory and would page from disk".into()),
+        "will_not_load" => match fit_view["fit"]["refusal"]["code"].as_str() {
+            Some("no_memory" | "mtp_partial_split") => {
+                Some(fit_view["fit"]["refusal"]["message"].as_str().unwrap_or("insufficient memory to load").to_string())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub fn describe_inventory(v: &Value) -> String {
     let mut out = String::new();
     for err in v["errors"].as_array().into_iter().flatten() {
@@ -368,5 +384,27 @@ mod tests {
             (&got_partial["answer"], &got_partial["gpu_layers"], &got_partial["layers"], &got_partial["running"]),
             (&json!("partial_gpu"), &json!(22), &json!(40), &json!(["i-1"]))
         );
+    }
+
+    #[test]
+    fn only_confirmed_memory_shortfalls_block_automatic_resume() {
+        for blocked in [
+            json!({"answer": "does_not_fit"}),
+            json!({"answer": "pages"}),
+            json!({"answer": "will_not_load", "fit": {"refusal": {"code": "no_memory", "message": "out of memory"}}}),
+            json!({"answer": "will_not_load", "fit": {"refusal": {"code": "mtp_partial_split", "message": "MTP needs full offload"}}}),
+        ] {
+            assert!(confirmed_insufficient_memory(&blocked).is_some(), "{blocked}");
+        }
+        for allowed in [
+            json!({"answer": "fits"}),
+            json!({"answer": "partial_gpu"}),
+            json!({"answer": "fits_with_kv"}),
+            json!({"answer": "unknown"}),
+            json!({"answer": "incomplete"}),
+            json!({"answer": "will_not_load", "fit": {"refusal": {"code": "unreadable", "message": "bad header"}}}),
+        ] {
+            assert!(confirmed_insufficient_memory(&allowed).is_none(), "{allowed}");
+        }
     }
 }

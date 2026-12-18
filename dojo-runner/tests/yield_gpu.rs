@@ -404,10 +404,10 @@ fn crash_during_drain_and_cli_socket_commands_work_end_to_end() {
     let (code, refused) = run_cli(&["start", "c"]);
     assert_eq!((code, &refused["error"]["code"]), (1, &json!("instance_paused")));
 
-    // Socket-level `instance.resume` brings `c` back on the exact same port.
+    // Socket-level `instance.resume` rejects unknown parameters, accepts explicit `force`, and brings `c` back on the exact same port.
     let mut client = Client::find(&h.paths).unwrap().unwrap();
-    assert!(client.ask("instance.resume", json!({"instance_id": "c", "force": true})).unwrap().is_err());
-    let res_op = client.ask("instance.resume", json!({"instance_id": "c"})).unwrap().unwrap();
+    assert!(client.ask("instance.resume", json!({"instance_id": "c", "unknown": true})).unwrap().is_err());
+    let res_op = client.ask("instance.resume", json!({"instance_id": "c", "force": true})).unwrap().unwrap();
     let done_op = client.ask("operation.get", json!({"operation_id": res_op["operation_id"], "wait": true})).unwrap().unwrap();
     assert_eq!(done_op["phase"], json!("done"));
     let (_, list2) = run_cli(&["list"]);

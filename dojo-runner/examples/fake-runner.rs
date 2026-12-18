@@ -30,6 +30,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let version = std::fs::read_to_string(std::path::Path::new(&args[0]).with_file_name("version")).unwrap_or("1.25.1".into());
     if args.get(1).map(String::as_str) == Some("--version") {
+        if let Ok(ms) = std::fs::read_to_string(std::path::Path::new(&args[0]).with_file_name("version_ms"))
+            && let Ok(ms) = ms.trim().parse::<u64>()
+        {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
         println!("runner {}", version.trim());
         return;
     }

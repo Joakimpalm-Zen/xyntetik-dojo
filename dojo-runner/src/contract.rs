@@ -46,6 +46,7 @@ pub enum Code {
     RolePaused,
     NothingToYield,
     UnsupportedSchema,
+    DoesNotFit,
 }
 
 impl Code {

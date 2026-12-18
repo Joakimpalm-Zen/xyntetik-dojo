@@ -19,7 +19,7 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   stop NAME [--now] [--drain-timeout S] [--no-wait]
   restart NAME [--now] [--drain-timeout S] [--no-wait]
   pause NAME [--now] [--no-wait]
-  resume NAME [--no-wait]
+  resume NAME [--force] [--no-wait]
   remove NAME                    take a stopped instance off the list, with its logs
   logs NAME [--lines N] [--follow]
   watch                          everything that changes, until you stop it
@@ -63,7 +63,9 @@ impl Args {
         while let Some(w) = all.next() {
             match w.as_str() {
                 "--json" => a.json = true,
-                "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" | "--digests" => a.flags.push(w),
+                "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" | "--digests" | "--force" => {
+                    a.flags.push(w)
+                }
                 "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" => {
                     let v = all.next().ok_or(format!("{w} needs a value"))?;
                     a.values.push((w, v));
@@ -117,8 +119,8 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
             Ok(("instance.pause", json!({"instance_id": name, "when": when}), wait))
         }
         ["resume", name] => {
-            a.only(&["--no-wait"])?;
-            Ok(("instance.resume", json!({"instance_id": name}), wait))
+            a.only(&["--force", "--no-wait"])?;
+            Ok(("instance.resume", json!({"instance_id": name, "force": a.has("--force")}), wait))
         }
         ["remove", name] => a.only(&[]).map(|_| ("instance.remove", json!({"instance_id": name}), false)),
         ["logs", name] => {
@@ -489,9 +491,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resume_refuses_an_unsupported_fit_override() {
-        let parsed = super::Args::parse(["resume", "local", "--force"].into_iter().map(String::from));
-        assert!(parsed.and_then(|a| super::request(&a)).is_err());
+    fn resume_accepts_explicit_fit_override_and_other_commands_reject_it() {
+        let plain = super::Args::parse(["resume", "local"].into_iter().map(String::from)).and_then(|a| super::request(&a)).unwrap();
+        assert_eq!(plain, ("instance.resume", json!({"instance_id": "local", "force": false}), true));
+        let forced =
+            super::Args::parse(["resume", "local", "--force"].into_iter().map(String::from)).and_then(|a| super::request(&a)).unwrap();
+        assert_eq!(forced, ("instance.resume", json!({"instance_id": "local", "force": true}), true));
+        for other in [&["pause", "local", "--force"][..], &["start", "local", "--force"]] {
+            let parsed = super::Args::parse(other.iter().copied().map(String::from));
+            assert!(parsed.and_then(|a| super::request(&a)).is_err(), "{other:?}");
+        }
     }
 
     #[test]
