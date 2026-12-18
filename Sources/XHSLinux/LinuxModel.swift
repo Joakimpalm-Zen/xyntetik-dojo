@@ -65,6 +65,9 @@ final class LinuxModel {
     private var runnerTab: RunnerTab?
     /// D77: the screen's state, which says whether the window paints.
     private var screenPower = ScreenPower()
+    private var windowVisible = false
+    private var displayedStatusLine: RunnerStatusLine?
+    private var displayedStatusBusy = false
     private var server: BusServer?
     private var timer: DispatchSourceTimer?
     private var ticks = 0
@@ -174,6 +177,22 @@ final class LinuxModel {
                 }
                 tab.manage(group: Int(group), action: Int(action), values: values)
             }
+        }
+        callbacks.runner_status_open = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).openRunnerFromStatusLine() }
+        }
+        callbacks.runner_status_action = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).triggerRunnerStatusAction() }
+        }
+        callbacks.shown_changed = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).syncRunnerStatusScope() }
+        }
+        callbacks.window_visible = { ctx, visible in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).windowVisibilityChanged(visible != 0) }
         }
         callbacks.may_close = { ctx in
             guard let ctx else { return 1 }
@@ -300,6 +319,8 @@ final class LinuxModel {
     private func addRunnerTab(_ app: OpaquePointer) {
         guard let tab = RunnerTab(beside: RunnerControl.ownProgram(), roles: smoke && !driven ? nil : runnerRoles) else { return }
         runnerTab = tab
+        // GTK can map the window before the activation callback creates the tab.
+        syncRunnerStatusVisibility()
         tab.onChange = { [weak self, weak tab] in
             guard let app = self?.app, let tab else { return }
             dojo_app_runner_clear(app)
@@ -335,6 +356,9 @@ final class LinuxModel {
         runnerRoles.sessionForReview = { [weak self] binding in self?.bus.sessionId(binding.name) }
         runnerRoles.reopen = { [weak self] binding, next in self?.moveSession(binding, to: next) ?? false }
         runnerRoles.protectDelivery(on: bus)
+        if !(smoke && !driven) {
+            runnerRoles.onStatusLine = { [weak self] _ in self?.renderRunnerStatus() }
+        }
         bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
         bus.onChange = { [weak self] in
             guard let self else { return }
@@ -345,6 +369,7 @@ final class LinuxModel {
                 return RunnerRoles.Binding(id: item.runnerPaneID, name: item.name, kind: item.kind, target: target,
                                            busy: self.bus.hasOpenTurn(item.name))
             })
+            self.syncRunnerStatusScope()
             // D15: the panes as a file other tools can read (LiveState), at most once a second.
             self.live.changed { [weak self] in self?.bus.all ?? [] }
         }
@@ -399,15 +424,34 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerVersions", "runnerInstall", "runnerLive", "runnerHistory", "runnerDetails", "runnerEdit", "runnerContext", "runnerSave", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerVersions", "runnerInstall", "runnerLive", "runnerHistory", "runnerDetails", "runnerEdit", "runnerContext", "runnerSave", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
+        }
+        let statusLineObject: Any
+        if let line = runnerRoles.statusLine {
+            statusLineObject = [
+                "scope": line.scope,
+                "condition": line.condition,
+                "memory": line.memory.figure,
+                "hasMeter": line.memory.meter != nil,
+                "decode": line.decode.rate,
+                "sparklineCount": line.decode.samples.count,
+                "loadSplits": line.decode.samples.filter(\.newLoad).count,
+                "reuse": line.reuse.text,
+                "slots": line.slots.text,
+                "action": line.action?.title ?? "",
+                "step": Int(dojo_app_runner_status_step(app)),
+            ]
+        } else {
+            statusLineObject = NSNull()
         }
         let state: [String: Any] = [
             "shown": dojo_app_shows_plan(app) != 0 ? "plan" : dojo_app_shows_runner(app) != 0 ? "runner" : "panes",
             "runnerRows": runnerTab?.rows.map(\.text) ?? [],
             "runnerGroups": runnerTab?.groups.map(\.title) ?? [],
             "runnerLooking": runnerTab?.looking ?? false,
+            "runnerStatusLine": statusLineObject,
             "panes": items.count,
             "live": livePanes,
             "problem": problem,
@@ -613,6 +657,96 @@ final class LinuxModel {
     /// A click on a notification: that pane's tab.
     private func open(_ name: String) {
         items.first { $0.name == name }?.pane.showAlone()
+    }
+
+    private func windowVisibilityChanged(_ visible: Bool) {
+        windowVisible = visible
+        syncRunnerStatusVisibility()
+    }
+
+    private func syncRunnerStatusVisibility() {
+        guard !(smoke && !driven), runnerTab != nil else { return }
+        runnerRoles.setStatusLineVisible(windowVisible && screenPower.paints)
+    }
+
+    private func syncRunnerStatusScope() {
+        guard !(smoke && !driven), let app else { return }
+        let shown: Shown<ObjectIdentifier>
+        if dojo_app_shows_plan(app) != 0 {
+            shown = .bocka
+        } else if dojo_app_shows_runner(app) != 0 {
+            shown = .runner
+        } else if let alone = items.first(where: { $0.kind != .runner && $0.pane.isAlone }) {
+            shown = .pane(ObjectIdentifier(alone.pane))
+        } else {
+            shown = .all
+        }
+        let agentItems = items.filter { $0.kind != .runner }
+        let focused = agentItems.first(where: { $0.pane.isFocused }).map { ObjectIdentifier($0.pane) }
+        let panes = agentItems.map { item -> (id: ObjectIdentifier, live: Bool, target: RunnerRoles.Target?) in
+            (ObjectIdentifier(item.pane), bus.info(item.name)?.state != .exited, item.runnerTarget)
+        }
+        runnerRoles.setStatusFocus(RunnerStatusLine.focusTarget(shown: shown, focusedPane: focused, panes: panes))
+    }
+
+    private func renderRunnerStatus() {
+        guard let app else { return }
+        let line = runnerRoles.statusLine
+        let busy = runnerRoles.statusActionBusy
+        guard displayedStatusLine != line || displayedStatusBusy != busy else { return }
+        displayedStatusLine = line
+        displayedStatusBusy = busy
+        guard let line else {
+            dojo_runner_status_clear(app)
+            return
+        }
+        let sparkValues = line.decode.samples.map { $0.normalized ?? -1 }
+        let sparkLoads = line.decode.samples.map { Int32($0.newLoad ? 1 : 0) }
+        sparkValues.withUnsafeBufferPointer { values in
+            sparkLoads.withUnsafeBufferPointer { loads in
+                dojo_runner_status_trend(app, values.baseAddress, loads.baseAddress, Int32(sparkValues.count))
+            }
+        }
+        dojo_runner_status_set(
+            app,
+            line.scope,
+            line.condition,
+            Int32(line.tone.rawValue),
+            line.conditionDetail,
+            line.memory.label,
+            line.memory.meter?.runner ?? -1,
+            line.memory.meter?.other ?? 0,
+            line.memory.figure,
+            line.memory.detail,
+            line.memory.stale ? 1 : 0,
+            line.decode.rate,
+            line.decode.detail,
+            line.decode.stale ? 1 : 0,
+            line.reuse.text,
+            line.reuse.detail,
+            line.reuse.stale ? 1 : 0,
+            line.slots.text,
+            line.slots.detail,
+            line.slots.stale ? 1 : 0,
+            line.action?.title ?? "",
+            line.action?.detail ?? "",
+            busy ? 1 : 0,
+            line.summary
+        )
+    }
+
+    private func openRunnerFromStatusLine() {
+        guard let app, runnerTab != nil else { return }
+        if dojo_app_shows_runner(app) == 0 { dojo_app_show_runner(app) }
+    }
+
+    private func triggerRunnerStatusAction() {
+        guard let action = runnerRoles.statusLine?.action, !runnerRoles.statusActionBusy else { return }
+        Task { [weak self] in
+            if let trouble = await self?.runnerRoles.perform(action), !trouble.isEmpty {
+                self?.problem = trouble
+            }
+        }
     }
 
     // MARK: Runner
@@ -861,7 +995,10 @@ final class LinuxModel {
         let pane = LinuxPane(app: app, name: name, kind: kind, local: host.isEmpty)
         pane.onExit = { [weak self, weak pane] _ in if let pane { self?.bus.setState(pane.paneName, .exited) } }
         pane.onClose = { [weak self, weak pane] in if let pane { self?.close(pane.paneName) } }
-        pane.onFocused = { [weak self] in self?.markSeen() }
+        pane.onFocused = { [weak self] in
+            self?.syncRunnerStatusScope()
+            self?.markSeen()
+        }
         pane.onRename = { [weak self, weak pane] new in
             guard let self, let pane else { return nil }
             return self.rename(pane.paneName, to: new)
@@ -932,6 +1069,7 @@ final class LinuxModel {
                 return
             }
             self.items[index].runnerTarget = target
+            self.syncRunnerStatusScope()
             self.bus.setModel(current.name, target.role.capitalized + " · " + target.model)
             self.bus.finishRunnerChange(current.name)
             let plan = Launcher.plan(kind: current.kind, paneName: current.name, host: nil, port: self.port,
@@ -994,6 +1132,7 @@ final class LinuxModel {
             case .selected(let target):
                 if let index = items.firstIndex(where: { $0.pane === pane }) {
                     items[index].runnerTarget = target
+                    syncRunnerStatusScope()
                 }
                 runnerRole = target.role
                 model = target.model
@@ -1095,6 +1234,7 @@ final class LinuxModel {
         items.removeAll { $0.name == name }
         // The keys go to a pane that is left, or the next key would reach no pane at all.
         items.last { $0.kind != .runner }?.pane.focus()
+        syncRunnerStatusScope()
         savePanes()
     }
 
@@ -1333,6 +1473,7 @@ final class LinuxModel {
     private func screenChanged(powerSaveMode: Int32, shielded: Bool) {
         guard let paints = screenPower.update(powerSaveMode: powerSaveMode, shielded: shielded) else { return }
         if let app { dojo_app_set_painting(app, paints ? 1 : 0) }
+        syncRunnerStatusVisibility()
         let line = paints ? "Dojo: the screen is on; the window paints again.\n"
                           : "Dojo: the screen is off; the window paints again when it is on.\n"
         try? FileHandle.standardError.write(contentsOf: Data(line.utf8))

@@ -179,6 +179,9 @@ final class LinuxPane: PaneIO {
     /// Whether the pane has the keys, in the window in front.
     var hasKeys: Bool { ui.map { dojo_pane_has_keys($0) != 0 } ?? false }
 
+    /// Whether the pane holds focus or was the last focused pane in this window.
+    var isFocused: Bool { ui.map { dojo_pane_is_focused($0) != 0 } ?? false }
+
     func setTextSize(_ points: Double) {
         if let ui { dojo_pane_set_font_size(ui, points) }
     }

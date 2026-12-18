@@ -70,6 +70,10 @@ typedef struct {
     void (*runner_hidden)(void *ctx);
     void (*runner_asked)(void *ctx);
     void (*runner_manage)(void *ctx, int group, int action);
+    void (*runner_status_open)(void *ctx);
+    void (*runner_status_action)(void *ctx);
+    void (*shown_changed)(void *ctx);
+    void (*window_visible)(void *ctx, int visible);
     // How many sessions are still running, for the question before the window closes.
     int (*live)(void *ctx);
     // D77: the screen's state changed, as the session bus says it: mutter's PowerSaveMode (-1 unsupported,
@@ -165,6 +169,35 @@ void dojo_usage_clear(DojoApp *app);
 void dojo_usage_pane(DojoApp *app, const char *name, const char *summary);
 void dojo_usage_field(DojoApp *app, const char *window, const char *amount, double fraction, int warn);
 
+// The single local Runner status row along the bottom of the window.
+void dojo_runner_status_clear(DojoApp *app);
+void dojo_runner_status_trend(DojoApp *app, const double *values, const int *new_loads, int count);
+void dojo_runner_status_set(DojoApp *app,
+                            const char *scope,
+                            const char *condition,
+                            int tone,
+                            const char *condition_detail,
+                            const char *memory_label,
+                            double memory_runner,
+                            double memory_other,
+                            const char *memory_figure,
+                            const char *memory_detail,
+                            int memory_stale,
+                            const char *decode_rate,
+                            const char *decode_detail,
+                            int decode_stale,
+                            const char *reuse_text,
+                            const char *reuse_detail,
+                            int reuse_stale,
+                            const char *slots_text,
+                            const char *slots_detail,
+                            int slots_stale,
+                            const char *action_title,
+                            const char *action_detail,
+                            int action_busy,
+                            const char *summary);
+int dojo_app_runner_status_step(DojoApp *app);
+
 void dojo_app_set_problem(DojoApp *app, const char *text);
 // The bar that offers the panes of the last run; empty hides it.
 void dojo_app_set_saved(DojoApp *app, const char *text);
@@ -218,8 +251,9 @@ int dojo_pane_is_alone(DojoPane *pane);
 int dojo_app_shows_one(DojoApp *app);
 // The All tab: the grid of every pane.
 void dojo_app_show_all(DojoApp *app);
-// Whether the pane has the keys, in the window in front.
+// Whether the pane has the keys, in the window in front; or holds focus/key_pane in this window.
 int dojo_pane_has_keys(DojoPane *pane);
+int dojo_pane_is_focused(DojoPane *pane);
 void dojo_pane_get_size(DojoPane *pane, int *columns, int *rows);
 void dojo_pane_focus(DojoPane *pane);
 void dojo_pane_set_font_size(DojoPane *pane, double points);

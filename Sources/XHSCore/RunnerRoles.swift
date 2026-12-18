@@ -579,7 +579,7 @@ public final class RunnerRoles {
                 statusWatch = nil
                 statusWatchPath = nil
             }
-            if path == nil {
+            if statusSnapshot != nil {
                 statusSnapshot = nil
                 publishStatusLine()
             }
