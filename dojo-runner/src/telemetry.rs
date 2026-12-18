@@ -1276,7 +1276,11 @@ pub fn build_activity(
     live: &[LiveSlot],
     open_requests: &[OpenRequestView],
 ) -> ActivityView {
-    let single_slot = if open_requests.len() == 1 && slots_busy == Some(1) { Some(live.first().map_or(0, |s| s.slot)) } else { None };
+    // An aggregate count cannot identify a slot. Use only a unique numbered sample.
+    let single_slot = match (open_requests.len(), slots_busy, live) {
+        (1, Some(1), [sample]) => Some(sample.slot),
+        _ => None,
+    };
     let panes = open_requests
         .iter()
         .map(|r| ActivityPaneView {
@@ -2604,6 +2608,21 @@ pub fn describe_events(v: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_busy_count_alone_does_not_name_a_slot() {
+        let open = [OpenRequestView {
+            request_id: "r1".into(),
+            pane_name: "one".into(),
+            role: Role::Primary,
+            sent_at: "2026-01-01T00:00:00Z".into(),
+        }];
+        let live = |slot| LiveSlot { slot, phase: "generate".into(), prompt_tokens: 40, prompt_done: 40, generated: 2 };
+        let observed = |slots: &[LiveSlot]| build_activity(Some(4), Some(1), slots, &open).panes[0].slot;
+        assert_eq!(observed(&[]), None);
+        assert_eq!(observed(&[live(2), live(3)]), None);
+        assert_eq!(observed(&[live(2)]), Some(2));
+    }
 
     #[test]
     fn mac_sample_keeps_available_an_estimate_and_uses_the_reported_page_size() {
