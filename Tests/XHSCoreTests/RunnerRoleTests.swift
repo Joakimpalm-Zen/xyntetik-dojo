@@ -1,0 +1,99 @@
+import Foundation
+import Testing
+@testable import XHSCore
+
+@Suite struct RunnerRoleTests {
+    @Test func onlyLocalControllerAddressesReachThePane() {
+        for host in ["localhost", "127.0.0.1", "127.0.0.2", "[::1]"] {
+            #expect(RunnerRoles.localAPI("http://\(host):8000/") == "http://\(host):8000/v1")
+        }
+        for address in ["example.org:8080", "127.example.org:9", "127.0.0.1:0", "127.0.0.1:88888",
+                        "localhost:1/other", "localhost:1?query=x", "localhost:1@host", "[::]:9"] {
+            #expect(RunnerRoles.localAPI("http://" + address) == nil)
+        }
+    }
+
+    @Test func aRoleIsLocalToTheSelectedHarnessAndDiagnosticTextIsData() {
+        for host in [nil, "host.example.org"] {
+            for kind in [HarnessKind.pi, .deshi, .claude] {
+                let plan = Launcher.plan(kind: kind, paneName: "sample", host: host, port: 7182, token: "",
+                                         runnerModel: "small", loginShell: "/bin/sh", runnerRole: "helper")
+                let expected = host == nil && kind.usesRunner ? "helper" : nil
+                #expect(plan.environment["DOJO_RUNNER_ROLE"] == expected)
+                #expect(!plan.args.joined().contains("DOJO_RUNNER_ROLE"))
+            }
+        }
+        let old = ["DOJO_RUNNER_ROLE": "helper"]
+        #expect(Launcher.paneEnvironment(from: old, adding: [:])["DOJO_RUNNER_ROLE"] == nil)
+        let text = "a name with 'quotes' and $HOME"
+        let report = Launcher.runnerRoleError(text)
+        #expect(report.args.last == text)
+        #expect(!report.args[1].contains(text))
+    }
+
+    @Test @MainActor func theWindowOwnsOneConnectionAndWaitsForTheLoadedModel() async throws {
+        let home = try RunnerControlTests.folder()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let program = home.appendingPathComponent("dojo")
+        let roles = RunnerRoles(program: program, home: home.path)
+        @MainActor func resolve(_ kind: HarnessKind) async -> RunnerRoles.Choice {
+            await roles.resolve(kind, stillOpen: { true }, loading: { _ in })
+        }
+        #expect(await resolve(.deshi) == .legacy)
+        let record = home.appendingPathComponent(".dojo/runner-control/roles.json")
+        try FileManager.default.createDirectory(at: record.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: record)
+        if case .blocked = await resolve(.pi) {} else { Issue.record("no helper with configured roles must stop launch") }
+        #expect(await resolve(.codex) == .legacy)
+
+        // Keep the socket short even under a long build root. The helper prints only its path.
+        let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let socket = dir.appendingPathComponent("test").path
+        let helper = home.appendingPathComponent("dojo-runner")
+        let script = """
+        #!/bin/sh
+        test "$*" = "ensure --json" || exit 2
+        echo '{"schema":"dojo.runner.v1","ok":true,"result":{"socket":"\(socket)"}}'
+        """
+        try Data(script.utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        let mock = Process()
+        mock.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        mock.arguments = ["python3", "-I", "-c", #"""
+        import socket, sys, json, signal
+        signal.alarm(12)
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(sys.argv[1])
+        server.listen()
+        print('ready', flush=True)
+        s, _ = server.accept()
+        f = s.makefile('rb')
+        def ask(op, result=None, params=None, error=None):
+            m = json.loads(f.readline())
+            assert (m['schema'],m['op'],m['params']) == ('dojo.runner.v1',op,params or {})
+            if op != 'desktop.quit':
+                v = dict(schema=m['schema'],id=m['id'],ok=not error,result=result,error=error)
+                s.sendall((json.dumps(v)+'\n').encode())
+        ask('desktop.hello', {})
+        ask('role.resolve', dict(wait='load'), dict(harness='pi'))
+        ask('operation.get', dict(phase='loading'), dict(operation_id='load'))
+        ask('operation.get', dict(phase='done'), dict(operation_id='load'))
+        ask('role.resolve', dict(url='http://127.0.0.1:9001',target=dict(model='small'),effective_role='primary'),dict(harness='pi'))
+        ask('role.resolve',params=dict(harness='deshi'),error=dict(message='Helper is paused'))
+        ask('desktop.quit')
+        """#, socket]
+        let ready = Pipe()
+        mock.standardOutput = ready
+        try mock.run()
+        defer { if mock.isRunning { mock.terminate() } }
+        try #require(ready.fileHandleForReading.availableData == Data("ready\n".utf8))
+        let found = await resolve(.pi)
+        #expect(found == .selected(.init(url: "http://127.0.0.1:9001/v1", model: "small", role: "primary")))
+        #expect(await resolve(.deshi) == .blocked("Helper is paused"))
+        roles.quit()
+        mock.waitUntilExit()
+        #expect(mock.terminationStatus == 0)
+    }
+}
