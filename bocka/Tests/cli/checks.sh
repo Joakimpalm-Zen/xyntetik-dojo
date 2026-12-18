@@ -150,10 +150,10 @@ ln -s "$(cd "$(dirname "$B")" && pwd)/$(basename "$B")" "$H/bin/bocka"
   echo '#!/bin/sh'
   echo 'for last; do :; done'
   echo "printf '%s\\n' \"\$*\" >> \"$W/ssh-calls\""
-  echo "exec env -i HOME=\"$H/home\" PATH=\"$H/bin:/usr/bin:/bin\" BOCKA_CONFIG_DIR=\"$H/config\" BOCKA_LOCK_DIR=\"$H/locks\" sh -c \"\$last\""
+  echo "exec env -i HOME=\"$H/home\" PATH=\"$H/bin:/usr/bin:/bin\" BOCKA_CONFIG_DIR=\"$H/config\" BOCKA_LOCK_DIR=\"$H/locks\" BOCKA_CACHE_DIR=\"$H/cache\" sh -c \"\$last\""
 } > "$W/ssh-standin"
 chmod +x "$W/ssh-standin"
-onhost() { env -i HOME="$H/home" PATH="$H/bin:/usr/bin:/bin" BOCKA_CONFIG_DIR="$H/config" BOCKA_LOCK_DIR="$H/locks" "$B" "$@"; }
+onhost() { env -i HOME="$H/home" PATH="$H/bin:/usr/bin:/bin" BOCKA_CONFIG_DIR="$H/config" BOCKA_LOCK_DIR="$H/locks" BOCKA_CACHE_DIR="$H/cache" "$B" "$@"; }
 onhost init "$H/plan" --name Hosted >/dev/null
 onhost project new T "Test" --dir "$H/plan" >/dev/null
 C="$W/client-config"
@@ -710,5 +710,18 @@ expect "closing takes it out"          0 "Q2 status declined"          -- "$B" s
 expect "a closed item is refused"      1 "a closed item has no place"  -- "$B" prio Q2 --dir "$Q"
 expect "the queue after"               0 "priority queue (1)"          -- "$B" prio --dir "$Q"
 expect "each mark is in the log"       0 "put in the priority queue"   -- "$B" changes --as reader --dir "$Q"
+
+# A read keeps an index for the next, in Bocka's cache folder and readable by this user alone, never in
+# the plan; an item changed behind it is read again, and an index that is damaged is not used.
+export BOCKA_CACHE_DIR="$cache/one-plan"
+expect "a read before the index"       0 "Cat"                         -- "$B" show T1.1 --dir "$T"
+set -- "$BOCKA_CACHE_DIR"/reads/*.index
+index=$1
+[ -n "$index" ] && [ "$(stat -c %a "$index" 2>/dev/null || stat -f %Lp "$index")" = 600 ] || { fails=$((fails + 1)); echo "FAIL the read index is not in the cache folder, private"; }
+[ -z "$(find "$T" -name '*.index')" ] || { fails=$((fails + 1)); echo "FAIL a read index is in the plan folder"; }
+sed 's/^title: Cat$/title: Dog/' "$T/items/T/T1.1.md" > "$W/edited" && cat "$W/edited" > "$T/items/T/T1.1.md"
+expect "a file changed behind the index is read again" 0 "Dog"         -- "$B" show T1.1 --dir "$T"
+[ -n "$index" ] && printf 'bocka-read-index 1\n/garbage' > "$index"
+expect "a damaged index is not used"   0 "Dog"                         -- "$B" show T1.1 --dir "$T"
 
 if [ "$fails" = 0 ]; then echo "cli checks: all pass"; else echo "cli checks: $fails failed"; exit 1; fi

@@ -209,6 +209,8 @@ fn read_provenance(v: &Value) -> Option<Provenance> {
         "sha256": if state == Some("done") { digest(&m["sha256"]) } else { None },
         "sha256_state": state.unwrap_or("unknown"),
         "size_bytes": m["size"].as_u64(),
+        // Runner's verdict on the model's signature bundle at load, by its word only. A failed one refuses the load.
+        "signature": m["signature"]["status"].as_str().filter(|s| matches!(*s, "verified" | "unverified")),
     });
     Some(Provenance { loaded: m.is_object() && p.is_object(), generation: m["load_generation"].as_u64(), facts })
 }
@@ -369,11 +371,14 @@ mod tests {
             json!({
                 "device": "cpu", "gpu": false, "gpu_layers": 0, "threads": 8, "kv": "f16", "context": 4096, "slots": 1,
                 "lora": {"loaded": true, "sha256": "abababababababababababababababababababababababababababababababab"},
-                "sha256": null, "sha256_state": "hashing", "size_bytes": 8589934592_u64,
+                "sha256": null, "sha256_state": "hashing", "size_bytes": 8589934592_u64, "signature": null,
             })
         );
-        // No path, no configuration, no build, no statement is kept.
-        assert!(!prov.facts.to_string().contains("/models") && !prov.facts.to_string().contains("signature"));
+        // No path, no configuration, no build, no statement and nothing of a signature bundle is kept.
+        let kept = prov.facts.to_string();
+        for never in ["/models", "binary_sha256", "statement", "subject_digest", "signature_policy"] {
+            assert!(!kept.contains(never), "{never} in {kept}");
+        }
     }
 
     #[test]
@@ -404,6 +409,13 @@ mod tests {
             (&Value::Null, &Value::Null, &Value::Null, &Value::Null)
         );
         assert_eq!((&f["sha256"], &f["sha256_state"], f["device"].as_str().unwrap().len()), (&Value::Null, &json!("unknown"), 128));
+        // A signature's verdict by its word, and nothing else of the bundle.
+        let signed = |status: &str| {
+            let v = json!({"object": "runner.provenance", "profile": {}, "model": {"signature": {"status": status, "subject_digest": "ab",
+                "curve": "P-256", "hash": "sha256", "resource": "/models/m.gguf"}}});
+            read_provenance(&v).unwrap().facts["signature"].clone()
+        };
+        assert_eq!((signed("verified"), signed("unverified"), signed("failed")), (json!("verified"), json!("unverified"), Value::Null));
         // A digest Runner says is done is kept, in lowercase.
         let done = json!({"object": "runner.provenance", "model": {"sha256": "AB".repeat(32), "sha256_state": "done"}, "profile": {}});
         assert_eq!(read_provenance(&done).unwrap().facts["sha256"], json!("ab".repeat(32)));

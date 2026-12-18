@@ -6,7 +6,15 @@ import Crypto
 import Foundation
 
 public func sha256Hex(_ bytes: [UInt8]) -> String {
-    SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    // Lower-case hex, written out directly: formatting each byte took more time than reading the plan.
+    let digits = Array("0123456789abcdef".utf8)
+    var out = [UInt8]()
+    out.reserveCapacity(64)
+    for byte in SHA256.hash(data: bytes) {
+        out.append(digits[Int(byte >> 4)])
+        out.append(digits[Int(byte & 0x0F)])
+    }
+    return String(decoding: out, as: UTF8.self)
 }
 
 /// IDs the archive names and the plan no longer defines, each with the files that name it.
@@ -74,6 +82,9 @@ public struct Store {
     public var pictureFolders: [String: [String]] = [:]
     /// The content hash of every item file as loaded, by path relative to the store. The stale-write guard.
     public var fileHashes: [String: String] = [:]
+    /// What this read kept for the next (`ReadKeeper`), and whether it differs from what the read was given.
+    public internal(set) var kept = KeptRead()
+    public internal(set) var keptChanged = false
 
     private var byID: [String: Item] = [:]
     private var childrenByParent: [String: [Item]] = [:]
@@ -88,9 +99,12 @@ public struct Store {
         index()
     }
 
+    /// `kept` is what an earlier read of this plan kept (`ReadKeeper`): a file that is still the same file is
+    /// taken from it and not read. Nil reads every file. `began` is when the read began, for a test.
     public static func load(_ dir: URL, availability: FileAvailability = SystemFileAvailability(),
                             wait: TimeInterval = LocalFiles.defaultWait,
-                            networkKind: (URL) -> String? = NetworkMount.kind(of:)) throws -> Store {
+                            networkKind: (URL) -> String? = NetworkMount.kind(of:),
+                            kept previous: KeptRead? = nil, began: Int64 = KeptRead.now()) throws -> Store {
         var store = Store()
         let fm = FileManager.default
         // Before a file of it is read: a plan folder on another machine's file system is not opened.
@@ -99,10 +113,44 @@ public struct Store {
         guard fm.fileExists(atPath: itemsDir.path) else {
             throw StoreError("\(dir.path) is not a plan folder: it has no items folder")
         }
+        // The item files are listed first and looked at once each: one stat says whether a name is a
+        // picture folder, whether the file is still in the cloud, and whether it is the file an earlier
+        // read kept. Nothing is read yet.
+        struct Listed {
+            var folder: String
+            var name: String
+            var path: String
+            var info: stat?
+        }
+        var listed: [Listed] = []
+        var inTheCloud: [URL] = []
+        let itemsPath = itemsDir.path
+        for folder in try fm.contentsOfDirectory(atPath: itemsPath).sorted() where !folder.hasPrefix(".") {
+            guard FileShape.isProjectFolder(folder) else {
+                store.conflictCopies.append("items/\(folder)")
+                continue
+            }
+            let folderPath = itemsPath + "/" + folder
+            for name in try fm.contentsOfDirectory(atPath: folderPath).sorted() {
+                let path = folderPath + "/" + name
+                var info = stat()
+                let found = stat(path, &info) == 0
+                if !name.hasPrefix("."), FileShape.isItemStem(name), found, info.st_mode & S_IFMT == S_IFDIR {
+                    let inside = (try? fm.contentsOfDirectory(atPath: path)) ?? []
+                    store.pictureFolders["items/\(folder)/\(name)"] = inside.filter { !$0.hasPrefix(".") && $0 != Pictures.removedFolder }.sorted()
+                    continue
+                }
+                guard store.keep(name, in: "items/\(folder)", suffix: ".md", shape: FileShape.isItemStem) else { continue }
+                let one = Listed(folder: folder, name: name, path: path, info: found ? info : nil)
+                if !availability.isLocal(path: path, given: one.info) { inTheCloud.append(URL(fileURLWithPath: path)) }
+                listed.append(one)
+            }
+        }
         // Listing a folder never waits on the cloud; reading a placeholder does. Bring every file
         // this load reads (or a later write appends to) to this machine first, and skip the ones
         // that do not arrive in time.
-        let missing = LocalFiles.ensure(storeFiles(dir), availability: availability, wait: wait)
+        let missing = LocalFiles.ensure(storeFiles(dir, items: false) + inTheCloud, availability: availability, wait: wait)
+        let missingPaths = Set(missing.map(\.path))
         store.notLocalWait = wait
         func local(_ url: URL, _ relative: String) -> Bool {
             guard missing.contains(url) else { return true }
@@ -113,32 +161,65 @@ public struct Store {
         var marker: StoreMarkerFile?
         if local(markerURL, StoreMarkerFile.fileName) { marker = try StoreFolder.readMarker(dir) }
         store.name = marker?.name ?? dir.lastPathComponent
-        for folder in try fm.contentsOfDirectory(atPath: itemsDir.path).sorted() where !folder.hasPrefix(".") {
-            guard FileShape.isProjectFolder(folder) else {
-                store.conflictCopies.append("items/\(folder)")
-                continue
+        let folderSignature = KeptRead.signature(of: dir.path)
+        var next = KeptRead(plan: dir.path, folder: folderSignature)
+        let given = previous.flatMap { $0.isOf(dir.path, folder: folderSignature) ? $0 : nil }
+        var readAgain = 0
+        /// The file's entry from the last read when the file is still the one it was read from, with what it
+        /// was read as; nil when it is to be read.
+        func taken(_ path: String, _ relative: String, seen: stat?, _ make: ([UInt8]) throws -> Void) -> Bool {
+            guard let entry = given?.entries[relative],
+                  let now = seen.map(KeptRead.Signature.init) ?? KeptRead.signature(of: path), now == entry.signature else { return false }
+            if !now.isRecent(began) { next.entries[relative] = entry }
+            do {
+                try make(entry.bytes)
+            } catch {
+                // what was kept does not read: the file is read as if nothing had been kept
+                next.entries[relative] = nil
+                return false
             }
-            let folderURL = itemsDir.appendingPathComponent(folder)
-            for name in try fm.contentsOfDirectory(atPath: folderURL.path).sorted() {
-                var isFolder: ObjCBool = false
-                if !name.hasPrefix("."), FileShape.isItemStem(name),
-                   fm.fileExists(atPath: folderURL.appendingPathComponent(name).path, isDirectory: &isFolder), isFolder.boolValue {
-                    let listed = (try? fm.contentsOfDirectory(atPath: folderURL.appendingPathComponent(name).path)) ?? []
-                    store.pictureFolders["items/\(folder)/\(name)"] = listed.filter { !$0.hasPrefix(".") && $0 != Pictures.removedFolder }.sorted()
+            return true
+        }
+        /// Reads the file and keeps it for the next read unless it was written just now.
+        func fresh(_ path: String, _ relative: String) throws -> [UInt8] {
+            readAgain += 1
+            let (bytes, signature) = try KeptRead.read(path)
+            if let signature, !signature.isRecent(began) {
+                next.entries[relative] = KeptRead.Entry(signature: signature, bytes: bytes, hash: sha256Hex(bytes))
+            }
+            return bytes
+        }
+        for one in listed {
+            do {
+                let (folder, path) = (one.folder, one.path)
+                let stem = String(one.name.dropLast(3))
+                let relative = "items/\(folder)/\(one.name)"
+                if missingPaths.contains(path) {
+                    store.notLocal.append(relative)
                     continue
                 }
-                guard store.keep(name, in: "items/\(folder)", suffix: ".md", shape: FileShape.isItemStem) else { continue }
-                let stem = String(name.dropLast(3))
-                guard local(folderURL.appendingPathComponent(name), "items/\(folder)/\(name)") else { continue }
-                do {
-                    let bytes = [UInt8](try Data(contentsOf: folderURL.appendingPathComponent(name)))
-                    let parsed = try FrontMatter.parse(bytes)
-                    let item = try Item(fields: parsed.fields, body: parsed.body)
+                func use(_ bytes: [UInt8], hash: String) throws {
+                    let item: Item
+                    if let known = given?.entries[relative]?.item, given?.entries[relative]?.hash == hash {
+                        item = known
+                    } else {
+                        let parsed = try FrontMatter.parse(bytes)
+                        item = try Item(fields: parsed.fields, body: parsed.body)
+                    }
                     store.items.append(item)
                     store.files.append(File(folder: folder, stem: stem, id: item.id))
-                    store.fileHashes["items/\(folder)/\(name)"] = sha256Hex(bytes)
+                    store.fileHashes[relative] = hash
+                    next.entries[relative]?.item = item
+                }
+                // a file that came from the cloud just now was looked at before it came: looked at again
+                let seen = inTheCloud.isEmpty ? one.info : nil
+                if taken(path, relative, seen: seen, { try use($0, hash: given!.entries[relative]!.hash) }) { continue }
+                do {
+                    let bytes = try fresh(path, relative)
+                    try use(bytes, hash: next.entries[relative]?.hash ?? sha256Hex(bytes))
                 } catch {
-                    store.loadErrors.append("items/\(folder)/\(name): \(error)")
+                    next.entries[relative] = nil
+                    store.loadErrors.append("\(relative): \(error)")
                 }
             }
         }
@@ -147,14 +228,28 @@ public struct Store {
         if fm.fileExists(atPath: notesDir.path) {
             for name in try fm.contentsOfDirectory(atPath: notesDir.path).sorted() {
                 guard store.keep(name, in: "notes", suffix: ".md", shape: FileShape.isNoteStem) else { continue }
-                guard local(notesDir.appendingPathComponent(name), "notes/\(name)") else { continue }
+                let relative = "notes/\(name)"
+                guard local(notesDir.appendingPathComponent(name), relative) else { continue }
+                let path = notesDir.path + "/" + name
+                func use(_ bytes: [UInt8], hash: String) throws {
+                    let note: Note
+                    if let known = given?.entries[relative]?.note, given?.entries[relative]?.hash == hash {
+                        note = known
+                    } else {
+                        let parsed = try FrontMatter.parse(bytes)
+                        note = try Note(name: String(name.dropLast(3)), fields: parsed.fields, body: parsed.body)
+                    }
+                    store.notes.append(note)
+                    store.fileHashes[relative] = hash
+                    next.entries[relative]?.note = note
+                }
+                if taken(path, relative, seen: nil, { try use($0, hash: given!.entries[relative]!.hash) }) { continue }
                 do {
-                    let bytes = [UInt8](try Data(contentsOf: notesDir.appendingPathComponent(name)))
-                    let parsed = try FrontMatter.parse(bytes)
-                    store.notes.append(try Note(name: String(name.dropLast(3)), fields: parsed.fields, body: parsed.body))
-                    store.fileHashes["notes/\(name)"] = sha256Hex(bytes)
+                    let bytes = try fresh(path, relative)
+                    try use(bytes, hash: next.entries[relative]?.hash ?? sha256Hex(bytes))
                 } catch {
-                    store.loadErrors.append("notes/\(name): \(error)")
+                    next.entries[relative] = nil
+                    store.loadErrors.append("\(relative): \(error)")
                 }
             }
         }
@@ -179,6 +274,8 @@ public struct Store {
                 store.loadErrors.append("\(error)")
             }
         }
+        store.keptChanged = readAgain > 0 || next.entries.count != (given?.entries.count ?? -1)
+        store.kept = next
         store.isReadOnly = fm.fileExists(atPath: dir.appendingPathComponent(StoreMarker.readOnly).path)
         store.isTrial = fm.fileExists(atPath: dir.appendingPathComponent(StoreMarker.trial).path)
         store.index()
@@ -258,7 +355,7 @@ public struct Store {
 
     /// Every file a load reads or a write appends to: the marker, the retired IDs, items, notes and logs.
     /// Only folder listings, which never wait on a cloud provider.
-    static func storeFiles(_ dir: URL) -> [URL] {
+    static func storeFiles(_ dir: URL, items: Bool = true) -> [URL] {
         let fm = FileManager.default
         var urls = [dir.appendingPathComponent(StoreMarkerFile.fileName), dir.appendingPathComponent(RetiredIDs.fileName)]
             .filter { fm.fileExists(atPath: $0.path) }
@@ -268,7 +365,7 @@ public struct Store {
                 .map { folder.appendingPathComponent($0) }
         }
         let itemsDir = dir.appendingPathComponent("items")
-        for folder in ((try? fm.contentsOfDirectory(atPath: itemsDir.path)) ?? []).sorted() where !folder.hasPrefix(".") {
+        for folder in ((try? fm.contentsOfDirectory(atPath: itemsDir.path)) ?? []).sorted() where items && !folder.hasPrefix(".") {
             urls += files(in: itemsDir.appendingPathComponent(folder), suffix: ".md")
         }
         urls += files(in: dir.appendingPathComponent("notes"), suffix: ".md")

@@ -281,7 +281,7 @@ import Testing
         probe('inventory.list',{},dict(models=[dict(path='/test/example.gguf',size_bytes=1073741824,
                                                     complete=False,used_by=['saved'])]))
         probe('fit.check',dict(profile_id='saved'),dict(answer='incomplete',missing=[dict(message='missing file')]))
-        probe('fit.check',dict(profile_id='saved'),dict(answer='partial_gpu',layers=12,gpu_layers=7,context=8192))
+        probe('fit.check',dict(profile_id='saved'),dict(answer='partial_gpu',layers=12,gpu_layers=7,context=8192,kv_format='f16',question=dict(kv='q8')))
         query = dict(model='example/sample:Q4',context=8192,kv='q8',gpu=7,slots=2)
         accepted = dict(model=query['model'],revision='b'*40,files=['one.gguf','two.gguf'])
         probe('fit.check',query,dict(answer='incomplete',question=query,missing=[dict(message='No revision')]))
@@ -487,6 +487,8 @@ import Testing
         #expect(missing.contains { $0.title == "missing file" })
         let partial = await roles.manage(check)
         #expect(partial.first?.title.contains("7 of 12 layers on GPU") == true)
+        #expect(partial.contains { $0.title.contains("40480") && $0.title.contains("Pi") })
+        #expect(partial.contains { $0.title == "Runner estimated memory for KV f16. You requested q8." })
         let hub = try #require(after.flatMap(\.actions).first { $0.op == "hubForm" })
         let editor = await roles.manage(hub)
         let submit = try #require(editor.first?.actions.first)
@@ -546,6 +548,71 @@ import Testing
         let receipt = RunnerDownload.Receipt(check: "sha256", path: "/cache/sample.gguf", revision: revision)
         #expect(receipt.row().actions.map(\.op) == ["newProfile"])
         #expect(receipt.row().actions.first?.params["path"] == receipt.path)
+    }
+
+    @Test func anOptionCheckAppliesOnlyToTheDraftItSaw() throws {
+        var draft = RunnerProfileForm(path: "/tmp/example.gguf").filled(["id": "test", "gpu": "off"])
+        let cpu = "server.cpu_moe"
+        let results = ["server.gpu", cpu].map {
+            RunnerProfileForm.Availability(field: $0, available: "no", reason: "Unavailable", choices: nil)
+        }
+        let payload = try draft.optionsRequest()
+        let input = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        #expect(input.count == 1 && input["profile"] != nil)
+        draft.checked(results)
+        #expect(!draft.visibleFields.contains { $0.key == cpu })
+        draft.page = 1
+        #expect(draft.visibleFields.first { $0.key == cpu }?.disabledReason == "Unavailable")
+        #expect(draft.visibleFields.first { $0.key == "gpu" }?.disabledReason == nil)
+        #expect(draft.filled(["gpu": "off"]) == draft)
+        let changed = draft.filled(["gpu": "auto"])
+        #expect(changed.visibleFields.allSatisfy { $0.disabledReason == nil })
+    }
+
+    @Test func advancedProfileSettingsSurviveEditingAndCanBeCleared() throws {
+        let form = RunnerProfileForm(path: "/tmp/example.gguf")
+        var input = ["id": "test", "context": "auto", "server.cpu_moe": "auto",
+                     "server.reasoning.budget_tokens": "0", "server.reasoning.temperature": "0.75",
+                     "server.reasoning.loop_guard": "yes", "server.draft.source": "lookup",
+                     "server.draft.k": "8", "server.lora.path": "/tmp/style.gguf",
+                     "server.lora.scale": "0.5", "limits.reserve_vram_pct": "15", "limits.vram_priority": "-7",
+                     "trust.require_signed": "yes", "trust.public_key": "/tmp/key.pem",
+                     "request_defaults.enable_thinking": "no", "request_defaults.confirm_below": "0.3"]
+        func profile(_ data: Data) throws -> [String: Any] {
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return try #require(body["profile"] as? [String: Any])
+        }
+        var doc = try profile(form.request(input))
+        let server = try #require(doc["server"] as? [String: Any])
+        #expect(server["context"] as? [String: String] == ["mode": "auto"])
+        #expect(server["cpu_moe"] as? String == "auto")
+        #expect((server["reasoning"] as? [String: Any])?["budget_tokens"] as? Int == 0)
+        #expect((doc["request_defaults"] as? [String: Any])?["enable_thinking"] as? Bool == false)
+        doc["revision"] = 9
+        let edit = try RunnerProfileForm(document: JSONSerialization.data(withJSONObject: doc))
+        let roundTrip = try JSONSerialization.data(withJSONObject: profile(edit.request()), options: .sortedKeys)
+        let expected = try JSONSerialization.data(withJSONObject: doc, options: .sortedKeys)
+        #expect(String(decoding: roundTrip, as: UTF8.self) == String(decoding: expected, as: UTF8.self))
+        let changed = try profile(edit.request(["server.lora.path": "", "server.lora.scale": ""]))
+        #expect((changed["server"] as? [String: Any])?["lora"] == nil)
+        for (key, bad) in [("slots", "17"), ("gpu", "0"), ("limits.reserve_vram_pct", "101"),
+                           ("context", "2147483648"), ("idle", "2147483648"), ("server.cpu_moe", "2147483648"),
+                           ("gpu", "off"), ("server.reasoning.budget_tokens", "2147483648"), ("server.lora.scale", "1e50"),
+                           ("server.reasoning.temperature", "nan"), ("server.draft.k", "16"),
+                           ("trust.public_key", ""), ("server.lora.path", "relative")] {
+            var invalid = input
+            invalid[key] = bad
+            #expect(throws: RunnerProfileForm.Invalid.self) { try form.request(invalid) }
+        }
+        input = ["id": "alt", "gpu": "off", "adapter0": "style=/tmp/with space.gguf"]
+        var alt = try profile(form.request(input))
+        alt["revision"] = 1
+        let more = try RunnerProfileForm(document: JSONSerialization.data(withJSONObject: alt))
+        #expect(throws: RunnerProfileForm.Invalid.self) {
+            try more.request(["adapter1": "style=/tmp/second.gguf"])
+        }
+        let values = try #require(alt["server"] as? [String: Any])
+        #expect(values["adapters"] as? [[String: String]] == [["name": "style", "path": "/tmp/with space.gguf"]])
     }
 
     @Test func profileEditsKeepOtherFieldsAndRequireTheDisplayedRevision() throws {
@@ -658,5 +725,15 @@ import Testing
         let words = RunnerRoles.changeNote(from: binding, to: next, used: used)
         #expect(words.contains("4100") && words.contains("4096") && words.contains("compaction"))
         #expect(words.contains("Tool support unknown"))
+        #expect(words.contains("Pi needs at least 8192 tokens"))
+        next.context = 32768
+        #expect(next.contextWarning(for: .pi)?.contains("40480") == true)
+        next.context = 40480
+        #expect(next.contextWarning(for: .pi) == nil)
+        next.context = 40479
+        #expect(next.contextWarning(for: .pi) != nil)
+        #expect(next.contextWarning(for: .deshi) == nil)
+        next.context = nil
+        #expect(next.contextWarning(for: .pi) == nil)
     }
 }

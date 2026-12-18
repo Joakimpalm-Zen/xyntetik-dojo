@@ -275,6 +275,39 @@ struct St {
     over: bool,
     /// A role switch that runs, and what it holds.
     switching: Option<Switching>,
+    /// The fetches that every part's digest checked, the last few, for the starts after them.
+    fetches: VecDeque<Fetched>,
+}
+
+/// A fetch at a start that every part's digest checked: what it was held to, what it found, and each part's identity
+/// and timestamps just after it. A later start of the same uses it while every part is as it was then, so
+/// that Runner does not list the Hub and read every part again at each start. Nothing here reads a part.
+#[derive(Clone)]
+struct Fetched {
+    pin: (String, String, Vec<String>),
+    result: Value,
+    stamps: Vec<crate::local::FileStamp>,
+}
+
+impl Fetched {
+    fn changed() -> ApiError {
+        ApiError::new(Code::ModelChanged, "a downloaded file changed before Runner started. Check the fit again").with("fetched", true)
+    }
+
+    fn stamps_of(result: &Value) -> Option<Vec<crate::local::FileStamp>> {
+        let files = result["files"].as_array().filter(|f| !f.is_empty())?;
+        files
+            .iter()
+            .map(|f| {
+                let path = PathBuf::from(f["path"].as_str()?);
+                let m = path.symlink_metadata().ok()?;
+                (m.is_file() && m.len() == f["size_bytes"].as_u64()?).then(|| crate::local::file_stamp(m))
+            })
+            .collect()
+    }
+    fn as_it_was(&self) -> bool {
+        Self::stamps_of(&self.result).is_some_and(|now| now == self.stamps)
+    }
 }
 
 /// What a role switch holds while it runs: its instances, against every request but its own, and the old one's
@@ -437,6 +470,10 @@ struct Op {
     retirement: Option<Wait>,
     /// What a pull is held to: the revision, and the files when they were given.
     pinned: Option<(String, Option<Vec<String>>)>,
+    /// A pull: how many starts wait for it, and whether only starts asked for it. Such a one is taken back when the
+    /// last start that waits for it is.
+    waiters: usize,
+    for_starts: bool,
 }
 
 /// How long a turn that runs is waited for, and since when.
@@ -491,6 +528,10 @@ struct Inst {
     live_slots: Vec<probe::LiveSlot>,
     model_size_bytes: Option<u64>,
     placement_layers: Option<(u64, u64)>,
+    /// What the last start chose for a context of `auto`.
+    chosen: Option<crate::fit::Chosen>,
+    /// What the last start fetched, when its file was not here.
+    fetched: Option<Value>,
     condition_code: String,
     condition_since: String,
     idle_unload_release: Option<crate::telemetry::MemoryReleaseView>,
@@ -653,6 +694,8 @@ impl Inst {
             live_slots: vec![],
             model_size_bytes: None,
             placement_layers: None,
+            chosen: None,
+            fetched: None,
             condition_code: "stopped".into(),
             condition_since: ts,
             idle_unload_release: None,
@@ -817,6 +860,14 @@ fn alternate_name(profile: &str, suffix: u64) -> String {
     // A non-hex digit keeps e.g. i-abc from producing another reserved id on every try.
     let end = format!("-r{suffix}");
     format!("{}{end}", &profile[..profile.len().min(64 - end.len())])
+}
+
+/// What the profile asks the harness to send with each request: Runner has no default of its own for these. Said
+/// only when the profile asks something, and only as asked: nobody here knows whether the harness sends it.
+fn asked_of_harness(answer: &mut Value, profile: Option<&Profile>) {
+    if let Some(d) = profile.map(Profile::request_defaults).filter(|d| !d.is_null()) {
+        answer["request_defaults"] = d;
+    }
 }
 
 /// A name that somebody gives. One that looks like an id is nobody's: a stop of the one would reach the other.
@@ -1202,6 +1253,8 @@ impl Supervisor {
             bound_profile: None,
             pinned: None,
             retirement: None,
+            waiters: 0,
+            for_starts: false,
         });
         let over = st.operations.iter().filter(|o| o.p.phase.over()).count();
         for _ in self.limits.operations_kept..over {
@@ -1606,7 +1659,7 @@ impl Supervisor {
 
         let mut checked_placement: Option<(u64, u64)> = None;
         if !force {
-            match crate::fit::check_profile(&self.paths, self.env(), &self.limits, &checked_profile, running) {
+            match crate::fit::check_profile(&self.paths, self.env(), &self.limits, &checked_profile, running, &|| self.is_over()) {
                 Ok(fit_view) => {
                     checked_placement = fit_view["gpu_layers"].as_u64().zip(fit_view["layers"].as_u64());
                     let answer = fit_view["answer"].as_str().unwrap_or("unknown").to_string();
@@ -2320,9 +2373,58 @@ impl Supervisor {
             }
             Serves::Profile(Box::new(profile))
         };
-        let (model_path, min_runner) = match &serves {
-            Serves::Profile(p) => (p.model_path().to_path_buf(), p.min_runner.clone()),
-            Serves::Local(o) => (o.file.clone(), None),
+        // A profile from the Hub whose file is not here is fetched first, held to the revision and the files of its
+        // accepted fit by the pull's own checks, and served from where Runner put it. Only a fetch that every part's
+        // digest checked starts it. No other profile reaches the network.
+        let mut fetched: Option<(Profile, Fetched)> = None;
+        if let Serves::Profile(p) = &serves
+            && !p.model_path().is_file()
+            && let Some(pin) = p.fetch_spec()
+        {
+            let known = self.lock().fetches.iter().find(|f| f.pin == pin).cloned().filter(Fetched::as_it_was);
+            let receipt = match known {
+                Some(known) => known,
+                None => {
+                    let (target, revision, files) = pin.clone();
+                    let result = self.fetch_for_start(op, &target, &revision, files)?;
+                    let stamps = Fetched::stamps_of(&result).ok_or_else(Fetched::changed)?;
+                    let receipt = Fetched { pin: pin.clone(), result, stamps };
+                    if receipt.result["check"] == "sha256" {
+                        let mut st = self.lock();
+                        st.fetches.retain(|f| f.pin != pin);
+                        st.fetches.push_back(receipt.clone());
+                        while st.fetches.len() > 16 {
+                            st.fetches.pop_front();
+                        }
+                    }
+                    receipt
+                }
+            };
+            let r = &receipt.result;
+            let target = &pin.0;
+            let path =
+                r["path"].as_str().map(PathBuf::from).filter(|f| f.is_file()).ok_or_else(|| {
+                    ApiError::new(Code::Internal, "the fetch named no model file that is there").with("fetched", r.clone())
+                })?;
+            if r["check"] != "sha256" {
+                let why = format!(
+                    "{target} is fetched to {}, but the Hub gives no digest for some of its parts, so they were held to their \
+                     sizes only, and it is not started on that. To serve it as it is, set model.path to that file",
+                    path.display()
+                );
+                return Err(ApiError::new(Code::ModelUnverified, why).with("path", path.display().to_string()).with("fetched", r.clone()));
+            }
+            fetched = Some((p.served_from(&path)?, receipt));
+        }
+        let served = match (&serves, &fetched) {
+            (_, Some((p, _))) => Some(p),
+            (Serves::Profile(p), None) => Some(&**p),
+            (Serves::Local(_), None) => None,
+        };
+        let (model_path, min_runner) = match (&serves, served) {
+            (_, Some(p)) => (p.model_path().to_path_buf(), p.min_runner.clone()),
+            (Serves::Local(o), None) => (o.file.clone(), None),
+            (Serves::Profile(_), None) => unreachable!("a profile is served"),
         };
         // What the override was when it was read, to hold against it again just before Runner starts: the probes
         // below take time, and the file may change meanwhile.
@@ -2340,6 +2442,12 @@ impl Supervisor {
         let binary = setup::select_binary(&self.paths, env.get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str()))?;
         let checks = releases::checks_of(&self.paths, &binary);
         let version = setup::check_version(&binary, min_runner.as_deref(), env, self.limits.version_timeout)?;
+        // An automatic context, and the fields Runner would do without in silence, are asked of this binary in this
+        // environment, before a port is claimed.
+        let chosen = match served {
+            Some(p) => crate::fit::plan_start(&binary, &version, env, &self.limits, p, &|| self.lock().cancelled(op))?,
+            None => None,
+        };
 
         let mut st = self.lock();
         if st.cancelled(op) {
@@ -2352,7 +2460,7 @@ impl Supervisor {
             if !same_inst || &now_prof != exp_prof {
                 return Err(stale_conflict(exp_id, exp_prof));
             }
-            if !exp_prof.model_path().is_file() {
+            if fetched.is_none() && !exp_prof.model_path().is_file() {
                 return Err(ApiError::new(Code::ModelNotFound, format!("no model file at {}", exp_prof.model_path().display())));
             }
         }
@@ -2403,9 +2511,10 @@ impl Supervisor {
         // their names.
         let (arguments, recorded, over) = match &serves {
             Serves::Profile(p) => {
-                let a = p.arguments(number, std::process::id());
+                let p = fetched.as_ref().map_or(&**p, |(q, _)| q);
+                let a = p.arguments_with(number, std::process::id(), chosen.as_ref().map(|c| (c.tokens, c.kv.as_deref())));
                 let kept = a.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-                (a, kept, vec![])
+                (a, kept, p.environment())
             }
             Serves::Local(o) => (o.arguments(number, std::process::id()), o.recorded(number, std::process::id()), o.env.clone()),
         };
@@ -2419,6 +2528,8 @@ impl Supervisor {
         i.events.clear();
         i.recent_turn_summaries.clear();
         i.model_size_bytes = model_size_bytes;
+        i.chosen = chosen;
+        i.fetched = fetched.as_ref().map(|(_, r)| r.result.clone());
         i.p.failure = None;
         i.p.port = Some(number);
         i.p.url_here = Some(format!("http://127.0.0.1:{number}"));
@@ -2447,6 +2558,11 @@ impl Supervisor {
             if !same {
                 return Err(crate::local::invalid(&self.paths, "it changed while Runner was being checked. Start Primary again"));
             }
+        }
+        if let Some((_, receipt)) = &fetched
+            && !receipt.as_it_was()
+        {
+            return Err(Fetched::changed());
         }
         let mut command = Command::new(&binary);
         command.args(&arguments).env_clear().envs(env).envs(over.iter().map(|(n, v)| (n, v))).current_dir("/");
@@ -3015,6 +3131,9 @@ impl Supervisor {
                 if i.orphan.as_ref().is_some_and(|o| !o.has_handle()) {
                     p.warnings.push("no_process_handle".into());
                 }
+                if i.child.is_some() && i.chosen.as_ref().is_some_and(|c| c.may_page) {
+                    p.warnings.push("context_may_page".into());
+                }
                 if i.child.is_some() {
                     if let Some(now) = &selected
                         && p.binary.as_deref() != Some(&*now.to_string_lossy())
@@ -3022,7 +3141,8 @@ impl Supervisor {
                         p.restart_needed.push("version".into());
                     }
                     if let (Some(id), Some(was)) = (&p.profile, &i.profile)
-                        && Profile::load(&self.paths.profiles(), id).is_ok_and(|now| now.arguments(0, 0) != was.arguments(0, 0))
+                        && Profile::load(&self.paths.profiles(), id)
+                            .is_ok_and(|now| now.arguments(0, 0) != was.arguments(0, 0) || now.environment() != was.environment())
                     {
                         p.restart_needed.push("profile".into());
                     }
@@ -3070,7 +3190,15 @@ impl Supervisor {
             return Some(asked);
         }
         let q = i.profile.as_ref()?.fit_question();
-        Some(json!({"source": "profile", "context": q["context"], "kv": q["kv"], "slots": q["slots"], "gpu": q["gpu"]}))
+        let mut asked = json!({"source": "profile", "context": q["context"], "kv": q["kv"], "slots": q["slots"], "gpu": q["gpu"]});
+        // A context of `auto` is what the start chose, and so is the cache format it chose with it.
+        if let Some(c) = i.chosen.as_ref().filter(|_| i.profile.as_ref().is_some_and(Profile::context_is_auto)) {
+            (asked["context"], asked["context_mode"]) = (json!(c.tokens), json!("auto"));
+            if let Some(kv) = &c.kv {
+                asked["kv"] = json!(kv);
+            }
+        }
+        Some(asked)
     }
 
     /// What the running process's load runs with: only for the process and the start it was asked of.
@@ -3157,14 +3285,40 @@ impl Supervisor {
     /// it. Nothing is verified here.
     fn artifact_of(i: &Inst) -> Option<Value> {
         i.child.as_ref()?;
-        let path = if i.serves_local { i.p.local_override.as_ref()?["file"].clone() } else { json!(i.profile.as_ref()?.model_path()) };
+        let path = match (&i.fetched, i.serves_local) {
+            (_, true) => i.p.local_override.as_ref()?["file"].clone(),
+            (Some(f), false) => f["path"].clone(),
+            (None, false) => json!(i.profile.as_ref()?.model_path()),
+        };
         let prov = i.effective.as_ref().filter(|e| i.p.pid == Some(e.pid) && i.p.started_at == e.started_at).and_then(|e| match &e.prov {
             Prov::Done(v) => Some(v.clone()),
             _ => None,
         });
         let state = prov.as_ref().and_then(|v| v["sha256_state"].as_str().map(str::to_owned)).unwrap_or_else(|| "unknown".into());
         let digest = prov.as_ref().map_or(Value::Null, |v| v["sha256"].clone());
-        Some(json!({"path": path, "size_bytes": i.model_size_bytes, "sha256": digest, "sha256_state": state, "check": "none"}))
+        // The trust word: Runner's verdict on the signature at load, once provenance has answered. Nothing here
+        // checks a file itself.
+        // A fetch whose every part matched the Hub's digest shows that the download is whole, not who made it.
+        let fetched = i.fetched.as_ref().filter(|_| !i.serves_local);
+        let hub = fetched.is_some_and(|f| f["check"] == "sha256");
+        let check = match prov.as_ref().map(|v| v["signature"].as_str()) {
+            Some(Some("verified")) => "signed",
+            _ if hub => "hub_sha256",
+            None => "unknown",
+            Some(Some("unverified")) => "signature_unverified",
+            Some(_) => "none",
+        };
+        let mut a = json!({"path": path, "size_bytes": i.model_size_bytes, "sha256": digest, "sha256_state": state, "check": check});
+        if let Some(f) = fetched {
+            let files: Vec<Value> = f["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| json!({"name": p["name"], "size_bytes": p["size_bytes"], "sha256": p["sha256"], "check": p["check"]}))
+                .collect();
+            a["fetched"] = json!({"model": f["model"], "revision": f["revision"], "check": f["check"], "files": files});
+        }
+        Some(a)
     }
 
     /// Resolve once for a launch. Changing the role later has no effect on a connection already given out.
@@ -3245,6 +3399,7 @@ impl Supervisor {
                 answer["instance_id"] = json!(i.p.instance_id);
                 answer["target"] = json!({"model":i.p.resident_model,"context":i.p.context,"slots":i.p.slots,
                     "load_generation":i.load_generation,"started_at":i.p.started_at,"tool_protocol":i.tool_protocol});
+                asked_of_harness(&mut answer, i.profile.as_ref());
                 return Ok(answer);
             }
             i.p.name.clone()
@@ -3261,6 +3416,7 @@ impl Supervisor {
         let op = self.start_locked(&mut st, &name, Some(&profile), None, by)?;
         answer["instance_id"] = json!(op.target);
         answer["wait"] = json!(op.operation_id);
+        asked_of_harness(&mut answer, Profile::load(&self.paths.profiles(), &profile).ok().as_ref());
         Ok(answer)
     }
 
@@ -4148,6 +4304,33 @@ impl Supervisor {
         })
     }
 
+    /// Which options the selected Runner and the model offer a saved profile or a draft of one, without holding the
+    /// supervisor lock while Runner answers. A draft is read as a save reads it, and is not written.
+    pub fn profile_options(&self, ask: crate::fit::OptionsAsk) -> Result<Value, ApiError> {
+        self.profile_options_until(ask, &|| false)
+    }
+
+    pub(crate) fn profile_options_until(&self, ask: crate::fit::OptionsAsk, cancel: &dyn Fn() -> bool) -> Result<Value, ApiError> {
+        self.lock().open()?;
+        let (profile, revision) = match (ask.profile_id, ask.profile) {
+            (Some(id), None) => {
+                let p = Profile::load(&self.paths.profiles(), &id)?;
+                let r = p.revision;
+                (p, Some(r))
+            }
+            (None, Some(doc)) => {
+                let id = doc
+                    .get("profile_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| crate::profile::plain_name(s))
+                    .ok_or_else(|| ApiError::new(Code::ProfileInvalid, "profile_id: a draft names one").with("field", "profile_id"))?;
+                (Profile::parse(id, &doc.to_string())?, None)
+            }
+            _ => return Err(ApiError::new(Code::InvalidRequest, "give profile_id of a saved profile, or profile, a draft of one")),
+        };
+        crate::fit::options(&self.paths, self.env(), &self.limits, &profile, revision, &|| cancel() || self.is_over())
+    }
+
     /// List cached models via the selected Runner without holding the supervisor lock while waiting.
     pub fn inventory_list(&self, digests: bool) -> Result<Value, ApiError> {
         self.lock().open()?;
@@ -4156,13 +4339,17 @@ impl Supervisor {
 
     /// Check whether an existing local-file profile fits on this machine without holding the supervisor lock while waiting.
     pub fn fit_check(&self, profile_id: &str) -> Result<Value, ApiError> {
+        self.fit_check_until(profile_id, &|| false)
+    }
+
+    pub(crate) fn fit_check_until(&self, profile_id: &str, cancel: &dyn Fn() -> bool) -> Result<Value, ApiError> {
         let running = {
             let st = self.lock();
             st.open()?;
             st.instances.iter().filter(|i| i.running()).map(|i| i.p.instance_id.clone()).collect()
         };
         let profile = Profile::load(&self.paths.profiles(), profile_id)?;
-        crate::fit::check_profile(&self.paths, self.env(), &self.limits, &profile, running)
+        crate::fit::check_profile(&self.paths, self.env(), &self.limits, &profile, running, &|| cancel() || self.is_over())
     }
 
     /// Check whether a model on the Hub fits on this computer, from its header, before it is fetched. Ends when
@@ -5220,6 +5407,11 @@ impl Supervisor {
     /// Fetch a model into Runner's cache with `runner --pull`, held to the revision its accepted fit read and, when
     /// given, to the files it named. Only this asks for a pull: a fit never does.
     pub fn pull(self: &Arc<Self>, model: &str, revision: &str, files: Option<Vec<String>>) -> Result<Operation, ApiError> {
+        self.pull_for(model, revision, files, false)
+    }
+
+    /// A pull, for a person or for a start that waits for it. The same pull that runs is joined.
+    fn pull_for(self: &Arc<Self>, model: &str, revision: &str, files: Option<Vec<String>>, start: bool) -> Result<Operation, ApiError> {
         let spec = crate::hub::parse_spec(model)?;
         if !crate::hub::is_revision(revision) {
             let why = "revision: a pull is held to the revision its fit read, 40 hex as the fit's question names it";
@@ -5238,8 +5430,13 @@ impl Supervisor {
         // its Runner: its phase is over only when its worker is.
         let asked = (revision.clone(), files.clone());
         let of_repo = |t: &str| t.split(':').next().is_some_and(|r| r.eq_ignore_ascii_case(&spec.repo));
-        if let Some(o) = st.operations.iter().find(|o| o.p.kind == Kind::Pull && !o.p.phase.over() && of_repo(&o.p.target)) {
+        if let Some(o) = st.operations.iter_mut().find(|o| o.p.kind == Kind::Pull && !o.p.phase.over() && of_repo(&o.p.target)) {
             if !o.cancel && o.p.target == target && o.pinned.as_ref() == Some(&asked) {
+                if start {
+                    o.waiters += 1;
+                } else {
+                    o.for_starts = false;
+                }
                 return Ok(o.p.clone());
             }
             let why = if o.cancel {
@@ -5252,6 +5449,7 @@ impl Supervisor {
         let p = self.enlist(&mut st, Kind::Pull, target, false);
         if let Some(o) = st.op(&p.operation_id) {
             o.pinned = Some(asked);
+            (o.waiters, o.for_starts) = (usize::from(start), start);
         }
         drop(st);
         self.changed.notify_all();
@@ -5271,6 +5469,60 @@ impl Supervisor {
             me.close(&mut st, &id, ended);
         });
         Ok(p)
+    }
+
+    /// The file a start of a Hub profile serves when it is not here: fetched by the pull that its accepted fit
+    /// pins, or by the same one another start or a person began. The start shows the pull's progress meanwhile. A
+    /// cancel of the start leaves the pull to whoever else waits for it, and takes back one that only starts asked
+    /// for when no other start waits.
+    fn fetch_for_start(self: &Arc<Self>, op: &str, target: &str, revision: &str, files: Vec<String>) -> Result<Value, ApiError> {
+        let pull = self.pull_for(target, revision, Some(files), true)?;
+        let id = pull.operation_id;
+        let mut st = self.lock();
+        st.phase(op, Phase::Fetching);
+        if let Some(o) = st.op(op) {
+            o.p.waiting_for = vec![id.clone()];
+        }
+        self.changed.notify_all();
+        let leave = |st: &mut St, cancel: bool| {
+            if let Some(o) = st.op(&id) {
+                o.waiters = o.waiters.saturating_sub(1);
+                if cancel && o.waiters == 0 && o.for_starts && !o.p.phase.over() {
+                    o.cancel = true;
+                }
+            }
+            if let Some(o) = st.op(op) {
+                o.p.waiting_for.clear();
+            }
+        };
+        loop {
+            let seen = st.op(&id).map(|o| (o.p.phase, o.p.progress, o.p.result.clone(), o.p.error.clone()));
+            match seen {
+                None => {
+                    leave(&mut st, false);
+                    return Err(ApiError::new(Code::Internal, "the fetch ended, and what it found is no longer kept. Start it again"));
+                }
+                Some((phase, _, result, error)) if phase.over() => {
+                    leave(&mut st, false);
+                    return match (phase, result) {
+                        (Phase::Done, Some(r)) => Ok(r),
+                        _ => Err(error.unwrap_or_else(|| ApiError::new(Code::DownloadFailed, "the fetch ended without the model"))),
+                    };
+                }
+                Some((_, progress, ..)) => {
+                    if st.cancelled(op) {
+                        leave(&mut st, true);
+                        drop(st);
+                        self.changed.notify_all();
+                        return Err(cancelled());
+                    }
+                    if let Some(o) = st.op(op) {
+                        o.p.progress = progress;
+                    }
+                }
+            }
+            st = self.wait(st, Duration::from_millis(200));
+        }
     }
 
     fn pulled(

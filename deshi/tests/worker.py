@@ -708,8 +708,14 @@ print(json.dumps(dict(type='tool_execution_end' if pi else 'tool_result', conten
                '--runner-revision', 'test', '--deshi', str(self.root / 'deshi'),
                '--model', MODEL, '--out', str(out), '--rounds', '1', '--task', 'single-edit']
         for enabled in (False, True):
-            proc = subprocess.run(cmd + (['--capture-local'] if enabled else []), env=env,
-                                  cwd=self.root, capture_output=True, text=True, timeout=15)
+            try:
+                proc = subprocess.run(cmd + (['--capture-local'] if enabled else []), env=env,
+                                      cwd=self.root, capture_output=True, text=True, timeout=15)
+            except subprocess.TimeoutExpired as late:
+                # What it had said shows how far it got: its begin and end lines time each trial.
+                said = '\n'.join((s.decode(errors='replace') if isinstance(s, bytes) else s or '')[-1500:]
+                                 for s in (late.stdout, late.stderr))
+                self.fail(f'compare-workers had not ended after 15 s, capture {enabled}; it had said:\n{said}')
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(folder.exists(), enabled)
             self.assertNotIn('private', out.read_text() + proc.stdout + proc.stderr)

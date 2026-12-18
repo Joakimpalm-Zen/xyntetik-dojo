@@ -15,7 +15,7 @@ enum RunnerSettings {
     }
 
     struct Asked: Decodable, Sendable {
-        let source: String?
+        let source, context_mode: String?
         let context, slots, kv, gpu: Value?
     }
     struct Effective: Decodable, Sendable {
@@ -37,7 +37,7 @@ enum RunnerSettings {
         let asked, effective, reason: Value?
     }
     struct Artifact: Decodable, Sendable {
-        let path, sha256, sha256_state: String?
+        let path, sha256, sha256_state, check: String?
         let size_bytes: UInt64?
     }
 
@@ -64,8 +64,12 @@ enum RunnerSettings {
         var shown = Set<String>()
         func pair(_ key: String, _ left: String?, _ right: String?) {
             guard shown.insert(key).inserted else { return }
+            var requested = left ?? "Default"
+            if key == "context", asked?.context_mode == "auto" {
+                requested = left.map { "Auto (" + $0 + ")" } ?? "Auto"
+            }
             rows.append(Group(names[key] ?? RunnerControl.shown(key),
-                              comparison: .init(requested: left ?? "Default", loaded: right ?? unknown)))
+                              comparison: .init(requested: requested, loaded: right ?? unknown)))
         }
         rows.append(Group("Setting", comparison: .init(requested: "Requested", loaded: "Loaded", heading: true)))
         if let e {
@@ -116,6 +120,13 @@ enum RunnerSettings {
         if let artifact {
             fact("Model", artifact.path.map(RunnerControl.shown))
             fact("File size", artifact.size_bytes.map { String($0) + " bytes" })
+            switch artifact.check {
+            case "hub_sha256": fact("Download", "All files matched the Hub SHA-256 digests")
+            case "signed": fact("Model signature", "Verified by Runner")
+            case "signature_unverified": fact("Model signature", "Not verified")
+            case "none": fact("Model signature", "No check reported")
+            default: fact("Model signature", unknown)
+            }
             switch artifact.sha256_state {
             case "done":
                 fact("Reported SHA-256", digest(artifact.sha256) ?? unknown)

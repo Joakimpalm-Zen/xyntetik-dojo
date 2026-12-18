@@ -4,8 +4,7 @@ Dojo's control plane for managed [Runners](https://github.com/Joakimpalm-Zen/xyn
 for each user, which starts, watches and stops Runner processes, and a command line that talks to it. A desktop with this helper beside its executable can inspect the supervisor without starting it.
 The controller keeps its records under `~/.dojo/runner-control`. Existing Runner pane settings stay in `~/.dojo/runner`.
 
-It manages Runners on this machine. Not here yet: fetching a model, automatic context, and a warning when the GPU is
-lost.
+It manages Runners on this machine. Use `dojo runner` for the same commands in an installed Dojo suite.
 
 ```sh
 cargo build --release --locked
@@ -26,6 +25,21 @@ The smallest profile:
 ```json
 {"schema": "dojo.runner.profile.v1", "profile_id": "small", "model": {"path": "/models/small.gguf"}}
 ```
+
+Save the document with `dojo-runner profile save small.json`. Use `dojo-runner profile options small` to see which
+settings the selected Runner and model can use, then `dojo-runner fit --profile small` to check memory.
+Add `"server": {"context": {"mode": "auto"}}` to have Runner estimate a context at each start. The controller tries
+262144, 131072, 65536, 32768 and 16384 tokens, skipping sizes above the trained limit. If the limit is smaller,
+it tries that limit. When no size fits, the smallest choice carries a warning that the model may page.
+Available memory can change between the preview and the start.
+
+To allow a download at startup, first run `dojo-runner fit owner/repository:TAG --json`. Review the selection and
+space needed. Set `model.source` to `"hub"`, `model.repo` to `"owner/repository"` and `model.tag` to the chosen tag.
+Copy the full `result.question.revision` and `result.question.files` into `model.revision` and `model.files`.
+Set `model.path` to null to use the download. An existing local path takes precedence. The controller refuses
+to start a download that only passed a size check. A changed revision or file selection requires a new fit.
+Runner can leave partial files in its cache. A digest match checks the download. Model signatures are checked
+separately.
 
 A start uses the newest installed Runner, else `runner` on the login shell's PATH; `version select` chooses another.
 Runner 1.25.0 is the oldest it works with.

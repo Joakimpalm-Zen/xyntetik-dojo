@@ -15,9 +15,16 @@ import Testing
     static let codexFooter = ["GPT-6.1-Sol high · ~/project · 5h 99% left · weekly 56% left", "? for shortcuts"]
 
     private static func seconds(_ work: () -> Void) -> TimeInterval {
-        let began = Date()
+        // This work is synchronous. Count only the time this thread ran, so
+        // another test taking the CPU cannot turn a cheap read into a slow one.
+        func now() -> TimeInterval {
+            var time = timespec()
+            precondition(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) == 0)
+            return Double(time.tv_sec) + Double(time.tv_nsec) / 1_000_000_000
+        }
+        let began = now()
         work()
-        return Date().timeIntervalSince(began)
+        return now() - began
     }
 
     /// Reading a usage line costs less than building one of its patterns. Both are timed here, one after

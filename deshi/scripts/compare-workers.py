@@ -412,7 +412,8 @@ def main():
                   suite_sha256=hashlib.sha256(suite).hexdigest(), results=rows)
     with ThreadingHTTPServer(('127.0.0.1', 0), Relay) as relay:
         relay.runner_port = args.port
-        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        # A short poll: shutdown waits for the next one, half a second by default, at the end of every run.
+        threading.Thread(target=relay.serve_forever, args=(0.05,), daemon=True).start()
         for i in range(args.rounds):
             for task in tasks:
                 for client in (['pi', 'deshi'] if i % 2 == 0 else ['deshi', 'pi']):

@@ -3,7 +3,7 @@
 //! here reaches the real Hub, a real cache or a real model: a pull writes into a cache of the test's own.
 mod common;
 use common::*;
-use dojo_runner::contract::{Code, Kind, Operation, Phase};
+use dojo_runner::contract::{Code, Kind, Operation, Phase, StartedBy};
 use dojo_runner::fit::Ask;
 use dojo_runner::hub::Hub;
 use dojo_runner::supervisor::Supervisor;
@@ -459,13 +459,20 @@ fn settings_are_a_profiles_and_what_a_start_cannot_do_is_refused() {
     // Their defaults ask for nothing.
     let plain = s.fit_model(&ask(json!({"model": "o/m", "cpu_moe": null, "inkling2_cuda": false})), &|| false).unwrap();
     assert_eq!(plain["fit"]["args"].as_array().unwrap().len(), 6, "{plain}");
+    // The expert banks and Inkling 2's CUDA switch: words and a variable, as a start has them.
+    let moe = s.fit_model(&ask(json!({"model": "o/m", "cpu_moe": "auto", "inkling2_cuda": true})), &|| false).unwrap();
+    let args: Vec<&str> = moe["fit"]["args"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(args[6..], ["--cpu-moe", "auto"], "{args:?}");
+    assert_eq!(moe["fit"]["inkling2_cuda"], json!("1"), "the fit runs in the start's environment");
+    assert_eq!(plain["fit"]["inkling2_cuda"], Value::Null);
     let asked = hub.seen().len();
 
     for (params, field) in [
         (json!({"model": "o/m", "context": "auto"}), "context"),
         (json!({"model": "o/m", "context": "long"}), "context"),
         (json!({"model": "o/m", "cpu_moe": true}), "cpu_moe"),
-        (json!({"model": "o/m", "inkling2_cuda": true}), "inkling2_cuda"),
+        (json!({"model": "o/m", "inkling2_cuda": "yes"}), "inkling2_cuda"),
+        (json!({"model": "o/m", "cpu_moe": 0}), "cpu_moe"),
         (json!({"model": "o/m", "kv": "q2"}), "kv"),
         (json!({"model": "o/m", "slots": 0}), "slots"),
         (json!({"model": "o/m", "gpu": "half"}), "gpu"),
@@ -923,4 +930,213 @@ fn a_shutdown_ends_a_stalled_pull_with_its_runner_and_child() {
         assert!(!alive(runner), "Runner {runner} runs on after the shutdown");
         until("the child is gone", Duration::from_secs(5), || !alive(child));
     }
+}
+
+#[test]
+fn closing_the_client_ends_both_kinds_of_automatic_profile_preview() {
+    let h = Home::new();
+    let model = h.profile("slow", json!({"fit_ms": 4000}), json!({"context": {"mode": "auto"}}));
+    guard::clear(h.dir.path());
+    let outside = h.outside();
+    let only = dojo_runner::server::only_one(&h.paths).unwrap().expect("free lock");
+    let s = Supervisor::new(h.paths.clone(), DOJO_RUNNER.into(), h.limits.clone(), outside);
+    let _ends = Ends(s.clone());
+    let (bg, paths) = (s.clone(), h.paths.clone());
+    std::thread::spawn(move || {
+        let _ = dojo_runner::server::serve(bg, &paths, only);
+    });
+    until("socket answers", Duration::from_secs(5), || dojo_runner::client::Client::find(&h.paths).ok().flatten().is_some());
+    let me = std::process::id().to_string();
+    let path = model.display().to_string();
+    let asking = || children(&me).into_iter().any(|(_, c)| c.contains("--info fit") && c.contains(&path));
+    let mut late = vec![];
+    for op in ["fit.check", "profile.options"] {
+        let mut raw = UnixStream::connect(h.paths.socket()).unwrap();
+        request(&mut raw, json!({"id": "p", "op": op, "params": {"profile_id": "slow"}}));
+        until("the fit starts", Duration::from_secs(10), &asking);
+        drop(raw);
+        let began = std::time::Instant::now();
+        until("the fit ends", Duration::from_secs(10), || !asking());
+        if began.elapsed() >= Duration::from_secs(2) {
+            late.push(op);
+        }
+    }
+    assert!(late.is_empty(), "still running after disconnect: {late:?}");
+}
+
+// ------------------------------------------------------------ fetched at a start
+
+/// A profile of a model from the Hub, held to its accepted fit, with no file yet.
+fn hub_profile(s: &Arc<Supervisor>, id: &str, repo: &str, fit: &Value) {
+    let model = json!({"source": "hub", "repo": repo, "tag": "Q4", "revision": fit["question"]["revision"], "files": fit["question"]["files"], "path": null});
+    let profile = json!({"schema": "dojo.runner.profile.v1", "profile_id": id, "model": model, "server": {}});
+    s.profile_request(dojo_runner::profiles::Request::Save { profile, base_revision: None }).unwrap();
+}
+
+/// Waits for an operation's end, and says whether it was seen fetching on the way.
+fn ended(s: &Arc<Supervisor>, id: &str) -> (Operation, bool) {
+    let mut fetching = false;
+    loop {
+        let o = s.operation(id, false).unwrap();
+        fetching |= o.phase == Phase::Fetching;
+        if o.phase.over() {
+            return (o, fetching);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn fetching(s: &Arc<Supervisor>, id: &str) -> String {
+    let mut pull = String::new();
+    for _ in 0..500 {
+        let o = s.operation(id, false).unwrap();
+        if o.phase == Phase::Fetching
+            && let Some(p) = o.waiting_for.first()
+        {
+            pull = p.clone();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!pull.is_empty(), "{id} never fetched");
+    pull
+}
+
+/// A start of a Hub profile whose file is not here fetches it, held to the revision and the files of its accepted
+/// fit, and serves the file Runner put in its cache. The download is said to be whole, by the Hub's digests.
+#[test]
+fn a_hub_profiles_file_is_fetched_at_its_start_held_to_its_fit_and_served_from_there() {
+    let hub = StandIn::new();
+    let sizes = [3 * MIB, MIB];
+    let names = split_model(&hub, &sizes, true);
+    let (_h, s, _ends, cache) = pulling(&hub, &instructions(&names, &sizes, 20));
+    let fit = s.fit_model(&ask(json!({"model": "o/m:Q4"})), &|| false).unwrap();
+    hub_profile(&s, "hubbed", "o/m", &fit);
+    let op = s.start("hubbed", Some("hubbed"), None, StartedBy::Cli).unwrap();
+    let (end, was_fetching) = ended(&s, &op.operation_id);
+    assert_eq!(end.phase, Phase::Done, "{:?}", end.error);
+    assert!(was_fetching, "the start shows its fetch");
+    assert_eq!(ran(&cache).unwrap()["args"], json!(["--pull", "o/m:Q4", "--json"]));
+    let first = cache.join("o--m/Q4/M-Q4-00001-of-00002.gguf");
+    let given = std::fs::read_to_string(format!("{}.env", first.display())).unwrap();
+    assert!(given.contains(&format!("-m {}", first.display())), "{given}");
+    let v = serde_json::to_value(s.instances().unwrap().into_iter().find(|i| i.name == "hubbed").unwrap()).unwrap();
+    let a = &v["artifact"];
+    assert_eq!((&a["path"], &a["check"]), (&json!(first), &json!("hub_sha256")), "{v}");
+    assert_eq!((&a["fetched"]["revision"], &a["fetched"]["check"]), (&json!(REV), &json!("sha256")));
+    assert!(a["fetched"]["files"].as_array().unwrap().iter().all(|f| f["check"] == "sha256" && f.get("path").is_none()), "{a}");
+    assert!(!v.to_string().contains("stand-in-token"));
+    assert!(v["restart_needed"].as_array().unwrap().is_empty(), "the profile is as it was started: {v}");
+    // Started again while every part is as the fetch left it: nothing is fetched, and nothing asked of the Hub.
+    std::fs::remove_file(cache.join(".fake-pull-ran")).unwrap();
+    let asked = hub.seen().len();
+    let op = s.stop(Kind::Restart, "hubbed", true, None).unwrap();
+    assert_eq!(ended(&s, &op.operation_id).0.phase, Phase::Done);
+    assert!(ran(&cache).is_none(), "a fetch whose parts are as they were is not made again");
+    assert_eq!(hub.seen().len(), asked);
+    let v = serde_json::to_value(s.instances().unwrap().into_iter().find(|i| i.name == "hubbed").unwrap()).unwrap();
+    assert_eq!(v["artifact"]["check"], json!("hub_sha256"));
+    // A part that changed since is fetched again, which Runner checks against the Hub's digest.
+    let second = cache.join("o--m/Q4/M-Q4-00002-of-00002.gguf");
+    // A replacement may have the original size and modification time, as with a restored backup.
+    let before = std::fs::metadata(&second).unwrap();
+    let replacement = second.with_extension("other");
+    let file = std::fs::File::create(&replacement).unwrap();
+    file.set_len(before.len()).unwrap();
+    file.set_modified(before.modified().unwrap()).unwrap();
+    drop(file);
+    std::fs::rename(replacement, &second).unwrap();
+    let op = s.stop(Kind::Restart, "hubbed", true, None).unwrap();
+    assert_eq!(ended(&s, &op.operation_id).0.phase, Phase::Done);
+    assert!(ran(&cache).is_some(), "a part changed: fetched again");
+}
+
+/// Two starts that need the same file wait for one fetch. One that is cancelled leaves it to the other; a fetch
+/// that only a cancelled start waited for is taken back, and one that a person asked for is not.
+#[test]
+fn starts_share_one_fetch_and_a_cancel_takes_back_only_what_nobody_else_waits_for() {
+    let hub = StandIn::new();
+    let sizes = [3 * MIB, MIB];
+    let names = split_model(&hub, &sizes, true);
+    let (_h, s, _ends, _cache) = pulling(&hub, &instructions(&names, &sizes, 150));
+    let fit = s.fit_model(&ask(json!({"model": "o/m:Q4"})), &|| false).unwrap();
+    hub_profile(&s, "shared", "o/m", &fit);
+    let a = s.start("a", Some("shared"), None, StartedBy::Cli).unwrap();
+    let b = s.start("b", Some("shared"), None, StartedBy::Cli).unwrap();
+    let pull = fetching(&s, &a.operation_id);
+    assert_eq!(fetching(&s, &b.operation_id), pull, "one fetch for both");
+    s.cancel(&a.operation_id).unwrap();
+    assert_eq!(ended(&s, &a.operation_id).0.error.map(|e| e.code), Some(Code::Cancelled));
+    let (end, _) = ended(&s, &b.operation_id);
+    assert_eq!(end.phase, Phase::Done, "{:?}", end.error);
+    assert_eq!(s.operation(&pull, false).unwrap().phase, Phase::Done);
+
+    // Alone, the start's cancel takes its fetch back.
+    hub_profile(&s, "alone", "o/n", &fit);
+    let c = s.start("c", Some("alone"), None, StartedBy::Cli).unwrap();
+    let pull = fetching(&s, &c.operation_id);
+    s.cancel(&c.operation_id).unwrap();
+    assert_eq!(ended(&s, &c.operation_id).0.error.map(|e| e.code), Some(Code::Cancelled));
+    let (taken, _) = ended(&s, &pull);
+    assert_eq!(taken.error.map(|e| e.code), Some(Code::Cancelled), "{:?}", taken.phase);
+
+    // A fetch a person asked for goes on.
+    hub_profile(&s, "asked", "o/k", &fit);
+    let files: Vec<String> = serde_json::from_value(fit["question"]["files"].clone()).unwrap();
+    let person = s.pull("o/k:Q4", REV, Some(files)).unwrap();
+    let d = s.start("d", Some("asked"), None, StartedBy::Cli).unwrap();
+    assert_eq!(fetching(&s, &d.operation_id), person.operation_id);
+    s.cancel(&d.operation_id).unwrap();
+    assert_eq!(ended(&s, &d.operation_id).0.error.map(|e| e.code), Some(Code::Cancelled));
+    assert_eq!(ended(&s, &person.operation_id).0.phase, Phase::Done);
+}
+
+/// A fetch that held a part to its size only, as the Hub gives no digest for it, starts nothing, and says where
+/// the file is.
+#[test]
+fn a_fetch_held_to_sizes_only_starts_nothing() {
+    let hub = StandIn::new();
+    let sizes = [MIB];
+    let names = split_model(&hub, &sizes, false);
+    let (_h, s, _ends, cache) = pulling(&hub, &instructions(&names, &sizes, 0));
+    let fit = s.fit_model(&ask(json!({"model": "o/m:Q4"})), &|| false).unwrap();
+    hub_profile(&s, "sized", "o/m", &fit);
+    let op = s.start("sized", Some("sized"), None, StartedBy::Cli).unwrap();
+    let (end, _) = ended(&s, &op.operation_id);
+    let (phase, code, message) = error(&end);
+    assert_eq!((phase, code), (Phase::Failed, Code::ModelUnverified), "{message}");
+    let file = cache.join("o--m/Q4/M-Q4-00001-of-00001.gguf");
+    assert!(message.contains(&file.display().to_string()) && message.contains("sizes only"), "{message}");
+    assert!(file.is_file() && !std::path::Path::new(&format!("{}.env", file.display())).exists(), "fetched, and never served");
+}
+
+/// A profile that is not from the Hub, or has no accepted fit, never reaches the network: a file that is not
+/// there is the start's refusal. A Hub that moved since the fit stops the fetch before Runner runs.
+#[test]
+fn only_a_hub_profile_with_its_fit_fetches_and_a_hub_that_moved_stops_it() {
+    let hub = StandIn::new();
+    let sizes = [MIB];
+    let names = split_model(&hub, &sizes, true);
+    let (h, s, _ends, cache) = pulling(&hub, &instructions(&names, &sizes, 0));
+    let gone = h.dir.path().join("gone.gguf");
+    for (id, model) in [
+        ("local", json!({"source": "local", "path": gone})),
+        ("plain", json!({"path": gone})),
+        ("unpinned", json!({"source": "hub", "repo": "o/m", "tag": "Q4", "path": gone})),
+    ] {
+        let profile = json!({"schema": "dojo.runner.profile.v1", "profile_id": id, "model": model, "server": {}});
+        s.profile_request(dojo_runner::profiles::Request::Save { profile, base_revision: None }).unwrap();
+        let op = s.start(id, Some(id), None, StartedBy::Cli).unwrap();
+        assert_eq!(error(&ended(&s, &op.operation_id).0).1, Code::ModelNotFound, "{id}");
+    }
+    assert!(hub.seen().is_empty(), "nothing asked of the Hub: {:?}", hub.seen());
+    assert!(ran(&cache).is_none());
+
+    let fit = s.fit_model(&ask(json!({"model": "o/m:Q4"})), &|| false).unwrap();
+    hub_profile(&s, "moved", "o/m", &fit);
+    hub.state.lock().unwrap().sha = "f".repeat(40);
+    let op = s.start("moved", Some("moved"), None, StartedBy::Cli).unwrap();
+    let (phase, code, message) = error(&ended(&s, &op.operation_id).0);
+    assert_eq!((phase, code), (Phase::Failed, Code::ModelChanged), "{message}");
+    assert!(ran(&cache).is_none(), "Runner was not run");
 }

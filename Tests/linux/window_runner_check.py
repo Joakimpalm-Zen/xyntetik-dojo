@@ -89,8 +89,8 @@ def wait_for(path, what, said, seconds=15):
 
 
 def start(dojo, env, display, ours, port):
-    shown = subprocess.Popen([dojo], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             env=dict(env, DISPLAY=display, GDK_BACKEND="x11", GSK_RENDERER="cairo",
+    shown = subprocess.Popen([dojo], stdout=subprocess.DEVNULL,
+                             env=dict(env, DISPLAY=display, GDK_BACKEND="x11", GSK_RENDERER="cairo", G_DEBUG="fatal-criticals",
                                       DBUS_SESSION_BUS_ADDRESS="disabled:", GTK_A11Y="none", GIO_USE_VFS="local",
                                       GTK_IM_MODULE="gtk-im-context-simple", DOJO_SMOKE="1", DOJO_SMOKE_DRIVEN="1",
                                       DOJO_PORT=port, DOJO_TEST_STATE=ours))
@@ -419,8 +419,28 @@ def managing(dojo, env, display, folder, hands, port):
                 reply("profile.get", dict(profile_id="example"), profile)
                 hands.click(place(ours, "runnerContext", "context field missing"))
                 hands.type("8192")
+                hands.click(place(ours, "runnerMore", "placement page missing"))
+                hands.click(place(ours, "runnerCPU", "no CPU expert field"))
+                hands.type("auto")
+                hands.click(place(ours, "runnerOptions", "no draft check"))
+                profile["server"].update(context=dict(mode="fixed", tokens=8192), gpu=dict(mode="auto"), cpu_moe="auto")
+                probe, _ = server.accept()
+                probe.settimeout(4)
+                main = client, stream
+                with probe, probe.makefile("rb") as reader:
+                    client, stream = probe, reader
+                    reply("desktop.hello", {}, {})
+                    reply("profile.options", dict(profile=profile),
+                          dict(fields=[dict(field="server.inkling2_cuda", available="no", reason="Different model")],
+                               problems=[], fit_answer="fits"))
+                    if json.loads(stream.readline())["op"] != "desktop.quit":
+                        failed("draft check kept the probe open")
+                client, stream = main
+                wait_for(ours, lambda s: "Last check · fit fits · nothing saved" in s["runnerGroups"],
+                         "no answer for the unsaved draft")
+                hands.click(place(ours, "runnerBack", "no way back to context"))
+                place(ours, "runnerContext", "context page did not return")
                 hands.click(place(ours, "runnerSave", "no Save button"))
-                profile["server"].update(context=dict(mode="fixed", tokens=8192), gpu=dict(mode="auto"))
                 reply("profile.save", dict(base_revision=7, profile=profile), dict(profile, revision=8))
                 menu(6, dict(profile_id="example"))
                 wait_for(ours, lambda s: any(row.startswith("Saved example.") for row in s["runnerGroups"]),
@@ -483,10 +503,12 @@ def managing(dojo, env, display, folder, hands, port):
                          "installation progress missing")
                 print("%s: Versions listed the size and checks before the requested install and displayed progress" % NAME)
                 hands.click(place(ours, "runnerManage", "update controls missing"))
-                settings = dict(managed, started_by="desktop", started_at="first", pid=42,
+                settings = dict(managed, started_by="desktop", started_at="first", pid=42, warnings=["context_may_page"],
                                 asked=dict(source="profile", context=8192, slots=2, kv="q8", gpu="auto"))
                 reply("status", {}, dict(instances=[settings]))
                 reply("profile.list", {}, dict(profiles=[]))
+                wait_for(ours, lambda s: any("may page" in row for row in s["runnerGroups"]),
+                         "the context fallback warning was lost")
                 hands.click(place(ours, "runnerSettings", "loaded settings control missing"))
                 loaded = dict(settings, effective=dict(started_at="first", pid=42, context=4096, slots=2,
                               device="Local GPU", provenance="done"), differences=[dict(field="context",

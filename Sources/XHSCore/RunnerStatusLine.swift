@@ -550,11 +550,6 @@ struct RunnerStatusState: RunnerWatch, Sendable {
         endpoint: Endpoint?,
         activeOp: Operation?
     ) -> (String, String) {
-        if let server {
-            let msg = server.server.condition.message
-            let code = server.condition.code ?? inferCode(from: msg)
-            return (code, msg)
-        }
         if let instance {
             if ["draining", "stopping"].contains(instance.state) || ["draining", "waiting"].contains(activeOp?.phase ?? "") {
                 return ("draining", "Draining")
@@ -563,7 +558,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
                 return ("paused", "Paused")
             }
             switch instance.state {
-            case "serving": return ("idle", "Ready")
+            case "serving": break
             case "unloaded": return ("unloaded", "Unloaded")
             case "starting", "loading": return ("loading", "Loading")
             case "failed": return ("failed", "Failed")
@@ -571,6 +566,16 @@ struct RunnerStatusState: RunnerWatch, Sendable {
             default: return (instance.state, instance.state.capitalized)
             }
         }
+        // A watch sends the instance, its operation and telemetry separately. The last sample
+        // can still say Ready during a drain or Paused after a resume.
+        if let server {
+            let msg = server.server.condition.message
+            let code = server.condition.code ?? inferCode(from: msg)
+            if instance == nil || !["paused", "stopped", "failed", "draining", "unloaded", "loading"].contains(code) {
+                return (code, msg)
+            }
+        }
+        if instance != nil { return ("idle", "Ready") }
         if let endpoint {
             return endpoint.reachable ? ("idle", "Ready") : ("not_answering", "Runner does not answer")
         }
@@ -771,6 +776,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
         }
         let shownName = RunnerControl.shown(instance.name)
         if instance.pause != nil {
+            guard instance.state == "stopped" else { return nil }
             return .init(kind: .resume, title: "Resume", instanceID: instance.instance_id,
                          detail: "Resume \(shownName)")
         }

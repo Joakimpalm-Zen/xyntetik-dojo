@@ -480,22 +480,26 @@ struct RunnerRows: View {
                                 }
                                 .frame(height: 8)
                             }
-                            ForEach(group.form?.fields ?? [], id: \.key) { field in
+                            ForEach(group.form?.visibleFields ?? [], id: \.key) { field in
                                 HStack {
                                     Text(verbatim: field.label).frame(width: 260, alignment: .leading)
                                     TextField(field.label, text: Binding(
                                         get: { model.runnerValues[field.key] ?? field.value },
                                         set: { model.runnerValues[field.key] = $0 }
                                     )).labelsHidden()
-                                    if field.key == "path" {
+                                    if field.file {
                                         Button("Browse…") {
                                             let panel = NSOpenPanel()
-                                            panel.title = "Choose a local GGUF"
+                                            panel.title = "Choose a local file"
                                             if panel.runModal() == .OK, let url = panel.url {
                                                 model.runnerValues[field.key] = url.path
                                             }
                                         }.buttonStyle(.quiet)
                                     }
+                                }
+                                .disabled(field.disabledReason != nil)
+                                if let reason = field.disabledReason {
+                                    Text(verbatim: reason).foregroundStyle(.secondary)
                                 }
                             }
                             if !group.actions.isEmpty {
@@ -786,6 +790,10 @@ struct PaneCell: View {
                     Text("unrestricted").foregroundStyle(Color(Theme.coralInk)).fixedSize()
                         .help(item.kind == .pi ? "pi has no permission prompts: it runs its tools without asking"
                                                : "Opened with Skip permission prompts: the agent acts without asking first")
+                }
+                if let warning = item.runnerTarget?.contextWarning(for: item.kind) {
+                    Text(warning).foregroundStyle(Color(Theme.coralInk)).lineLimit(1)
+                        .help("Check Pi’s reserveTokens setting or choose a larger context.")
                 }
                 if item.startedFresh {
                     Text("started fresh").foregroundStyle(Color(Theme.coralInk)).fixedSize()

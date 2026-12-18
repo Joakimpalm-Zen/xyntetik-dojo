@@ -76,6 +76,7 @@ final class WindowState {
     /// What a test clicks, by the names it knows them by: the class each carries and, for a button, its words.
     private static let targets: [(name: String, cssClass: String, label: String, nth: Int32)] = [
         ("row", "bocka-flat-row", "", 0),
+        ("currentRow", "bocka-current-row", "", 0),
         ("secondRow", "bocka-flat-row", "", 1),
         ("search", "bocka-search-entry", "", 0),
         ("edit", "bocka-quiet", "Edit", 0),

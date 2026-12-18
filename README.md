@@ -84,6 +84,8 @@ Choose **Loaded settings** beside a managed server to compare the settings reque
 
 **Recent turns** shows a snapshot of the last 60 reported turns for one server. Choose a pane or role to filter the list. **Details** separates time to first output at Runner from the wait seen by the user. It also shows prompt reuse, context limits, reading and decoding rates, draft acceptance and linked events when reported. **Events** lists up to 200 recent signals. A warning from Runner alone does not establish that the harness held the answer. Use **Refresh** to fetch a new snapshot.
 
+**Pi and small contexts.** With Pi 1.7.0’s default compaction settings the Dojo extension needs 40,480 tokens. A model can fit in memory and still have too little context for Pi. If the model supports it, choose a larger context and check the fit again. For a 32,768-token model you can instead set both `compaction.reserveTokens` and `compaction.keepRecentTokens` to 4096 in Pi’s settings. This keeps fewer recent tokens after compaction. Open a new pane after changing the settings.
+
 A local Pi pane using a configured Runner role sends a request ID and timing and usage measurements to Dojo. The controller keeps these in memory. Tool calls can produce several requests during one reply. A turn in this view is one request. Pi 1.7 reports compaction on the following request because it does not expose the summary stream to the extension. Other providers and panes without a Runner role skip this reporting.
 
 To check a Hugging Face model, choose **Manage → Check before download**. Enter `owner/repository` or `owner/repository:TAG` and choose the intended settings. **Check headers** reads metadata and the first bytes of each part. It estimates the fit on this computer. An estimate can be incomplete, especially for large headers.
@@ -94,7 +96,9 @@ From the terminal, use `dojo runner fit owner/repository:TAG -c 8192`, then `doj
 
 On first use of **Manage**, Dojo looks for the model and context remembered by the previous local picker. If no profiles or roles exist and the cache contains one complete match, Dojo saves it as `previous` and assigns it to Primary. A fixed context is retained. With no valid context the profile uses Runner's default. The original files stay in place. If the model is missing or ambiguous, review the selection before downloading. You can try the import from a terminal with `dojo runner profile import`.
 
-Under **Manage**, select **New profile** and browse to a local GGUF, or pick a complete model under **List cached models**. Enter a profile ID, then set the context, KV cache, GPU layers, slot count and idle unload timer as needed. **Save profile** keeps the settings for the next start. It does not load a model or change any role. Use **Edit** to change the settings of a saved profile. If someone else has saved it meanwhile, cancel and reopen the editor to see their changes.
+Under **Manage**, select **New profile** and browse to a local GGUF, or pick a complete model under **List cached models**. Enter a profile ID, then set the context, KV cache, slot count and idle unload timer as needed. **Save profile** keeps the settings for the next start. It does not load a model or change any role. Use **Edit** to change the settings of a saved profile. If someone else has saved it meanwhile, cancel and reopen the editor to see their changes.
+
+Choose **More** for GPU layers, CPU experts and memory reserves. **Next** and **Back** take you through adapters, drafting, reasoning, signature verification and request defaults. **Check options** checks the draft against the selected Runner and local model without saving or starting a server. It lists unavailable choices and settings that can only be checked at load time. Request defaults are suggestions for the harness. Check the loaded settings to see what the server actually uses.
 
 To create a profile from a terminal, put this example in `local.json` and replace the path with the absolute path to your GGUF.
 
@@ -115,7 +119,7 @@ dojo runner logs coding --lines 20
 dojo runner stop coding
 ```
 
-Use `dojo runner profile list` to see saved profiles. For example, `dojo runner profile set local server.kv=q8` updates the next start. Use `dojo runner profile show local > local.json` before editing the whole file. Keep its revision when saving again. If another client saved first, the controller refuses the older revision. Remove unused profiles with `dojo runner profile delete local`.
+Use `dojo runner profile list` to see saved profiles. Check a saved profile with `dojo runner profile options local`. For automatic context, the loaded settings show the size chosen at startup. The model signature line reports Runner’s signature check separately from the file digest. For example, `dojo runner profile set local server.kv=q8` updates the next start. Use `dojo runner profile show local > local.json` before editing the whole file. Keep its revision when saving again. If another client saved first, the controller refuses the older revision. Remove unused profiles with `dojo runner profile delete local`.
 
 #### Sharing a local server
 

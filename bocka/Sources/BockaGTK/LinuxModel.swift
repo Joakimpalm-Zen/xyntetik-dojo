@@ -538,7 +538,7 @@ final class LinuxModel {
         do {
             let read = try result.get()
             readsTaken += 1
-            var opened = Mutator(dir: url, store: read.store, actor: Actor.app)
+            var opened = Mutator(dir: url, store: read.store, actor: Actor.app, keeper: reader.keeper)
             opened.host = session
             if remember, !isShotMode { try config.setStore(url) }
             rememberLookOnLeaving()

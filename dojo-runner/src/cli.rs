@@ -41,8 +41,10 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   role default HARNESS ROLE      default role for pi or deshi
   profile import                 restore the previous local choice from cache on first use
   profile list | show P | resolve P
+  profile options P              which settings this Runner and the model offer P, and what a start would refuse
   profile save FILE              create or update from JSON with the current revision
-  profile set P KEY=VALUE ...    edit named model or server settings
+  profile set P KEY=VALUE ...    edit named settings: name, min_runner, model.*, server.*, limits.*, trust.*
+                                 and request_defaults.*
   profile delete P               remove an unused profile
   models [--digests]             the models in Runner's download cache
   fit --profile P                ask Runner whether a local profile fits on this computer
@@ -247,11 +249,12 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
         }
         ["profile", "import"] => a.only(&[]).map(|_| ("profile.import", json!({}), false)),
         ["profile", "list"] => a.only(&[]).map(|_| ("profile.list", json!({}), false)),
-        ["profile", verb @ ("show" | "resolve" | "delete"), id] => {
+        ["profile", verb @ ("show" | "resolve" | "delete" | "options"), id] => {
             a.only(&[])?;
             let op = match *verb {
                 "show" => "profile.get",
                 "resolve" => "profile.resolve",
+                "options" => "profile.options",
                 _ => "profile.delete",
             };
             Ok((op, json!({"profile_id":id}), false))

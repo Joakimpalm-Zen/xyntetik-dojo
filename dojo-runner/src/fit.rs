@@ -43,7 +43,7 @@ fn profile_model_usage(profiles_dir: &Path) -> BTreeMap<PathBuf, Vec<String>> {
     for entry in entries.flatten() {
         let file = entry.file_name();
         let Some(id) = file.to_str().and_then(|s| s.strip_suffix(".json")).filter(|s| plain_name(s)) else { continue };
-        if let Ok(p) = Profile::load(profiles_dir, id) {
+        if let Some(p) = Profile::load(profiles_dir, id).ok().filter(|p| !p.model_path().as_os_str().is_empty()) {
             map.entry(normalized_path(p.model_path())).or_default().push(p.profile_id);
         }
     }
@@ -232,17 +232,26 @@ fn fit_runner(paths: &Paths, env: &Env, limits: &Limits, min_runner: Option<&str
 
 /// Runner's fit object. One is the answer whatever the exit code: only a missing or unreadable
 /// object is an error. A schema this program does not read is something missing.
-fn run_fit(
+pub(crate) fn run_fit(
     binary: &Path,
     args: Vec<std::ffi::OsString>,
     env: &Env,
+    extra: &[(String, String)],
     limits: &Limits,
     runner_version: &str,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<Result<Value, Missing>, ApiError> {
     let mut cmd = Command::new(binary);
-    cmd.args(args).env_clear().envs(env).current_dir("/");
-    let (ended, out) = process::output_within(cmd, limits.fit_timeout)
-        .map_err(|e| ApiError::new(Code::Internal, e).with("runner_version", runner_version))?;
+    // The same environment as the start that follows: the profile's own variables change the plan.
+    cmd.args(args).env_clear().envs(env).envs(extra.iter().map(|(k, v)| (k, v))).current_dir("/");
+    // A question that is taken back ends Runner at once, not when it answers.
+    let (ended, out) = process::output_until(cmd, limits.fit_timeout, cancel).map_err(|e| {
+        if e == process::STOPPED {
+            ApiError::new(Code::Cancelled, "the question was taken back")
+        } else {
+            ApiError::new(Code::Internal, e).with("runner_version", runner_version)
+        }
+    })?;
     if ended.illegal_instruction() {
         return Err(ApiError::new(Code::CpuUnsupported, "Runner stopped on an instruction this processor does not have"));
     }
@@ -270,7 +279,14 @@ fn run_fit(
 }
 
 /// Ask the selected Runner whether `profile` fits on this computer in its start environment.
-pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profile, running: Vec<String>) -> Result<Value, ApiError> {
+pub fn check_profile(
+    paths: &Paths,
+    env: &Env,
+    limits: &Limits,
+    profile: &Profile,
+    running: Vec<String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Value, ApiError> {
     let question = profile.fit_question();
     let (binary, runner_version) = match fit_runner(paths, env, limits, profile.min_runner.as_deref()) {
         Ok(r) => r,
@@ -294,10 +310,483 @@ pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profil
         }
     }
 
-    match run_fit(&binary, profile.fit_arguments(), env, limits, &runner_version)? {
-        Ok(raw) => Ok(interpret_fit_v1(question, runner_version, running, raw)),
-        Err(m) => Ok(incomplete_fit(question, Some(runner_version), running, m.code, m.message, m.part)),
+    match profile_plan(&binary, &runner_version, env, limits, profile, cancel) {
+        Ok((chosen, raw)) => {
+            let mut question = question;
+            if let Some(choice) = chosen {
+                question["context_mode"] = json!("auto");
+                question["context"] = json!(choice.tokens);
+                if let Some(kv) = choice.kv {
+                    question["kv"] = json!(kv);
+                }
+            }
+            Ok(interpret_fit_v1(question, runner_version, running, raw))
+        }
+        Err(NoRunner::Missing(m, rv)) => Ok(incomplete_fit(question, rv, running, m.code, m.message, m.part)),
+        Err(NoRunner::Error(e)) => Err(e),
     }
+}
+
+// ------------------------------------------------------------ at a start
+
+/// The sizes an automatic context tries, largest first, as `runner-start.sh` did. None above the model's trained
+/// context.
+pub const LADDER: [u32; 5] = [262_144, 131_072, 65_536, 32_768, 16_384];
+
+/// Runner's cache formats, the one that takes most memory first: the order its fit tries them in.
+const KV_ORDER: [&str; 4] = ["f16", "q8", "k8v4", "fp4"];
+
+/// What a start chose for a context of `auto`: the first size that fits, and the cache format it fits with when
+/// the profile leaves that to Runner. When none fits, the smallest, with `q8` when the format is Runner's choice,
+/// and `may_page` said.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Chosen {
+    pub tokens: u32,
+    pub kv: Option<String>,
+    pub may_page: bool,
+}
+
+/// Whether a fit lets a start run: with `kv` as the profile asks it (None for Runner's choice), and on a card with
+/// memory of its own with every layer on it. Some(the format to ask for) when it does.
+pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
+    let code = raw["verdict"]["code"].as_str()?;
+    if code != "fits" && code != "fits_with_kv" {
+        return None;
+    }
+    // Runner's fit tries the formats in order and names the first that fits, whatever was asked.
+    let first = raw["verdict"]["kv_format"].as_str()?;
+    let at = |k: &str| KV_ORDER.iter().position(|x| *x == k);
+    let (used, ask) = match kv {
+        None => (first, (code == "fits_with_kv").then(|| first.to_string())),
+        Some(k) if at(k)? >= at(first)? => (k, None),
+        Some(_) => return None,
+    };
+    if raw["verdict"]["plan"] == "device" {
+        let layers = raw["model"]["layers"].as_i64()?;
+        let on_card = raw["plans"]["device"]["placement"]["per_kv_format"][used]["gpu_layers"].as_i64()?;
+        if on_card < layers {
+            return None;
+        }
+    }
+    Some(ask)
+}
+
+/// What a start of `profile` would be refused for by the fit's facts about the model and the computer, field by
+/// field: what Runner would otherwise do without in silence, or refuse to load. Read in Runner 1.26.0's source.
+pub fn gates(profile: &Profile, raw: &Value) -> Vec<(&'static str, String)> {
+    use crate::profile::DraftSource;
+    let model = &raw["model"];
+    let Some(arch) = model["architecture"].as_str() else {
+        let why = raw["refusal"]["message"].as_str().unwrap_or("it gave no facts about the model");
+        return profile.gated().into_iter().map(|f| (f, format!("the fit could not read the model: {why}"))).collect();
+    };
+    let mut out = vec![];
+    if profile.inkling2_cuda() && arch != "inkling2_loop" {
+        out.push((
+            "server.inkling2_cuda",
+            format!("Runner reads {} for Inkling 2 Mini only, and this model is {arch}", crate::profile::INKLING2_CUDA),
+        ));
+    }
+    if profile.cpu_moe().is_some() {
+        let sparse = model["sparse"] == json!(true) && model["experts"].as_i64().is_some_and(|n| n > 0);
+        if arch == "nemochonk" {
+            out.push(("server.cpu_moe", "NemoChonk places its experts by a plan of its own and does not read --cpu-moe".into()));
+        } else if !sparse {
+            out.push(("server.cpu_moe", "this model has no expert banks to keep on the CPU".into()));
+        } else if raw["machine"]["gpu"].is_null() {
+            out.push(("server.cpu_moe", "Runner sees no GPU here, so the expert banks are on the CPU already".into()));
+        }
+    }
+    let declared = model["nextn_blocks_declared"].as_i64().unwrap_or(0);
+    let refused_mtp = || {
+        let gate = raw["gates"].as_array().into_iter().flatten().find(|g| g["code"] == "mtp_partial_split");
+        let refusal = Some(&raw["refusal"]).filter(|r| r["message"].as_str().is_some_and(|m| m.contains("mtp")));
+        gate.or(refusal).and_then(|g| g["message"].as_str()).map(str::to_owned)
+    };
+    match profile.draft().map(|d| &d.source) {
+        Some(DraftSource::Mtp) if declared != 1 => out.push((
+            "server.draft",
+            format!("Runner drafts from exactly one predictor block of the model, and this one declares {declared}"),
+        )),
+        Some(DraftSource::MtpFile(_)) if arch == "inkling2_loop" || arch == "nemochonk" => {
+            out.push(("server.draft", format!("Runner takes no predictor head from another file for {arch}")))
+        }
+        Some(DraftSource::MtpFile(_)) if declared != 0 => {
+            out.push(("server.draft", "the model carries a predictor block of its own: the source is mtp".into()))
+        }
+        Some(DraftSource::Mtp | DraftSource::MtpFile(_)) => {
+            if let Some(why) = refused_mtp() {
+                out.push(("server.draft", why));
+            }
+        }
+        _ => {}
+    }
+    if profile.reserve_ram().is_some() && arch == "inkling2_loop" {
+        out.push(("limits.reserve_ram_pct", "Runner applies no RAM reserve to Inkling 2 Mini".into()));
+    }
+    out
+}
+
+fn unavailable(field: &str, why: impl std::fmt::Display) -> ApiError {
+    ApiError::new(Code::OptionUnavailable, format!("{field}: {why}")).with("field", field)
+}
+
+/// The questions a start asks the Runner it is about to run, in the environment it runs it in, before it claims a
+/// port: the context, when that is `auto`, and the fields Runner would do without in silence. None are asked for
+/// a profile that sets neither. Refused, naming the field, when a field cannot be kept or checked.
+pub fn plan_start(
+    binary: &Path,
+    version: &str,
+    env: &Env,
+    limits: &Limits,
+    profile: &Profile,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Chosen>, ApiError> {
+    let auto = profile.context_is_auto();
+    let gated = profile.gated();
+    if !auto && gated.is_empty() {
+        return Ok(None);
+    }
+    let field = gated.first().copied().filter(|_| !auto).unwrap_or("server.context");
+    let (chosen, raw) = profile_plan(binary, version, env, limits, profile, cancelled).map_err(|why| match why {
+        NoRunner::Missing(m, _) => unavailable(field, format!("could not be checked with Runner {version}: {}", m.message)),
+        NoRunner::Error(e) if matches!(e.code, Code::CpuUnsupported | Code::Cancelled) => e,
+        NoRunner::Error(e) => unavailable(field, format!("could not be checked with Runner {version}: {}", e.message)),
+    })?;
+    if let Some((field, why)) = gates(profile, &raw).into_iter().next() {
+        return Err(unavailable(field, why));
+    }
+    Ok(chosen)
+}
+
+/// Use the same context and cache selection for launch, resume, the editor and a fit preview.
+/// Keep the last answer so that estimates describe the selected size without asking twice.
+fn profile_plan(
+    binary: &Path,
+    version: &str,
+    env: &Env,
+    limits: &Limits,
+    profile: &Profile,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(Option<Chosen>, Value), NoRunner> {
+    let auto = profile.context_is_auto();
+    let ask = |args| {
+        if cancelled() {
+            return Err(NoRunner::Error(ApiError::new(Code::Cancelled, "the fit was cancelled")));
+        }
+        run_fit(binary, args, env, &profile.environment(), limits, version, cancelled)
+            .map_err(NoRunner::Error)?
+            .map_err(|m| NoRunner::Missing(m, Some(version.to_string())))
+    };
+    let kv = profile.kv().filter(|k| *k != "auto");
+    let (chosen, raw) = if auto {
+        let mut trained: Option<u32> = None;
+        let mut found = None;
+        let mut last = Value::Null;
+        for step in LADDER.into_iter().chain([0]) {
+            // The last question, at the trained context, only when that is below every size of the ladder.
+            let step = match (step, trained) {
+                (0, Some(t)) if t < LADDER[LADDER.len() - 1] => t,
+                (0, _) => break,
+                (s, Some(t)) if s > t => continue,
+                (s, _) => s,
+            };
+            let raw = ask(profile.fit_arguments_at(step))?;
+            trained = raw["context"]["trained"].as_u64().filter(|t| *t > 0).map(|t| t.min(u64::from(u32::MAX)) as u32);
+            let above = trained.is_some_and(|t| step > t);
+            if !above && let Some(ask_kv) = fits_at(&raw, kv) {
+                found = Some(Chosen { tokens: step, kv: ask_kv, may_page: false });
+            }
+            last = raw;
+            if found.is_some() {
+                break;
+            }
+        }
+        let smallest = trained.map_or(LADDER[LADDER.len() - 1], |t| t.min(LADDER[LADDER.len() - 1]));
+        let chosen = found.unwrap_or_else(|| Chosen { tokens: smallest, kv: kv.is_none().then(|| "q8".to_string()), may_page: true });
+        (Some(chosen), last)
+    } else {
+        (None, ask(profile.fit_arguments())?)
+    };
+    Ok((chosen, raw))
+}
+
+/// The parameters of `profile.options`: a saved profile by its id, or a draft as `profile.save` takes it, which is
+/// read and not written.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OptionsAsk {
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub profile: Option<Value>,
+}
+
+/// The fields of a profile in the editor's order, and the choices of those that have a list.
+const FIELDS: [&str; 22] = [
+    "model.path",
+    "server.context",
+    "server.kv",
+    "server.slots",
+    "server.idle_unload_s",
+    "server.gpu",
+    "server.cpu_moe",
+    "server.lora",
+    "server.adapters",
+    "server.draft",
+    "server.reasoning",
+    "server.inkling2_cuda",
+    "limits.reserve_vram_pct",
+    "limits.reserve_ram_pct",
+    "limits.vram_priority",
+    "trust.require_signed",
+    "trust.public_key",
+    "trust.bundle",
+    "request_defaults.enable_thinking",
+    "request_defaults.preserve_thinking",
+    "request_defaults.reasoning_effort",
+    "request_defaults.confirm_below",
+];
+
+const HARNESS: &str = "sent by the harness with each request, if it sends it; Runner takes or refuses it then";
+
+fn option(available: &str, reason: Option<String>) -> Value {
+    json!({"available": available, "reason": reason})
+}
+
+/// Which options the selected Runner and the model offer for `profile`, from the fit for the chosen context, and what
+/// a start of it would be refused for now. Starts nothing, writes nothing, and asks nothing of the network.
+pub fn options(
+    paths: &Paths,
+    env: &Env,
+    limits: &Limits,
+    profile: &Profile,
+    revision: Option<u64>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Value, ApiError> {
+    use crate::profile::DraftSource;
+    // What would stop a start before any question: no Runner to run, or no model file. Said as the start says it.
+    let mut stops: Option<Value> = None;
+    let (version, raw, why): (Option<String>, Option<Value>, Option<String>) =
+        match fit_runner(paths, env, limits, profile.min_runner.as_deref()) {
+            Err(NoRunner::Error(e)) => return Err(e),
+            Err(NoRunner::Missing(m, rv)) => {
+                let field = if m.code == "runner_too_old" { "min_runner" } else { "runner" };
+                stops = Some(json!({"field": field, "code": m.code, "reason": m.message}));
+                (rv, None, Some(m.message))
+            }
+            Ok((binary, version)) => {
+                if !profile.model_path().is_file() {
+                    let why = format!("there is no model file at {}", profile.model_path().display());
+                    stops = Some(json!({"field": "model.path", "code": "model_not_found", "reason": why}));
+                    (Some(version), None, Some(why))
+                } else {
+                    match profile_plan(&binary, &version, env, limits, profile, cancel) {
+                        Ok((_, raw)) => (Some(version), Some(raw), None),
+                        Err(NoRunner::Missing(m, _)) => (Some(version), None, Some(m.message)),
+                        Err(NoRunner::Error(e)) => return Err(e),
+                    }
+                }
+            }
+        };
+    let unknown = |what: &str| {
+        let why = why.clone().unwrap_or_else(|| "the fit did not say".into());
+        option("unknown", Some(format!("{what}: {why}")))
+    };
+    let raw_model = raw.as_ref().map(|r| &r["model"]).filter(|m| m["architecture"].is_string());
+    let arch = raw_model.and_then(|m| m["architecture"].as_str()).unwrap_or("");
+    // What the gates say of the profile as it is, and of each choice a field could take instead.
+    let gate_of = |field: &str| -> Option<String> {
+        let raw = raw.as_ref()?;
+        gates(profile, raw).into_iter().find(|(f, _)| *f == field).map(|(_, why)| why)
+    };
+    let mut fields = vec![];
+    for field in FIELDS {
+        let mut entry = match field {
+            "model.path" if profile.model_path().is_file() => option("yes", None),
+            "model.path" => option("no", Some(format!("there is no model file at {}", profile.model_path().display()))),
+            "server.context" => {
+                let mut e = option("yes", None);
+                e["choices"] =
+                    json!([{"value": "fixed", "available": "yes", "reason": null}, {"value": "auto", "available": "yes", "reason": null}]);
+                e
+            }
+            "server.kv" => {
+                let flat = raw.as_ref().map(|r| &r["estimate"]["kv_flat_bytes"]).filter(|f| f.is_object());
+                let mut choices = vec![json!({"value": "auto", "available": "yes", "reason": null})];
+                for k in KV_ORDER {
+                    let c = match flat {
+                        None => unknown("the cache formats this model takes are not known"),
+                        Some(f) => match f.get(k) {
+                            Some(Value::Null) => option("no", Some(format!("Runner has no {k} cache for this model"))),
+                            Some(_) => option("yes", None),
+                            None => {
+                                let own: Vec<&str> = f.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
+                                option(
+                                    "unknown",
+                                    Some(format!(
+                                        "Runner sizes a cache of its own for {arch} ({}), and its fit does not say how it takes {k}",
+                                        own.join(", ")
+                                    )),
+                                )
+                            }
+                        },
+                    };
+                    choices.push(json!({"value": k, "available": c["available"], "reason": c["reason"]}));
+                }
+                let mut e = option("yes", None);
+                e["choices"] = json!(choices);
+                e
+            }
+            "server.idle_unload_s" if profile.slots() > 1 => option("no", Some("works with one slot only".into())),
+            "server.gpu" => {
+                let mut e = option("yes", None);
+                e["choices"] = json!(["auto", "off", "layers"].map(|v| json!({"value": v, "available": "yes", "reason": null})));
+                e
+            }
+            "server.cpu_moe" => {
+                let mut e = if profile.is_cpu_only() {
+                    option("no", Some("places expert banks beside a GPU, and gpu is off".into()))
+                } else if raw_model.is_none() {
+                    unknown("whether the model has expert banks")
+                } else {
+                    let sparse = raw_model.is_some_and(|m| m["sparse"] == json!(true) && m["experts"].as_i64().is_some_and(|n| n > 0));
+                    let gpu = raw.as_ref().is_some_and(|r| !r["machine"]["gpu"].is_null());
+                    if arch == "nemochonk" {
+                        option("no", Some("NemoChonk places its experts by a plan of its own and does not read --cpu-moe".into()))
+                    } else if !sparse {
+                        option("no", Some("this model has no expert banks to keep on the CPU".into()))
+                    } else if !gpu {
+                        option("no", Some("Runner sees no GPU here, so the expert banks are on the CPU already".into()))
+                    } else {
+                        option("yes", None)
+                    }
+                };
+                let a = e["available"].clone();
+                e["choices"] = json!(["all", "auto", "layers"].map(|v| json!({"value": v, "available": a, "reason": null})));
+                e
+            }
+            "server.lora" if profile.has_adapters() => option("no", Some("excludes server.adapters".into())),
+            "server.lora" => option(
+                "unknown",
+                Some("Runner checks an adapter against the model when it loads it, and refuses the load if it does not match".into()),
+            ),
+            "server.adapters" if profile.has_lora() => option("no", Some("excludes server.lora".into())),
+            "server.adapters" if !profile.is_cpu_only() => option("no", Some("Runner applies them on the CPU only: set gpu to off".into())),
+            "server.draft" => {
+                let declared = raw_model.and_then(|m| m["nextn_blocks_declared"].as_i64());
+                let mtp = match (raw_model, declared) {
+                    (None, _) => unknown("whether the model has a predictor block"),
+                    (_, _) if arch == "inkling2_loop" => {
+                        option("no", Some("Runner drafts from no predictor block of Inkling 2 Mini".into()))
+                    }
+                    (_, Some(1)) => match profile.draft().map(|d| &d.source) {
+                        Some(DraftSource::Mtp) => {
+                            gate_of("server.draft").map_or_else(|| option("yes", None), |why| option("no", Some(why)))
+                        }
+                        _ => option("yes", None),
+                    },
+                    (_, n) => option(
+                        "no",
+                        Some(format!(
+                            "Runner drafts from exactly one predictor block of the model, and this one declares {}",
+                            n.unwrap_or(0)
+                        )),
+                    ),
+                };
+                let mtp_file = match (raw_model, declared) {
+                    (None, _) => unknown("whether the model has a predictor block"),
+                    (_, _) if arch == "inkling2_loop" || arch == "nemochonk" => {
+                        option("no", Some(format!("Runner takes no predictor head from another file for {arch}")))
+                    }
+                    (_, Some(n)) if n != 0 => {
+                        option("no", Some("the model carries a predictor block of its own: the source is mtp".into()))
+                    }
+                    _ => match profile.draft().map(|d| &d.source) {
+                        Some(DraftSource::MtpFile(_)) => {
+                            gate_of("server.draft").map_or_else(|| option("yes", None), |why| option("no", Some(why)))
+                        }
+                        _ => option("unknown", Some("Runner checks the head's file against the model when it is asked with it".into())),
+                    },
+                };
+                let model = option(
+                    "unknown",
+                    Some("Runner checks a draft model when it loads it, and goes on without it when it does not match".into()),
+                );
+                let lookup = option("yes", None);
+                let choices: Vec<Value> = [("model", model), ("mtp", mtp), ("mtp_file", mtp_file), ("lookup", lookup)]
+                    .into_iter()
+                    .map(|(v, c)| json!({"value": v, "available": c["available"], "reason": c["reason"]}))
+                    .collect();
+                let mut e = option("yes", None);
+                e["choices"] = json!(choices);
+                e
+            }
+            "server.inkling2_cuda" if raw_model.is_none() => unknown("the model's architecture"),
+            "server.inkling2_cuda" if arch != "inkling2_loop" => option(
+                "no",
+                Some(format!("Runner reads {} for Inkling 2 Mini only, and this model is {arch}", crate::profile::INKLING2_CUDA)),
+            ),
+            "limits.reserve_ram_pct" if raw_model.is_none() => unknown("the model's architecture"),
+            "limits.reserve_ram_pct" if arch == "inkling2_loop" => {
+                option("no", Some("Runner applies no RAM reserve to Inkling 2 Mini".into()))
+            }
+            "trust.require_signed" | "trust.bundle" => option("yes", Some("needs trust.public_key".into())),
+            "request_defaults.reasoning_effort" => {
+                let mut e = option("unknown", Some(HARNESS.into()));
+                e["choices"] = json!(
+                    ["none", "minimal", "low", "medium", "high", "xhigh", "max", "off"]
+                        .map(|v| json!({"value": v, "available": "unknown", "reason": null}))
+                );
+                e
+            }
+            f if f.starts_with("request_defaults.") => option("unknown", Some(HARNESS.into())),
+            _ => option("yes", None),
+        };
+        if entry.get("choices").is_none() {
+            entry["choices"] = Value::Null;
+        }
+        let mut row = json!({"field": field});
+        for k in ["available", "reason", "choices"] {
+            row[k] = entry[k].clone();
+        }
+        fields.push(row);
+    }
+    // What a start would be refused for now, as the start asks it: the same gates, or the same "could not be
+    // checked" when the fit cannot answer.
+    let problems: Vec<Value> = match (&raw, stops) {
+        (_, Some(stop)) => vec![stop],
+        (Some(raw), None) => {
+            gates(profile, raw).into_iter().map(|(f, why)| json!({"field": f, "code": "option_unavailable", "reason": why})).collect()
+        }
+        (None, None) => {
+            let why = why.clone().unwrap_or_default();
+            let mut names = profile.gated();
+            if profile.context_is_auto() {
+                names.insert(0, "server.context");
+            }
+            names
+                .into_iter()
+                .take(1)
+                .map(|f| json!({"field": f, "code": "option_unavailable", "reason": format!("could not be checked: {why}")}))
+                .collect()
+        }
+    };
+    let model = raw_model.map(|m| {
+        json!({"architecture": m["architecture"], "layers": m["layers"], "experts": m["experts"],
+            "nextn_blocks_declared": m["nextn_blocks_declared"],
+            "trained_context": raw.as_ref().map_or(Value::Null, |r| r["context"]["trained"].clone())})
+    });
+    let fit_answer = raw.as_ref().map(|r| interpret_fit_v1(Value::Null, String::new(), vec![], r.clone())["answer"].clone());
+    Ok(json!({
+        "profile_id": profile.profile_id,
+        "revision": revision,
+        "runner_version": version,
+        "model": model,
+        "fit_answer": fit_answer,
+        "fields": fields,
+        "problems": problems,
+    }))
 }
 
 // ------------------------------------------------------------ before a download
@@ -305,8 +794,8 @@ pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profil
 /// A model on the Hub, and the settings that change the answer.
 ///
 /// The settings mean what they mean in a profile's `server`, and become Runner's flags by the profile's own
-/// code: the answer is for what a start with the same settings asks of Runner. What a start cannot do yet
-/// (`context` `auto`, `cpu_moe`, `inkling2_cuda`) is refused here too, in the profile's words.
+/// code: the answer is for what a start with the same settings asks of Runner, in the same environment. A
+/// context of `auto` is chosen at each start from questions like this one, so this one asks for a number.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ask {
@@ -340,9 +829,11 @@ impl Ask {
         let wrong = |field: &str, why: &str| ApiError::new(Code::InvalidRequest, format!("{field}: {why}")).with("field", field);
         let context = match &self.context {
             None => Value::Null,
-            Some(Value::String(s)) if s == "auto" => json!({"mode": "auto"}),
+            Some(Value::String(s)) if s == "auto" => {
+                return Err(wrong("context", "auto is chosen at each start from questions like this one: ask with a number of tokens"));
+            }
             Some(n @ Value::Number(_)) => json!({"mode": "fixed", "tokens": n}),
-            Some(_) => return Err(wrong("context", "is a number of tokens or auto")),
+            Some(_) => return Err(wrong("context", "is a number of tokens")),
         };
         let gpu = match &self.gpu {
             None => Value::Null,
@@ -535,7 +1026,7 @@ pub fn check_model(
             return stopped(Stop::Cancelled, &question);
         }
         let profile = ask.profile(&folder.0.join(names[0]))?;
-        let raw = match run_fit(&binary, profile.fit_arguments(), env, limits, &version)? {
+        let raw = match run_fit(&binary, profile.fit_arguments(), env, &profile.environment(), limits, &version, cancel)? {
             Ok(raw) => raw,
             Err(m) => return stopped(m.into(), &question),
         };
@@ -661,6 +1152,12 @@ pub fn describe_fit(v: &Value) -> String {
     if let Some(ctx) = v["context"].as_i64() {
         let kv = v["kv_format"].as_str().unwrap_or("-");
         out += &format!("context: {ctx}, kv: {kv}\n");
+        if let (Some(estimated), Some(asked)) = (v["kv_format"].as_str(), v["question"]["kv"].as_str())
+            && asked != "auto"
+            && asked != estimated
+        {
+            out += &format!("Runner estimated memory for KV {estimated}. You requested {asked}.\n");
+        }
     }
     for gate in v["fit"]["gates"].as_array().into_iter().flatten() {
         if let Some(msg) = gate["message"].as_str() {
@@ -741,6 +1238,16 @@ mod tests {
             "xfit-0123456789abcdef",
         ] {
             assert!(!ours(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_fit_names_the_cache_it_estimated_when_the_request_differs() {
+        let mut v = json!({"answer":"fits", "context":8192, "kv_format":"f16", "question":{"kv":"q8"}});
+        assert!(describe_fit(&v).contains("Runner estimated memory for KV f16. You requested q8."));
+        for same in ["auto", "f16"] {
+            v["question"]["kv"] = json!(same);
+            assert!(!describe_fit(&v).contains("You requested"));
         }
     }
 

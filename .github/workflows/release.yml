@@ -92,7 +92,10 @@ jobs:
 
       - name: Upgrade the previous desktop package and retain its configuration
         run: |
-          curl -fsSL --retry 3 -o previous.deb https://github.com/Joakimpalm-Zen/xyntetik-dojo/releases/download/v0.3.1/xyntetik-dojo_amd64.deb
+          # The published xyntetik-dojo_amd64.deb from v0.3.1.
+          curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 120 \
+            -H 'Accept: application/octet-stream' -o previous.deb \
+            https://api.github.com/repos/Joakimpalm-Zen/xyntetik-dojo/releases/assets/812269100
           echo 'eb2bd9022f6bc266eaa95b89284d093243b75723a66d4799796e8ba4d04b40cb  previous.deb' > previous.sha256
           sha256sum --check previous.sha256
           docker run --rm -i -e SNAPSHOT -v "$PWD:/artifacts:ro" \

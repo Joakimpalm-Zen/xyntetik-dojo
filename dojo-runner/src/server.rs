@@ -303,10 +303,15 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
                 });
             }
             // It can take minutes, and is ended when its client goes away.
-            "fit.check" => {
+            "fit.check" | "profile.options" => {
                 let (sup, writer, gone) = (sup.clone(), writer.clone(), streams.begin(id.as_deref()));
                 std::thread::spawn(move || {
-                    let r = fit_check(&sup, request.params, &|| gone.load(SeqCst));
+                    let cancelled = || gone.load(SeqCst);
+                    let r = if request.op == "profile.options" {
+                        params(request.params).and_then(|ask| sup.profile_options_until(ask, &cancelled))
+                    } else {
+                        fit_check(&sup, request.params, &cancelled)
+                    };
                     send(&writer, id.as_deref(), &r);
                 });
             }
@@ -574,7 +579,7 @@ struct ModelPull {
 /// `fit.check` asks of a profile (`profile_id`) or of a model on the Hub (`model` and its settings), never both.
 fn fit_check(sup: &Arc<Supervisor>, v: Value, cancel: &dyn Fn() -> bool) -> Result<Value, ApiError> {
     if v.get("profile_id").is_some() {
-        return sup.fit_check(&params::<FitCheck>(v)?.profile_id);
+        return sup.fit_check_until(&params::<FitCheck>(v)?.profile_id, cancel);
     }
     sup.fit_model(&params::<crate::fit::Ask>(v)?, cancel)
 }

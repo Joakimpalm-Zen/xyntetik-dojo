@@ -66,7 +66,8 @@ fn save(folder: &Path, mut value: Value, expected: Option<u64>) -> Result<Value,
 
 fn change(doc: &mut Value, edit: &str) -> Result<(), ApiError> {
     let (key, raw) = edit.split_once('=').ok_or_else(|| invalid("expected key=value"))?;
-    if key != "name" && !key.starts_with("server.") && !key.starts_with("model.") {
+    let group = ["server.", "model.", "limits.", "trust.", "request_defaults."];
+    if key != "name" && key != "min_runner" && !group.iter().any(|g| key.starts_with(g)) {
         return Err(invalid(format!("cannot edit {key}")));
     }
     let mut at = doc;
@@ -77,8 +78,11 @@ fn change(doc: &mut Value, edit: &str) -> Result<(), ApiError> {
         }
         let map = at.as_object_mut().ok_or_else(|| invalid(format!("not an object in {key}")))?;
         if path.peek().is_none() {
-            let val =
-                if key == "name" || key == "model.path" { json!(raw) } else { serde_json::from_str(raw).unwrap_or_else(|_| json!(raw)) };
+            let val = if key == "name" || key == "min_runner" || key.ends_with("path") {
+                json!(raw)
+            } else {
+                serde_json::from_str(raw).unwrap_or_else(|_| json!(raw))
+            };
             map.insert(part.into(), val);
             return Ok(());
         }
@@ -109,7 +113,9 @@ pub fn apply(folder: &Path, request: Request, in_use: impl Fn(&str) -> bool) -> 
         Request::Resolve { profile_id } => {
             let p = Profile::load(folder, &profile_id)?;
             let args: Vec<_> = p.model_arguments().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
-            Ok(json!({"profile_id":profile_id,"revision":p.revision,"args":args,"model_present":p.model_path().is_file()}))
+            let env_names: Vec<_> = p.environment().into_iter().map(|(name, _)| name).collect();
+            Ok(json!({"profile_id":profile_id,"revision":p.revision,"args":args,"env_names":env_names,
+                "context_auto":p.context_is_auto(),"request_defaults":p.request_defaults(),"model_present":p.model_path().is_file()}))
         }
         Request::Save { profile, base_revision } => save(folder, profile, base_revision),
         Request::Set { profile_id, changes } => {

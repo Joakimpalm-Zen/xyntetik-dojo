@@ -11,6 +11,12 @@ public protocol FileAvailability {
     func isLocal(_ url: URL) -> Bool
     /// Asks the provider to bring the file's bytes to this machine. Returns at once.
     func requestDownload(_ url: URL) throws
+    /// The same as `isLocal`, for a file the caller has looked at already (`info`, nil when stat failed).
+    func isLocal(path: String, given info: stat?) -> Bool
+}
+
+extension FileAvailability {
+    public func isLocal(path: String, given info: stat?) -> Bool { isLocal(URL(fileURLWithPath: path)) }
 }
 
 /// The system's view: a file outside any cloud folder is local; a cloud file is local once its
@@ -28,6 +34,16 @@ public struct SystemFileAvailability: FileAvailability {
         guard let values = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]),
               let status = values.ubiquitousItemDownloadingStatus else { return true }
         return status == .current || status == .downloaded
+        #else
+        return true
+        #endif
+    }
+
+    /// A file whose stat shows no placeholder is local, with no further call; the rest are asked as above.
+    public func isLocal(path: String, given info: stat?) -> Bool {
+        #if os(macOS)
+        if let info, info.st_flags & UInt32(SF_DATALESS) == 0 { return true }
+        return isLocal(URL(fileURLWithPath: path))
         #else
         return true
         #endif

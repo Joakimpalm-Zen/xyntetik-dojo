@@ -83,15 +83,55 @@ public final class AppModel: ObservableObject {
         didSet {
             let lists = listsWithTheRead ?? PlanLists(store)
             listsWithTheRead = nil
-            ready = lists.ready
+            sidebarLists = lists
+            reviewedGroups = Self.projects(of: lists.ready.reviewed)
+            unreviewedGroups = Self.projects(of: lists.ready.notReviewed)
             // What the owner has handed back to talk through is not something they still owe.
             requests = lists.requests.filter { !($0.kind == .decision && $0.item.ownerDiscuss != nil) }
             decisions = lists.decisions
             claims = lists.claims
+            outline = lists.outline
+            plansSet += 1
         }
     }
+    /// What the outline lists under each parent, made with the lists.
+    private(set) var outline = OutlineIndex()
+    /// Counts the plans set, so that rows worked out for one are not taken for the next.
+    private var plansSet = 0
+    /// The outline's rows as last worked out, and what they were worked out for.
+    private var rowsKept: (key: RowsKey, rows: [OutlineRow])?
+    private struct RowsKey: Equatable {
+        var plan: Int
+        var project: String?
+        var completed: Bool
+        var expanded: Set<String>
+        var query: String?
+    }
     /// The two lists at the top of the sidebar, made once per change of the store.
-    private(set) var ready = ReadyList()
+    private(set) var sidebarLists = PlanLists()
+    var ready: ReadyList { sidebarLists.ready }
+
+    struct ReadyGroup: Identifiable {
+        let project: String
+        let entries: ArraySlice<ReadyEntry>
+        var id: String { project }
+    }
+    private(set) var reviewedGroups: [ReadyGroup] = []
+    private(set) var unreviewedGroups: [ReadyGroup] = []
+
+    /// Entries are in project order. Keep the ranges with this read so a repaint does no grouping.
+    private static func projects(of entries: [ReadyEntry]) -> [ReadyGroup] {
+        var groups: [ReadyGroup] = []
+        var start = entries.startIndex
+        while start < entries.endIndex {
+            let project = entries[start].item.project
+            var end = start + 1
+            while end < entries.endIndex && entries[end].item.project == project { end += 1 }
+            groups.append(ReadyGroup(project: project, entries: entries[start..<end]))
+            start = end
+        }
+        return groups
+    }
     private(set) var requests: [OwnerRequest] = []
     private(set) var decisions: [DecisionGroup] = []
     private(set) var claims: [Item] = []
@@ -456,7 +496,7 @@ public final class AppModel: ObservableObject {
         if busyLine?.hasPrefix("Reading the plan in ") == true { busyLine = nil }
         do {
             let read = try result.get()
-            var opened = Mutator(dir: url, store: read.store, actor: Actor.app)
+            var opened = Mutator(dir: url, store: read.store, actor: Actor.app, keeper: reader.keeper)
             opened.host = session
             guard mayDropUnsaved() else { return }
             // A run with no person never touches the owner's remembered folder.
@@ -585,9 +625,19 @@ public final class AppModel: ObservableObject {
 
     var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
-    /// The staircase for the selected project, or the flat matches while searching.
+    /// The staircase for the selected project, or the flat matches while searching. Asked at every
+    /// drawing of the outline, and worked out again only when the plan, the project, what is expanded or
+    /// the search changed.
     var rows: [OutlineRow] {
-        let store = store
+        let key = RowsKey(plan: plansSet, project: outlineProject, completed: inCompleted, expanded: expanded,
+                          query: isSearching ? query : nil)
+        if let kept = rowsKept, kept.key == key { return kept.rows }
+        let rows = workRowsOut()
+        rowsKept = (key, rows)
+        return rows
+    }
+
+    private func workRowsOut() -> [OutlineRow] {
         if isSearching {
             return store.search(query).map { OutlineRow(item: $0, depth: 0, hasChildren: false) }
         }
@@ -730,7 +780,7 @@ public final class AppModel: ObservableObject {
     /// What the outline lists under a parent: open work in a project's list, closed work (and the
     /// path to it) in its completed mirror.
     func outlineChildren(of parent: String) -> [Item] {
-        inCompleted ? store.completedChildren(of: parent) : store.outlineChildren(of: parent, showClosed: false)
+        inCompleted ? outline.completedChildren(of: parent) : outline.openChildren(of: parent)
     }
 
     func toggle(_ id: String) {

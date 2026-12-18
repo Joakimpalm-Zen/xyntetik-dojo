@@ -330,10 +330,15 @@ fn parse_into(text: &[u8], named: &mut Option<String>) -> Result<Override, Strin
 }
 
 /// What a look at a path tells without opening it: enough to see that it changed.
-pub type Stamp = Option<(u64, u64, u64, i64, i64, i64, i64, u32)>;
+pub type FileStamp = (u64, u64, u64, i64, i64, i64, i64, u32);
+pub type Stamp = Option<FileStamp>;
+
+pub(crate) fn file_stamp(m: std::fs::Metadata) -> FileStamp {
+    (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(), m.mode())
+}
 
 fn stamp(p: &Path) -> Stamp {
-    p.symlink_metadata().ok().map(|m| (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(), m.mode()))
+    p.symlink_metadata().ok().map(file_stamp)
 }
 
 /// The override as it was last read, for the places that look often: status, the watch, `restart_needed`. It is

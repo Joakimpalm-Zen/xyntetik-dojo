@@ -250,6 +250,16 @@ import Testing
         ]], id: "watch-3"))
         #expect(state.line(focus: nil, at: now)?.action?.kind == .yieldGPU)
 
+        // The instance event may precede the operation and the next telemetry sample.
+        try state.receive(frame(["event": "instance", "data": [
+            "instance_id": "i-1", "name": "coder", "origin": "managed", "started_by": "desktop",
+            "state": "draining", "profile": "coder", "operation_id": "op-pause",
+            "pause": ["method": "stop"],
+        ]], id: "watch-3"))
+        let draining = try #require(state.line(focus: nil, at: now))
+        #expect(draining.condition == "Draining")
+        #expect(draining.action == nil)
+
         // Draining operation hides both Yield GPU and Resume until settled.
         try state.receive(frame(["event": "operation", "data": [
             "operation_id": "op-pause", "phase": "draining", "waiting_for": ["pi-1"],

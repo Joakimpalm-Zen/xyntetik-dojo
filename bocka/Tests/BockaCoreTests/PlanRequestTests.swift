@@ -10,6 +10,18 @@ import Testing
 /// A window on a copy writes by asking the plan's host: each operation of the mutation layer goes
 /// out as a request, the host does it, and the copy is brought up to the host before it returns.
 @Suite struct PlanRequestTests {
+    /// Only this short-lived child opens the script for writing. A concurrent login cannot
+    /// inherit a writer and keep Linux from executing another test's stand-in.
+    private func writeStandIn(_ text: String, to url: URL) throws {
+        let writer = Process()
+        writer.executableURL = URL(fileURLWithPath: "/bin/sh")
+        writer.arguments = ["-c", #"umask 077; printf '%s' "$1" > "$2""#, "fixture", text, url.path]
+        writer.environment = ["PATH": "/usr/bin:/bin"]
+        try writer.run()
+        writer.waitUntilExit()
+        try #require(writer.terminationStatus == 0)
+    }
+
     /// The host, played in this process: a request goes through JSON both ways, as over the wire, a
     /// Mutator on the host's folder does it as the owner, and the copy is filled from that folder.
     private final class Loopback: PlanRequestSender, @unchecked Sendable {
@@ -263,14 +275,14 @@ import Testing
         // a stand-in for ssh that says who it is, answers one request, and then stays whatever happens to its input
         let script = f.base.appendingPathComponent("ssh-that-goes-silent")
         let pidFile = f.base.appendingPathComponent("ssh-pid")
-        try Data("""
+        try writeStandIn("""
         #!/bin/sh
         echo $$ > '\(pidFile.path)'
         read line
         echo '{"protocol":1,"out":"","err":"","token":"t1"}'
         exec sleep 60 < /dev/null
 
-        """.utf8).write(to: script)
+        """, to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let plan = try RemotePlan("ssh://tester@host.example.org" + f.plan.path)
         var session: RemoteSession? = RemoteSession(plan: plan, copy: f.copy,
@@ -301,13 +313,13 @@ import Testing
         let f = try Fixture()
         // a stand-in for ssh that answers one request and then ignores that its input closed
         let script = f.base.appendingPathComponent("ssh-that-stays")
-        try Data("""
+        try writeStandIn("""
         #!/bin/sh
         read line
         echo '{"protocol":1,"out":"","err":"","token":"t1"}'
         exec sleep 60 < /dev/null
 
-        """.utf8).write(to: script)
+        """, to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let plan = try RemotePlan("ssh://tester@host.example.org" + f.plan.path)
         let connection = HostConnection(plan: plan, environment: ["BOCKA_SSH": script.path, "PATH": "/usr/bin:/bin"])
@@ -343,12 +355,12 @@ import Testing
             .deletingLastPathComponent().appendingPathComponent(".build/debug/bocka")
         let script = f.base.appendingPathComponent("ssh-standin")
         let calls = f.base.appendingPathComponent("ssh-calls")
-        try Data("""
+        try writeStandIn("""
         #!/bin/sh
         echo login >> '\(calls.path)'
-        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' '\(binary.path)' remote
+        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' BOCKA_CACHE_DIR='\(f.base.path)/host-cache' '\(binary.path)' remote
 
-        """.utf8).write(to: script)
+        """, to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let plan = try RemotePlan("ssh://tester@host.example.org" + f.plan.path)
         let connection = HostConnection(plan: plan, environment: ["BOCKA_SSH": script.path, "PATH": "/usr/bin:/bin"])
@@ -383,12 +395,12 @@ import Testing
         let binary = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent(".build/debug/bocka")
         let script = f.base.appendingPathComponent("ssh-standin"), down = f.base.appendingPathComponent("down")
-        try Data("""
+        try writeStandIn("""
         #!/bin/sh
         test -e '\(down.path)' && { echo 'ssh: connect to host host.example.org: no route' >&2; exit 255; }
-        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' '\(binary.path)' remote
+        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' BOCKA_CACHE_DIR='\(f.base.path)/host-cache' '\(binary.path)' remote
 
-        """.utf8).write(to: script)
+        """, to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let session = RemoteSession(plan: try RemotePlan("ssh://tester@host.example.org" + f.plan.path), copy: f.copy,
                                     environment: ["BOCKA_SSH": script.path, "PATH": "/usr/bin:/bin"], timeout: 5, now: { "2026-01-03T00:00:00Z" })
@@ -441,12 +453,12 @@ import Testing
         let binary = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent(".build/debug/bocka")
         let script = f.base.appendingPathComponent("ssh-standin"), down = f.base.appendingPathComponent("down")
-        try Data("""
+        try writeStandIn("""
         #!/bin/sh
         test -e '\(down.path)' && { echo 'ssh: connect to host host.example.org: no route' >&2; exit 255; }
-        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' '\(binary.path)' remote
+        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' BOCKA_CACHE_DIR='\(f.base.path)/host-cache' '\(binary.path)' remote
 
-        """.utf8).write(to: script)
+        """, to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let clock = Clock("2026-01-03T08:00:00Z")
         let plan = try RemotePlan("ssh://tester@host.example.org" + f.plan.path)
@@ -506,11 +518,11 @@ import Testing
         let binary = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent(".build/debug/bocka")
         let script = f.base.appendingPathComponent("ssh-standin")
-        try Data("""
+        try writeStandIn("""
         #!/bin/sh
-        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' '\(binary.path)' remote
+        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' BOCKA_CACHE_DIR='\(f.base.path)/host-cache' '\(binary.path)' remote
 
-        """.utf8).write(to: script)
+        """, to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let session = RemoteSession(plan: try RemotePlan("ssh://tester@host.example.org" + f.plan.path), copy: f.copy,
                                     environment: ["BOCKA_SSH": script.path, "PATH": "/usr/bin:/bin"], timeout: 5)
@@ -551,10 +563,10 @@ import Testing
         let script = f.base.appendingPathComponent("ssh-standin"), silent = f.base.appendingPathComponent("silent")
         // A host whose answers stop while the file is there: the request still reaches it. One process, as
         // ssh is: when it is killed its end of the pipe closes.
-        try Data("""
+        try writeStandIn("""
         #!/usr/bin/python3
         import os, subprocess, sys, time
-        env = {"PATH": "/usr/bin:/bin", "HOME": "\(f.base.path)", "BOCKA_CONFIG_DIR": "\(f.base.path)/host-config", "BOCKA_LOCK_DIR": "\(f.locks.path)"}
+        env = {"PATH": "/usr/bin:/bin", "HOME": "\(f.base.path)", "BOCKA_CONFIG_DIR": "\(f.base.path)/host-config", "BOCKA_LOCK_DIR": "\(f.locks.path)", "BOCKA_CACHE_DIR": "\(f.base.path)/host-cache"}
         host = subprocess.Popen(["\(binary.path)", "remote"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
         while True:
             line = sys.stdin.buffer.readline()
@@ -568,7 +580,7 @@ import Testing
             sys.stdout.buffer.write(answer)
             sys.stdout.buffer.flush()
 
-        """.utf8).write(to: script)
+        """, to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let session = RemoteSession(plan: try RemotePlan("ssh://tester@host.example.org" + f.plan.path), copy: f.copy,
                                     environment: ["BOCKA_SSH": script.path, "PATH": "/usr/bin:/bin"], timeout: 2)
@@ -616,12 +628,12 @@ import Testing
         let binary = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent(".build/debug/bocka")
         let script = f.base.appendingPathComponent("ssh-standin"), down = f.base.appendingPathComponent("down")
-        try Data("""
+        try writeStandIn("""
         #!/bin/sh
         test -e '\(down.path)' && exit 255
-        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' '\(binary.path)' remote
+        exec env -i PATH=/usr/bin:/bin HOME='\(f.base.path)' BOCKA_CONFIG_DIR='\(f.base.path)/host-config' BOCKA_LOCK_DIR='\(f.locks.path)' BOCKA_CACHE_DIR='\(f.base.path)/host-cache' '\(binary.path)' remote
 
-        """.utf8).write(to: script)
+        """, to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let fresh = PlanCopy(dir: f.base.appendingPathComponent("fresh-copy"))
         let session = RemoteSession(plan: try RemotePlan("ssh://tester@host.example.org" + f.plan.path), copy: fresh,
@@ -629,7 +641,7 @@ import Testing
         let heard = ProgressBox(), finished = DispatchSemaphore(value: 0)
         session.bring(progress: { heard.add($0) }, done: { heard.failure = $0; finished.signal() })
         finished.wait()
-        #expect(heard.failure == nil)
+        if let failure = heard.failure { throw failure }
         #expect(heard.all.last.map { $0.filesDone == $0.files && $0.files >= 5 } == true)
         #expect(try Store.load(fresh.dir).item("T1")?.title == "One")
         // with the host away the end is the reason, and nothing is half made
@@ -660,13 +672,13 @@ import Testing
     private func checkSilentHost() throws {
         let f = try Fixture()
         let script = f.base.appendingPathComponent("ssh-silent")
-        try Data("""
+        try writeStandIn("""
         #!/bin/sh
         read -r request || exit 1
         echo $$ > "$0.pid"
         exec sleep 30
 
-        """.utf8).write(to: script)
+        """, to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let session = RemoteSession(plan: try RemotePlan("ssh://tester@host.example.org" + f.plan.path), copy: f.copy,
                                     environment: ["BOCKA_SSH": script.path, "PATH": "/usr/bin:/bin"], timeout: 0.5)
