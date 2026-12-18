@@ -61,11 +61,12 @@ import Testing
             let terminal = open(name, O_RDWR)
             // TIOCSCTTY, _IO('t', 97), which Swift does not import: the terminal becomes this session's
             guard terminal >= 0, ioctl(terminal, UInt(0x2000_7461)) == 0, tcgetpgrp(terminal) == getpgrp() else { exit(4) }
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("zdotdir-\(UUID().uuidString)")
+            let folder = fixtureDirectory.appendingPathComponent("zdotdir-\(UUID().uuidString)")
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             setenv("ZDOTDIR", folder.path, 1)
             let answer = await Launcher.helpLists("--session-id", command: "printf '%s\\n' --session-id", loginShell: "/bin/zsh",
                                                   timeout: 10)
+            try? FileManager.default.removeItem(at: folder)
             exit(answer ? 0 : 1)
         }
     }
@@ -76,7 +77,7 @@ import Testing
     /// left behind holding its output, which kept the pipe, the thread reading it and the shell's exit for as
     /// long as it ran. Each shell writes its own pid and the program's; both must be gone, the shell reaped.
     @Test func atTheTimeLimitTheShellAndWhatItStartedAreGone() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("helplists-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("helplists-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let ways = ["ignores": #"trap "" TERM; echo $$ >> PIDS; sleep 30 & echo $! >> PIDS; wait"#,

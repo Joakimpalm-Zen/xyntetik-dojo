@@ -24,7 +24,7 @@ import Testing
         guard let old = SuitePrograms.program("DOJO_UPGRADE_OLD_BOCKA", "older bocka"),
               let new = SuitePrograms.program("DOJO_CONTRACT_BOCKA", "bocka") else { return }
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("dojo-upgrade-\(UUID().uuidString)")
+        let root = fixtureDirectory.appendingPathComponent("dojo-upgrade-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: root) }
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         let plan = root.appendingPathComponent("plan").path
@@ -75,7 +75,7 @@ import Testing
         guard let old = SuitePrograms.program("DOJO_UPGRADE_OLD_DESHI", "older deshi"),
               let new = SuitePrograms.program("DOJO_CONTRACT_DESHI", "deshi") else { return }
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("dojo-upgrade-\(UUID().uuidString)")
+        let root = fixtureDirectory.appendingPathComponent("dojo-upgrade-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: root) }
         let work = root.appendingPathComponent("work")
         try fm.createDirectory(at: work, withIntermediateDirectories: true)

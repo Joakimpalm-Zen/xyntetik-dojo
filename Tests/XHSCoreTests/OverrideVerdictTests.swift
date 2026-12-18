@@ -24,7 +24,7 @@ import Testing
 
     @Test func theStartScriptAndThePickerAgree() async throws {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("dojo-verdict-\(UUID().uuidString)")
+        let root = fixtureDirectory.appendingPathComponent("dojo-verdict-\(UUID().uuidString)")
         let home = root.appendingPathComponent("runner"), bin = root.appendingPathComponent("bin")
         for folder in [home, bin] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
         defer { try? fm.removeItem(at: root) }

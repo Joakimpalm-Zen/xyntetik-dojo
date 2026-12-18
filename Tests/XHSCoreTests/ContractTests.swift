@@ -52,7 +52,7 @@ import Testing
         // A folder of this test's own: the programs as an install puts them, a plan, and Bocka's
         // settings and locks, so that nothing of the person running the test is read or written.
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("dojo-contract-\(UUID().uuidString)")
+        let root = fixtureDirectory.appendingPathComponent("dojo-contract-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: root) }
         let bin = root.appendingPathComponent("bin")
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
@@ -184,7 +184,7 @@ import Testing
     func deshiTellsTheBusOfItsTurnApart() async throws {
         guard let deshi = SuitePrograms.program("DOJO_CONTRACT_DESHI", "deshi") else { return }
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("dojo-contract-\(UUID().uuidString)")
+        let root = fixtureDirectory.appendingPathComponent("dojo-contract-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: root) }
         try fm.createDirectory(at: root.appendingPathComponent("work"), withIntermediateDirectories: true)
         let path = Self.environment["PATH"] ?? "/usr/bin:/bin"
@@ -238,7 +238,7 @@ import Testing
     /// Run in a process of its own, by the test above.
     func theHookScriptMovesAPanesStateAsEachHarnessCallsItApart() async throws {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("dojo-contract-\(UUID().uuidString)")
+        let root = fixtureDirectory.appendingPathComponent("dojo-contract-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: root) }
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         let path = Self.environment["PATH"] ?? "/usr/bin:/bin"

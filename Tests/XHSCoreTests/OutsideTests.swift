@@ -109,7 +109,7 @@ import Testing
     }
 
     @Test func theRecordKeepsEveryUse() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-outside-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("dojo-outside-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let record = BusRecord(directory: dir)
         record.now = midnight(after: 2)
@@ -134,7 +134,7 @@ import Testing
     }
 
     @Test func theSwitchMustBeTheOwnersAndTheTokenFileFollowsIt() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-switch-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("dojo-switch-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let switchFile = dir.appendingPathComponent("outside"), tokenFile = dir.appendingPathComponent("outside-token")

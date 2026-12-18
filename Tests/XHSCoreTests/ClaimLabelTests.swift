@@ -62,7 +62,7 @@ import Testing
     }
 
     @Test func aFailedSlowOrMissingCommandCannotKeepOldClaims() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = fixtureDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let command = dir.appendingPathComponent("bocka")

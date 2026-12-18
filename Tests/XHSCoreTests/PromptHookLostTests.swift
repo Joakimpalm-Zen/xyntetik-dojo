@@ -14,7 +14,8 @@ import Testing
         var clock = Date(timeIntervalSince1970: 1_000_000)
         var target = ""
         var sender = ""
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("hook-lost-\(UUID().uuidString)")
+        private let scratch = TestScratch("hook-lost")
+        var folder: URL { scratch.url }
 
         init(kind: HarnessKind = .claude, submitDelay: TimeInterval = 0) {
             io = MockIO(kind: kind)

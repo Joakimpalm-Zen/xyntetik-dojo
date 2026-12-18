@@ -51,7 +51,7 @@ import Testing
 
     /// A folder of the test's own for what the status line keeps between runs.
     static func folder() -> String {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("agy-status-\(UUID().uuidString)")
+        let url = fixtureDirectory.appendingPathComponent("agy-status-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url.path
     }
@@ -109,7 +109,7 @@ import Testing
     /// Run in a process of its own, by the test above.
     func anAgyInsideAClaudePaneMovesNothingApart() async throws {
         let bus = Bus()
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agy-refused-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("agy-refused-\(UUID().uuidString)")
         bus.record = BusRecord(directory: folder)
         defer { try? FileManager.default.removeItem(at: folder) }
         let claude = bus.add(name: "claude-1", kind: .claude, io: MockIO())

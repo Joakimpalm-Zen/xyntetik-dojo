@@ -10,7 +10,7 @@ import Testing
 /// or bind a bus listener.
 @Suite(.serialized) @MainActor struct D45SmokeFocusTests {
     private static func makeStateRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory
+        let root = fixtureDirectory
             .appendingPathComponent("dojo-d45-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
@@ -165,7 +165,7 @@ import Testing
         if ProcessInfo.processInfo.environment["DOJO_D46_CHILD_SENTINEL"] == "1" { return }
 
         let fm = FileManager.default
-        let fakeHome = fm.temporaryDirectory.appendingPathComponent("dojo-d46-home-\(UUID().uuidString)")
+        let fakeHome = fixtureDirectory.appendingPathComponent("dojo-d46-home-\(UUID().uuidString)")
         let sentinelDojo = fakeHome.appendingPathComponent(".dojo")
         let childTmp = fakeHome.appendingPathComponent("tmp")
         try fm.createDirectory(at: sentinelDojo, withIntermediateDirectories: true)

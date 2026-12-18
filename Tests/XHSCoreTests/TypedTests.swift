@@ -59,7 +59,6 @@ import Testing
         let fields = ["repo": "r", "head": "abcdef1", "checks": "tests=pass", "mergeable": "unknown"]
         for pr in [nil, "none"] as [String?] {
             let rig = Rig()
-            defer { try? FileManager.default.removeItem(at: rig.folder) }
             var report = fields
             report["pr"] = pr
             let (status, _) = rig.send(["pane": "idle-1", "type": "report", "fields": report])
@@ -75,7 +74,6 @@ import Testing
     @Test func zeroIsNotAPullRequestForAReport() {
         for pr in ["0", "#0", "000"] {
             let rig = Rig()
-            defer { try? FileManager.default.removeItem(at: rig.folder) }
             let (status, reply) = rig.send(["pane": "idle-1", "type": "report", "fields": [
                 "repo": "r", "pr": pr, "head": "abcdef1", "checks": "tests=pass", "mergeable": "unknown",
             ]])
@@ -89,7 +87,8 @@ import Testing
         let bus = Bus()
         let idle = MockIO(), busy = MockIO()
         var sender = ""
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("typed-\(UUID().uuidString)")
+        private let scratch = TestScratch("typed")
+        var folder: URL { scratch.url }
 
         init() {
             bus.submitDelay = 0

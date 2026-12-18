@@ -16,7 +16,7 @@ import Testing
     static let path = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"
 
     private func folder() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-standin-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("dojo-standin-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }
@@ -78,7 +78,7 @@ import Testing
     /// In a process of its own, which starts the server, says its number and ends at once.
     @Test func itIsGoneWhenTheProcessThatStartedItEndsWithoutStoppingIt() async throws {
         let result = await #expect(processExitsWith: .success, observing: [\.standardErrorContent]) {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-standin-\(UUID().uuidString)")
+            let root = fixtureDirectory.appendingPathComponent("dojo-standin-\(UUID().uuidString)")
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             guard let model = try? await SuitePrograms.startModelServer(in: root, path: StandInServerTests.path) else {
                 fputs("did not start\n", stderr)
