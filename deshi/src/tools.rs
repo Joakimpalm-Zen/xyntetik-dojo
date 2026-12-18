@@ -179,7 +179,11 @@ pub fn tool_definitions(
             tool_type: "function".into(),
             function: ToolFunctionDef {
                 name: "bash".into(),
-                description: "Execute a shell command in the workspace directory.".into(),
+                description: if include_session_tools {
+                    "Run a shell command in the persistent shell.".into()
+                } else {
+                    "Execute a shell command in the workspace directory.".into()
+                },
                 parameters: json!({
                     "type": "object",
                     "properties": bash_properties,

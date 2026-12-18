@@ -539,22 +539,34 @@ fn resolve_existing_in_dirs(cwd: &Path, extra_dirs: &[PathBuf], raw: &str) -> Op
     None
 }
 
-/// Builds a compact dynamic environment block attached ONCE to the first user message
-/// (never injected into the system prompt, preserving KV prefix reuse).
+/// Both paths come from the physical workspace and the shell's pwd -P.
+pub(crate) fn format_shell_cwd(workspace: &Path, shell: &Path) -> String {
+    if shell == workspace {
+        ".".into()
+    } else {
+        shell.strip_prefix(workspace).unwrap_or(shell).display().to_string()
+    }
+}
+
 pub fn build_initial_env_context(cwd: &Path) -> String {
     build_initial_env_context_with_dirs(cwd, &[])
 }
 
 pub fn build_initial_env_context_with_dirs(cwd: &Path, extra_dirs: &[PathBuf]) -> String {
-    let branch = Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(cwd)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty());
+    build_env_context(cwd, extra_dirs, None, true)
+}
 
+/// Attach the current path bases at a fresh context boundary. Never derive them
+/// from the conversation or shell output. A filtered-out shell needs no reminder.
+pub(crate) fn build_env_context(
+    cwd: &Path,
+    extra_dirs: &[PathBuf],
+    shell_cwd: Option<&Path>,
+    initial: bool,
+) -> String {
+    if !initial && shell_cwd.is_none() {
+        return String::new();
+    }
     let mut body = format!("cwd: {}\n", cwd.display());
     if !extra_dirs.is_empty() {
         let joined = extra_dirs
@@ -564,9 +576,27 @@ pub fn build_initial_env_context_with_dirs(cwd: &Path, extra_dirs: &[PathBuf]) -
             .join(", ");
         body.push_str(&format!("extra_dirs: {joined}\n"));
     }
-    body.push_str(&format!("os: {}\n", std::env::consts::OS));
-    if let Some(b) = branch {
-        body.push_str(&format!("git_branch: {b}\n"));
+    if let Some(shell) = shell_cwd {
+        body.push_str(&format!("shell_cwd: {}\n", format_shell_cwd(cwd, shell)));
+        body.push_str("paths: bash keeps cd (fresh starts at cwd). File tools resolve relative paths from cwd");
+        if !extra_dirs.is_empty() {
+            body.push_str(", then extra_dirs");
+        }
+        body.push_str(".\n");
+    }
+    if initial {
+        body.push_str(&format!("os: {}\n", std::env::consts::OS));
+        let branch = Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .current_dir(cwd)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(b) = branch {
+            body.push_str(&format!("git_branch: {b}\n"));
+        }
     }
     format!("<env>\n{body}</env>\n\n")
 }
@@ -994,6 +1024,12 @@ pub fn is_context_overflow_error(err: &str) -> bool {
 /// (the frozen static system prompt), the active (latest) user request, and any complete
 /// retained tool-call/result groups within `keep_tail`.
 pub fn apply_compaction_summary(messages: &mut Vec<ChatMessage>, summary: &str, keep_tail: usize, usable: u64) {
+    apply_compaction_summary_with_env(messages, summary, keep_tail, usable, "");
+}
+
+pub(crate) fn apply_compaction_summary_with_env(
+    messages: &mut Vec<ChatMessage>, summary: &str, keep_tail: usize, usable: u64, env: &str,
+) {
     if messages.is_empty() {
         return;
     }
@@ -1022,7 +1058,7 @@ pub fn apply_compaction_summary(messages: &mut Vec<ChatMessage>, summary: &str, 
     messages.clear();
     messages.push(sys);
     messages.push(ChatMessage::input(format!(
-        "<session_summary>\n{}\n</session_summary>\nUse this as background. Follow the active request and corrections below. Keep cancelled or superseded work retired.",
+        "<session_summary>\n{}\n</session_summary>\n{env}Use this as background. Follow the active request and corrections below. Keep cancelled or superseded work retired.",
         summary.trim()
     ), Origin::Summary));
     if !tail.is_empty() {
