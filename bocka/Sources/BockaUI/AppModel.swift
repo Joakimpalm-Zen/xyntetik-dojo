@@ -88,7 +88,22 @@ public final class AppModel: ObservableObject {
             requests = lists.requests.filter { !($0.kind == .decision && $0.item.ownerDiscuss != nil) }
             decisions = lists.decisions
             claims = lists.claims
+            outline = lists.outline
+            plansSet += 1
         }
+    }
+    /// What the outline lists under each parent, made with the lists.
+    private(set) var outline = OutlineIndex()
+    /// Counts the plans set, so that rows worked out for one are not taken for the next.
+    private var plansSet = 0
+    /// The outline's rows as last worked out, and what they were worked out for.
+    private var rowsKept: (key: RowsKey, rows: [OutlineRow])?
+    private struct RowsKey: Equatable {
+        var plan: Int
+        var project: String?
+        var completed: Bool
+        var expanded: Set<String>
+        var query: String?
     }
     /// The two lists at the top of the sidebar, made once per change of the store.
     private(set) var ready = ReadyList()
@@ -585,9 +600,19 @@ public final class AppModel: ObservableObject {
 
     var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
-    /// The staircase for the selected project, or the flat matches while searching.
+    /// The staircase for the selected project, or the flat matches while searching. Asked at every
+    /// drawing of the outline, and worked out again only when the plan, the project, what is expanded or
+    /// the search changed.
     var rows: [OutlineRow] {
-        let store = store
+        let key = RowsKey(plan: plansSet, project: outlineProject, completed: inCompleted, expanded: expanded,
+                          query: isSearching ? query : nil)
+        if let kept = rowsKept, kept.key == key { return kept.rows }
+        let rows = workRowsOut()
+        rowsKept = (key, rows)
+        return rows
+    }
+
+    private func workRowsOut() -> [OutlineRow] {
         if isSearching {
             return store.search(query).map { OutlineRow(item: $0, depth: 0, hasChildren: false) }
         }
@@ -730,7 +755,7 @@ public final class AppModel: ObservableObject {
     /// What the outline lists under a parent: open work in a project's list, closed work (and the
     /// path to it) in its completed mirror.
     func outlineChildren(of parent: String) -> [Item] {
-        inCompleted ? store.completedChildren(of: parent) : store.outlineChildren(of: parent, showClosed: false)
+        inCompleted ? outline.completedChildren(of: parent) : outline.openChildren(of: parent)
     }
 
     func toggle(_ id: String) {

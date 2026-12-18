@@ -33,7 +33,8 @@ public struct PlanLists: @unchecked Sendable {
     private var counts: [String: Totals] = [:]
     public func totals(for project: String) -> Totals { counts[project] ?? Totals() }
     public private(set) var projects: [Item] = []
-
+    /// What each project's outline and completed mirror list under each parent.
+    public private(set) var outline = OutlineIndex()
 
     public init() {}
 
@@ -43,6 +44,7 @@ public struct PlanLists: @unchecked Sendable {
         decisions = store.decisionQueue()
         claims = store.claims()
         projects = store.projects
+        outline = OutlineIndex(store)
         for item in store.items where item.kind != .project {
             var count = counts[item.project] ?? Totals()
             count.total += 1

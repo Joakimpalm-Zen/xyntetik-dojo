@@ -101,6 +101,8 @@ final class SelfTest {
 
     private func finish() {
         try? FileManager.default.removeItem(at: root)
+        // The measure of the large plan, in one line beside the verdict, or that it was not reached.
+        print(pausesSaid ?? "selftest: pauses not measured")
         print(failures.isEmpty ? "selftest: ok, \(steps.count) steps" : "selftest: \(failures.count) of \(steps.count) steps failed")
         // Last, so the tail of the output names them.
         for failure in failures { print("selftest FAILED: \(failure)") }
@@ -1591,6 +1593,11 @@ final class SelfTest {
     private var lastBeat: TimeInterval?
     private var longestPause: TimeInterval = 0
     private var measured: [(what: String, ms: Int)] = []
+    /// The window's bound for a pause, as the Ubuntu window's thread check has it. Said, not
+    /// yet required.
+    static let pauseBound = 50
+    /// The measures of the large plan in one line, once all were taken.
+    private var pausesSaid: String?
 
     /// Begins a measure of the main thread: a tick every five milliseconds on its loop, and the longest
     /// time between two. A tick that comes late was kept waiting by whatever the main thread was doing,
@@ -1691,6 +1698,11 @@ final class SelfTest {
             beat = nil
             let said = measured.map { "\($0.ms) ms \($0.what)" }.joined(separator: ", ")
             print("selftest: a project of \(count) items shown: longest observed main loop gaps were \(said). Working out its rows once takes \(rows) ms")
+            let longest = measured.map(\.ms).max() ?? 0
+            let verdict = longest <= Self.pauseBound ? "within" : "over"
+            pausesSaid = "selftest: pauses measured, \(measured.count) of 4, \(count) items, bound \(Self.pauseBound) ms: "
+                + measured.map { "\($0.what) \($0.ms) ms" }.joined(separator: ", ")
+                + "; rows \(rows) ms; longest \(longest) ms, \(verdict) the bound"
         }
     }
 
