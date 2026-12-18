@@ -54,6 +54,8 @@ pub enum Code {
     /// A field asks for what Runner cannot do with this model or on this computer, which it would otherwise do
     /// without in silence. The detail `field` names it.
     OptionUnavailable,
+    /// A fetch held some part to its size only, as the Hub gives no digest for it. Nothing is started on that.
+    ModelUnverified,
 }
 
 impl Code {

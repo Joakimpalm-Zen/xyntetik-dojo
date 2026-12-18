@@ -43,7 +43,7 @@ fn profile_model_usage(profiles_dir: &Path) -> BTreeMap<PathBuf, Vec<String>> {
     for entry in entries.flatten() {
         let file = entry.file_name();
         let Some(id) = file.to_str().and_then(|s| s.strip_suffix(".json")).filter(|s| plain_name(s)) else { continue };
-        if let Ok(p) = Profile::load(profiles_dir, id) {
+        if let Some(p) = Profile::load(profiles_dir, id).ok().filter(|p| !p.model_path().as_os_str().is_empty()) {
             map.entry(normalized_path(p.model_path())).or_default().push(p.profile_id);
         }
     }

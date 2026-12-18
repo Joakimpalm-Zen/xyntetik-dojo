@@ -49,10 +49,15 @@ pub struct Profile {
 struct Model {
     #[serde(default)]
     source: Option<String>,
-    #[serde(default, rename = "repo")]
-    _repo: Option<String>,
-    #[serde(default, rename = "tag")]
-    _tag: Option<String>,
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    tag: Option<String>,
+    /// The revision the accepted fit read, and the files it named: what a start fetches a missing file by.
+    #[serde(default)]
+    revision: Option<String>,
+    #[serde(default)]
+    files: Option<Vec<String>>,
     #[serde(default)]
     path: Option<PathBuf>,
     #[serde(default)]
@@ -330,8 +335,34 @@ impl Profile {
             None | Some("" | "hub" | "local") => {}
             Some(_) => return Err(invalid("model.source", "must be hub or local")),
         }
+        let m = &self.model;
+        let hub = m.source.as_deref() == Some("hub");
+        let revision = m.revision.as_deref().filter(|r| !r.is_empty());
+        let files = m.files.as_ref().filter(|f| !f.is_empty());
+        if (revision.is_some() || files.is_some()) && !hub {
+            return Err(invalid("model.revision", "and model.files are for a model from the Hub, with model.source hub"));
+        }
+        if revision.is_some_and(|r| !crate::hub::is_revision(r)) {
+            return Err(invalid("model.revision", "is the 40 hex digits of the revision that the model's fit read"));
+        }
+        if files.is_some_and(|f| f.len() > 256 || f.iter().any(|n| !crate::hub::safe_rfilename(n))) {
+            return Err(invalid("model.files", "are the files that the model's fit named"));
+        }
+        if revision.is_some() != files.is_some() {
+            let field = if revision.is_some() { "model.files" } else { "model.revision" };
+            return Err(invalid(field, "model.revision and model.files are given together, as the fit's question names them"));
+        }
+        if revision.is_some() {
+            crate::hub::parse_spec(&self.hub_target()).map_err(|e| invalid("model.repo", e.message))?;
+        }
         match &self.model.path {
-            None => return Err(invalid("model.path", "is not set, and fetching a model is not supported by this version yet")),
+            None if revision.is_some() => {}
+            None => {
+                return Err(invalid(
+                    "model.path",
+                    "is not set. A model from the Hub is fetched at its start with model.repo, model.revision and model.files from its accepted fit",
+                ));
+            }
             Some(p) if !p.is_absolute() => return Err(invalid("model.path", "must be an absolute path")),
             // Runner reads "a=b" after -m as "serve b under the name a", in any part of the path.
             Some(p) if p.as_os_str().as_encoded_bytes().contains(&b'=') => {
@@ -484,6 +515,35 @@ impl Profile {
 
     pub fn model_path(&self) -> &Path {
         self.model.path.as_deref().unwrap_or(Path::new(""))
+    }
+
+    /// `owner/repo` or `owner/repo:TAG`, as Runner's `--pull` takes it.
+    fn hub_target(&self) -> String {
+        let repo = self.model.repo.as_deref().unwrap_or("");
+        match self.model.tag.as_deref().filter(|t| !t.is_empty()) {
+            Some(tag) => format!("{repo}:{tag}"),
+            None => repo.to_string(),
+        }
+    }
+
+    /// What a start fetches when the file is not there: the model, the revision its fit read and the files it
+    /// named. None for every model that is not from the Hub, or has no accepted fit: those never reach the network.
+    pub fn fetch_spec(&self) -> Option<(String, String, Vec<String>)> {
+        let m = &self.model;
+        let revision = m.revision.clone().filter(|r| !r.is_empty())?;
+        let files = m.files.clone().filter(|f| !f.is_empty())?;
+        (m.source.as_deref() == Some("hub")).then(|| (self.hub_target(), revision, files))
+    }
+
+    /// The same profile, served from the file a start fetched.
+    pub fn served_from(&self, path: &Path) -> Result<Profile, ApiError> {
+        if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&b'=') {
+            let why = format!("the fetched file {} is not one Runner can be given after -m", path.display());
+            return Err(ApiError::new(Code::Internal, why));
+        }
+        let mut p = self.clone();
+        p.model.path = Some(path.to_path_buf());
+        Ok(p)
     }
 
     /// Whether the context is chosen at each start.
@@ -945,6 +1005,33 @@ mod tests {
         assert_eq!(load(v).unwrap_err().details["field"], "server.adapters");
         assert_eq!(Profile::load(Path::new("/nonexistent"), "p").unwrap_err().code, Code::NotFound);
         assert_eq!(Profile::load(Path::new("/nonexistent"), "../p").unwrap_err().code, Code::InvalidRequest);
+    }
+
+    /// A model from the Hub with its accepted fit's revision and files needs no path: a start fetches it. Nothing
+    /// else does, and the two are given together.
+    #[test]
+    fn a_hub_model_with_its_fit_needs_no_path() {
+        let rev = "0123456789abcdef0123456789abcdef01234567";
+        let hub = |model: Value| json!({"schema": PROFILE_SCHEMA, "profile_id": "p", "model": model});
+        let p =
+            load(hub(json!({"source": "hub", "repo": "o/m", "tag": "Q4", "revision": rev, "files": ["Q4/m.gguf"], "path": null}))).unwrap();
+        assert_eq!(p.fetch_spec(), Some(("o/m:Q4".to_string(), rev.to_string(), vec!["Q4/m.gguf".to_string()])));
+        assert_eq!(p.served_from(Path::new("/c/o--m/Q4/m.gguf")).unwrap().model_path(), Path::new("/c/o--m/Q4/m.gguf"));
+        assert!(p.served_from(Path::new("/c/a=b.gguf")).is_err());
+        let local = load(with("model.source", json!("local"))).unwrap();
+        assert_eq!(local.fetch_spec(), None, "never the network");
+        for (model, field) in [
+            (json!({"source": "hub", "repo": "o/m"}), "model.path"),
+            (json!({"repo": "o/m", "revision": rev, "files": ["m.gguf"]}), "model.revision"),
+            (json!({"source": "hub", "repo": "o/m", "revision": rev}), "model.files"),
+            (json!({"source": "hub", "repo": "o/m", "files": ["m.gguf"]}), "model.revision"),
+            (json!({"source": "hub", "repo": "o/m", "revision": "main", "files": ["m.gguf"]}), "model.revision"),
+            (json!({"source": "hub", "repo": "o/m", "revision": rev, "files": ["../m.gguf"]}), "model.files"),
+            (json!({"source": "hub", "repo": "o/../m", "revision": rev, "files": ["m.gguf"]}), "model.repo"),
+        ] {
+            let e = load(hub(model.clone())).unwrap_err();
+            assert_eq!(e.details["field"], json!(field), "{model}: {}", e.message);
+        }
     }
 
     #[test]

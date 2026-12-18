@@ -62,7 +62,8 @@ fn main() {
     if value("--info").as_deref() == Some("fit") && header(std::path::Path::new(&model)).is_some() {
         header_fit(std::path::Path::new(&model), &args[1..]);
     }
-    let how: Value = serde_json::from_str(&std::fs::read_to_string(&model).unwrap()).unwrap();
+    // A file its pull wrote holds bytes, not instructions: it then serves as it does by default.
+    let how: Value = std::fs::read(&model).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(json!({}));
     if value("--info").as_deref() == Some("fit") {
         std::thread::sleep(Duration::from_millis(how["fit_ms"].as_u64().unwrap_or(0)));
         // `fit_at`: the answer at the context `-c` asks for, where there is one; `fit` otherwise.
