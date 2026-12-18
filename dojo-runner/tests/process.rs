@@ -1179,3 +1179,44 @@ fn profile_commands_keep_revisions_and_reject_stale_or_invalid_edits() {
     assert!(!stored.exists());
     assert_eq!(d.json(&["profile", "show", "sample"]).1["code"], "not_found");
 }
+
+#[test]
+fn roles_are_persistent_and_only_reference_known_targets() {
+    let h = Home::new();
+    h.profile("one", json!({}), json!({}));
+    h.profile("two", json!({}), json!({}));
+    let d = Desk::new(h);
+    let list = || d.json(&["role", "list"]).1;
+    let empty = list();
+    assert_eq!(d.json(&["role", "resolve", "pi"]).1["code"], "role_not_set");
+    assert_eq!(empty["revision"], 0);
+    assert_eq!(empty["harness_roles"]["deshi"], "primary");
+    let set = ["role", "set", "primary", "--profile", "one"];
+    assert_eq!(d.json(&set).1["revision"], 1);
+    assert_eq!(d.json(&["role", "default", "deshi", "helper"]).0, 0);
+    assert_eq!(d.json(&["role", "set", "helper", "--profile", "two"]).0, 0);
+    let had = list();
+    assert_eq!(had["revision"], 3);
+    assert_eq!(had["roles"]["primary"]["profile_id"], "one");
+    assert_eq!(had["roles"]["helper"]["profile_id"], "two");
+    assert_eq!(had["harness_roles"]["deshi"], "helper");
+    assert_eq!(had["harness_roles"]["pi"], "primary");
+    assert_eq!(d.json(&["status"]).1["roles"], had);
+    assert_eq!(d.json(&["profile", "delete", "one"]).1["code"], "profile_in_use");
+    for args in [
+        &["role", "clear", "primary"][..],
+        &["role", "default", "other", "helper"],
+        &["role", "set", "helper", "--profile", "missing"],
+        &["role", "set", "primary", "--endpoint", "unknown"],
+        &["role", "set", "primary", "--profile", "two", "--revision", "1"],
+    ] {
+        assert_ne!(d.run(args).status.code(), Some(0));
+        assert_eq!(list(), had);
+    }
+    assert_eq!(d.json(&["shutdown"]).0, 0);
+    assert_eq!(list(), had);
+    assert_eq!(d.json(&["role", "clear", "helper"]).0, 0);
+    assert_eq!(list()["roles"]["helper"], Value::Null);
+    assert_eq!(d.json(&["profile", "delete", "two"]).0, 0);
+    assert_eq!(d.json(&["list"]).1["instances"], json!([]));
+}

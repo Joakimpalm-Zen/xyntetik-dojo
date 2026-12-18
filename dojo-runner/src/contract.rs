@@ -34,6 +34,9 @@ pub enum Code {
     ProfileInvalid,
     ProfileConflict,
     ProfileInUse,
+    RoleConflict,
+    RoleNotSet,
+    Unreachable,
     ModelNotFound,
     // Added while this was built. The design had no word for these.
     InvalidRequest,

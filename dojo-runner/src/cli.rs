@@ -25,6 +25,10 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   watch                          everything that changes, until you stop it
   op ID [--wait]                 one operation
   cancel ID                      take an operation back
+  role list | clear helper
+  role resolve ROLE_OR_HARNESS    get its address, or the operation starting it
+  role set ROLE --profile P      point primary or helper at a profile, or use --endpoint E
+  role default HARNESS ROLE      default role for pi or deshi
   profile list | show P | resolve P
   profile save FILE              create or update from JSON with the current revision
   profile set P KEY=VALUE ...    edit named model or server settings
@@ -58,7 +62,7 @@ impl Args {
             match w.as_str() {
                 "--json" => a.json = true,
                 "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" | "--force" => a.flags.push(w),
-                "--profile" | "--port" | "--drain-timeout" | "--name" | "--lines" => {
+                "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" => {
                     let v = all.next().ok_or(format!("{w} needs a value"))?;
                     a.values.push((w, v));
                 }
@@ -121,6 +125,28 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
         }
         ["watch"] => a.only(&[]).map(|_| ("watch", json!({}), false)),
         ["cancel", id] => a.only(&[]).map(|_| ("operation.cancel", json!({"operation_id": id}), false)),
+        ["role", "resolve", who] => {
+            a.only(&[])?;
+            let params = if matches!(*who, "pi" | "deshi") { json!({"harness":who}) } else { json!({"role":who}) };
+            Ok(("role.resolve", params, false))
+        }
+        ["role", "list"] => a.only(&[]).map(|_| ("role.list", json!({}), false)),
+        ["role", "set", role] => {
+            a.only(&["--profile", "--endpoint", "--revision"])?;
+            Ok((
+                "role.set",
+                json!({"role":role,"profile_id":a.value("--profile"),"endpoint_id":a.value("--endpoint"),"base_revision":a.number("--revision")?}),
+                false,
+            ))
+        }
+        ["role", "clear", role] => {
+            a.only(&["--revision"])?;
+            Ok(("role.clear", json!({"role":role,"base_revision":a.number("--revision")?}), false))
+        }
+        ["role", "default", harness, role] => {
+            a.only(&["--revision"])?;
+            Ok(("role.default", json!({"role":role,"harness":harness,"base_revision":a.number("--revision")?}), false))
+        }
         ["profile", "list"] => a.only(&[]).map(|_| ("profile.list", json!({}), false)),
         ["profile", verb @ ("show" | "resolve" | "delete"), id] => {
             a.only(&[])?;
@@ -336,6 +362,7 @@ fn describe_event(e: &Value) -> String {
     let v = &e["data"];
     match e["event"].as_str().unwrap_or_default() {
         "log" => log_lines(v),
+        "role" => describe("role.list", v),
         "operation" => operation(v),
         "instance" => describe("", &json!({"instances": [v]})),
         "endpoint" => describe("", &json!({"endpoints": [v]})),
@@ -350,7 +377,9 @@ fn describe(op: &str, v: &Value) -> String {
         Some(all) => format!("checked: {}", all.iter().map(word).collect::<Vec<_>>().join(", ")),
     };
     match op {
-        op if op.starts_with("profile.") => return format!("{}\n", serde_json::to_string_pretty(v).unwrap_or_default()),
+        op if op.starts_with("profile.") || op.starts_with("role.") => {
+            return format!("{}\n", serde_json::to_string_pretty(v).unwrap_or_default());
+        }
         "instance.logs" => return log_lines(v),
         "version.check" => {
             let have = if v["installed"] == json!(true) { "installed" } else { "not installed" };

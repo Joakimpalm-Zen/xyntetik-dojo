@@ -197,6 +197,7 @@ pub struct Supervisor {
 
 #[derive(Default)]
 struct St {
+    roles: crate::roles::Stored,
     instances: Instances,
     endpoints: Vec<Endpoint>,
     operations: VecDeque<Op>,
@@ -550,6 +551,7 @@ impl St {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Topic {
+    Role,
     Endpoint,
     Instance,
     Operation,
@@ -711,7 +713,7 @@ impl Supervisor {
         let started = SystemTime::now();
         let millis = started.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
         let me = Arc::new(Self {
-            state: Mutex::new(St::default()),
+            state: Mutex::new(St { roles: crate::roles::Stored::load(&paths), ..St::default() }),
             changed: Condvar::new(),
             events: Events::new(paths.logs().join("events.jsonl"), limits.log_cap),
             limits,
@@ -1008,6 +1010,17 @@ impl Supervisor {
             st = self.when_settled(st, at);
             st.open()?;
         }
+        self.start_locked(&mut st, name, profile, port, by)
+    }
+
+    fn start_locked(
+        self: &Arc<Self>,
+        st: &mut St,
+        name: &str,
+        profile: Option<&str>,
+        port: Option<u16>,
+        by: StartedBy,
+    ) -> Result<Operation, ApiError> {
         let at = st.instances.named(name);
         let profile = match (profile, at.and_then(|at| st.instances[at].p.profile.clone())) {
             (Some(p), _) => p.to_string(),
@@ -1035,7 +1048,7 @@ impl Supervisor {
             }
             if running && same && st.instances[at].orphan.is_none() {
                 // It is as asked already. The answer is an operation that is done, as for any other start.
-                let op = self.begin(&mut st, at, Kind::Start, false, None, |_, _| Ok(None));
+                let op = self.begin(st, at, Kind::Start, false, None, |_, _| Ok(None));
                 st.settle(&op.operation_id);
                 return Ok(op);
             }
@@ -1045,14 +1058,14 @@ impl Supervisor {
         }
         st.may_own(by)?;
         let at = at.unwrap_or_else(|| {
-            let id = self.id(&mut st, "i");
+            let id = self.id(st, "i");
             st.instances.add(Inst::new(id, name, by))
         });
         let i = &mut st.instances[at];
         i.p.profile = Some(profile);
         i.belongs_to(by);
         i.fixed_port = port.or(i.fixed_port);
-        Ok(self.begin(&mut st, at, Kind::Start, false, None, move |me, op| me.do_start(at, op).map(|_| None)))
+        Ok(self.begin(st, at, Kind::Start, false, None, move |me, op| me.do_start(at, op).map(|_| None)))
     }
 
     /// `stop` and `restart`. A stop overtakes whatever runs on the instance: one that waited its turn behind
@@ -2215,10 +2228,92 @@ impl Supervisor {
             .collect()
     }
 
+    /// Resolve once for a launch. Changing the role later has no effect on a connection already given out.
+    /// The choice of an instance and queuing its start are one critical section, including on first use.
+    pub fn resolve_role(self: &Arc<Self>, request: crate::roles::Resolve, by: StartedBy) -> Result<Value, ApiError> {
+        use crate::roles::{Harness, Role};
+        let mut st = self.lock();
+        st.open()?;
+        let roles = st.roles.get()?;
+        let role = match (request.role, request.harness) {
+            (Some(r), None) => r,
+            (None, Some(Harness::Pi)) => roles.harness_roles.pi,
+            (None, Some(Harness::Deshi)) => roles.harness_roles.deshi,
+            _ => return Err(ApiError::new(Code::InvalidRequest, "resolve one role or one harness")),
+        };
+        let (effective, target) = match (role, roles.roles.helper.as_ref()) {
+            (Role::Helper, Some(helper)) => (Role::Helper, helper),
+            _ => (Role::Primary, roles.roles.primary.as_ref().ok_or_else(|| ApiError::new(Code::RoleNotSet, "Primary is not set"))?),
+        };
+        let mut answer = json!({"role":role,"effective_role":effective,"revision":roles.revision,
+            "instance_id":null,"endpoint_id":target.endpoint_id,"url":null,"target":null,"wait":null});
+        if let Some(id) = &target.endpoint_id {
+            let e = st
+                .endpoints
+                .iter()
+                .find(|e| &e.endpoint_id == id)
+                .ok_or_else(|| ApiError::new(Code::NotFound, "no attached server for this role"))?;
+            if !e.reachable {
+                return Err(ApiError::new(Code::Unreachable, "the attached server does not answer").retryable());
+            }
+            answer["url"] = json!(e.url);
+            answer["target"] = json!({"model":e.resident_model,"context":e.context,"slots":e.slots});
+            return Ok(answer);
+        }
+        let profile = target.profile_id.clone().ok_or_else(|| ApiError::new(Code::RoleNotSet, "no profile for this role"))?;
+        let existing = st
+            .instances
+            .iter()
+            .filter(|i| i.p.profile.as_ref() == Some(&profile))
+            .min_by_key(|i| (!i.p.state.answers(), i.p.state != State::Starting));
+        let name = if let Some(i) = existing {
+            if i.orphan.is_some() || i.stuck {
+                return Err(ApiError::new(Code::Orphan, "resolve the previous process before using this role"));
+            }
+            if i.p.state.answers() && i.p.url_here.is_some() {
+                answer["url"] = json!(i.p.url_here);
+                answer["instance_id"] = json!(i.p.instance_id);
+                answer["target"] = json!({"model":i.p.resident_model,"context":i.p.context,"slots":i.p.slots,
+                    "load_generation":i.load_generation,"started_at":i.p.started_at});
+                return Ok(answer);
+            }
+            i.p.name.clone()
+        } else {
+            // A legal profile id can look like an instance id. Shorten long ASCII names for the suffix.
+            let mut name = profile.clone();
+            let mut suffix = 2u64;
+            while check_name(&name).is_err() || st.instances.named(&name).is_some() || st.endpoints.iter().any(|e| e.name == name) {
+                let end = format!("-{suffix}");
+                name = format!("{}{end}", &profile[..profile.len().min(64 - end.len())]);
+                suffix += 1;
+            }
+            name
+        };
+        let op = self.start_locked(&mut st, &name, Some(&profile), None, by)?;
+        answer["instance_id"] = json!(op.target);
+        answer["wait"] = json!(op.operation_id);
+        Ok(answer)
+    }
+
+    pub fn role_request(&self, request: crate::roles::Request) -> Result<Value, ApiError> {
+        let mut st = self.lock();
+        st.open()?;
+        let current = st.roles.get()?;
+        let next = current.edit(&self.paths, &st.endpoints, request)?;
+        if current.revision != next.revision {
+            st.roles = crate::roles::Stored(Ok(next));
+            self.changed.notify_all();
+        }
+        Ok(st.roles.status())
+    }
+
     pub fn profile_request(&self, request: crate::profiles::Request) -> Result<Value, ApiError> {
         let st = self.lock();
         st.open()?;
-        crate::profiles::apply(&self.paths.profiles(), request, |id| st.instances.iter().any(|i| i.p.profile.as_deref() == Some(id)))
+        let roles = st.roles.get()?;
+        crate::profiles::apply(&self.paths.profiles(), request, |id| {
+            roles.uses_profile(id) || st.instances.iter().any(|i| i.p.profile.as_deref() == Some(id))
+        })
     }
 
     pub fn status(&self) -> Result<Value, ApiError> {
@@ -2230,6 +2325,7 @@ impl Supervisor {
     fn status_of(&self, st: &St) -> Value {
         json!({
             "supervisor": self.info,
+            "roles":st.roles.status(),
             "instances": self.list(st),
             "endpoints": st.endpoints,
             "operations": st.operations.iter().map(|o| &o.p).collect::<Vec<_>>(),
@@ -2280,6 +2376,9 @@ impl Supervisor {
         let mut all = BTreeMap::new();
         for topic in topics {
             match topic {
+                Topic::Role => {
+                    all.insert((*topic, "roles".to_string()), st.roles.status());
+                }
                 Topic::Instance => all.extend(self.list(st).into_iter().map(|i| ((*topic, i.instance_id.clone()), json!(i)))),
                 Topic::Operation => all.extend(st.operations.iter().map(|o| ((*topic, o.p.operation_id.clone()), json!(o.p)))),
                 Topic::Endpoint => all.extend(st.endpoints.iter().map(|e| ((*topic, e.endpoint_id.clone()), json!(e)))),
@@ -2446,6 +2545,10 @@ impl Supervisor {
     pub fn endpoint_remove(&self, who: &str) -> Result<(), ApiError> {
         let mut st = self.lock();
         st.open()?;
+        let roles = st.roles.get()?;
+        if st.endpoints.iter().any(|e| (e.endpoint_id == who || e.name == who) && roles.uses_endpoint(&e.endpoint_id)) {
+            return Err(ApiError::new(Code::Busy, "an active role refers to this endpoint"));
+        }
         let before = st.endpoints.len();
         st.endpoints.retain(|e| e.endpoint_id != who && e.name != who);
         if st.endpoints.len() == before {

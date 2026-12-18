@@ -379,7 +379,7 @@ struct Watch {
 }
 
 fn watch(sup: &Arc<Supervisor>, v: Value, out: &mut Stream) -> Result<(), ApiError> {
-    let topics = params::<Watch>(v)?.topics.unwrap_or(vec![Topic::Instance, Topic::Operation, Topic::Endpoint]);
+    let topics = params::<Watch>(v)?.topics.unwrap_or(vec![Topic::Instance, Topic::Operation, Topic::Endpoint, Topic::Role]);
     let gone = out.gone.clone();
     sup.watch(&topics, &|| !gone.load(SeqCst), &mut |told| match told {
         Told::First(status) => write(&out.writer, &answer(out.id.as_deref(), &Ok(status))).is_ok(),
@@ -517,6 +517,8 @@ fn params<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ApiError> {
 fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy) -> Result<Value, ApiError> {
     match op {
         "status" => params::<Nothing>(v).and_then(|_| sup.status()),
+        "role.resolve" => sup.resolve_role(params(v)?, by),
+        op if op.starts_with("role.") => sup.role_request(params(json!({"op":op,"params":v}))?),
         op if op.starts_with("profile.") => sup.profile_request(params(json!({"op":op,"params":v}))?),
         "instance.list" => {
             params::<Nothing>(v)?;
