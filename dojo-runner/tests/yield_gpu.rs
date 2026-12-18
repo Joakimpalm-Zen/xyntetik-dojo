@@ -335,7 +335,9 @@ fn resume_keeps_same_port_falls_back_when_taken_preserves_pause_on_failure_and_k
     assert_eq!((ok.kind, ok.phase), (Kind::Resume, Phase::Done));
     let a1 = instance(&s, "a");
     assert_eq!((a1.state, a1.port, a1.pause, a1.started_by), (State::Serving, Some(a_port), None, StartedBy::Cli));
-    assert!(turn(a_port, 30).join().unwrap().unwrap().contains("stop"));
+    // The resumed server must complete a request. A health poll can miss a whole short turn.
+    let response: Value = serde_json::from_str(&get(a_port, "/turn?30")).unwrap();
+    assert_eq!(response["finish_reason"], "stop");
     // Because it stayed Cli-owned, desktop_quit does not stop it.
     assert!(s.desktop_quit().is_empty());
     s.client_left(false);
