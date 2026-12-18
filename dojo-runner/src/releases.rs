@@ -38,7 +38,35 @@ fn github() -> String {
     "https://github.com".into()
 }
 
+#[derive(Serialize)]
+pub struct Offer {
+    pub version: String,
+    pub size_bytes: u64,
+}
+
 impl Source {
+    /// Only quote a size from the bundled list for the exact bytes we will check.
+    pub fn offers(&self, file: &str) -> Vec<Offer> {
+        #[derive(Deserialize)]
+        struct List {
+            #[serde(default)]
+            sizes: BTreeMap<String, BTreeMap<String, u64>>,
+        }
+        let shipped = Source::shipped();
+        let list: List = serde_json::from_str(SHIPPED).expect("checked release sizes");
+        let mut offers: Vec<_> = list
+            .sizes
+            .into_iter()
+            .filter_map(|(version, sizes)| {
+                let digest = shipped.digest(&version, file)?;
+                let size_bytes = *sizes.get(file)?;
+                (self.digest(&version, file) == Some(digest)).then_some(Offer { version, size_bytes })
+            })
+            .collect();
+        offers.sort_by_key(|o| std::cmp::Reverse(parse_version(&o.version)));
+        offers
+    }
+
     pub fn shipped() -> Self {
         serde_json::from_str(SHIPPED).expect("releases.json is checked by a test")
     }
@@ -481,6 +509,14 @@ mod tests {
     fn the_shipped_list_is_whole() {
         let s = Source::shipped();
         assert_eq!(s.base, "https://github.com");
+        for file in ["runner-macos-arm64", "runner-linux-x86_64"] {
+            let offers = s.offers(file);
+            assert_eq!(offers.len(), s.digests.len());
+            assert!(offers.iter().any(|o| o.version == "1.26.0"));
+            assert!(offers.iter().all(|o| (1..=ASSET_MAX).contains(&o.size_bytes)));
+            assert!(offers.windows(2).all(|p| parse_version(&p[0].version) > parse_version(&p[1].version)));
+        }
+        assert!(s.offers("unknown").is_empty());
         let (a, b, c) = MIN_RUNNER;
         assert!(s.digests.contains_key(&format!("{a}.{b}.{c}")), "the oldest that works can be installed");
         for (v, files) in &s.digests {

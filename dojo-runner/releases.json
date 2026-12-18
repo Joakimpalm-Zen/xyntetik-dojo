@@ -9,6 +9,24 @@
     "1.25.1": {
       "runner-linux-x86_64": "1633ab2513f9f52d7806a19cc96ff2026a436cda4aac84949076950aae8f92d0",
       "runner-macos-arm64": "2c029160e987172be571df17323e0a37755559374bf45c87036d6116ab24adc8"
+    },
+    "1.26.0": {
+      "runner-linux-x86_64": "e807048ccf54bf4c20a268abdc29982b05aa26653dcc167782fe2bf4a3bf85bc",
+      "runner-macos-arm64": "4183ce1a300103c78d407ca5190b9471c422dd0bdc8129cac49b20efca6e1e06"
+    }
+  },
+  "sizes": {
+    "1.25.0": {
+      "runner-linux-x86_64": 36072928,
+      "runner-macos-arm64": 3559192
+    },
+    "1.25.1": {
+      "runner-linux-x86_64": 36196736,
+      "runner-macos-arm64": 3678392
+    },
+    "1.26.0": {
+      "runner-linux-x86_64": 37128760,
+      "runner-macos-arm64": 3932728
     }
   }
 }

@@ -3835,6 +3835,7 @@ impl Supervisor {
         let next = self.next_start();
         json!({
             "versions": versions,
+            "offers": releases::asset().map(|file| self.outside.runner.offers(file)).unwrap_or_default(),
             "selected": Some(selected).filter(|s| !s.is_empty()),
             "next_start": next.as_ref().ok(),
             "error": next.as_ref().err(),
@@ -3861,6 +3862,9 @@ impl Supervisor {
         };
         let installed = releases::installed(&self.paths).iter().any(|(had, _)| v["version"] == json!(had));
         v["installed"] = json!(installed);
+        let offer = releases::asset().and_then(|file| self.outside.runner.offers(file).into_iter().find(|o| v["version"] == o.version));
+        v["built_in_digest"] = json!(offer.is_some());
+        v["size_bytes"] = json!(offer.map(|o| o.size_bytes));
         Ok(v)
     }
 
