@@ -22,6 +22,7 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   resume NAME [--force] [--no-wait]
   remove NAME                    take a stopped instance off the list, with its logs
   logs NAME [--lines N] [--follow]
+  top [NAME]                     live telemetry, memory bars and machine health
   watch                          everything that changes, until you stop it
   op ID [--wait]                 one operation
   cancel ID                      take an operation back
@@ -126,6 +127,17 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
         ["logs", name] => {
             a.only(&["--lines", "--follow"])?;
             Ok(("instance.logs", json!({"instance_id": name, "lines": a.number("--lines")?, "follow": a.has("--follow")}), false))
+        }
+        ["top"] => {
+            a.only(&["--endpoint"])?;
+            match a.value("--endpoint") {
+                Some(ep) => Ok(("telemetry.get", json!({"endpoint_id": ep}), false)),
+                None => Ok(("telemetry.get", json!({}), false)),
+            }
+        }
+        ["top", name] => {
+            a.only(&[])?;
+            Ok(("telemetry.get", json!({"instance_id": name}), false))
         }
         ["watch"] => a.only(&[]).map(|_| ("watch", json!({}), false)),
         ["cancel", id] => a.only(&[]).map(|_| ("operation.cancel", json!({"operation_id": id}), false)),
@@ -376,6 +388,8 @@ fn describe_event(e: &Value) -> String {
         "operation" => operation(v),
         "instance" => describe("", &json!({"instances": [v]})),
         "endpoint" => describe("", &json!({"endpoints": [v]})),
+        "telemetry" => crate::telemetry::describe_telemetry_item(v),
+        "machine" => crate::telemetry::describe_machine(v),
         "removed" => format!("{} {} is gone\n", word(&v["object"]), word(&v["id"])),
         _ => String::new(),
     }
@@ -392,6 +406,7 @@ fn describe(op: &str, v: &Value) -> String {
         }
         "inventory.list" => return crate::fit::describe_inventory(v),
         "fit.check" => return crate::fit::describe_fit(v),
+        "telemetry.get" => return crate::telemetry::describe_telemetry(v),
         "instance.logs" => return log_lines(v),
         "version.check" => {
             let have = if v["installed"] == json!(true) { "installed" } else { "not installed" };
@@ -501,6 +516,22 @@ mod tests {
             let parsed = super::Args::parse(other.iter().copied().map(String::from));
             assert!(parsed.and_then(|a| super::request(&a)).is_err(), "{other:?}");
         }
+    }
+
+    #[test]
+    fn top_parses_all_named_and_endpoint_forms_and_renders_fixture() {
+        let all = super::Args::parse(["top"].into_iter().map(String::from)).and_then(|a| super::request(&a)).unwrap();
+        assert_eq!(all, ("telemetry.get", json!({}), false));
+        let named = super::Args::parse(["top", "primary-coder"].into_iter().map(String::from)).and_then(|a| super::request(&a)).unwrap();
+        assert_eq!(named, ("telemetry.get", json!({"instance_id": "primary-coder"}), false));
+        let ep =
+            super::Args::parse(["top", "--endpoint", "attached"].into_iter().map(String::from)).and_then(|a| super::request(&a)).unwrap();
+        assert_eq!(ep, ("telemetry.get", json!({"endpoint_id": "attached"}), false));
+
+        let fixture: Value = serde_json::from_str(include_str!("../tests/contract/telemetry.json")).unwrap();
+        let text = describe("telemetry.get", &fixture);
+        assert!(text.contains("primary-coder") && text.contains("Reading the prompt: 8,200 of 41,200 tokens"), "{text}");
+        assert!(text.contains("VRAM (Live)") && text.contains("Host RAM (Live)") && text.contains("Model file:"), "{text}");
     }
 
     #[test]

@@ -326,8 +326,10 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream) -> bool {
 }
 
 fn can_take_long(op: &str) -> bool {
-    matches!(op, "operation.get" | "endpoint.add" | "supervisor.shutdown" | "inventory.list" | "fit.check" | "instance.resume")
-        || op.starts_with("version.")
+    matches!(
+        op,
+        "operation.get" | "endpoint.add" | "supervisor.shutdown" | "inventory.list" | "fit.check" | "instance.resume" | "telemetry.get"
+    ) || op.starts_with("version.")
 }
 
 /// Who asks, by the connection: the app said so on its own.
@@ -541,6 +543,13 @@ struct FitCheck {
     profile_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TelemetryGet {
+    instance_id: Option<String>,
+    endpoint_id: Option<String>,
+}
+
 /// A parameter nobody knows is refused. Left out in silence, a newer client's word could change what happens:
 /// a `host` that is not read would start a Runner here that was meant for another machine.
 fn params<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ApiError> {
@@ -557,6 +566,10 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy) -> Result
         op if op.starts_with("profile.") => sup.profile_request(params(json!({"op":op,"params":v}))?),
         "inventory.list" => sup.inventory_list(params::<InventoryList>(v)?.digests),
         "fit.check" => sup.fit_check(&params::<FitCheck>(v)?.profile_id),
+        "telemetry.get" => {
+            let p: TelemetryGet = params(v)?;
+            sup.telemetry_get(p.instance_id.as_deref(), p.endpoint_id.as_deref())
+        }
         "instance.list" => {
             params::<Nothing>(v)?;
             Ok(json!({"instances": sup.instances()?}))

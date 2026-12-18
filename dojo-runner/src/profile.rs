@@ -124,6 +124,9 @@ impl Profile {
     pub fn load(folder: &Path, id: &str) -> Result<Self, ApiError> {
         Self::parse(id, &Self::read(folder, id)?)
     }
+    pub fn is_cpu_only(&self) -> bool {
+        self.server.gpu.as_ref().is_some_and(|g| g.mode == "off")
+    }
     pub(crate) fn document(folder: &Path, id: &str) -> Result<(Self, Value), ApiError> {
         let text = Self::read(folder, id)?;
         // Validate the typed document before converting to a map. A map loses duplicate fields.

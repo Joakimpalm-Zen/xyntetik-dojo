@@ -1,0 +1,239 @@
+{
+  "telemetry": [
+    {
+      "instance_id": "i-19b23a0f100-1",
+      "endpoint_id": null,
+      "name": "primary-coder",
+      "at": "2026-12-18T12:40:00.000Z",
+      "condition": {
+        "code": "rebuilding_prefix",
+        "message": "Reading the prompt: 8,200 of 41,200 tokens",
+        "since": "2026-12-18T12:39:58.000Z"
+      },
+      "slots": {
+        "total": {
+          "value": 2,
+          "unit": "slots",
+          "at": "2026-12-18T12:35:00.000Z",
+          "source": "runner_capabilities",
+          "state": "measured",
+          "reason": null
+        },
+        "busy": {
+          "value": 1,
+          "unit": "slots",
+          "at": "2026-12-18T12:40:00.000Z",
+          "source": "runner_health",
+          "state": "measured",
+          "reason": null
+        }
+      },
+      "live": [
+        {
+          "slot": 0,
+          "phase": "prefill",
+          "prompt_tokens": 41200,
+          "prompt_done": 8200,
+          "generated": 0
+        }
+      ],
+      "open_requests": [],
+      "activity": {
+        "slots_total": 2,
+        "slots_busy": 1,
+        "unclaimed_slots": 1,
+        "panes": []
+      },
+      "memory": {
+        "kind": "discrete",
+        "bars": [
+          {
+            "memory": "vram",
+            "device": "NVIDIA GeForce RTX 5060 Ti",
+            "mode": "live",
+            "total": {
+              "value": 17179869184,
+              "unit": "bytes",
+              "at": "2026-12-18T12:40:00.000Z",
+              "source": "driver",
+              "state": "measured",
+              "reason": null
+            },
+            "this_runner": {
+              "value": 12884901888,
+              "unit": "bytes",
+              "at": "2026-12-18T12:40:00.000Z",
+              "source": "driver",
+              "state": "measured",
+              "reason": null
+            },
+            "other": {
+              "value": 1073741824,
+              "unit": "bytes",
+              "at": "2026-12-18T12:40:00.000Z",
+              "source": "driver",
+              "state": "measured",
+              "reason": null
+            },
+            "free": {
+              "value": 3221225472,
+              "unit": "bytes",
+              "at": "2026-12-18T12:40:00.000Z",
+              "source": "driver",
+              "state": "measured",
+              "reason": null
+            },
+            "budget_bytes": null
+          },
+          {
+            "memory": "host_ram",
+            "device": null,
+            "mode": "live",
+            "total": {
+              "value": 68719476736,
+              "unit": "bytes",
+              "at": "2026-12-18T12:40:00.000Z",
+              "source": "os",
+              "state": "measured",
+              "reason": null
+            },
+            "this_runner": {
+              "value": 2147483648,
+              "unit": "bytes",
+              "at": "2026-12-18T12:40:00.000Z",
+              "source": "os",
+              "state": "measured",
+              "reason": null
+            },
+            "other": {
+              "value": 23622320128,
+              "unit": "bytes",
+              "at": "2026-12-18T12:40:00.000Z",
+              "source": "os",
+              "state": "measured",
+              "reason": null
+            },
+            "free": {
+              "value": 42949672960,
+              "unit": "bytes",
+              "at": "2026-12-18T12:40:00.000Z",
+              "source": "os",
+              "state": "measured",
+              "reason": null
+            },
+            "budget_bytes": null
+          }
+        ],
+        "model_file": {
+          "size_bytes": 17629760736,
+          "in_memory": {
+            "value": 16911433728,
+            "unit": "bytes",
+            "at": "2026-12-18T12:40:00.000Z",
+            "source": "os",
+            "state": "measured",
+            "reason": null
+          },
+          "storage": "mapped"
+        },
+        "release": null
+      }
+    }
+  ],
+  "machine": {
+    "gpus": [
+      {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 5060 Ti",
+        "vram_total_bytes": {
+          "value": 17179869184,
+          "unit": "bytes",
+          "at": "2026-12-18T12:40:00.000Z",
+          "source": "driver",
+          "state": "measured",
+          "reason": null
+        },
+        "vram_used_bytes": {
+          "value": 13958643712,
+          "unit": "bytes",
+          "at": "2026-12-18T12:40:00.000Z",
+          "source": "driver",
+          "state": "measured",
+          "reason": null
+        },
+        "utilization_pct": {
+          "value": 84.0,
+          "unit": "percent",
+          "at": "2026-12-18T12:40:00.000Z",
+          "source": "driver",
+          "state": "measured",
+          "reason": null
+        },
+        "memory_activity_pct": {
+          "value": 61.0,
+          "unit": "percent",
+          "at": "2026-12-18T12:40:00.000Z",
+          "source": "driver",
+          "state": "measured",
+          "reason": null
+        },
+        "power_w": {
+          "value": 142.5,
+          "unit": "watts",
+          "at": "2026-12-18T12:40:00.000Z",
+          "source": "driver",
+          "state": "measured",
+          "reason": null
+        },
+        "power_limit_w": {
+          "value": 180.0,
+          "unit": "watts",
+          "at": "2026-12-18T12:40:00.000Z",
+          "source": "driver",
+          "state": "measured",
+          "reason": null
+        },
+        "temperature_c": {
+          "value": 63.0,
+          "unit": "celsius",
+          "at": "2026-12-18T12:40:00.000Z",
+          "source": "driver",
+          "state": "measured",
+          "reason": null
+        }
+      }
+    ],
+    "ram_total_bytes": {
+      "value": 68719476736,
+      "unit": "bytes",
+      "at": "2026-12-18T12:40:00.000Z",
+      "source": "os",
+      "state": "measured",
+      "reason": null
+    },
+    "ram_available_bytes": {
+      "value": 42949672960,
+      "unit": "bytes",
+      "at": "2026-12-18T12:40:00.000Z",
+      "source": "os",
+      "state": "measured",
+      "reason": null
+    },
+    "load_1m": {
+      "value": 1.25,
+      "unit": "load",
+      "at": "2026-12-18T12:40:00.000Z",
+      "source": "os",
+      "state": "measured",
+      "reason": null
+    },
+    "cores": {
+      "value": 16,
+      "unit": "cores",
+      "at": "2026-12-18T12:40:00.000Z",
+      "source": "os",
+      "state": "measured",
+      "reason": null
+    }
+  }
+}

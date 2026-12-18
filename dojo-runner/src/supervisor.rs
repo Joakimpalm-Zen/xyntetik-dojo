@@ -166,14 +166,18 @@ pub struct Outside {
     pub around: Env,
     /// How GPU and system memory are read before and after a stop.
     pub memory: MemoryProbe,
+    /// How live computer and GPU telemetry are read while watched or asked for.
+    pub host: crate::telemetry::HostProbe,
 }
 
 impl Outside {
     pub fn real() -> Self {
         // The socket tests run this binary in a guarded test home. They must use
         // the same stand-in as the in-process tests, even on a machine with a GPU.
-        let memory = if std::env::var_os("DOJO_RUNNER_TEST").is_some() { MemoryProbe::none() } else { MemoryProbe::real() };
-        Self { runner: Source::shipped(), around: std::env::vars_os().collect(), memory }
+        let in_test = std::env::var_os("DOJO_RUNNER_TEST").is_some();
+        let memory = if in_test { MemoryProbe::none() } else { MemoryProbe::real() };
+        let host = if in_test { crate::telemetry::HostProbe::none() } else { crate::telemetry::HostProbe::real() };
+        Self { runner: Source::shipped(), around: std::env::vars_os().collect(), memory, host }
     }
 }
 
@@ -199,13 +203,31 @@ pub struct Supervisor {
 }
 
 #[derive(Default)]
+struct EndpointTelemetry {
+    pid: Option<u32>,
+    caps_at: Option<String>,
+    health_at: Option<String>,
+    active_requests: Option<u64>,
+    busy_slots: Option<u64>,
+    live_slots: Vec<probe::LiveSlot>,
+    footprint_bytes: Option<u64>,
+    missed: u32,
+    condition_code: String,
+    condition_since: String,
+}
+
+#[derive(Default)]
 struct St {
     roles: crate::roles::Stored,
     // Window connection -> stable instance id -> pane names in running turns.
     activity: BTreeMap<u64, BTreeMap<String, Vec<String>>>,
     instances: Instances,
     endpoints: Vec<Endpoint>,
+    endpoint_telemetry: BTreeMap<String, EndpointTelemetry>,
     operations: VecDeque<Op>,
+    machine_tracker: crate::telemetry::MachineTracker,
+    telemetry_watchers: usize,
+    machine_watchers: usize,
     ids: u64,
     clients: usize,
     /// The app, while it is here or may come back.
@@ -361,6 +383,17 @@ struct Inst {
     process_start: Option<String>,
     last_rss_bytes: Option<u64>,
     last_footprint_bytes: Option<u64>,
+    last_health_at: Option<String>,
+    last_caps_at: Option<String>,
+    last_busy_slots: Option<u64>,
+    live_slots: Vec<probe::LiveSlot>,
+    model_size_bytes: Option<u64>,
+    placement_layers: Option<(u64, u64)>,
+    condition_code: String,
+    condition_since: String,
+    idle_unload_release: Option<crate::telemetry::MemoryReleaseView>,
+    loaded_before_unload: Option<(String, Option<u64>, Option<u64>)>,
+    recent_turn_summaries: VecDeque<crate::telemetry::TurnDecodeSummary>,
     busy_panes: Vec<String>,
     resume_port: Option<u16>,
 }
@@ -406,6 +439,7 @@ const RECORDS_SCHEMA: &str = "dojo.runner.managed.v1";
 
 impl Inst {
     fn new(id: String, name: &str, by: StartedBy) -> Self {
+        let ts = now();
         Self {
             p: Instance {
                 instance_id: id,
@@ -414,7 +448,7 @@ impl Inst {
                 started_by: by,
                 owner_change: None,
                 state: State::Stopped,
-                state_since: now(),
+                state_since: ts.clone(),
                 profile: None,
                 pid: None,
                 port: None,
@@ -455,6 +489,17 @@ impl Inst {
             process_start: None,
             last_rss_bytes: None,
             last_footprint_bytes: None,
+            last_health_at: None,
+            last_caps_at: None,
+            last_busy_slots: None,
+            live_slots: vec![],
+            model_size_bytes: None,
+            placement_layers: None,
+            condition_code: "stopped".into(),
+            condition_since: ts,
+            idle_unload_release: None,
+            loaded_before_unload: None,
+            recent_turn_summaries: VecDeque::new(),
             busy_panes: vec![],
             resume_port: None,
         }
@@ -498,6 +543,10 @@ impl Inst {
         (p.started_at, p.warnings) = (None, vec![]);
         self.process_start = None;
         (self.last_rss_bytes, self.last_footprint_bytes) = (None, None);
+        (self.last_health_at, self.last_caps_at, self.last_busy_slots) = (None, None, None);
+        self.live_slots.clear();
+        (self.model_size_bytes, self.placement_layers) = (None, None);
+        (self.idle_unload_release, self.loaded_before_unload) = (None, None);
     }
 }
 
@@ -561,12 +610,19 @@ pub enum Topic {
     Endpoint,
     Instance,
     Operation,
+    Telemetry,
+    Machine,
 }
 
-/// Nothing to tell of. That a server was looked at again is no news, and it would come every five seconds.
+/// Nothing to tell of. That a server or measurement was read again with the same values and state is no news.
 fn same(a: &Value, b: &Value) -> bool {
-    let (Value::Object(a), Value::Object(b)) = (a, b) else { return a == b };
-    a.len() == b.len() && a.iter().all(|(k, v)| k == "checked_at" || b.get(k) == Some(v))
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(k, v)| matches!(k.as_str(), "checked_at" | "at") || b.get(k).is_some_and(|bv| same(v, bv)))
+        }
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y)),
+        _ => a == b,
+    }
 }
 
 pub enum Told {
@@ -878,8 +934,13 @@ impl Supervisor {
             st.instances.add(i);
         }
         for (endpoint_id, name, url) in records.endpoints {
+            st.endpoint_telemetry.insert(
+                endpoint_id.clone(),
+                EndpointTelemetry { condition_code: "not_answering".into(), condition_since: now(), ..EndpointTelemetry::default() },
+            );
             st.endpoints.push(blank_endpoint(endpoint_id, name, url));
         }
+        self.sync_conditions(&mut st);
         self.save_or_say(&st);
     }
 
@@ -1297,9 +1358,11 @@ impl Supervisor {
             (at, st.instances[at].p.instance_id.clone(), st.instances[at].p.name.clone(), profile, running)
         };
 
+        let mut checked_placement: Option<(u64, u64)> = None;
         if !force {
             match crate::fit::check_profile(&self.paths, self.env(), &self.limits, &checked_profile, running) {
                 Ok(fit_view) => {
+                    checked_placement = fit_view["gpu_layers"].as_u64().zip(fit_view["layers"].as_u64());
                     let answer = fit_view["answer"].as_str().unwrap_or("unknown").to_string();
                     self.events.write(
                         "resume_fit",
@@ -1395,9 +1458,15 @@ impl Supervisor {
             let r = me.do_start_checked(at, op, Some(bound));
             let mut st = me.lock();
             st.instances[at].resume_port = None;
-            if r.is_ok() && st.instances[at].p.pause.is_some() {
-                st.instances[at].p.pause = None;
-                me.save_or_say(&st);
+            if r.is_ok() {
+                if let Some(pl) = checked_placement {
+                    st.instances[at].placement_layers = Some(pl);
+                }
+                if st.instances[at].p.pause.is_some() {
+                    st.instances[at].p.pause = None;
+                    me.save_or_say(&st);
+                }
+                me.sync_conditions(&mut st);
                 me.changed.notify_all();
             }
             r.map(|_| None)
@@ -1627,6 +1696,7 @@ impl Supervisor {
             pz.release = Some(release);
         }
         st.settle(op);
+        self.sync_conditions(&mut st);
         self.save_or_say(&st);
         self.changed.notify_all();
         Ok(ended)
@@ -2027,10 +2097,13 @@ impl Supervisor {
         st.instances[at].port = Some(port);
 
         let arguments = profile.arguments(number, std::process::id());
+        let model_size_bytes = std::fs::metadata(profile.model_path()).ok().map(|m| m.len());
         let output = Output::new(&self.paths.logs().join(&st.instances[at].p.instance_id), self.limits.log_cap, self.limits.log_keep)
             .map_err(|e| ApiError::internal("the log", e))?;
         let i = &mut st.instances[at];
         i.forget_process();
+        i.recent_turn_summaries.clear();
+        i.model_size_bytes = model_size_bytes;
         i.p.failure = None;
         i.p.port = Some(number);
         i.p.url_here = Some(format!("http://127.0.0.1:{number}"));
@@ -2096,6 +2169,7 @@ impl Supervisor {
                     drop(self.wait(st, Duration::from_millis(20)));
                     continue;
                 }
+                let watching_machine = st.machine_watchers > 0;
                 let i = &mut st.instances[at];
                 let start = i.process_start.clone();
                 let ended = match i.child.as_mut().map(Child::try_wait) {
@@ -2111,6 +2185,7 @@ impl Supervisor {
                     }
                     return self.finish(at, ended);
                 }
+                let fast_serving = watching_machine || i.p.active_requests.is_some_and(|n| n > 0) || !i.live_slots.is_empty();
                 let (tick, every) = match i.p.state {
                     State::Starting => (50, Some(self.limits.health_poll_starting)),
                     State::Draining => {
@@ -2118,7 +2193,14 @@ impl Supervisor {
                             self.limits.health_poll_starting.min(self.limits.yield_quiet_interval / 2).max(Duration::from_millis(10));
                         (25, Some(poll))
                     }
-                    s if s.answers() => (250, Some(self.limits.health_poll_serving)),
+                    s if s.answers() => {
+                        let poll = if fast_serving {
+                            self.limits.health_poll_serving.min(self.limits.health_poll_watching)
+                        } else {
+                            self.limits.health_poll_serving
+                        };
+                        (200, Some(poll))
+                    }
                     // The port closes at SIGTERM, so there is nothing to ask. Only the end is waited for.
                     _ => (20, None),
                 };
@@ -2166,20 +2248,30 @@ impl Supervisor {
     /// A question without an answer that is its own.
     fn silent(&self, at: usize) {
         let mut st = self.lock();
-        let i = &mut st.instances[at];
-        if i.p.state.answers() || i.p.state == State::Draining {
-            i.missed += 1;
-            if i.missed >= self.limits.missed_polls && i.p.warnings.is_empty() {
-                i.p.warnings = vec!["not_answering".into()];
-                i.p.active_requests = None;
-                self.changed.notify_all();
+        let mut notify = false;
+        {
+            let i = &mut st.instances[at];
+            if i.p.state.answers() || i.p.state == State::Draining {
+                i.missed += 1;
+                if i.missed >= self.limits.missed_polls {
+                    notify = true;
+                    if i.p.warnings.is_empty() {
+                        i.p.warnings = vec!["not_answering".into()];
+                        i.p.active_requests = None;
+                    }
+                }
             }
+        }
+        if notify {
+            self.sync_conditions(&mut st);
+            self.changed.notify_all();
         }
     }
 
     fn apply(&self, at: usize, asked: Instant, health: Result<Health, ProbeError>, more: Option<Capabilities>) {
         let Ok(h) = health else { return self.silent(at) };
         let mut st = self.lock();
+        let proc_gpu = st.instances[at].p.pid.and_then(|pid| st.machine_tracker.process_gpu_bytes(pid));
         let i = &mut st.instances[at];
         if !i.p.state.answers() && !matches!(i.p.state, State::Starting | State::Draining) {
             return;
@@ -2187,11 +2279,14 @@ impl Supervisor {
         if i.p.state == State::Starting && (more.is_none() || !h.ok) {
             return;
         }
+        let poll_ts = now();
+        let was_loaded = i.p.state != State::Starting && i.active == State::Serving;
         i.missed = 0;
         i.p.warnings.clear();
         i.p.active_requests = h.active_requests;
         i.last_rss_bytes = h.rss_bytes.or(i.last_rss_bytes);
         i.last_footprint_bytes = h.phys_footprint_bytes.or(i.last_footprint_bytes);
+        i.last_health_at = Some(poll_ts.clone());
         i.fresh = Some(asked);
         if let Some(c) = more {
             i.load_generation = h.load_generation;
@@ -2199,7 +2294,11 @@ impl Supervisor {
             i.p.slots = c.slots;
             i.p.context = c.context.or(i.p.context);
             i.p.resident_model = c.resident;
+            i.last_caps_at = Some(poll_ts.clone());
         }
+        let raw_busy = h.active_requests.unwrap_or(h.requests.len() as u64).max(h.requests.len() as u64);
+        i.last_busy_slots = Some(i.p.slots.map_or(raw_busy, |tot| raw_busy.min(tot)));
+        i.live_slots = h.requests;
         match &h.resident {
             Resident::Loaded(m) => i.p.resident_model = Some(m.clone()),
             Resident::Unloaded => i.p.resident_model = None,
@@ -2210,6 +2309,63 @@ impl Supervisor {
             Resident::Unloaded => State::Unloaded,
             _ => State::Serving,
         };
+        if i.active == State::Serving {
+            i.idle_unload_release = None;
+            i.loaded_before_unload = Some((poll_ts.clone(), proc_gpu, i.last_footprint_bytes));
+        } else if was_loaded && i.active == State::Unloaded {
+            let (measured_at, prev_gpu, prev_fp) = i.loaded_before_unload.take().unwrap_or((poll_ts.clone(), None, None));
+            let release = if let Some(g) = prev_gpu.filter(|b| *b > 0) {
+                Release {
+                    result: ReleaseResult::Confirmed,
+                    measured_at,
+                    gpu_used_before_bytes: None,
+                    gpu_used_after_bytes: None,
+                    process_gpu_bytes: Some(g),
+                    process_rss_bytes: i.last_rss_bytes,
+                    process_footprint_bytes: prev_fp,
+                    ram_available_before_bytes: None,
+                    ram_available_after_bytes: None,
+                    released_bytes: Some(g),
+                    message: format!("Unloaded. {} released. The next message loads the model again.", crate::telemetry::format_gb_1024(g)),
+                }
+            } else if let Some(fp) = prev_fp.filter(|b| *b > 0) {
+                let after_fp = h.phys_footprint_bytes.unwrap_or(0);
+                let dropped = fp.saturating_sub(after_fp);
+                Release {
+                    result: if dropped > 0 { ReleaseResult::Confirmed } else { ReleaseResult::NotConfirmed },
+                    measured_at,
+                    gpu_used_before_bytes: None,
+                    gpu_used_after_bytes: None,
+                    process_gpu_bytes: None,
+                    process_rss_bytes: i.last_rss_bytes,
+                    process_footprint_bytes: Some(fp),
+                    ram_available_before_bytes: None,
+                    ram_available_after_bytes: None,
+                    released_bytes: (dropped > 0).then_some(dropped),
+                    message: if dropped > 0 {
+                        format!("Unloaded. {} released. The next message loads the model again.", crate::telemetry::format_gb_1024(dropped))
+                    } else {
+                        "Unloaded. The next message loads the model again.".into()
+                    },
+                }
+            } else {
+                Release {
+                    result: ReleaseResult::NotConfirmed,
+                    measured_at,
+                    gpu_used_before_bytes: None,
+                    gpu_used_after_bytes: None,
+                    process_gpu_bytes: None,
+                    process_rss_bytes: i.last_rss_bytes,
+                    process_footprint_bytes: prev_fp,
+                    ram_available_before_bytes: None,
+                    ram_available_after_bytes: None,
+                    released_bytes: None,
+                    message: "Unloaded. The GPU memory could not be measured.".into(),
+                }
+            };
+            i.idle_unload_release =
+                Some(crate::telemetry::MemoryReleaseView { cause: crate::telemetry::ReleaseCause::IdleUnload, release });
+        }
         let is = i.active;
         let first = i.p.state == State::Starting;
         if i.p.state != State::Draining {
@@ -2225,6 +2381,7 @@ impl Supervisor {
             }
             self.save_or_say(&st);
         }
+        self.sync_conditions(&mut st);
         self.changed.notify_all();
     }
 
@@ -2244,6 +2401,7 @@ impl Supervisor {
         };
         i.forget_process();
         self.set_state(i, next);
+        self.sync_conditions(&mut st);
         // The stop inside a restart is only its first half, and a pause still measures memory after the stop.
         if next == State::Failed || st.current_op(at).is_none_or(|o| o.p.kind != Kind::Restart) {
             st.instances[at].port = None;
@@ -2344,6 +2502,22 @@ impl Supervisor {
                 self.look_for_orphans();
                 looked = Instant::now();
             }
+            let host_poll = {
+                let st = self.lock();
+                if st.over {
+                    return;
+                }
+                if st.machine_watchers > 0 {
+                    Some((true, self.limits.machine_poll_watching))
+                } else if st.telemetry_watchers > 0 {
+                    Some((false, self.limits.telemetry_memory_poll))
+                } else {
+                    None
+                }
+            };
+            if let Some((full_gpu, max_age)) = host_poll {
+                self.refresh_host_if_needed(full_gpu, max_age);
+            }
             let mut st = self.lock();
             if st.over {
                 return;
@@ -2360,7 +2534,12 @@ impl Supervisor {
                 self.changed.notify_all();
                 return;
             }
-            drop(self.wait(st, Duration::from_millis(200)));
+            let wait_for = match (st.machine_watchers > 0, st.telemetry_watchers > 0) {
+                (true, _) => self.limits.machine_poll_watching.min(Duration::from_millis(200)),
+                (false, true) => self.limits.telemetry_memory_poll.min(Duration::from_millis(200)),
+                (false, false) => Duration::from_millis(200),
+            };
+            drop(self.wait(st, wait_for));
         }
     }
 
@@ -2524,6 +2703,325 @@ impl Supervisor {
         crate::fit::check_profile(&self.paths, self.env(), &self.limits, &profile, running)
     }
 
+    // --------------------------------------------------------------- telemetry
+
+    fn local_pids(st: &St) -> Vec<u32> {
+        let mut pids: Vec<u32> = st.instances.iter().filter(|i| i.running()).filter_map(|i| i.p.pid).collect();
+        for et in st.endpoint_telemetry.values() {
+            if let Some(p) = et.pid.filter(|p| process::alive(*p)) {
+                pids.push(p);
+            }
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+
+    fn refresh_host_if_needed(&self, full_gpu: bool, max_age: Duration) {
+        let query = {
+            let st = self.lock();
+            if st.over {
+                return;
+            }
+            let now_inst = Instant::now();
+            let needed = if full_gpu {
+                st.machine_tracker.needs_full_refresh(now_inst, max_age)
+            } else {
+                st.machine_tracker.needs_any_refresh(now_inst, max_age)
+            };
+            if !needed {
+                return;
+            }
+            crate::telemetry::HostQuery {
+                full_gpu,
+                poll_gpu: st.machine_tracker.should_poll_gpu(now_inst),
+                pids: Self::local_pids(&st),
+                driver_timeout: self.limits.driver_timeout,
+            }
+        };
+        let sample = self.outside.host.read(&query);
+        let mut st = self.lock();
+        st.machine_tracker.apply(sample, full_gpu, Instant::now(), self.limits.missed_polls, self.limits.driver_hang_backoff);
+        self.sync_conditions(&mut st);
+        self.changed.notify_all();
+    }
+
+    fn eval_instance_condition(&self, st: &St, i: &Inst, open_requests_count: usize) -> (String, String) {
+        let (ram_total, ram_avail) = st.machine_tracker.ram_numbers();
+        let free_vram = st.machine_tracker.min_free_vram_for(i.p.pid);
+        let turns: Vec<_> = i.recent_turn_summaries.iter().cloned().collect();
+        crate::telemetry::evaluate_condition(&crate::telemetry::ConditionInput {
+            managed_state: Some(i.p.state),
+            paused: i.p.pause.is_some(),
+            process_running: i.running(),
+            reachable: i.p.state.answers(),
+            missed_polls: i.missed,
+            missed_limit: self.limits.missed_polls,
+            ram_total_bytes: ram_total,
+            ram_available_bytes: ram_avail,
+            free_vram_bytes: free_vram,
+            placement_layers: i.placement_layers,
+            slots_total: i.p.slots,
+            slots_busy: i.last_busy_slots,
+            open_requests_count,
+            live: &i.live_slots,
+            active_requests: i.p.active_requests,
+            load_generation: i.load_generation,
+            recent_turns: &turns,
+        })
+    }
+
+    fn eval_endpoint_condition(
+        &self,
+        st: &St,
+        e: &Endpoint,
+        et: Option<&EndpointTelemetry>,
+        open_requests_count: usize,
+    ) -> (String, String) {
+        let (ram_total, ram_avail) = st.machine_tracker.ram_numbers();
+        let local_pid = et.and_then(|t| t.pid).filter(|p| process::alive(*p));
+        let free_vram = st.machine_tracker.min_free_vram_for(local_pid);
+        let live: &[probe::LiveSlot] = et.map_or(&[], |t| &t.live_slots);
+        crate::telemetry::evaluate_condition(&crate::telemetry::ConditionInput {
+            managed_state: None,
+            paused: false,
+            process_running: e.reachable,
+            reachable: e.reachable,
+            missed_polls: et.map_or(0, |t| t.missed),
+            missed_limit: self.limits.missed_polls,
+            ram_total_bytes: ram_total,
+            ram_available_bytes: ram_avail,
+            free_vram_bytes: free_vram,
+            placement_layers: None,
+            slots_total: e.slots,
+            slots_busy: et.and_then(|t| t.busy_slots),
+            open_requests_count,
+            live,
+            active_requests: et.and_then(|t| t.active_requests),
+            load_generation: None,
+            recent_turns: &[],
+        })
+    }
+
+    fn sync_conditions(&self, st: &mut St) {
+        let ts = now();
+        let keys: Vec<usize> = st.instances.all.keys().copied().collect();
+        for at in keys {
+            let (code, _) = self.eval_instance_condition(st, &st.instances[at], 0);
+            let i = &mut st.instances[at];
+            if i.condition_code != code {
+                i.condition_code = code;
+                i.condition_since = ts.clone();
+            }
+        }
+        let ep_ids: Vec<String> = st.endpoints.iter().map(|e| e.endpoint_id.clone()).collect();
+        for id in ep_ids {
+            let Some(e) = st.endpoints.iter().find(|e| e.endpoint_id == id).cloned() else { continue };
+            let (code, _) = self.eval_endpoint_condition(st, &e, st.endpoint_telemetry.get(&id), 0);
+            let entry = st.endpoint_telemetry.entry(id).or_default();
+            if entry.condition_code != code {
+                entry.condition_code = code;
+                entry.condition_since = ts.clone();
+            }
+        }
+    }
+
+    fn telemetry_view_for_instance(&self, st: &St, i: &Inst) -> crate::telemetry::TelemetryView {
+        use crate::telemetry::{
+            ConditionView, Measurement, MemoryBuildInput, MemoryReleaseView, OpenRequestView, ReleaseCause, SlotsView, TelemetryView,
+            build_activity,
+        };
+        let open_requests: Vec<OpenRequestView> = Vec::new();
+        let (code, message) = self.eval_instance_condition(st, i, open_requests.len());
+        let since = if code == i.condition_code && !i.condition_since.is_empty() {
+            i.condition_since.clone()
+        } else {
+            i.last_health_at.clone().unwrap_or_else(|| i.p.state_since.clone())
+        };
+        let health_stale = i.running() && i.missed >= self.limits.missed_polls;
+
+        let total_m = if !i.running() {
+            Measurement::unavailable("slots", "runner_capabilities", "Runner is not running")
+        } else if let Some(s) = i.p.slots {
+            let at = i.last_caps_at.clone().or_else(|| i.last_health_at.clone()).unwrap_or_else(|| i.p.state_since.clone());
+            Measurement::measured(s, "slots", at, "runner_capabilities").with_state(health_stale)
+        } else {
+            Measurement::unavailable("slots", "runner_capabilities", "Capabilities have not been read yet")
+        };
+
+        let busy_m = if !i.running() {
+            Measurement::unavailable("slots", "runner_health", "Runner is not running")
+        } else if let Some(b) = i.last_busy_slots {
+            let at = i.last_health_at.clone().unwrap_or_else(|| i.p.state_since.clone());
+            Measurement::measured(b, "slots", at, "runner_health").with_state(health_stale)
+        } else {
+            Measurement::unavailable("slots", "runner_health", "Health has not been read yet")
+        };
+
+        let (act_total, act_busy) = if i.running() { (i.p.slots, i.last_busy_slots) } else { (None, None) };
+        let live = if i.running() { i.live_slots.clone() } else { Vec::new() };
+        let activity = build_activity(act_total, act_busy, &live, &open_requests);
+
+        let yield_rel =
+            i.p.pause
+                .as_ref()
+                .and_then(|pz| pz.release.as_ref())
+                .map(|r| MemoryReleaseView { cause: ReleaseCause::Yield, release: r.clone() });
+        let release_ref = yield_rel.as_ref().or(i.idle_unload_release.as_ref());
+
+        let local_pid = if i.running() { i.p.pid } else { None };
+        let memory = st.machine_tracker.memory_view(
+            &MemoryBuildInput {
+                local_pid,
+                no_pid_reason: "Runner is not running",
+                cpu_only_profile: i.profile.as_ref().is_some_and(Profile::is_cpu_only),
+                model_file_size_bytes: i.model_size_bytes,
+                health_footprint_bytes: i.last_footprint_bytes,
+                health_at: i.last_health_at.as_deref(),
+                health_stale,
+                vram_budget_bytes: None,
+                ram_budget_bytes: None,
+                release: release_ref,
+            },
+            self.limits.missed_polls,
+        );
+
+        TelemetryView {
+            instance_id: Some(i.p.instance_id.clone()),
+            endpoint_id: None,
+            name: i.p.name.clone(),
+            at: i.last_health_at.clone(),
+            condition: ConditionView { code, message, since },
+            slots: SlotsView { total: total_m, busy: busy_m },
+            live,
+            open_requests,
+            activity,
+            memory,
+        }
+    }
+
+    fn telemetry_view_for_endpoint(&self, st: &St, e: &Endpoint) -> crate::telemetry::TelemetryView {
+        use crate::telemetry::{ConditionView, Measurement, MemoryBuildInput, OpenRequestView, SlotsView, TelemetryView, build_activity};
+        let et = st.endpoint_telemetry.get(&e.endpoint_id);
+        let open_requests: Vec<OpenRequestView> = Vec::new();
+        let (code, message) = self.eval_endpoint_condition(st, e, et, open_requests.len());
+        let fallback_since = e.checked_at.clone().unwrap_or_else(|| self.info.started_at.clone());
+        let since = match et {
+            Some(t) if t.condition_code == code && !t.condition_since.is_empty() => t.condition_since.clone(),
+            _ => fallback_since,
+        };
+        let is_runner = e.server.as_deref() == Some("runner");
+        let health_stale = et.is_some_and(|t| t.missed >= self.limits.missed_polls);
+
+        let total_m = if !e.reachable && e.slots.is_none() {
+            Measurement::unavailable("slots", "runner_capabilities", "Attached server does not answer")
+        } else if !is_runner {
+            Measurement::unavailable("slots", "runner_capabilities", "Attached server is not a Runner")
+        } else if let Some(s) = e.slots {
+            let at = et.and_then(|t| t.caps_at.clone()).or_else(|| e.checked_at.clone()).unwrap_or_else(|| self.info.started_at.clone());
+            Measurement::measured(s, "slots", at, "runner_capabilities").with_state(!e.reachable || health_stale)
+        } else {
+            Measurement::unavailable("slots", "runner_capabilities", "Attached server did not report slots")
+        };
+
+        let busy_m = if !is_runner {
+            Measurement::unavailable("slots", "runner_health", "Attached server is not a Runner")
+        } else if let Some((b, h_at)) = et.and_then(|t| t.busy_slots.zip(t.health_at.clone())) {
+            Measurement::measured(b, "slots", h_at, "runner_health").with_state(!e.reachable || health_stale)
+        } else if !e.reachable {
+            Measurement::unavailable("slots", "runner_health", "Attached server does not answer")
+        } else {
+            Measurement::unavailable("slots", "runner_health", "Attached server did not report health")
+        };
+
+        let (act_total, act_busy, live) = if is_runner && e.reachable {
+            (e.slots, et.and_then(|t| t.busy_slots), et.map_or_else(Vec::new, |t| t.live_slots.clone()))
+        } else {
+            (None, None, Vec::new())
+        };
+        let activity = build_activity(act_total, act_busy, &live, &open_requests);
+
+        let local_pid = if is_runner && e.reachable { et.and_then(|t| t.pid).filter(|p| process::alive(*p)) } else { None };
+        let no_pid_reason = if !e.reachable {
+            "Attached server does not answer"
+        } else if !is_runner {
+            "Attached server is not a Runner"
+        } else {
+            "Attached server is not a local process on this computer"
+        };
+        let memory = st.machine_tracker.memory_view(
+            &MemoryBuildInput {
+                local_pid,
+                no_pid_reason,
+                cpu_only_profile: false,
+                model_file_size_bytes: None,
+                health_footprint_bytes: et.and_then(|t| t.footprint_bytes),
+                health_at: et.and_then(|t| t.health_at.as_deref()),
+                health_stale: !e.reachable || health_stale,
+                vram_budget_bytes: None,
+                ram_budget_bytes: None,
+                release: None,
+            },
+            self.limits.missed_polls,
+        );
+
+        TelemetryView {
+            instance_id: None,
+            endpoint_id: Some(e.endpoint_id.clone()),
+            name: e.name.clone(),
+            at: et.and_then(|t| t.health_at.clone()).or_else(|| e.checked_at.clone()),
+            condition: ConditionView { code, message, since },
+            slots: SlotsView { total: total_m, busy: busy_m },
+            live,
+            open_requests,
+            activity,
+            memory,
+        }
+    }
+
+    /// Return `telemetry` (for one instance, one attached server, or all) and `machine`, refreshing the
+    /// computer reading outside the supervisor lock when the last full sample is older than 2 seconds.
+    pub fn telemetry_get(&self, instance_id: Option<&str>, endpoint_id: Option<&str>) -> Result<Value, ApiError> {
+        if instance_id.is_some() && endpoint_id.is_some() {
+            return Err(ApiError::new(Code::InvalidRequest, "choose instance_id or endpoint_id, not both"));
+        }
+        self.lock().open()?;
+        self.refresh_host_if_needed(true, self.limits.machine_poll_watching);
+
+        let st = self.lock();
+        st.open()?;
+        let active_pids = Self::local_pids(&st);
+        let machine = st.machine_tracker.machine_view(&active_pids);
+        let mut telemetry = Vec::new();
+        match (instance_id, endpoint_id) {
+            (None, None) => {
+                for i in st.instances.iter() {
+                    telemetry.push(self.telemetry_view_for_instance(&st, i));
+                }
+                for e in &st.endpoints {
+                    telemetry.push(self.telemetry_view_for_endpoint(&st, e));
+                }
+            }
+            (Some(who), None) => {
+                if let Some(i) = st.instances.iter().find(|i| i.p.instance_id == who || i.p.name == who) {
+                    telemetry.push(self.telemetry_view_for_instance(&st, i));
+                } else if let Some(e) = st.endpoints.iter().find(|e| e.endpoint_id == who || e.name == who) {
+                    telemetry.push(self.telemetry_view_for_endpoint(&st, e));
+                } else {
+                    return Err(ApiError::new(Code::NotFound, format!("no instance or attached server {who}")));
+                }
+            }
+            (None, Some(who)) => {
+                let Some(e) = st.endpoints.iter().find(|e| e.endpoint_id == who || e.name == who) else {
+                    return Err(ApiError::new(Code::NotFound, format!("no attached server {who}")));
+                };
+                telemetry.push(self.telemetry_view_for_endpoint(&st, e));
+            }
+            (Some(_), Some(_)) => unreachable!(),
+        }
+        Ok(json!(crate::telemetry::TelemetryResponse { telemetry, machine }))
+    }
+
     pub fn status(&self) -> Result<Value, ApiError> {
         let st = self.lock();
         st.open()?;
@@ -2546,9 +3044,53 @@ impl Supervisor {
     /// What is compared is the state, so there is no queue to run full: a client that reads slowly misses what
     /// came in between, and never what holds now.
     pub fn watch(&self, topics: &[Topic], go_on: &dyn Fn() -> bool, tell: &mut dyn FnMut(Told) -> bool) -> Result<(), ApiError> {
+        struct WatchGuard<'a> {
+            sup: &'a Supervisor,
+            telemetry: bool,
+            machine: bool,
+        }
+        impl Drop for WatchGuard<'_> {
+            fn drop(&mut self) {
+                if self.telemetry || self.machine {
+                    let mut st = self.sup.lock();
+                    if self.telemetry {
+                        st.telemetry_watchers = st.telemetry_watchers.saturating_sub(1);
+                    }
+                    if self.machine {
+                        st.machine_watchers = st.machine_watchers.saturating_sub(1);
+                    }
+                    self.sup.changed.notify_all();
+                }
+            }
+        }
+
+        let watch_telemetry = topics.contains(&Topic::Telemetry);
+        let watch_machine = topics.contains(&Topic::Machine);
+        let _guard = {
+            let mut st = self.lock();
+            st.open()?;
+            if watch_telemetry {
+                st.telemetry_watchers += 1;
+            }
+            if watch_machine {
+                st.machine_watchers += 1;
+            }
+            self.changed.notify_all();
+            WatchGuard { sup: self, telemetry: watch_telemetry, machine: watch_machine }
+        };
+        if watch_machine {
+            self.refresh_host_if_needed(true, self.limits.machine_poll_watching);
+        } else if watch_telemetry {
+            self.refresh_host_if_needed(false, self.limits.telemetry_memory_poll);
+        }
+
         let mut st = self.lock();
         st.open()?;
-        let (mut had, first) = (self.objects(&st, topics), self.status_of(&st));
+        // Only the topics included in `status` start in `had`. Explicit `telemetry` and `machine` objects
+        // are not part of `status`, so any that exist are sent right after the initial `First(status)`.
+        let status_topics: Vec<Topic> =
+            topics.iter().copied().filter(|t| matches!(t, Topic::Role | Topic::Instance | Topic::Operation | Topic::Endpoint)).collect();
+        let (mut had, first) = (self.objects(&st, &status_topics), self.status_of(&st));
         drop(st);
         if !tell(Told::First(first)) {
             return Ok(());
@@ -2590,6 +3132,18 @@ impl Supervisor {
                 Topic::Instance => all.extend(self.list(st).into_iter().map(|i| ((*topic, i.instance_id.clone()), json!(i)))),
                 Topic::Operation => all.extend(st.operations.iter().map(|o| ((*topic, o.p.operation_id.clone()), json!(o.p)))),
                 Topic::Endpoint => all.extend(st.endpoints.iter().map(|e| ((*topic, e.endpoint_id.clone()), json!(e)))),
+                Topic::Telemetry => {
+                    for i in st.instances.iter() {
+                        all.insert((*topic, i.p.instance_id.clone()), json!(self.telemetry_view_for_instance(st, i)));
+                    }
+                    for e in &st.endpoints {
+                        all.insert((*topic, e.endpoint_id.clone()), json!(self.telemetry_view_for_endpoint(st, e)));
+                    }
+                }
+                Topic::Machine => {
+                    let active_pids = Self::local_pids(st);
+                    all.insert((*topic, "machine".to_string()), json!(st.machine_tracker.machine_view(&active_pids)));
+                }
             }
         }
         all
@@ -2729,6 +3283,11 @@ impl Supervisor {
         let addr = parse_url(url)?;
         name.map_or(Ok(()), check_name)?;
         let seen = probe::identify(addr, self.limits.health_timeout);
+        let ep_health = if seen.as_ref().and_then(|s| s.server.as_deref()) == Some("runner") {
+            probe::health(addr, self.limits.health_timeout).ok()
+        } else {
+            None
+        };
         let mut st = self.lock();
         st.open()?;
         let url = format!("http://{addr}");
@@ -2743,10 +3302,15 @@ impl Supervisor {
         if st.find(&name).is_ok() || st.endpoints.iter().any(|e| e.name == name) {
             return Err(ApiError::new(Code::InvalidRequest, format!("the name {name} is taken")));
         }
-        let mut e = blank_endpoint(self.id(&mut st, "e"), name, url);
-        look(&mut e, seen);
+        let id = self.id(&mut st, "e");
+        let mut e = blank_endpoint(id.clone(), name, url);
+        let mut et = EndpointTelemetry::default();
+        look_with_telemetry(&mut e, &mut et, seen, ep_health);
         st.endpoints.push(e.clone());
+        st.endpoint_telemetry.insert(id, et);
+        self.sync_conditions(&mut st);
         self.save_or_say(&st);
+        self.changed.notify_all();
         Ok(e)
     }
 
@@ -2757,12 +3321,17 @@ impl Supervisor {
         if st.endpoints.iter().any(|e| (e.endpoint_id == who || e.name == who) && roles.uses_endpoint(&e.endpoint_id)) {
             return Err(ApiError::new(Code::Busy, "an active role refers to this endpoint"));
         }
-        let before = st.endpoints.len();
-        st.endpoints.retain(|e| e.endpoint_id != who && e.name != who);
-        if st.endpoints.len() == before {
+        let removed_ids: Vec<String> =
+            st.endpoints.iter().filter(|e| e.endpoint_id == who || e.name == who).map(|e| e.endpoint_id.clone()).collect();
+        if removed_ids.is_empty() {
             return Err(ApiError::new(Code::NotFound, format!("no attached server {who}")));
         }
+        st.endpoints.retain(|e| e.endpoint_id != who && e.name != who);
+        for id in removed_ids {
+            st.endpoint_telemetry.remove(&id);
+        }
         self.save_or_say(&st);
+        self.changed.notify_all();
         Ok(())
     }
 
@@ -2776,9 +3345,21 @@ impl Supervisor {
                 st.endpoints.iter().map(|e| (e.endpoint_id.clone(), e.url.clone())).collect()
             };
             for (id, url) in all {
-                let seen = parse_url(&url).ok().and_then(|a| probe::identify(a, self.limits.health_timeout));
-                if let Some(e) = self.lock().endpoints.iter_mut().find(|e| e.endpoint_id == id) {
-                    look(e, seen);
+                let addr = parse_url(&url).ok();
+                let seen = addr.and_then(|a| probe::identify(a, self.limits.health_timeout));
+                let ep_health = match (&addr, seen.as_ref().and_then(|s| s.server.as_deref())) {
+                    (Some(a), Some("runner")) => probe::health(*a, self.limits.health_timeout).ok(),
+                    _ => None,
+                };
+                {
+                    let mut st = self.lock();
+                    let st_ref = &mut *st;
+                    if let Some(e) = st_ref.endpoints.iter_mut().find(|e| e.endpoint_id == id) {
+                        let mut et = st_ref.endpoint_telemetry.remove(&id).unwrap_or_default();
+                        look_with_telemetry(e, &mut et, seen, ep_health);
+                        st_ref.endpoint_telemetry.insert(id, et);
+                    }
+                    self.sync_conditions(&mut st);
                 }
                 self.changed.notify_all();
             }
@@ -2897,12 +3478,33 @@ fn blank_endpoint(endpoint_id: String, name: String, url: String) -> Endpoint {
     }
 }
 
-fn look(e: &mut Endpoint, seen: Option<probe::Identity>) {
-    e.checked_at = Some(now());
+fn look_with_telemetry(e: &mut Endpoint, et: &mut EndpointTelemetry, seen: Option<probe::Identity>, health: Option<Health>) {
+    let ts = now();
+    e.checked_at = Some(ts.clone());
     e.reachable = seen.is_some();
     // What was known of a server that is gone for the moment stays.
     if let Some(s) = seen {
+        let is_runner = s.server.as_deref() == Some("runner");
         (e.server, e.runner_version, e.resident_model, e.context, e.slots) = (s.server, s.version, s.model, s.context, s.slots);
+        et.pid = s.pid;
+        if is_runner {
+            et.caps_at = Some(ts.clone());
+        }
+        if let Some(h) = health {
+            et.missed = 0;
+            et.health_at = Some(ts);
+            et.active_requests = h.active_requests;
+            let raw_busy = h.active_requests.unwrap_or(h.requests.len() as u64).max(h.requests.len() as u64);
+            et.busy_slots = Some(e.slots.map_or(raw_busy, |tot| raw_busy.min(tot)));
+            et.live_slots = h.requests;
+            et.footprint_bytes = h.phys_footprint_bytes.or(et.footprint_bytes);
+        } else if is_runner {
+            et.missed = et.missed.saturating_add(1);
+        }
+    } else {
+        et.missed = et.missed.saturating_add(1);
+        et.live_slots.clear();
+        et.active_requests = None;
     }
 }
 
@@ -3010,7 +3612,8 @@ mod tests {
             let paths = Paths { runner: dir.path().join("runner"), run: dir.path().join("run") };
             paths.prepare().unwrap();
             let none = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
-            let outside = Outside { runner: none, around: Env::new(), memory: MemoryProbe::none() };
+            let outside =
+                Outside { runner: none, around: Env::new(), memory: MemoryProbe::none(), host: crate::telemetry::HostProbe::none() };
             let me = Supervisor::new(paths, "/no/program".into(), limits, outside);
             let child = process::spawn(process::bare("sleep").arg("60")).unwrap();
             let pid = child.id();
@@ -3463,6 +4066,7 @@ mod tests {
                     active_requests: Some(0),
                     rss_bytes: None,
                     phys_footprint_bytes: None,
+                    requests: vec![],
                 };
                 b.me.apply(
                     b.at,
@@ -3573,5 +4177,209 @@ mod tests {
         assert!(Port::claim_this(port).is_none());
         drop(server);
         assert!(Port::claim_this(port).is_some());
+    }
+
+    #[test]
+    fn telemetry_watch_adaptive_polling_and_non_runner_endpoints_make_no_unwatched_queries_or_fake_zeros() {
+        use crate::telemetry::{
+            FieldReading, GpuDriverSample, HostProbe, HostQuery, HostSample, MeasurementState, TelemetryResponse, TelemetryView,
+            parse_nvidia_smi_output,
+        };
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { runner: dir.path().join("runner"), run: dir.path().join("run") };
+        paths.prepare().unwrap();
+
+        let calls = Arc::new(Mutex::new(Vec::<HostQuery>::new()));
+        let tick = Arc::new(AtomicUsize::new(0));
+        let calls_probe = calls.clone();
+        let tick_probe = tick.clone();
+        let host = HostProbe::from_fn(move |q| {
+            calls_probe.lock().unwrap().push(q.clone());
+            let n = tick_probe.fetch_add(1, SeqCst);
+            let gpu_csv =
+                if q.full_gpu { "0, GPU-1, Test Card, 16384, 8192, 50, 25, 110.0, 180.0, 58" } else { "0, GPU-1, Test Card, 16384, 8192" };
+            let pid = q.pids.first().copied().unwrap_or(4242);
+            let apps_csv = format!("GPU-1, {pid}, 6144");
+            let cards = parse_nvidia_smi_output(gpu_csv, Some(&apps_csv), q.full_gpu).unwrap();
+            HostSample {
+                at: format!("2026-12-18T12:10:{:02}.000Z", n % 60),
+                gpu: GpuDriverSample::Cards(cards),
+                ram_total_bytes: FieldReading::Measured(64 * 1024 * 1024 * 1024),
+                ram_available_bytes: FieldReading::Measured(40 * 1024 * 1024 * 1024),
+                load_1m: FieldReading::Measured(1.0),
+                cores: FieldReading::Measured(16),
+                processes: BTreeMap::new(),
+            }
+        });
+        let limits = Limits {
+            machine_poll_watching: Duration::from_millis(80),
+            telemetry_memory_poll: Duration::from_millis(120),
+            ..Limits::default()
+        };
+        let none_src = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
+        let outside = Outside { runner: none_src, around: Env::new(), memory: MemoryProbe::none(), host };
+        let sup = Supervisor::new(paths, "/no/program".into(), limits, outside);
+
+        let child = process::spawn(process::bare("sleep").arg("60")).unwrap();
+        let child_pid = child.id();
+        let at = {
+            let mut st = sup.lock();
+            let mut inst = Inst::new("i-1".into(), "coder", StartedBy::Cli);
+            (inst.p.state, inst.p.pid, inst.child) = (State::Serving, Some(child_pid), Some(child));
+            inst.p.slots = Some(2);
+            inst.p.active_requests = Some(1);
+            inst.last_busy_slots = Some(1);
+            inst.last_health_at = Some("2026-12-18T12:10:00.000Z".into());
+            inst.last_caps_at = Some("2026-12-18T12:09:50.000Z".into());
+            inst.live_slots =
+                vec![probe::LiveSlot { slot: 0, phase: "prefill".into(), prompt_tokens: 12_000, prompt_done: 2_000, generated: 0 }];
+            let at = st.instances.add(inst);
+
+            // Attached non-Runner endpoint (`server: Some("vllm")`, no slots/health).
+            let mut ep = blank_endpoint("e-1".into(), "other-server".into(), "http://127.0.0.1:9000".into());
+            ep.reachable = true;
+            ep.server = Some("vllm".into());
+            ep.checked_at = Some("2026-12-18T12:10:00.000Z".into());
+            st.endpoints.push(ep);
+            sup.sync_conditions(&mut st);
+            at
+        };
+
+        // 1. With no watcher of `telemetry` or `machine`, background housekeeping makes ZERO host/driver queries!
+        std::thread::sleep(Duration::from_millis(260));
+        assert_eq!(calls.lock().unwrap().len(), 0, "unwatched supervisor must not query host or GPU driver");
+
+        // 2. Default `watch` (`[Role, Instance, Operation, Endpoint]`) emits neither `telemetry` nor `machine` and queries nothing.
+        let mut default_events = Vec::new();
+        sup.watch(&[Topic::Role, Topic::Instance, Topic::Operation, Topic::Endpoint], &|| false, &mut |told| {
+            default_events.push(told);
+            true
+        })
+        .unwrap();
+        assert_eq!(default_events.len(), 1);
+        assert!(matches!(default_events[0], Told::First(_)));
+        assert_eq!(calls.lock().unwrap().len(), 0);
+
+        // 3. `watch` with `[Telemetry]` queries memory-only (`full_gpu == false`), sends existing objects right after `status`,
+        //    ignores `at`-only refreshes, and emits `stale` after 3 missed polls while keeping the last value and `at`.
+        let stop_watch = Arc::new(AtomicBool::new(false));
+        let seen_telemetry = Arc::new(Mutex::new(Vec::<TelemetryView>::new()));
+        let (sup_w, stop_w, seen_w) = (sup.clone(), stop_watch.clone(), seen_telemetry.clone());
+        let watcher = std::thread::spawn(move || {
+            let mut saw_first = false;
+            sup_w
+                .watch(&[Topic::Telemetry], &|| !stop_w.load(SeqCst), &mut |told| match told {
+                    Told::First(_) => {
+                        saw_first = true;
+                        true
+                    }
+                    Told::Changed(Topic::Telemetry, v) => {
+                        assert!(saw_first, "initial telemetry must follow First(status)");
+                        let tv: TelemetryView = serde_json::from_value(v).unwrap();
+                        if tv.instance_id.as_deref() == Some("i-1") {
+                            seen_w.lock().unwrap().push(tv);
+                        }
+                        true
+                    }
+                    _ => true,
+                })
+                .unwrap();
+        });
+
+        let wait_until = |pred: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !pred() {
+                assert!(Instant::now() < deadline, "timed out waiting in telemetry watch test");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_until(&|| !seen_telemetry.lock().unwrap().is_empty());
+        assert!(calls.lock().unwrap().iter().all(|q| !q.full_gpu), "telemetry-only watch must not run detailed GPU queries");
+
+        // Wait across two memory-only ticks where values do not change (only `at` advances): no duplicate event!
+        std::thread::sleep(Duration::from_millis(260));
+        assert_eq!(seen_telemetry.lock().unwrap().len(), 1, "advancing `at` alone must not emit duplicate telemetry events");
+
+        // 3 missed polls -> transitions to `not_answering` and `stale` while preserving `busy == 1` and `2026-12-18T12:10:00.000Z`.
+        sup.silent(at);
+        sup.silent(at);
+        sup.silent(at);
+        wait_until(&|| seen_telemetry.lock().unwrap().len() >= 2);
+        {
+            let got = seen_telemetry.lock().unwrap();
+            let stale_view = got.last().unwrap();
+            assert_eq!(stale_view.condition.code, "not_answering");
+            assert_eq!(stale_view.slots.busy.state, MeasurementState::Stale);
+            assert_eq!(stale_view.slots.busy.value, Some(1));
+            assert_eq!(stale_view.slots.busy.at.as_deref(), Some("2026-12-18T12:10:00.000Z"));
+        }
+
+        stop_watch.store(true, SeqCst);
+        sup.changed.notify_all();
+        watcher.join().unwrap();
+
+        // 4. Direct `telemetry_get` (`top`) takes a full GPU reading (`full_gpu == true`) and reports non-Runner endpoints with no fake zeros.
+        let all_json = sup.telemetry_get(None, None).unwrap();
+        let parsed: TelemetryResponse = serde_json::from_value(all_json).unwrap();
+        assert_eq!(parsed.telemetry.len(), 2);
+        assert!(calls.lock().unwrap().iter().any(|q| q.full_gpu));
+        assert_eq!(parsed.machine.gpus[0].utilization_pct.value, Some(50.0));
+
+        let non_runner = parsed.telemetry.iter().find(|t| t.endpoint_id.as_deref() == Some("e-1")).unwrap();
+        assert_eq!(non_runner.slots.total.state, MeasurementState::Unavailable);
+        assert_eq!(non_runner.slots.total.value, None);
+        assert_eq!(non_runner.slots.busy.state, MeasurementState::Unavailable);
+        assert_eq!(non_runner.slots.busy.value, None);
+        assert_eq!(non_runner.activity.slots_total, None);
+        assert_eq!(non_runner.activity.slots_busy, None);
+        assert_eq!(non_runner.activity.unclaimed_slots, None);
+        assert_eq!(non_runner.memory.bars[0].this_runner.state, MeasurementState::Unavailable);
+        assert_eq!(non_runner.memory.bars[0].this_runner.value, None);
+
+        // 5. Idle unload captures `memory.release` with `cause: "idle_unload"` from the last loaded reading.
+        sup.apply(
+            at,
+            Instant::now(),
+            Ok(Health {
+                ok: true,
+                resident: Resident::Loaded("coder.gguf".into()),
+                active_requests: Some(0),
+                load_generation: Some(1),
+                loading: false,
+                rss_bytes: Some(8 * 1024 * 1024 * 1024),
+                phys_footprint_bytes: None,
+                requests: vec![],
+            }),
+            None,
+        );
+        sup.apply(
+            at,
+            Instant::now(),
+            Ok(Health {
+                ok: true,
+                resident: Resident::Unloaded,
+                active_requests: Some(0),
+                load_generation: Some(1),
+                loading: false,
+                rss_bytes: Some(128 * 1024 * 1024),
+                phys_footprint_bytes: None,
+                requests: vec![],
+            }),
+            None,
+        );
+        let unloaded: TelemetryResponse = serde_json::from_value(sup.telemetry_get(Some("coder"), None).unwrap()).unwrap();
+        assert_eq!(unloaded.telemetry[0].condition.code, "unloaded");
+        let rel = unloaded.telemetry[0].memory.release.as_ref().expect("idle unload release");
+        assert_eq!(rel.cause, crate::telemetry::ReleaseCause::IdleUnload);
+        assert_eq!(rel.release.released_bytes, Some(6144 * 1024 * 1024));
+
+        // Cleanup child and supervisor.
+        if let Some(mut c) = sup.lock().instances[at].child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        sup.end();
     }
 }

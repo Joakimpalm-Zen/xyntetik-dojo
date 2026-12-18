@@ -18,3 +18,4 @@ pub mod roles;
 pub mod server;
 pub mod setup;
 pub mod supervisor;
+pub mod telemetry;

@@ -1,5 +1,6 @@
 //! What a server says about itself over HTTP: Runner's `/health`, `/v1/capabilities` and `/v1/models`.
 use crate::http::{self, HttpError};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -14,6 +15,15 @@ pub enum Resident {
     NotSaid,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveSlot {
+    pub slot: u64,
+    pub phase: String,
+    pub prompt_tokens: u64,
+    pub prompt_done: u64,
+    pub generated: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Health {
     pub ok: bool,
@@ -24,6 +34,7 @@ pub struct Health {
     pub loading: bool,
     pub rss_bytes: Option<u64>,
     pub phys_footprint_bytes: Option<u64>,
+    pub requests: Vec<LiveSlot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +72,25 @@ fn text(v: &Value, key: &str) -> Option<String> {
 }
 
 fn read_health(v: &Value) -> Health {
+    let requests: Vec<LiveSlot> = v
+        .get("requests")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter_map(|(idx, r)| {
+                    let phase = text(r, "phase")?;
+                    Some(LiveSlot {
+                        slot: r.get("slot").and_then(Value::as_u64).unwrap_or(idx as u64),
+                        phase,
+                        prompt_tokens: r.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
+                        prompt_done: r.get("prompt_done").and_then(Value::as_u64).unwrap_or(0),
+                        generated: r.get("generated").and_then(Value::as_u64).unwrap_or(0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Health {
         ok: v.get("status").and_then(Value::as_str) == Some("ok"),
         resident: match v.get("resident") {
@@ -70,12 +100,10 @@ fn read_health(v: &Value) -> Health {
         },
         active_requests: v.get("active_requests").and_then(Value::as_u64),
         load_generation: v.get("load_generation").and_then(Value::as_u64),
-        loading: v
-            .get("requests")
-            .and_then(Value::as_array)
-            .is_some_and(|a| a.iter().any(|r| r.get("phase").and_then(Value::as_str) == Some("loading"))),
+        loading: requests.iter().any(|r| r.phase == "loading"),
         rss_bytes: v.get("rss_bytes").and_then(Value::as_u64),
         phys_footprint_bytes: v.get("phys_footprint_bytes").and_then(Value::as_u64),
+        requests,
     }
 }
 
@@ -170,6 +198,16 @@ mod tests {
             "context":0,"models":[{"id":"m.gguf","resident":false}]}))
         .unwrap();
         assert_eq!((c.resident, c.context), (None, None));
+        let busy = read_health(&json!({
+            "status":"ok","active_requests":2,"load_generation":1,
+            "requests":[
+                {"slot":0,"phase":"prefill","prompt_tokens":41200,"prompt_done":8200,"generated":0},
+                {"slot":1,"phase":"generate","prompt_tokens":1024,"prompt_done":1024,"generated":312}
+            ]
+        }));
+        assert_eq!(busy.requests.len(), 2);
+        assert_eq!((busy.requests[0].slot, busy.requests[0].phase.as_str(), busy.requests[0].prompt_done), (0, "prefill", 8200));
+        assert_eq!((busy.requests[1].slot, busy.requests[1].phase.as_str(), busy.requests[1].generated), (1, "generate", 312));
     }
 
     /// A server that gives these answers, one to a connection, and is gone.
