@@ -4,8 +4,8 @@ use std::io::{self, Write};
 
 /// One terminal state per accepted tool call. A shell exit alone says
 /// nothing about file contents.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize)]
-#[serde(into = "&'static str")]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolStatus {
     Success, Changed, Rewritten, Unchanged, Invalid, Refused, Failed, Cancelled, Interrupted,
 }

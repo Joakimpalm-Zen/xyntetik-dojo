@@ -71,6 +71,10 @@ pub struct ChatMessage {
     /// Original request before attachments, environment and hook context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instruction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<crate::events::ToolStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_path: Option<String>,
     pub role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
@@ -93,6 +97,8 @@ impl ChatMessage {
             origin: None,
             assignment_id: None,
             instruction: None,
+            status: None,
+            resolved_path: None,
             role: "system".into(),
             content: Some(content.into()),
             tool_calls: None,
@@ -118,6 +124,8 @@ impl ChatMessage {
             origin: Some(origin),
             assignment_id: None,
             instruction: None,
+            status: None,
+            resolved_path: None,
             role: "user".into(),
             content: Some(content.into()),
             tool_calls: None,
@@ -131,6 +139,8 @@ impl ChatMessage {
             origin: None,
             assignment_id: None,
             instruction: None,
+            status: None,
+            resolved_path: None,
             role: "assistant".into(),
             content,
             tool_calls,
@@ -148,12 +158,31 @@ impl ChatMessage {
             origin: None,
             assignment_id: None,
             instruction: None,
+            status: None,
+            resolved_path: None,
             role: "tool".into(),
             content: Some(content.into()),
             tool_calls: None,
             tool_call_id: Some(tool_call_id.into()),
             name: Some(name.into()),
         }
+    }
+
+    pub fn tool_result_with_status(
+        tool_call_id: impl Into<String>,
+        name: impl Into<String>,
+        status: crate::events::ToolStatus,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            status: Some(status),
+            ..Self::tool_result(tool_call_id, name, content)
+        }
+    }
+
+    pub fn with_resolved_path(mut self, resolved_path: Option<String>) -> Self {
+        self.resolved_path = resolved_path;
+        self
     }
 }
 
@@ -573,6 +602,8 @@ impl RunnerClient {
             message.origin = None;
             message.assignment_id = None;
             message.instruction = None;
+            message.status = None;
+            message.resolved_path = None;
             if let Some(last) = messages.last_mut().filter(|m| m.role == "user" && message.role == "user") {
                 let content = last.content.get_or_insert_with(String::new);
                 content.push_str("\n\n");

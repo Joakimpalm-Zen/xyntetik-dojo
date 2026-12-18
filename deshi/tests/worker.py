@@ -40,10 +40,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send({'features': {}, 'data': [{'id': MODEL, 'context_window': 16384, 'max_tokens': 2048}]})
 
     def do_POST(self):
+        # The cancellation endpoint takes no body or Content-Length.
+        if self.path.startswith('/v1/runner/requests/') and self.path.endswith('/cancel'):
+            self.send_response(204)
+            self.end_headers()
+            if self.path == f'/v1/runner/requests/{self.server.helper_id}/cancel':
+                self.server.cancelled.set()
+            return
         body = json.loads(self.rfile.read(int(self.headers['content-length'])) or '{}')
         if self.path == '/take-task':
             self.send({'task': self.server.tickets.pop(body['line'], None)})
         elif self.path.endswith('/chat/completions'):
+            if not body.get('tools'):
+                self.server.helper_id = self.headers.get('X-Request-Id')
             self.server.requests.append(body)
             result = self.server.respond(body)
             if result is False:  # client aborted the pending request
@@ -63,6 +72,8 @@ class Worker(unittest.TestCase):
         self.root = pathlib.Path(root.name)
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.requests = self.server.requests = []
+        self.server.helper_id = None
+        self.server.cancelled = threading.Event()
         self.server.respond = lambda b: reply('Done')
         threading.Thread(target=self.server.serve_forever, args=(.02,), daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -212,11 +223,39 @@ class Worker(unittest.TestCase):
         self.assertEqual(str(b).count('SUMMARY-TWO'), 1)
         self.assertIn('active', str(b))
 
+    def test_oversized_only_group_needs_no_summary(self):
+        # The only completed work is the very group the next request must retain.
+        for mode in ('auto', 'overflow'):
+            with self.subTest(mode=mode):
+                self.requests.clear()
+                first = reply(calls=[call('bash', command="printf '%06000d' 1; echo TAIL_MARKER")])
+                if mode == 'auto':
+                    first['usage'] = {'prompt_tokens': 7500, 'completion_tokens': 30}
+                    self.play(first, reply('done'))
+                else:
+                    self.play(first, None, reply('done'))  # Server rejects the second request.
+                self.cmd[-1] = mode  # Each case starts with a fresh session.
+                p = self.prompt('ACTIVE_TASK', '--context-window', '12288', '--max-tokens', '2048')
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(len(self.requests), 2 if mode == 'auto' else 3)
+                self.assertTrue(all(b.get('tools') for b in self.requests))
+                final = self.requests[-1]
+                self.history(final)
+                self.assertIn('ACTIVE_TASK', str(final['messages']))
+                self.assertNotIn('<session_summary>', str(final['messages']))
+                tools = [m['content'] for m in final['messages'] if m['role'] == 'tool']
+                self.assertEqual(len(tools), 1)
+                self.assertTrue(tools[0].startswith('exit 0'))
+                self.assertIn('TAIL_MARKER', tools[0])
+                self.assertLess(len(tools[0]), 6000)
+
     def test_steering_during_preparation(self):
         for mode in ('auto', 'overflow', 'failed', 'abort', 'oversized'):
             with self.subTest(mode=mode):
                 self.requests.clear()
                 preparing, release = threading.Event(), threading.Event()
+                self.server.helper_id = None
+                self.server.cancelled.clear()
 
                 def respond(body):
                     if not body.get('tools'):
@@ -225,13 +264,16 @@ class Worker(unittest.TestCase):
                         if mode == 'abort':
                             return False
                         return reply('' if mode == 'failed' else 'summary')
+                    # Leave a completed group to summarize while the newest is retained.
                     if len(self.requests) == 1:
+                        return reply(calls=[call('bash', command="echo EARLIER_WORK")])
+                    if len(self.requests) == 2:
                         turn = reply(calls=[call('bash', command="printf '%06000d' 1")])
                         turn['choices'][0]['delta']['reasoning_content'] = 'PRIVATE'
                         if mode != 'overflow':
                             turn['usage'] = {'prompt_tokens': 7500, 'completion_tokens': 30}
                         return turn
-                    if mode == 'overflow' and len(self.requests) == 2:
+                    if mode == 'overflow' and len(self.requests) == 3:
                         return None
                     return reply('done')
 
@@ -257,6 +299,9 @@ class Worker(unittest.TestCase):
                         for line in p.stdout:
                             if json.loads(line).get('id') == '2':
                                 break
+                        if mode == 'abort':
+                            self.assertTrue(self.server.helper_id)
+                            self.assertTrue(self.server.cancelled.wait(3), 'missing cancellation for the active helper')
                         release.set()
                         out, _ = p.communicate(timeout=5)
                     finally:
@@ -265,6 +310,7 @@ class Worker(unittest.TestCase):
                         if p.poll() is None:
                             p.kill()
                 summary = next(i for i, b in enumerate(self.requests) if not b.get('tools'))
+                self.assertIn('EARLIER_WORK', str(self.requests[summary]['messages']))
                 after = [b for b in self.requests[summary+1:] if b.get('tools')]
                 if mode in ('abort', 'oversized'):
                     self.assertEqual(len(after), 0)
@@ -1269,6 +1315,545 @@ print(json.dumps(dict(type='tool_execution_end' if pi else 'tool_result', conten
         self.assertIn('File tools resolve relative paths from cwd', last_user)
         resumed_tool = [m['content'] for m in resumed_req['messages'] if m['role'] == 'tool'][-1]
         self.assertEqual(resumed_tool, 'exit 0\nROOT=1\n')
+
+    def test_compaction_selects_cut_before_summary_and_protects_unsummarized_tail(self):
+        step = 0
+        first_cut_step = None
+        aux_requests = []
+        post_first_compact = None
+
+        def respond(body):
+            nonlocal step, first_cut_step, post_first_compact
+            if not body.get('tools'):
+                aux_requests.append(body)
+                if len(aux_requests) == 1:
+                    first_cut_step = step
+                    return reply('CHECKPOINT-ONE')
+                return reply('OVERSIZED-SUMMARY ' * 1600)
+            if len(aux_requests) == 1 and post_first_compact is None:
+                post_first_compact = body
+            if len(aux_requests) >= 2:
+                return reply('done')
+            step += 1
+            marker = f'STEP-{step:02d}'
+            if step == 3:
+                cmd = f"printf '{marker} %0420d\\nERR-TAIL-03\\n' {step}; exit 1"
+            else:
+                cmd = f"printf '{marker} %0440d' {step}"
+            r = reply(calls=[call('bash', command=cmd)])
+            if len(aux_requests) == 0:
+                r['usage'] = {'prompt_tokens': 730 + 275 * (step - 1), 'completion_tokens': 30}
+            else:
+                r['usage'] = {'prompt_tokens': 2400 + 300 * (step - 22), 'completion_tokens': 30}
+            return r
+
+        self.server.respond = respond
+        p = self.prompt(
+            'KEEP-ORIGINAL-TASK: inspect steps carefully',
+            '--context-window', '12288',
+            '--max-tokens', '2048',
+            '--max-steps', '50',
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(aux_requests), 2)
+        self.assertIsNotNone(post_first_compact)
+
+        aux1_text = str(aux_requests[0]['messages'])
+        self.assertEqual(aux_requests[0]['max_tokens'], 2048)
+        self.assertEqual(aux_requests[0].get('enable_thinking'), False)
+        self.assertNotIn('reasoning_effort', aux_requests[0])
+        self.assertTrue(aux_requests[0]['messages'][0]['content'].startswith('Summarize'))
+        self.assertIn('checkpoint', aux_requests[0]['messages'][0]['content'].lower())
+
+        retained_tools_1 = [m['content'] for m in post_first_compact['messages'] if m['role'] == 'tool']
+        retained_markers_1 = [
+            f'STEP-{i:02d}'
+            for i in range(1, step + 1)
+            if any(f'STEP-{i:02d}' in t for t in retained_tools_1)
+        ]
+        self.assertTrue(retained_markers_1)
+        first_retained_num = int(retained_markers_1[0].split('-')[1])
+        displaced_markers_1 = [f'STEP-{i:02d}' for i in range(1, first_retained_num)]
+        self.assertTrue(displaced_markers_1)
+        self.assertIsNotNone(first_cut_step)
+        self.assertEqual(
+            displaced_markers_1 + retained_markers_1,
+            [f'STEP-{i:02d}' for i in range(1, first_cut_step + 1)],
+        )
+
+        for marker in displaced_markers_1:
+            self.assertIn(marker, aux1_text)
+        self.assertIn('ERR-TAIL-03', aux1_text)
+        for marker in retained_markers_1:
+            self.assertNotIn(marker, aux1_text)
+
+        aux2_body = aux_requests[1]['messages'][1]['content']
+        self.assertIn('<previous_summary>\nCHECKPOINT-ONE\n</previous_summary>', aux2_body)
+        self.assertNotIn('Understood - continuing', aux2_body)
+        self.assertNotIn('Use this as background', aux2_body)
+
+        final_req = self.requests[-1]
+        final_text = str(final_req['messages'])
+        self.history(final_req)
+        self.assertIn('KEEP-ORIGINAL-TASK: inspect steps carefully', final_text)
+        self.assertIn('CHECKPOINT-ONE', final_text)
+        self.assertNotIn('OVERSIZED-SUMMARY', final_text)
+        self.assertIn(f'STEP-{step:02d}', final_text)
+
+    def test_pruning_preserves_disjoint_reads_and_failed_or_refused_mutations(self):
+        alpha_lines = (
+            ['ALPHA_LONG_LINE_1 ' + ('L' * 13000)]
+            + ['ALPHA_HEAD_SECRET ' + ('a' * 60)]
+            + [
+                ('ALPHA_MID_SECRET ' if i == 14 else f'alpha line {i} ') + ('a' * 60)
+                for i in range(3, 81)
+            ]
+        )
+        beta_lines = [f'beta line {i} ' + ('b' * 60) for i in range(1, 105)]
+        (self.root / 'alpha.txt').write_text('\n'.join(alpha_lines) + '\n')
+        (self.root / 'beta.txt').write_text('\n'.join(beta_lines) + '\n')
+        (self.root / 'pad.txt').write_text(
+            '\n'.join(f'pad {i:03d} ' + ('p' * 85) for i in range(1, 105)) + '\n'
+        )
+
+        step = 0
+
+        def respond(body):
+            nonlocal step
+            self.assertTrue(body.get('tools'), 'expected batch pruning without an auxiliary summary call')
+            step += 1
+            if step == 1:
+                r = reply(calls=[
+                    call('read', path='alpha.txt', offset=2, limit=25),
+                    call('read', path='./beta.txt', offset=5, limit=85),
+                    call('read', path='pad.txt', offset=1, limit=100),
+                ])
+                r['usage'] = {'prompt_tokens': 900, 'completion_tokens': 25}
+                return r
+            if step == 2:
+                # Reuses call0, exercises disjoint range, byte-limited partial line 1,
+                # past-EOF empty result, failed edit, invalid edit, and proven superset/duplicate reads.
+                r = reply(calls=[
+                    call('read', path='alpha.txt', offset=55, limit=10),
+                    call('read', path='alpha.txt', offset=1, limit=40),
+                    call('read', path='alpha.txt', offset=200, limit=25),
+                    call('edit', path='alpha.txt', old_string='MISSING_ALPHA_TEXT', new_string='x'),
+                    call('edit', path='alpha.txt'),
+                    call('read', path='beta.txt', offset=1, limit=95),
+                ])
+                r['usage'] = {'prompt_tokens': 2400, 'completion_tokens': 40}
+                return r
+            if step == 3:
+                # Duplicate pad.txt read crosses 78% prune high watermark on 16k window,
+                # and removing duplicate pad.txt + covered ./beta.txt drops <= 48% low watermark.
+                r = reply(calls=[call('read', path='pad.txt', offset=1, limit=100)])
+                r['usage'] = {'prompt_tokens': 7950, 'completion_tokens': 20}
+                return r
+            return reply('done')
+
+        self.server.respond = respond
+        p = self.prompt('inspect alpha and beta', '--context-window', '16384', '--max-tokens', '1024')
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+        final_req = self.requests[-1]
+        self.history(final_req)
+        self.assertTrue(all('status' not in m for m in final_req['messages']))
+        tool_msgs = [m['content'] for m in final_req['messages'] if m['role'] == 'tool']
+        self.assertIn('ALPHA_HEAD_SECRET', tool_msgs[0])
+        self.assertIn('ALPHA_MID_SECRET', tool_msgs[0])
+        self.assertIn('duplicate of later read of ./beta.txt', tool_msgs[1])
+        self.assertIn('duplicate of later read of pad.txt', tool_msgs[2])
+        self.assertIn('[partial line 1 of 80', tool_msgs[4])
+        self.assertIn('is past EOF', tool_msgs[5])
+        self.assertIn('beta line 10', tool_msgs[8])
+
+    def test_repeated_compactions_stay_neutral_and_preserve_user_input_matching_legacy_ack(self):
+        # Turn 1: retired Job A followed by first compaction.
+        aux_calls = []
+
+        def respond_turn1(body):
+            if not body.get('tools'):
+                aux_calls.append(body)
+                return reply('## Goal\nOld Job A\n## Progress\nRead legacy.txt\n## Next Steps\nTentative old plan for Job A')
+            if any('<session_summary>' in (m.get('content') or '') for m in body['messages']):
+                return reply('finished turn 1')
+            r = reply(calls=[call('bash', command="printf 'JOB_A_LOG %0500d' 1")])
+            r['usage'] = {'prompt_tokens': 7600, 'completion_tokens': 25}
+            return r
+
+        self.server.respond = respond_turn1
+        p1 = self.prompt('JOB_A: edit legacy.txt', '--context-window', '12288', '--max-tokens', '2048')
+        self.assertEqual(p1.returncode, 0, p1.stderr)
+        self.assertEqual(len(aux_calls), 1)
+        post1 = self.requests[-1]
+        self.history(post1)
+        # No fabricated assistant acknowledgement and no directive to resume old work.
+        self.assertFalse(
+            any(
+                m['role'] == 'assistant'
+                and 'Understood - continuing from the compacted session summary.' in (m.get('content') or '')
+                for m in post1['messages']
+            )
+        )
+        summary_turn1 = next(m['content'] for m in post1['messages'] if m['role'] == 'user')
+        self.assertIn('Historical checkpoint of earlier work', summary_turn1)
+        self.assertNotIn('Use this as background. Follow the active request', summary_turn1)
+
+        # Turn 2: real user input on the resumed session whose text matches the legacy synthetic
+        # acknowledgement verbatim; it must NOT be swallowed into prefix_end across another compaction!
+        legacy_ack_text = 'Understood - continuing from the compacted session summary.'
+        step2 = 0
+
+        def respond_turn2(body):
+            nonlocal step2
+            if not body.get('tools'):
+                aux_calls.append(body)
+                return reply('<session_summary>\nSECOND_CHECKPOINT_BODY\n</session_summary>')
+            if step2 >= 1 and any('SECOND_CHECKPOINT_BODY' in (m.get('content') or '') for m in body['messages']):
+                return reply('finished turn 2')
+            step2 += 1
+            r = reply(calls=[call('bash', command="printf 'TURN2_LOG %0500d' 2")])
+            r['usage'] = {'prompt_tokens': 7600, 'completion_tokens': 25}
+            return r
+
+        self.server.respond = respond_turn2
+        p2 = self.prompt(legacy_ack_text, '--continue', '--context-window', '12288', '--max-tokens', '2048')
+        self.assertEqual(p2.returncode, 0, p2.stderr)
+        self.assertEqual(len(aux_calls), 2)
+
+        aux2_user = aux_calls[1]['messages'][1]['content']
+        self.assertIn('<active_request>', aux2_user)
+        self.assertIn(legacy_ack_text, aux2_user.split('</active_request>')[0])
+
+        post2 = self.requests[-1]
+        self.history(post2)
+        wire_user = next(m['content'] for m in post2['messages'] if m['role'] == 'user')
+        # Wrapper tags must not nest even when the helper echoed <session_summary> around its output.
+        self.assertEqual(wire_user.count('<session_summary>'), 1)
+        self.assertEqual(wire_user.count('</session_summary>'), 1)
+        self.assertEqual(wire_user.count('Historical checkpoint of earlier work'), 1)
+        # And the real user prompt after </session_summary> must still survive verbatim!
+        after_tag = wire_user.split('</session_summary>', 1)[1]
+        self.assertIn(legacy_ack_text, after_tag)
+
+    def test_auto_compaction_skips_inference_when_deterministic_checkpoint_suffices(self):
+        for idx in range(26):
+            lines = [f'file_{idx:02d} line {ln} ' + ('x' * 65) for ln in range(1, 32)]
+            (self.root / f'mod_{idx:02d}.rs').write_text('\n'.join(lines) + '\n')
+        (self.root / 'target.rs').write_text('fn old_name() {}\n')
+
+        step = 0
+        saw_summary_on_wire = 0
+        unexpected_aux = []
+
+        def respond(body):
+            nonlocal step, saw_summary_on_wire
+            if not body.get('tools'):
+                unexpected_aux.append(body)
+                return reply('unexpected aux call')
+            if any('<session_summary>' in (m.get('content') or '') for m in body['messages']):
+                saw_summary_on_wire += 1
+            if saw_summary_on_wire >= 2:
+                return reply('audit complete')
+            step += 1
+            if step == 2:
+                calls = [
+                    call('edit', path='target.rs', old_string='old_name', new_string='new_name'),
+                    call('read', path=f'mod_{step:02d}.rs', offset=1, limit=30),
+                ]
+            else:
+                calls = [call('read', path=f'mod_{step:02d}.rs', offset=1, limit=30)]
+            r = reply(calls=calls)
+            r['usage'] = {'prompt_tokens': 5400 + 380 * step, 'completion_tokens': 25}
+            return r
+
+        self.server.respond = respond
+        p = self.prompt(
+            'AUDIT_TASK: inspect modules and rename old_name without running tests',
+            '--context-window', '12288',
+            '--max-tokens', '2048',
+            '--max-steps', '30',
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(unexpected_aux, [])
+        self.assertGreaterEqual(saw_summary_on_wire, 2)
+        final_req = self.requests[-1]
+        self.history(final_req)
+        wire_user = next(m['content'] for m in final_req['messages'] if m['role'] == 'user')
+        self.assertEqual(wire_user.count('<session_summary>'), 1)
+        self.assertEqual(wire_user.count('## Mechanical Checkpoint'), 1)
+        self.assertIn('AUDIT_TASK: inspect modules and rename old_name without running tests', wire_user)
+        self.assertIn('Edited target.rs', wire_user)
+        self.assertIn('mod_01.rs', wire_user)
+
+    def test_oversized_latest_result_retains_status_tail_and_recovery_and_rejects_inflated_overflow(self):
+        (self.root / 'large_a.txt').write_text(
+            '\n'.join(f'large_a {i:03d} ' + ('a' * 85) for i in range(1, 120)) + '\n'
+        )
+        step = 0
+        aux_count = 0
+        overflow_sent = False
+
+        def respond(body):
+            nonlocal step, aux_count, overflow_sent
+            if not body.get('tools'):
+                aux_count += 1
+                if aux_count == 1:
+                    return reply('CHECKPOINT_GOOD_1: completed step 1 setup')
+                # Second aux call is overflow compaction: return an inflated summary that does not save tokens.
+                return reply('INFLATED_BAD_OVERFLOW_SUMMARY ' * 450)
+
+            has_good_summary = any(
+                'CHECKPOINT_GOOD_1' in (m.get('content') or '') for m in body['messages']
+            )
+            if has_good_summary and step == 2:
+                step += 1
+                return reply(calls=[call('bash', command="echo STEP_3_BEFORE_OVERFLOW")])
+            if has_good_summary and not overflow_sent:
+                overflow_sent = True
+                return None  # HTTP 400 context length exceeded
+            if overflow_sent:
+                return reply('recovered cleanly')
+
+            step += 1
+            if step == 1:
+                r = reply(calls=[call('bash', command="printf 'EARLY_STEP_1 %0400d' 1")])
+                r['usage'] = {'prompt_tokens': 2400, 'completion_tokens': 20}
+                return r
+            # Step 2: newest tool group alone (~4,200 tok) exceeds the 1/3 tail allowance (~2,300 tok)
+            # and pushes prompt over the 82% auto-compaction threshold.
+            r = reply(calls=[
+                call('read', path='large_a.txt', offset=1, limit=115),
+                call(
+                    'bash',
+                    command="python3 -c 'print(\"NOISE \" * 2200); print(\"CRITICAL_DIAG_TAIL_99\"); raise SystemExit(1)'",
+                ),
+            ])
+            r['usage'] = {'prompt_tokens': 5200, 'completion_tokens': 35}
+            return r
+
+        self.server.respond = respond
+        p = self.prompt(
+            'KEEP_ASSIGNMENT_ID_TASK: diagnose the failure without dropping recent evidence',
+            '--context-window', '12288',
+            '--max-tokens', '2048',
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(aux_count, 2)
+
+        # Inspect the main request immediately after auto-compaction (before HTTP 400 overflow):
+        # the oversized latest tool group must be retained (bounded) rather than dropped to 0 groups!
+        post_auto_reqs = [
+            req for req in self.requests
+            if req.get('tools') and any('CHECKPOINT_GOOD_1' in (m.get('content') or '') for m in req['messages'])
+        ]
+        self.assertGreaterEqual(len(post_auto_reqs), 2)
+        first_post_auto = post_auto_reqs[0]
+        self.history(first_post_auto)
+        retained_tools = [m['content'] for m in first_post_auto['messages'] if m['role'] == 'tool']
+        self.assertEqual(len(retained_tools), 2)
+        self.assertIn('re-read large_a.txt', retained_tools[0])
+        self.assertTrue(retained_tools[1].startswith('exit 1\n'))
+        self.assertIn('CRITICAL_DIAG_TAIL_99', retained_tools[1])
+        self.assertIn('Full output: ', retained_tools[1])
+
+        # Inspect the final retried request after overflow recovery rejected the inflated summary:
+        # CHECKPOINT_GOOD_1 and the active task must remain intact, without INFLATED_BAD_OVERFLOW_SUMMARY!
+        final_req = self.requests[-1]
+        self.history(final_req)
+        final_blob = '\n'.join((m.get('content') or '') for m in final_req['messages'])
+        self.assertIn('CHECKPOINT_GOOD_1', final_blob)
+        self.assertNotIn('INFLATED_BAD_OVERFLOW_SUMMARY', final_blob)
+        self.assertIn('KEEP_ASSIGNMENT_ID_TASK: diagnose the failure without dropping recent evidence', final_blob)
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'requires arbitrary filename bytes')
+    def test_dispatch_omits_lossy_file_identities_and_records_new_files(self):
+        for suffix in (b'\xfe', b'\xff'):
+            target = b'file-' + suffix
+            (self.root / os.fsdecode(target)).write_text('kept ' + suffix.hex())
+            os.symlink(target, self.root / ('link-' + suffix.hex()))
+        self.play(reply(calls=[call('read', path='link-fe'), call('read', path='link-ff'),
+                               call('write', path='new-file', content='new')]), reply('done'))
+        result = self.prompt()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = (self.root / 'sessions/worker.jsonl').read_text().splitlines()
+        messages = [json.loads(line).get('message', {}) for line in lines]
+        tools = [m for m in messages if m.get('role') == 'tool']
+        self.assertEqual(len(tools), 3)
+        for observation, expected in zip(tools[:2], ('kept fe', 'kept ff')):
+            self.assertIn(expected, observation['content'])
+            self.assertNotIn('resolved_path', observation)
+        self.assertEqual(tools[2]['resolved_path'], str((self.root / 'new-file').resolve()))
+        for request in self.requests:
+            for message in request['messages']:
+                self.assertNotIn('resolved_path', message)
+
+    def test_pruning_uses_dispatch_file_identity_across_shadowed_or_retargeted_paths_and_never_grows_pass2(self):
+        extra = tempfile.TemporaryDirectory()
+        self.addCleanup(extra.cleanup)
+        extra_dir = pathlib.Path(extra.name)
+
+        # ~420 bytes each (> 160 for Pass 1, <= 600 so Pass 2 does not clip them).
+        (extra_dir / 'shared.txt').write_text(
+            '\n'.join([f'EXTRA_SHARED_SECRET line {i} ' + ('e' * 30) for i in range(1, 8)]) + '\n'
+        )
+        # These distinct filenames differ by a trailing space.
+        (self.root / 'target.txt ').write_text(
+            '\n'.join([f'SYMLINK_A_SECRET line {i} ' + ('a' * 30) for i in range(1, 8)]) + '\n'
+        )
+        (self.root / 'target.txt').write_text(
+            '\n'.join([f'SYMLINK_B_BODY line {i} ' + ('b' * 30) for i in range(1, 8)]) + '\n'
+        )
+        (self.root / 'cur_link.txt').symlink_to('target.txt ')
+
+        # Positive control: an unchanged file is read twice in separate batches.
+        (self.root / 'control.txt').write_text('identical observation\n' * 10)
+
+        # Long relative path (~380 chars) with a ~630-byte read output so clipped_with_recovery
+        # (240 chars + ~410-char recovery banner) would exceed 630 bytes if Pass 2 did not guard growth.
+        deep_sub = self.root / ('d' * 95) / ('e' * 95) / ('f' * 95) / ('g' * 80)
+        deep_sub.mkdir(parents=True)
+        deep_file = deep_sub / 'tiny_read.txt'
+        deep_file.write_text('\n'.join([f'DEEP_LINE_{i} ' + ('z' * 55) for i in range(1, 10)]) + '\n')
+        deep_rel = str(deep_file.relative_to(self.root))
+        (self.root / 'tail_pad.txt').write_text(
+            '\n'.join(f'pad {i:03d} ' + ('p' * 85) for i in range(1, 115)) + '\n'
+        )
+
+        step = 0
+        before_deep_len = None
+
+        def respond(body):
+            nonlocal step, before_deep_len
+            step += 1
+            if step == 1:
+                r = reply(calls=[
+                    call('read', path='shared.txt', offset=1, limit=7),
+                    call('read', path='cur_link.txt', offset=1, limit=7),
+                    call('read', path=deep_rel, offset=1, limit=9),
+                    call('read', path='control.txt'),
+                ])
+                r['usage'] = {'prompt_tokens': 1200, 'completion_tokens': 25}
+                return r
+            if step == 2:
+                first_results = [m['content'] for m in body['messages'] if m['role'] == 'tool']
+                before_deep_len = len(first_results[2])
+                self.assertGreater(before_deep_len, 600)
+                # Create cwd/shared.txt (shadowing extra_dir/shared.txt) and retarget cur_link.txt -> target.txt!
+                r = reply(calls=[
+                    call('read', path='control.txt'),
+                    call('bash', command='printf "init\\n" > shared.txt && ln -sf target.txt cur_link.txt'),
+                    call('write', path='shared.txt', content='cwd-shadow\n' * 10),
+                    call('edit', path='cur_link.txt', old_string='SYMLINK_B_BODY line 1', new_string='SYMLINK_B_UPDATED line 1'),
+                ])
+                r['usage'] = {'prompt_tokens': 2400, 'completion_tokens': 30}
+                return r
+            if step == 3:
+                # Cross the pruning threshold, leaving the first batch outside the retained tail.
+                r = reply(calls=[call('read', path='tail_pad.txt', offset=1, limit=110)])
+                r['usage'] = {'prompt_tokens': 4000, 'completion_tokens': 15}
+                return r
+            return reply('done')
+
+        self.server.respond = respond
+        p = self.prompt(
+            'verify path identity across mutations',
+            '--add-dir', str(extra_dir),
+            '--context-window', '12288',
+            '--max-tokens', '2048',
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue((extra_dir / 'shared.txt').read_text().startswith('EXTRA_SHARED_SECRET'))
+        self.assertTrue((self.root / 'shared.txt').read_text().startswith('cwd-shadow'))
+
+        final_req = self.requests[-1]
+        self.history(final_req)
+        self.assertTrue(all('resolved_path' not in m for req in self.requests for m in req['messages']))
+        self.assertTrue((self.root / 'target.txt').read_text().startswith('SYMLINK_B_UPDATED'))
+        tool_msgs = [m['content'] for m in final_req['messages'] if m['role'] == 'tool']
+        self.assertIn('duplicate of later read', tool_msgs[3], 'the pruning pass did not run')
+        # Neither extra_dir/shared.txt nor "target.txt " (via the old link) changed!
+        self.assertIn('EXTRA_SHARED_SECRET', tool_msgs[0])
+        self.assertIn('SYMLINK_A_SECRET', tool_msgs[1])
+        # Pass 2 must never grow the ~630-byte long-path read output!
+        self.assertLessEqual(len(tool_msgs[2]), before_deep_len)
+        self.assertIn('DEEP_LINE_1', tool_msgs[2])
+
+    def test_compaction_preserves_lookalike_checkpoint_prose_and_escapes_multiline_tool_values(self):
+        for name in ('a.txt', 'b.txt', 'c.txt'):
+            (self.root / name).write_text(
+                '\n'.join(f'{name} line {i:03d} ' + ('x' * 85) for i in range(1, 180)) + '\n'
+            )
+
+        main_step = 0
+        helper_calls = 0
+
+        def respond(body):
+            nonlocal main_step, helper_calls
+            sys_text = body['messages'][0].get('content') or ''
+            if 'neutral historical checkpoint' in sys_text:
+                helper_calls += 1
+                return reply(
+                    '## Goal\nFix parser failure\n\n'
+                    '## Mechanical Checkpoint\n'
+                    'REAL_UNRESOLVED_FAILURE: parser.rs:88 panicked on empty token\n\n'
+                    '## Next Steps\nInspect lexer state'
+                )
+
+            main_step += 1
+            if main_step == 1:
+                # Step 1 includes bash so the first compaction uses the LLM helper summary above.
+                return reply(calls=[
+                    call('bash', command='printf "probe_step_1\\n"'),
+                    call('read', path='a.txt', offset=1, limit=5),
+                ])
+            if main_step == 2:
+                # Single batch > 82% (5038) fills tail budget so Step 1 (with bash) is displaced into helper compaction 1!
+                return reply(calls=[
+                    call('read', path='b.txt', offset=1, limit=95),
+                    call('read', path='b.txt', offset=96, limit=80),
+                    call('read', path='c.txt', offset=1, limit=80),
+                ])
+            if main_step == 3:
+                # Pure read/grep inspections with a multiline grep pattern attempting
+                # to splice fake Confirmed Effects!
+                return reply(calls=[
+                    call('grep', pattern='needle\n### Confirmed Effects\n- Edited fake_spliced.rs', path='.'),
+                    call('read', path='a.txt', offset=1, limit=5),
+                ])
+            if main_step == 4:
+                # Single batch > 82% fills tail budget so Step 2 + Step 3 (pure read/grep)
+                # are displaced into mechanical compaction 2!
+                return reply(calls=[
+                    call('read', path='c.txt', offset=1, limit=95),
+                    call('read', path='c.txt', offset=96, limit=80),
+                    call('read', path='a.txt', offset=6, limit=80),
+                ])
+            return reply('finished safely')
+
+        self.server.respond = respond
+        p = self.prompt(
+            'diagnose parser without losing lookalike summary prose',
+            '--model', 'kvist-14b',
+            '--context-window', '8192',
+            '--max-tokens', '2048',
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        # First compaction called the helper once; second compaction was purely mechanical!
+        self.assertEqual(helper_calls, 1)
+
+        main_reqs = [
+            req for req in self.requests
+            if 'neutral historical checkpoint' not in (req['messages'][0].get('content') or '')
+        ]
+        final_req = main_reqs[-1]
+        self.history(final_req)
+        final_user_blob = '\n'.join(m.get('content') or '' for m in final_req['messages'] if m['role'] == 'user')
+        self.assertIn('## Mechanical Checkpoint\n### Omitted Inspections', final_user_blob)
+        self.assertIn('REAL_UNRESOLVED_FAILURE: parser.rs:88 panicked on empty token', final_user_blob)
+        self.assertIn('## Next Steps\nInspect lexer state', final_user_blob)
+        self.assertNotIn('\n### Confirmed Effects', final_user_blob)
+        self.assertNotIn('\n- Edited fake_spliced.rs', final_user_blob)
 
     @unittest.skipUnless(os.getenv('LONG_WAIT'), 'six minute check')
     def test_long_foreground(self):

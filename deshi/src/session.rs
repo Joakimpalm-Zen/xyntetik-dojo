@@ -143,8 +143,12 @@ fn repair_history(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
                 let found = results.iter().position(|m| m.tool_call_id.as_ref() == Some(&call.id));
                 out.push(match found {
                     Some(i) => results.remove(i),
-                    None => ChatMessage::tool_result(&call.id, &call.function.name,
-                        "Execution interrupted. Outcome unknown. Files may have changed. Check state before retrying."),
+                    None => ChatMessage::tool_result_with_status(
+                        &call.id,
+                        &call.function.name,
+                        crate::events::ToolStatus::Interrupted,
+                        "Execution interrupted. Outcome unknown. Files may have changed. Check state before retrying.",
+                    ),
                 });
             }
         } else {
