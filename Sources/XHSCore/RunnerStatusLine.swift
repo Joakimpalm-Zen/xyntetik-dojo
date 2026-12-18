@@ -179,6 +179,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
 
     struct Roles: Decodable, Sendable {
         let revision: UInt64?
+        let local_override: RunnerOverride?
         let roles: RoleBindings?
     }
 
@@ -195,6 +196,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
         let started_by: String?
         let state: String
         let profile: String?
+        let `override`: RunnerOverride?
         let resident_model: String?
         let active_requests: UInt64?
         let operation_id: String?
@@ -254,6 +256,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
         struct Initial: Decodable {
             struct Supervisor: Decodable { let `protocol`: Int? }
             let supervisor: Supervisor?
+            let local_override: RunnerOverride?
             let roles: Roles?
             let instances: [Instance]?
             let endpoints: [Endpoint]?
@@ -274,6 +277,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
 
     let id: String
     private(set) var initialized = false
+    private var local: RunnerOverride?
     private var roles: Roles?
     private var instances: [Instance] = []
     private var endpoints: [Endpoint] = []
@@ -293,6 +297,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
             guard first.supervisor?.protocol != nil || first.roles != nil || first.instances != nil || first.telemetry != nil else {
                 throw Problem.invalid
             }
+            local = first.local_override
             roles = first.roles
             instances = first.instances ?? []
             endpoints = first.endpoints ?? []
@@ -307,6 +312,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
         switch event {
         case "role":
             roles = try decoder.decode(Change<Roles>.self, from: line).data
+            local = roles?.local_override ?? local
         case "instance":
             let next = try decoder.decode(Change<Instance>.self, from: line).data
             guard !next.instance_id.isEmpty else { throw Problem.invalid }
@@ -425,18 +431,27 @@ struct RunnerStatusState: RunnerWatch, Sendable {
                 return nil
             }
         } else {
-            guard let primary = roles?.roles?.primary else { return nil }
+            let primary = roles?.roles?.primary
             roleTitle = "Primary"
-            if let eid = primary.endpoint_id, !eid.isEmpty {
+            if local?.takesPrimary == true {
+                let best = instances.filter { $0.override != nil }.min { Self.instanceRank($0) < Self.instanceRank($1) }
+                guard let best else { return nil }
+                matchedInstance = best
+                matchedEndpoint = nil
+                targetInstanceID = best.instance_id
+                targetEndpointID = nil
+                matchedServer = telemetry.first { $0.server.instance_id == best.instance_id }
+                rawModel = best.resident_model ?? best.override?.file ?? best.name
+            } else if let eid = primary?.endpoint_id, !eid.isEmpty {
                 matchedInstance = nil
                 matchedEndpoint = endpoints.first { $0.endpoint_id == eid }
                 matchedServer = telemetry.first { $0.server.endpoint_id == eid }
                 targetInstanceID = nil
                 targetEndpointID = eid
                 rawModel = matchedEndpoint?.resident_model ?? matchedEndpoint?.name ?? eid
-            } else if let pid = primary.profile_id, !pid.isEmpty {
+            } else if let pid = primary?.profile_id, !pid.isEmpty {
                 let best = instances
-                    .filter { $0.profile == pid }
+                    .filter { $0.profile == pid && $0.override == nil }
                     .min { Self.instanceRank($0) < Self.instanceRank($1) }
                 matchedInstance = best
                 matchedEndpoint = nil
@@ -450,7 +465,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
         }
 
         let modelLabel = show(rawModel.isEmpty ? "Runner" : rawModel)
-        let scope = "\(roleTitle) · \(modelLabel)"
+        let scope = "\(roleTitle) · \(modelLabel)" + (matchedInstance?.override == nil ? "" : " · override")
 
         let activeOp = matchedInstance.flatMap { inst in
             operations.first { op in

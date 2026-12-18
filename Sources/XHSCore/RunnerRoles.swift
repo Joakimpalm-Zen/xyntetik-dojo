@@ -309,9 +309,20 @@ public final class RunnerRoles {
         var rows: [Group] = []
         let bindings = status.roles?.roles
         if let revision = status.roles?.revision {
+            let local = status.local_override
             for (name, binding) in [("primary", bindings?.primary), ("helper", bindings?.helper)] {
                 let profile = binding?.profile_id
                 let endpoint = binding?.endpoint_id
+                if name == "primary", let local, local.takesPrimary {
+                    var options: [Control] = []
+                    if local.state == "active" { options.append(Control("Start", "role.resolve", ["role": name], revision: revision)) }
+                    if let action = local.action { options.append(action) }
+                    rows.append(Group(local.lines[0], options))
+                    rows += local.lines.dropFirst().map { Group($0) }
+                    if local.saved_present == true { rows.append(Group("Cannot turn off while local.saved exists. Both files are kept.")) }
+                    if let other = profile ?? endpoint { rows.append(Group("Primary when off · " + show(other))) }
+                    continue
+                }
                 let what = profile ?? endpoint ?? (name == "primary" ? "Choose a profile below" : "Uses Primary")
                 var choices: [Control] = []
                 if profile != nil { choices.append(Control("Start", "role.resolve", ["role": name], revision: revision)) }
@@ -323,7 +334,10 @@ public final class RunnerRoles {
             func assign(_ key: String, _ id: String) -> [Control] {
                 ["primary", "helper"].map { Control("Use for " + $0.capitalized, "role.set", ["role": $0, key: id], revision: revision) }
             }
-            if bindings?.primary != nil {
+            if let local, local.state == "saved", let action = local.action {
+                rows.append(Group(local.lines[0], [action]))
+            }
+            if bindings?.primary != nil || local?.state == "active" {
                 for (harness, role) in [("pi", status.roles?.harness_roles?.pi), ("deshi", status.roles?.harness_roles?.deshi)] {
                     let next = role == "helper" ? "primary" : "helper"
                     rows.append(Group("\(harness.capitalized) · \(show(role ?? "primary"))",
@@ -398,6 +412,12 @@ public final class RunnerRoles {
                            Control("Stop", "instance.stop", id)]
             }
             rows.append(Group("\(show(i.name)) · \(state) · started by \(show(i.started_by))", actions))
+            if let actual = i.override {
+                rows.append(Group("Override at start · " + show(actual.file ?? "unknown")))
+                if i.restart_needed?.contains("local_override") == true {
+                    rows.append(Group("The override changed. This instance still uses its previous settings."))
+                }
+            }
             if i.restart_needed?.contains("version") == true {
                 rows.append(Group("Restart to use the selected Runner version."))
             }
@@ -411,10 +431,18 @@ public final class RunnerRoles {
         guard let record else { return .legacy }
         var info = stat()
         if lstat(record.path, &info) != 0 {
-            return errno == ENOENT ? .legacy : .blocked("Cannot read the Runner roles.")
+            guard errno == ENOENT else { return .blocked("Cannot read the Runner roles.") }
+            // An override can be Primary before any profile exists. A build without
+            // the controller still uses the original launcher.
+            guard let local = previousFile?.deletingLastPathComponent().appendingPathComponent("local"),
+                  let program, RunnerControl.helper(beside: program) != nil else { return .legacy }
+            if lstat(local.path, &info) != 0 {
+                return errno == ENOENT ? .legacy : .blocked("Cannot read the local override.")
+            }
+        } else if info.st_mode & S_IFMT != S_IFREG || info.st_uid != getuid() || info.st_nlink != 1 {
+            return .blocked("Check the local Runner roles file.")
         }
-        guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_nlink == 1,
-              let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
+        guard let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
             return .blocked("Check the local Runner roles file and the controller beside Dojo.")
         }
         let epoch = generation
@@ -715,6 +743,7 @@ private struct Reply: Decodable {
         let operation_id: String?
         let pause: Pause?
         let failure: Problem?
+        let `override`: RunnerOverride?
         let restart_needed: [String]?
     }
     struct Operation: Decodable {
@@ -737,6 +766,7 @@ private struct Reply: Decodable {
     struct CacheProblem: Decodable { let error: String? }
     struct Fit: Decodable { let refusal: Problem? }
     struct Result: Decodable, Sendable {
+        let local_override: RunnerOverride?
         let turns: [RunnerHistory.Turn]?
         let events: [RunnerHistory.Event]?
         let estimated_bars: [RunnerReadings.Estimate]?

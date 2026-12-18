@@ -190,7 +190,9 @@ import Testing
             if not paused: local['restart_needed'] = ['version']
             roles = dict(roles=dict(primary=dict(profile_id='saved')), revision=5)
             endpoint = dict(endpoint_id='e-1',name='external')
-            ask('status', dict(roles=roles, instances=[local], endpoints=[endpoint], operations=[]))
+            override = dict(state='saved' if paused else 'active', file='/model.gguf', args=['-c','16384'], env_names=['THREADS'])
+            local['override'] = dict(file='/before.gguf')
+            ask('status', dict(roles=roles, local_override=override, instances=[local], endpoints=[endpoint], operations=[]))
             ask('profile.list', dict(profiles=[dict(profile_id='saved',revision=1)]))
         menu(False)
         main = s, f
@@ -250,6 +252,10 @@ import Testing
         let mock = try TestProgram.start("/usr/bin/env", arguments, environment: ["PATH": "/usr/bin:/bin"])
         defer { mock.stop() }
         try #require(mock.output.availableData == Data("ready\n".utf8))
+        try FileManager.default.removeItem(at: record)
+        let local = home.appendingPathComponent(".dojo/runner/local")
+        try FileManager.default.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("file=/model.gguf".utf8).write(to: local)
         let found = await resolve(.pi)
         #expect(found == .selected(.init(url: "http://127.0.0.1:9001/v1", model: "small", role: "primary", instance: "i-1")))
         guard case .selected(let target) = found else { return }
@@ -309,6 +315,12 @@ import Testing
         #expect(await resolve(.deshi) == .blocked("Helper is paused"))
         let menu = await roles.manage(nil)
         #expect(menu.contains { $0.title == "Restart to use the selected Runner version." })
+        #expect(menu.contains { $0.title.contains("Local override active") && $0.title.contains("Primary") })
+        #expect(menu.contains { $0.title.contains("/model.gguf") })
+        #expect(menu.contains { $0.title.contains("-c 16384") })
+        #expect(menu.contains { $0.title.contains("THREADS") })
+        #expect(menu.contains { $0.title.contains("/before.gguf") })
+        #expect(menu.flatMap(\.actions).contains { $0.op == "override.off" })
         let start = try #require(menu.first?.actions.first)
         #expect(start.op == "role.resolve" && start.revision == 5)
         let active = try #require(menu.first { $0.title.hasPrefix("coder · serving") })
@@ -318,6 +330,7 @@ import Testing
         #expect(rows.contains { $0.title == "No completed turns." })
         let after = await roles.manage(pause)
         #expect(after.contains { $0.title == "Memory released" })
+        #expect(after.flatMap(\.actions).contains { $0.op == "override.on" })
         #expect(after.first { $0.title.hasPrefix("coder · paused") }?.actions.map(\.title) == ["Resume"])
         let external = try #require(after.first { $0.title.hasPrefix("external ·") })
         #expect(external.actions.map(\.title) == ["Use for Primary", "Use for Helper"])
