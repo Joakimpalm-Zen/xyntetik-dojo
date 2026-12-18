@@ -31,6 +31,7 @@ final class LinuxModel {
         let unrestricted: Bool
         let unattended: Bool
         let pane: LinuxPane
+        var runnerInstance: String? = nil
         var issue: IssueLink? = nil
         /// The start folder as given, empty for the home folder.
         let directory: String
@@ -302,6 +303,10 @@ final class LinuxModel {
             guard let self else { return }
             self.refreshHeaders()
             self.syncPowerHold()
+            self.runnerRoles.activity(self.items.reduce(into: [String: [String]]()) { result, item in
+                guard let id = item.runnerInstance, self.bus.info(item.name)?.state == .running else { return }
+                result[id, default: []].append(item.name)
+            })
             // D15: the panes as a file other tools can read (LiveState), at most once a second.
             self.live.changed { [weak self] in self?.bus.all ?? [] }
         }
@@ -920,6 +925,9 @@ final class LinuxModel {
                 start(pane, Launcher.runnerRoleError(why))
                 return
             case .selected(let target):
+                if let index = items.firstIndex(where: { $0.pane === pane }) {
+                    items[index].runnerInstance = target.instance
+                }
                 runnerRole = target.role
                 model = target.model
                 piRunnerURL = target.url

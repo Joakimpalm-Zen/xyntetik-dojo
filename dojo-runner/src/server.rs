@@ -213,8 +213,16 @@ impl Drop for Gone {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PaneUse {
+    busy: std::collections::BTreeMap<String, Vec<String>>,
+}
+
 /// Serve one connection. Returns whether the app was on it and did not say that it quits.
-fn client(sup: &Arc<Supervisor>, stream: UnixStream) -> bool {
+pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream) -> bool {
+    static NEXT_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let window = NEXT_WINDOW.fetch_add(1, SeqCst);
     let mut desktop = false;
     if !same_user(&stream) {
         return false;
@@ -229,7 +237,12 @@ fn client(sup: &Arc<Supervisor>, stream: UnixStream) -> bool {
         match reader.by_ref().take(LINE_MAX as u64).read_until(b'\n', &mut line) {
             Ok(n) if n > 0 && line.ends_with(b"\n") => {}
             // The end, or a line nobody sends. What follows could not be told from its rest.
-            _ => return desktop,
+            _ => {
+                if desktop {
+                    sup.window_activity(window, Default::default());
+                }
+                return desktop;
+            }
         }
         let request: Request = match serde_json::from_slice(&line) {
             Ok(r) => r,
@@ -255,9 +268,17 @@ fn client(sup: &Arc<Supervisor>, stream: UnixStream) -> bool {
                 });
                 send(&writer, id.as_deref(), &r);
             }
+            "pane.use" if desktop => {
+                let r = params::<PaneUse>(request.params).map(|p| {
+                    sup.window_activity(window, p.busy);
+                    json!({})
+                });
+                send(&writer, id.as_deref(), &r);
+            }
             "desktop.quit" if desktop => {
                 let r = params::<Nothing>(request.params).map(|_| {
                     desktop = false;
+                    sup.window_activity(window, Default::default());
                     json!({"operations": sup.desktop_quit()})
                 });
                 send(&writer, id.as_deref(), &r);

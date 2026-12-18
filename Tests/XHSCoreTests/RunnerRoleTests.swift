@@ -80,7 +80,9 @@ import Testing
         ask('role.resolve', dict(wait='load'), dict(harness='pi'))
         ask('operation.get', dict(phase='loading'), dict(operation_id='load'))
         ask('operation.get', dict(phase='done'), dict(operation_id='load'))
-        ask('role.resolve', dict(url='http://127.0.0.1:9001',target=dict(model='small'),effective_role='primary'),dict(harness='pi'))
+        ask('role.resolve', dict(instance_id='i-1',url='http://127.0.0.1:9001',target=dict(model='small'),effective_role='primary'),dict(harness='pi'))
+        ask('pane.use',{},dict(busy={'i-1':['active']}))
+        ask('pane.use',{},dict(busy={}))
         ask('role.resolve',params=dict(harness='deshi'),error=dict(message='Helper is paused'))
         ask('desktop.quit')
         """#, socket]
@@ -90,7 +92,10 @@ import Testing
         defer { if mock.isRunning { mock.terminate() } }
         try #require(ready.fileHandleForReading.availableData == Data("ready\n".utf8))
         let found = await resolve(.pi)
-        #expect(found == .selected(.init(url: "http://127.0.0.1:9001/v1", model: "small", role: "primary")))
+        #expect(found == .selected(.init(url: "http://127.0.0.1:9001/v1", model: "small", role: "primary", instance: "i-1")))
+        roles.activity(["i-1": ["active"]])
+        roles.activity(["i-1": ["active"]])
+        roles.activity([:])
         #expect(await resolve(.deshi) == .blocked("Helper is paused"))
         roles.quit()
         mock.waitUntilExit()

@@ -13,6 +13,7 @@ public final class RunnerRoles {
         public let url: String
         public let model: String
         public let role: String
+        public let instance: String?
     }
     public enum Choice: Equatable, Sendable {
         case legacy
@@ -24,6 +25,7 @@ public final class RunnerRoles {
     private let record: URL?
     private var connection: RunnerConnection?
     private var generation = 0
+    private var lastBusy: [String: [String]] = [:]
 
     public init(program: URL? = RunnerControl.ownProgram(), home: String? = ProcessInfo.processInfo.environment["HOME"]) {
         self.program = program
@@ -54,6 +56,7 @@ public final class RunnerRoles {
                           let path = try JSONDecoder().decode(Reply.self, from: data).checked().socket else {
                         return .blocked("The local Runner supervisor did not answer.")
                     }
+                    lastBusy = [:]
                     connection = RunnerConnection(path: path)
                 }
             }
@@ -86,7 +89,7 @@ public final class RunnerRoles {
                 guard let role = result.effective_role, ["primary", "helper"].contains(role),
                       let url = result.url.flatMap(Self.localAPI),
                       let model = result.target?.model, !model.isEmpty, !model.utf8.contains(0) else { throw Failure.invalid }
-                return .selected(Target(url: url, model: model, role: role))
+                return .selected(Target(url: url, model: model, role: role, instance: result.instance_id))
             }
             return .blocked(active() ? "Runner took too long to start." : "Launch cancelled.")
         } catch Failure.refused(let message) {
@@ -97,7 +100,18 @@ public final class RunnerRoles {
         }
     }
 
+    /// Only changes to the set of running panes matter. A quiet HTTP interval
+    /// between tool calls does not mean that a pane has finished its turn.
+    public func activity(_ snapshot: @autoclosure () -> [String: [String]]) {
+        guard let channel = connection else { return }
+        let busy = snapshot()
+        guard busy != lastBusy else { return }
+        lastBusy = busy
+        channel.activity(busy)
+    }
+
     public func quit() {
+        lastBusy = [:]
         generation += 1
         connection?.quit()
         connection = nil
@@ -125,7 +139,7 @@ private struct Reply: Decodable {
     struct Problem: Decodable { let message: String }
     struct Result: Decodable, Sendable {
         struct Target: Decodable { let model: String? }
-        let socket, url, effective_role, wait, phase: String?
+        let socket, url, effective_role, wait, phase, instance_id: String?
         let target: Target?
         let error: Problem?
     }
@@ -173,6 +187,19 @@ private final class RunnerConnection: @unchecked Sendable {
         }
     }
 
+    func activity(_ busy: [String: [String]]) {
+        queue.async {
+            guard self.fd >= 0 else { return }
+            do {
+                _ = try self.call("pane.use", ["busy": busy])
+            } catch {
+                // A stale hold is worse than a disconnect. The supervisor
+                // removes all holds for this socket on EOF.
+                self.end()
+            }
+        }
+    }
+
     private func end() {
         ended = true
         if fd >= 0 { close(fd); fd = -1 }
@@ -214,7 +241,7 @@ private final class RunnerConnection: @unchecked Sendable {
         guard result == 0 else { throw Failure.invalid }
     }
 
-    private func write(_ name: String, _ params: [String: String]) throws -> String {
+    private func write(_ name: String, _ params: [String: Any]) throws -> String {
         let id = UUID().uuidString
         var line = try JSONSerialization.data(withJSONObject: [
             "schema": RunnerControl.schema, "id": id, "op": name, "params": params
@@ -229,7 +256,7 @@ private final class RunnerConnection: @unchecked Sendable {
         return id
     }
 
-    private func call(_ name: String, _ params: [String: String]) throws -> Reply.Result {
+    private func call(_ name: String, _ params: [String: Any]) throws -> Reply.Result {
         let id = try write(name, params)
         var line = Data()
         var bytes = [UInt8](repeating: 0, count: 8192)

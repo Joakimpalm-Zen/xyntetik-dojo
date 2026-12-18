@@ -201,6 +201,8 @@ pub struct Supervisor {
 #[derive(Default)]
 struct St {
     roles: crate::roles::Stored,
+    // Window connection -> stable instance id -> pane names in running turns.
+    activity: BTreeMap<u64, BTreeMap<String, Vec<String>>>,
     instances: Instances,
     endpoints: Vec<Endpoint>,
     operations: VecDeque<Op>,
@@ -1288,6 +1290,26 @@ impl Supervisor {
             }
             r.map(|_| None)
         }))
+    }
+
+    /// One complete snapshot for this connection. An empty snapshot also releases
+    /// its holds on disconnect, without clearing activity in another window.
+    pub(crate) fn window_activity(&self, window: u64, mut busy: BTreeMap<String, Vec<String>>) {
+        let mut st = self.lock();
+        busy.retain(|id, names| !names.is_empty() && st.instances.iter().any(|i| i.p.instance_id == *id));
+        if busy.is_empty() {
+            if st.activity.remove(&window).is_none() {
+                return;
+            }
+        } else {
+            st.activity.insert(window, busy);
+        }
+        let St { instances, activity, .. } = &mut *st;
+        for i in instances.all.values_mut() {
+            i.busy_panes = activity.values().filter_map(|panes| panes.get(&i.p.instance_id)).flatten().cloned().collect();
+            i.busy_panes.sort();
+        }
+        self.changed.notify_all();
     }
 
     /// Record the names of panes that are currently busy on `who`, so a pause waits for them between requests.
@@ -2727,6 +2749,50 @@ fn parse_url(url: &str) -> Result<SocketAddr, ApiError> {
 mod tests {
     use super::*;
     use std::process::Stdio;
+
+    #[test]
+    fn a_busy_pane_belongs_only_to_the_window_that_reported_it() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+        let b = Bench::new();
+        let connect = || {
+            let (request, reply) = UnixStream::pair().unwrap();
+            request.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let sup = b.me.clone();
+            sup.client_came();
+            let job = std::thread::spawn(move || {
+                let lost = crate::server::client(&sup, reply);
+                sup.client_left(lost);
+            });
+            (BufReader::new(request), job)
+        };
+        let ask = |sock: &mut BufReader<UnixStream>, op, params| {
+            let request = json!({"schema":SCHEMA,"op":op,"params":params});
+            writeln!(sock.get_mut(), "{request}").unwrap();
+            let mut line = String::new();
+            sock.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()["ok"] == true
+        };
+        let (mut one, t1) = connect();
+        let (mut two, t2) = connect();
+        let snapshot = |name| json!({"busy":{"i-1":[name]}});
+        let premature = ask(&mut one, "pane.use", snapshot("first"));
+        let hello = ask(&mut one, "desktop.hello", json!({})) && ask(&mut two, "desktop.hello", json!({}));
+        let sent = ask(&mut one, "pane.use", snapshot("first")) && ask(&mut two, "pane.use", snapshot("second"));
+        let first = b.me.lock().instances[b.at].busy_panes.clone();
+        let cleared = ask(&mut two, "pane.use", json!({"busy":{}}));
+        let next = b.me.lock().instances[b.at].busy_panes.clone();
+        drop(one);
+        t1.join().unwrap();
+        let last = b.me.lock().instances[b.at].busy_panes.clone();
+        let quit = ask(&mut two, "desktop.quit", json!({}));
+        drop(two);
+        t2.join().unwrap();
+        assert!(!premature && hello && sent && cleared && quit);
+        assert_eq!(first, ["first", "second"]);
+        assert_eq!(next, ["first"]);
+        assert!(last.is_empty());
+    }
 
     #[test]
     fn alternate_names_cannot_look_like_reserved_ids() {
