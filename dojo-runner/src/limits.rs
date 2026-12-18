@@ -24,6 +24,12 @@ pub const HOLDER_MAX: u64 = 16 << 10;
 pub const SAID_MAX: u64 = 16 << 10;
 /// Lines of Runner's output kept for a failure.
 pub const TAIL_LINES: usize = 40;
+/// Bounded in-memory telemetry capacities per instance or attached server (`d82.5.6.md` section 3.4).
+pub const TURNS_KEPT: usize = 60;
+pub const EVENTS_KEPT: usize = 200;
+pub const OPEN_REQUESTS_CAP: usize = 64;
+pub const LIST_LIMIT_DEFAULT: usize = 20;
+pub const CLOSURE_FIELDS_SHOWN_MAX: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct Limits {

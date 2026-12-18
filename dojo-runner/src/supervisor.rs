@@ -202,9 +202,27 @@ pub struct Supervisor {
     blind: std::sync::atomic::AtomicBool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PaneTarget {
+    Instance(String),
+    Endpoint(String),
+}
+
+#[derive(Debug, Clone)]
+struct PaneRecord {
+    conn_id: u64,
+    pane_id: String,
+    pane_name: String,
+    _harness: crate::roles::Harness,
+    role: crate::roles::Role,
+    target: PaneTarget,
+    busy: bool,
+}
+
 #[derive(Default)]
 struct EndpointTelemetry {
     pid: Option<u32>,
+    tool_protocol: Option<String>,
     caps_at: Option<String>,
     health_at: Option<String>,
     active_requests: Option<u64>,
@@ -214,6 +232,10 @@ struct EndpointTelemetry {
     missed: u32,
     condition_code: String,
     condition_since: String,
+    open_requests: VecDeque<crate::telemetry::OpenRequestRecord>,
+    turns: VecDeque<(u64, crate::telemetry::TurnView)>,
+    events: VecDeque<(u64, crate::telemetry::ReliabilityEventView)>,
+    recent_turn_summaries: VecDeque<crate::telemetry::TurnDecodeSummary>,
 }
 
 #[derive(Default)]
@@ -224,10 +246,12 @@ struct St {
     instances: Instances,
     endpoints: Vec<Endpoint>,
     endpoint_telemetry: BTreeMap<String, EndpointTelemetry>,
+    panes: BTreeMap<String, PaneRecord>,
     operations: VecDeque<Op>,
     machine_tracker: crate::telemetry::MachineTracker,
     telemetry_watchers: usize,
     machine_watchers: usize,
+    record_seq: u64,
     ids: u64,
     clients: usize,
     /// The app, while it is here or may come back.
@@ -385,6 +409,7 @@ struct Inst {
     last_footprint_bytes: Option<u64>,
     last_health_at: Option<String>,
     last_caps_at: Option<String>,
+    tool_protocol: Option<String>,
     last_busy_slots: Option<u64>,
     live_slots: Vec<probe::LiveSlot>,
     model_size_bytes: Option<u64>,
@@ -393,6 +418,9 @@ struct Inst {
     condition_since: String,
     idle_unload_release: Option<crate::telemetry::MemoryReleaseView>,
     loaded_before_unload: Option<(String, Option<u64>, Option<u64>)>,
+    open_requests: VecDeque<crate::telemetry::OpenRequestRecord>,
+    turns: VecDeque<(u64, crate::telemetry::TurnView)>,
+    events: VecDeque<(u64, crate::telemetry::ReliabilityEventView)>,
     recent_turn_summaries: VecDeque<crate::telemetry::TurnDecodeSummary>,
     busy_panes: Vec<String>,
     resume_port: Option<u16>,
@@ -491,6 +519,7 @@ impl Inst {
             last_footprint_bytes: None,
             last_health_at: None,
             last_caps_at: None,
+            tool_protocol: None,
             last_busy_slots: None,
             live_slots: vec![],
             model_size_bytes: None,
@@ -499,6 +528,9 @@ impl Inst {
             condition_since: ts,
             idle_unload_release: None,
             loaded_before_unload: None,
+            open_requests: VecDeque::new(),
+            turns: VecDeque::new(),
+            events: VecDeque::new(),
             recent_turn_summaries: VecDeque::new(),
             busy_panes: vec![],
             resume_port: None,
@@ -543,8 +575,9 @@ impl Inst {
         (p.started_at, p.warnings) = (None, vec![]);
         self.process_start = None;
         (self.last_rss_bytes, self.last_footprint_bytes) = (None, None);
-        (self.last_health_at, self.last_caps_at, self.last_busy_slots) = (None, None, None);
+        (self.last_health_at, self.last_caps_at, self.tool_protocol, self.last_busy_slots) = (None, None, None, None);
         self.live_slots.clear();
+        self.open_requests.clear();
         (self.model_size_bytes, self.placement_layers) = (None, None);
         (self.idle_unload_release, self.loaded_before_unload) = (None, None);
     }
@@ -611,6 +644,8 @@ pub enum Topic {
     Instance,
     Operation,
     Telemetry,
+    Turn,
+    Event,
     Machine,
 }
 
@@ -1517,7 +1552,7 @@ impl Supervisor {
         if !orphan {
             self.set_state(&mut st.instances[at], State::Draining);
         }
-        let init_panes = st.instances[at].busy_panes.clone();
+        let init_panes = Self::effective_busy_panes(&st, at);
         if let Some(o) = st.op(op) {
             o.p.phase = if init_panes.is_empty() { Phase::Draining } else { Phase::Waiting };
             o.p.waiting_for = init_panes;
@@ -1553,7 +1588,7 @@ impl Supervisor {
                 }
                 return Ok(st);
             }
-            let panes = st.instances[at].busy_panes.clone();
+            let panes = Self::effective_busy_panes(&st, at);
             if !panes.is_empty() {
                 (quiet_polls, last_quiet_at) = (0, None);
                 let mut changed_meta = false;
@@ -1972,9 +2007,12 @@ impl Supervisor {
                 if !i.running() {
                     i.forget_process();
                 }
-                i.p.failure = Some(Failure { code: e.code, message: e.message.clone(), exit_code: None, signal: None, log_tail: vec![] });
+                let fail = Failure { code: e.code, message: e.message.clone(), exit_code: None, signal: None, log_tail: vec![] };
+                i.p.failure = Some(fail.clone());
                 self.set_state(i, State::Failed);
+                self.record_instance_failure_event(&mut st, at, &fail);
                 st.settle(op);
+                self.sync_conditions(&mut st);
                 self.save_or_say(&st);
             }
             return Err(e);
@@ -2096,12 +2134,15 @@ impl Supervisor {
         let number = port.number;
         st.instances[at].port = Some(port);
 
+        let is_restart = st.op(op).is_some_and(|o| o.p.kind == Kind::Restart);
         let arguments = profile.arguments(number, std::process::id());
         let model_size_bytes = std::fs::metadata(profile.model_path()).ok().map(|m| m.len());
         let output = Output::new(&self.paths.logs().join(&st.instances[at].p.instance_id), self.limits.log_cap, self.limits.log_keep)
             .map_err(|e| ApiError::internal("the log", e))?;
         let i = &mut st.instances[at];
         i.forget_process();
+        i.turns.clear();
+        i.events.clear();
         i.recent_turn_summaries.clear();
         i.model_size_bytes = model_size_bytes;
         i.p.failure = None;
@@ -2130,6 +2171,9 @@ impl Supervisor {
         i.p.pid = Some(pid);
         i.p.started_at = Some(now());
         self.set_state(i, State::Starting);
+        if is_restart {
+            self.record_instance_restarted_event(&mut st, at);
+        }
         st.phase(op, Phase::Loading);
         // On a Mac another program has to be asked for this. Nobody collects the child before its keeper runs, so
         // the number is its own until then.
@@ -2294,6 +2338,7 @@ impl Supervisor {
             i.p.slots = c.slots;
             i.p.context = c.context.or(i.p.context);
             i.p.resident_model = c.resident;
+            i.tool_protocol = c.tool_protocol;
             i.last_caps_at = Some(poll_ts.clone());
         }
         let raw_busy = h.active_requests.unwrap_or(h.requests.len() as u64).max(h.requests.len() as u64);
@@ -2301,7 +2346,10 @@ impl Supervisor {
         i.live_slots = h.requests;
         match &h.resident {
             Resident::Loaded(m) => i.p.resident_model = Some(m.clone()),
-            Resident::Unloaded => i.p.resident_model = None,
+            Resident::Unloaded => {
+                i.p.resident_model = None;
+                i.tool_protocol = None;
+            }
             Resident::NotSaid => {}
         }
         i.active = match h.resident {
@@ -2391,16 +2439,22 @@ impl Supervisor {
         i.ended = Some(ended);
         i.collecting = false;
         let tail = i.output.as_ref().map(|o| o.tail()).unwrap_or_default();
+        let mut failed_info: Option<Failure> = None;
         let next = if i.stop_asked {
             i.p.failure = None;
             State::Stopped
         } else {
             let (code, message) = why_ended(ended, i.p.state == State::Starting, i.refused.take(), &tail);
-            i.p.failure = Some(Failure { code, message, exit_code: ended.code, signal: ended.signal, log_tail: tail });
+            let fail = Failure { code, message, exit_code: ended.code, signal: ended.signal, log_tail: tail };
+            failed_info = Some(fail.clone());
+            i.p.failure = Some(fail);
             State::Failed
         };
         i.forget_process();
         self.set_state(i, next);
+        if let Some(fail) = &failed_info {
+            self.record_instance_failure_event(&mut st, at, fail);
+        }
         self.sync_conditions(&mut st);
         // The stop inside a restart is only its first half, and a pause still measures memory after the stop.
         if next == State::Failed || st.current_op(at).is_none_or(|o| o.p.kind != Kind::Restart) {
@@ -2422,12 +2476,26 @@ impl Supervisor {
     /// A connection ended. `desktop` says that the app was on it without saying `desktop.quit`: that is a crash, or a
     /// window that comes back in a moment.
     pub fn client_left(&self, desktop: bool) {
+        self.client_left_conn(desktop, 0);
+    }
+
+    pub fn client_left_conn(&self, desktop: bool, conn_id: u64) {
         let mut st = self.lock();
         st.clients -= 1;
         if let Some(d) = st.desktop.as_mut().filter(|_| desktop) {
             d.connections -= 1;
             if d.connections == 0 {
                 d.gone = Some(Instant::now());
+            }
+        }
+        if conn_id != 0 {
+            let dropped_panes: Vec<String> = st.panes.iter().filter(|(_, p)| p.conn_id == conn_id).map(|(id, _)| id.clone()).collect();
+            if !dropped_panes.is_empty() {
+                for pid in dropped_panes {
+                    st.panes.remove(&pid);
+                    Self::drop_open_requests_for_pane(&mut st, &pid);
+                }
+                self.sync_conditions(&mut st);
             }
         }
         self.changed.notify_all();
@@ -2782,6 +2850,7 @@ impl Supervisor {
         let local_pid = et.and_then(|t| t.pid).filter(|p| process::alive(*p));
         let free_vram = st.machine_tracker.min_free_vram_for(local_pid);
         let live: &[probe::LiveSlot] = et.map_or(&[], |t| &t.live_slots);
+        let turns: Vec<_> = et.map_or_else(Vec::new, |t| t.recent_turn_summaries.iter().cloned().collect());
         crate::telemetry::evaluate_condition(&crate::telemetry::ConditionInput {
             managed_state: None,
             paused: false,
@@ -2799,7 +2868,7 @@ impl Supervisor {
             live,
             active_requests: et.and_then(|t| t.active_requests),
             load_generation: None,
-            recent_turns: &[],
+            recent_turns: &turns,
         })
     }
 
@@ -2807,7 +2876,8 @@ impl Supervisor {
         let ts = now();
         let keys: Vec<usize> = st.instances.all.keys().copied().collect();
         for at in keys {
-            let (code, _) = self.eval_instance_condition(st, &st.instances[at], 0);
+            let open_cnt = st.instances[at].open_requests.len();
+            let (code, _) = self.eval_instance_condition(st, &st.instances[at], open_cnt);
             let i = &mut st.instances[at];
             if i.condition_code != code {
                 i.condition_code = code;
@@ -2817,7 +2887,8 @@ impl Supervisor {
         let ep_ids: Vec<String> = st.endpoints.iter().map(|e| e.endpoint_id.clone()).collect();
         for id in ep_ids {
             let Some(e) = st.endpoints.iter().find(|e| e.endpoint_id == id).cloned() else { continue };
-            let (code, _) = self.eval_endpoint_condition(st, &e, st.endpoint_telemetry.get(&id), 0);
+            let open_cnt = st.endpoint_telemetry.get(&id).map_or(0, |t| t.open_requests.len());
+            let (code, _) = self.eval_endpoint_condition(st, &e, st.endpoint_telemetry.get(&id), open_cnt);
             let entry = st.endpoint_telemetry.entry(id).or_default();
             if entry.condition_code != code {
                 entry.condition_code = code;
@@ -2831,7 +2902,16 @@ impl Supervisor {
             ConditionView, Measurement, MemoryBuildInput, MemoryReleaseView, OpenRequestView, ReleaseCause, SlotsView, TelemetryView,
             build_activity,
         };
-        let open_requests: Vec<OpenRequestView> = Vec::new();
+        let open_requests: Vec<OpenRequestView> = i
+            .open_requests
+            .iter()
+            .map(|r| OpenRequestView {
+                request_id: r.request_id.clone(),
+                pane_name: r.pane_name.clone(),
+                role: r.role,
+                sent_at: r.sent_at.clone(),
+            })
+            .collect();
         let (code, message) = self.eval_instance_condition(st, i, open_requests.len());
         let since = if code == i.condition_code && !i.condition_since.is_empty() {
             i.condition_since.clone()
@@ -2891,6 +2971,7 @@ impl Supervisor {
             endpoint_id: None,
             name: i.p.name.clone(),
             at: i.last_health_at.clone(),
+            tool_protocol: if i.running() { i.tool_protocol.clone() } else { None },
             condition: ConditionView { code, message, since },
             slots: SlotsView { total: total_m, busy: busy_m },
             live,
@@ -2903,7 +2984,17 @@ impl Supervisor {
     fn telemetry_view_for_endpoint(&self, st: &St, e: &Endpoint) -> crate::telemetry::TelemetryView {
         use crate::telemetry::{ConditionView, Measurement, MemoryBuildInput, OpenRequestView, SlotsView, TelemetryView, build_activity};
         let et = st.endpoint_telemetry.get(&e.endpoint_id);
-        let open_requests: Vec<OpenRequestView> = Vec::new();
+        let open_requests: Vec<OpenRequestView> = et.map_or_else(Vec::new, |t| {
+            t.open_requests
+                .iter()
+                .map(|r| OpenRequestView {
+                    request_id: r.request_id.clone(),
+                    pane_name: r.pane_name.clone(),
+                    role: r.role,
+                    sent_at: r.sent_at.clone(),
+                })
+                .collect()
+        });
         let (code, message) = self.eval_endpoint_condition(st, e, et, open_requests.len());
         let fallback_since = e.checked_at.clone().unwrap_or_else(|| self.info.started_at.clone());
         let since = match et {
@@ -2970,6 +3061,7 @@ impl Supervisor {
             endpoint_id: Some(e.endpoint_id.clone()),
             name: e.name.clone(),
             at: et.and_then(|t| t.health_at.clone()).or_else(|| e.checked_at.clone()),
+            tool_protocol: if is_runner { et.and_then(|t| t.tool_protocol.clone()) } else { None },
             condition: ConditionView { code, message, since },
             slots: SlotsView { total: total_m, busy: busy_m },
             live,
@@ -3020,6 +3112,419 @@ impl Supervisor {
             (Some(_), Some(_)) => unreachable!(),
         }
         Ok(json!(crate::telemetry::TelemetryResponse { telemetry, machine }))
+    }
+
+    fn effective_busy_panes(st: &St, at: usize) -> Vec<String> {
+        let inst = &st.instances[at];
+        let mut out = inst.busy_panes.clone();
+        for p in st.panes.values() {
+            if p.target == PaneTarget::Instance(inst.p.instance_id.clone()) {
+                let has_open = inst.open_requests.iter().any(|r| r.pane_id == p.pane_id);
+                if (p.busy || has_open) && !out.contains(&p.pane_name) {
+                    out.push(p.pane_name.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn drop_open_requests_for_pane(st: &mut St, pane_id: &str) {
+        for inst in st.instances.all.values_mut() {
+            inst.open_requests.retain(|r| r.pane_id != pane_id);
+        }
+        for et in st.endpoint_telemetry.values_mut() {
+            et.open_requests.retain(|r| r.pane_id != pane_id);
+        }
+    }
+
+    fn push_bounded_event(
+        seq: &mut u64,
+        buf: &mut VecDeque<(u64, crate::telemetry::ReliabilityEventView)>,
+        ev: crate::telemetry::ReliabilityEventView,
+    ) {
+        if buf.len() >= crate::limits::EVENTS_KEPT {
+            buf.pop_front();
+        }
+        *seq += 1;
+        buf.push_back((*seq, ev));
+    }
+
+    fn record_instance_failure_event(&self, st: &mut St, at: usize, fail: &Failure) {
+        let event_id = self.id(st, "ev");
+        let instance_id = st.instances[at].p.instance_id.clone();
+        let mut details = serde_json::Map::new();
+        details.insert("code".into(), json!(fail.code));
+        if let Some(ec) = fail.exit_code {
+            details.insert("exit_code".into(), Value::from(ec));
+        }
+        if let Some(sig) = fail.signal {
+            details.insert("signal".into(), Value::from(sig));
+        }
+        let ev = crate::telemetry::ReliabilityEventView {
+            event_id,
+            instance_id: Some(instance_id),
+            endpoint_id: None,
+            at: now(),
+            code: "runner_failed".into(),
+            message: fail.message.clone(),
+            severity: crate::telemetry::EventSeverity::Error,
+            request_id: None,
+            pane_name: None,
+            role: None,
+            details,
+            held_by_harness: None,
+        };
+        let st_ref = &mut *st;
+        Self::push_bounded_event(&mut st_ref.record_seq, &mut st_ref.instances[at].events, ev);
+    }
+
+    fn record_instance_restarted_event(&self, st: &mut St, at: usize) {
+        let event_id = self.id(st, "ev");
+        let instance_id = st.instances[at].p.instance_id.clone();
+        let ev = crate::telemetry::ReliabilityEventView {
+            event_id,
+            instance_id: Some(instance_id),
+            endpoint_id: None,
+            at: now(),
+            code: "restarted".into(),
+            message: "Runner restarted".into(),
+            severity: crate::telemetry::EventSeverity::Info,
+            request_id: None,
+            pane_name: None,
+            role: None,
+            details: serde_json::Map::new(),
+            held_by_harness: None,
+        };
+        let st_ref = &mut *st;
+        Self::push_bounded_event(&mut st_ref.record_seq, &mut st_ref.instances[at].events, ev);
+    }
+
+    /// Register or update a pane's Runner binding and busy flag (`d82.5.2.md` section 4), tied to `conn_id`.
+    pub fn pane_use(&self, conn_id: u64, p: crate::telemetry::PaneUseParams) -> Result<(), ApiError> {
+        if p.pane_id.trim().is_empty() || p.pane_name.trim().is_empty() {
+            return Err(ApiError::new(Code::InvalidRequest, "pane_id and pane_name must not be empty"));
+        }
+        let mut st = self.lock();
+        st.open()?;
+        let target = match (p.instance_id.as_deref(), p.endpoint_id.as_deref()) {
+            (Some(who), None) => {
+                let Some(inst) = st.instances.iter().find(|i| i.p.instance_id == who || i.p.name == who) else {
+                    return Err(ApiError::new(Code::NotFound, format!("no instance {who}")));
+                };
+                PaneTarget::Instance(inst.p.instance_id.clone())
+            }
+            (None, Some(who)) => {
+                let Some(ep) = st.endpoints.iter().find(|e| e.endpoint_id == who || e.name == who) else {
+                    return Err(ApiError::new(Code::NotFound, format!("no attached server {who}")));
+                };
+                PaneTarget::Endpoint(ep.endpoint_id.clone())
+            }
+            _ => return Err(ApiError::new(Code::InvalidRequest, "choose one instance_id or endpoint_id")),
+        };
+        if st.panes.get(&p.pane_id).is_some_and(|old| old.target != target) {
+            Self::drop_open_requests_for_pane(&mut st, &p.pane_id);
+        }
+        st.panes.insert(
+            p.pane_id.clone(),
+            PaneRecord { conn_id, pane_id: p.pane_id, pane_name: p.pane_name, _harness: p.harness, role: p.role, target, busy: p.busy },
+        );
+        self.sync_conditions(&mut st);
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    /// Release a pane registration and drop any open requests belonging to it.
+    pub fn pane_release(&self, conn_id: u64, pane_id: &str) -> Result<(), ApiError> {
+        let mut st = self.lock();
+        st.open()?;
+        let owned = st.panes.get(pane_id).is_some_and(|p| conn_id == 0 || p.conn_id == conn_id);
+        if owned {
+            st.panes.remove(pane_id);
+            Self::drop_open_requests_for_pane(&mut st, pane_id);
+            self.sync_conditions(&mut st);
+            self.changed.notify_all();
+        }
+        Ok(())
+    }
+
+    /// Record the start or completion of one turn from a registered pane (`d82.5.6.md` sections 3.3 and 4).
+    pub fn turn_report(&self, report: crate::telemetry::TurnReportParams) -> Result<(), ApiError> {
+        use crate::telemetry::{BuildTurnContext, OpenRequestRecord, build_turn_and_events, valid_request_id};
+        if !valid_request_id(&report.request_id) {
+            return Err(ApiError::new(
+                Code::InvalidRequest,
+                "request_id must have 1 to 64 characters from A-Z, a-z, 0-9, '.', '_', ':' and '-'",
+            ));
+        }
+        let mut st = self.lock();
+        st.open()?;
+        let Some(pane) = st.panes.get(&report.pane_id).cloned() else {
+            return Err(ApiError::new(Code::NotFound, format!("no registered pane {}", report.pane_id)));
+        };
+
+        match pane.target {
+            PaneTarget::Instance(inst_id) => {
+                let Some((&at, _)) = st.instances.all.iter().find(|(_, i)| i.p.instance_id == inst_id) else {
+                    return Err(ApiError::new(Code::NotFound, format!("no instance {inst_id}")));
+                };
+                if report.is_start_only() {
+                    let i = &mut st.instances[at];
+                    if i.turns.iter().any(|(_, t)| t.request_id == report.request_id)
+                        || i.open_requests.iter().any(|r| r.request_id == report.request_id)
+                    {
+                        return Ok(());
+                    }
+                    if i.open_requests.len() >= crate::limits::OPEN_REQUESTS_CAP {
+                        i.open_requests.pop_front();
+                    }
+                    i.open_requests.push_back(OpenRequestRecord {
+                        request_id: report.request_id,
+                        pane_id: pane.pane_id,
+                        pane_name: pane.pane_name,
+                        role: pane.role,
+                        run_id: report.run_id,
+                        session_id: report.session_id,
+                        sent_at: report.sent_at.unwrap_or_else(now),
+                        start_load_generation: i.load_generation,
+                    });
+                    self.sync_conditions(&mut st);
+                    self.changed.notify_all();
+                    return Ok(());
+                }
+
+                let open_req = {
+                    let i = &mut st.instances[at];
+                    i.open_requests.iter().position(|r| r.request_id == report.request_id).and_then(|pos| i.open_requests.remove(pos))
+                };
+                if st.instances[at].turns.iter().any(|(_, t)| t.request_id == report.request_id) {
+                    if report.harness.as_ref().and_then(|h| h.held_by_harness) == Some(true) {
+                        for (_, ev) in &mut st.instances[at].events {
+                            if ev.request_id.as_deref() == Some(report.request_id.as_str()) {
+                                ev.held_by_harness = Some(true);
+                            }
+                        }
+                    }
+                    self.sync_conditions(&mut st);
+                    self.changed.notify_all();
+                    return Ok(());
+                }
+
+                let (slots_total, context_window, context_window_at, load_gen, prior_turns) = {
+                    let i = &st.instances[at];
+                    (
+                        i.p.slots,
+                        i.p.context,
+                        i.last_caps_at.clone().or_else(|| i.last_health_at.clone()),
+                        i.load_generation,
+                        i.turns.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(),
+                    )
+                };
+                let ctx = BuildTurnContext {
+                    instance_id: Some(inst_id),
+                    endpoint_id: None,
+                    is_runner_target: true,
+                    pane_name: pane.pane_name,
+                    role: pane.role,
+                    slots_total,
+                    context_window,
+                    context_window_at,
+                    current_load_generation: load_gen,
+                    open_request: open_req.as_ref(),
+                    prior_turns: &prior_turns,
+                };
+                let (turn, summary, new_events) = build_turn_and_events(&ctx, &report, || self.id(&mut st, "ev"));
+                {
+                    let st_ref = &mut *st;
+                    let i = &mut st_ref.instances[at];
+                    if i.turns.len() >= crate::limits::TURNS_KEPT {
+                        i.turns.pop_front();
+                    }
+                    st_ref.record_seq += 1;
+                    i.turns.push_back((st_ref.record_seq, turn));
+                    i.recent_turn_summaries.push_front(summary);
+                    i.recent_turn_summaries.truncate(crate::limits::TURNS_KEPT);
+                    for ev in new_events {
+                        Self::push_bounded_event(&mut st_ref.record_seq, &mut i.events, ev);
+                    }
+                }
+                self.sync_conditions(&mut st);
+                self.changed.notify_all();
+                Ok(())
+            }
+            PaneTarget::Endpoint(ep_id) => {
+                let Some(ep) = st.endpoints.iter().find(|e| e.endpoint_id == ep_id).cloned() else {
+                    return Err(ApiError::new(Code::NotFound, format!("no attached server {ep_id}")));
+                };
+                if report.is_start_only() {
+                    let et = st.endpoint_telemetry.entry(ep_id).or_default();
+                    if et.turns.iter().any(|(_, t)| t.request_id == report.request_id)
+                        || et.open_requests.iter().any(|r| r.request_id == report.request_id)
+                    {
+                        return Ok(());
+                    }
+                    if et.open_requests.len() >= crate::limits::OPEN_REQUESTS_CAP {
+                        et.open_requests.pop_front();
+                    }
+                    et.open_requests.push_back(OpenRequestRecord {
+                        request_id: report.request_id,
+                        pane_id: pane.pane_id,
+                        pane_name: pane.pane_name,
+                        role: pane.role,
+                        run_id: report.run_id,
+                        session_id: report.session_id,
+                        sent_at: report.sent_at.unwrap_or_else(now),
+                        start_load_generation: None,
+                    });
+                    self.sync_conditions(&mut st);
+                    self.changed.notify_all();
+                    return Ok(());
+                }
+
+                let open_req = {
+                    let et = st.endpoint_telemetry.entry(ep_id.clone()).or_default();
+                    et.open_requests.iter().position(|r| r.request_id == report.request_id).and_then(|pos| et.open_requests.remove(pos))
+                };
+                if st.endpoint_telemetry.get(&ep_id).is_some_and(|et| et.turns.iter().any(|(_, t)| t.request_id == report.request_id)) {
+                    if report.harness.as_ref().and_then(|h| h.held_by_harness) == Some(true)
+                        && let Some(et) = st.endpoint_telemetry.get_mut(&ep_id)
+                    {
+                        for (_, ev) in &mut et.events {
+                            if ev.request_id.as_deref() == Some(report.request_id.as_str()) {
+                                ev.held_by_harness = Some(true);
+                            }
+                        }
+                    }
+                    self.sync_conditions(&mut st);
+                    self.changed.notify_all();
+                    return Ok(());
+                }
+
+                let (caps_at, prior_turns) = {
+                    let et = st.endpoint_telemetry.get(&ep_id);
+                    (
+                        et.and_then(|t| t.caps_at.clone()).or(ep.checked_at),
+                        et.map_or_else(Vec::new, |t| t.turns.iter().map(|(_, tv)| tv.clone()).collect()),
+                    )
+                };
+                let ctx = BuildTurnContext {
+                    instance_id: None,
+                    endpoint_id: Some(ep_id.clone()),
+                    is_runner_target: ep.server.as_deref() == Some("runner"),
+                    pane_name: pane.pane_name,
+                    role: pane.role,
+                    slots_total: ep.slots,
+                    context_window: ep.context,
+                    context_window_at: caps_at,
+                    current_load_generation: None,
+                    open_request: open_req.as_ref(),
+                    prior_turns: &prior_turns,
+                };
+                let (turn, summary, new_events) = build_turn_and_events(&ctx, &report, || self.id(&mut st, "ev"));
+                {
+                    let st_ref = &mut *st;
+                    let et = st_ref.endpoint_telemetry.entry(ep_id).or_default();
+                    if et.turns.len() >= crate::limits::TURNS_KEPT {
+                        et.turns.pop_front();
+                    }
+                    st_ref.record_seq += 1;
+                    et.turns.push_back((st_ref.record_seq, turn));
+                    et.recent_turn_summaries.push_front(summary);
+                    et.recent_turn_summaries.truncate(crate::limits::TURNS_KEPT);
+                    for ev in new_events {
+                        Self::push_bounded_event(&mut st_ref.record_seq, &mut et.events, ev);
+                    }
+                }
+                self.sync_conditions(&mut st);
+                self.changed.notify_all();
+                Ok(())
+            }
+        }
+    }
+
+    /// List finished turns newest-first (`d82.5.6.md` section 4).
+    pub fn turn_list(&self, instance_id: Option<&str>, endpoint_id: Option<&str>, limit: Option<usize>) -> Result<Value, ApiError> {
+        if instance_id.is_some() && endpoint_id.is_some() {
+            return Err(ApiError::new(Code::InvalidRequest, "choose instance_id or endpoint_id, not both"));
+        }
+        let st = self.lock();
+        st.open()?;
+        let cap = limit.unwrap_or(crate::limits::LIST_LIMIT_DEFAULT);
+        let turns: Vec<crate::telemetry::TurnView> = match (instance_id, endpoint_id) {
+            (None, None) => {
+                let mut all: Vec<(u64, crate::telemetry::TurnView)> = st
+                    .instances
+                    .iter()
+                    .flat_map(|i| i.turns.iter().cloned())
+                    .chain(st.endpoint_telemetry.values().flat_map(|et| et.turns.iter().cloned()))
+                    .collect();
+                all.sort_by_key(|a| std::cmp::Reverse(a.0));
+                all.into_iter().take(cap).map(|(_, t)| t).collect()
+            }
+            (Some(who), None) => {
+                if let Some(i) = st.instances.iter().find(|i| i.p.instance_id == who || i.p.name == who) {
+                    i.turns.iter().rev().take(cap.min(crate::limits::TURNS_KEPT)).map(|(_, t)| t.clone()).collect()
+                } else if let Some(e) = st.endpoints.iter().find(|e| e.endpoint_id == who || e.name == who) {
+                    st.endpoint_telemetry.get(&e.endpoint_id).map_or_else(Vec::new, |et| {
+                        et.turns.iter().rev().take(cap.min(crate::limits::TURNS_KEPT)).map(|(_, t)| t.clone()).collect()
+                    })
+                } else {
+                    return Err(ApiError::new(Code::NotFound, format!("no instance or attached server {who}")));
+                }
+            }
+            (None, Some(who)) => {
+                let Some(e) = st.endpoints.iter().find(|e| e.endpoint_id == who || e.name == who) else {
+                    return Err(ApiError::new(Code::NotFound, format!("no attached server {who}")));
+                };
+                st.endpoint_telemetry.get(&e.endpoint_id).map_or_else(Vec::new, |et| {
+                    et.turns.iter().rev().take(cap.min(crate::limits::TURNS_KEPT)).map(|(_, t)| t.clone()).collect()
+                })
+            }
+            (Some(_), Some(_)) => unreachable!(),
+        };
+        Ok(json!(crate::telemetry::TurnListResponse { turns }))
+    }
+
+    /// List reliability events newest-first (`d82.5.6.md` section 4 and `d82.5.9.md` section 4).
+    pub fn event_list(&self, instance_id: Option<&str>, endpoint_id: Option<&str>, limit: Option<usize>) -> Result<Value, ApiError> {
+        if instance_id.is_some() && endpoint_id.is_some() {
+            return Err(ApiError::new(Code::InvalidRequest, "choose instance_id or endpoint_id, not both"));
+        }
+        let st = self.lock();
+        st.open()?;
+        let cap = limit.unwrap_or(crate::limits::LIST_LIMIT_DEFAULT);
+        let events: Vec<crate::telemetry::ReliabilityEventView> = match (instance_id, endpoint_id) {
+            (None, None) => {
+                let mut all: Vec<(u64, crate::telemetry::ReliabilityEventView)> = st
+                    .instances
+                    .iter()
+                    .flat_map(|i| i.events.iter().cloned())
+                    .chain(st.endpoint_telemetry.values().flat_map(|et| et.events.iter().cloned()))
+                    .collect();
+                all.sort_by_key(|a| std::cmp::Reverse(a.0));
+                all.into_iter().take(cap).map(|(_, e)| e).collect()
+            }
+            (Some(who), None) => {
+                if let Some(i) = st.instances.iter().find(|i| i.p.instance_id == who || i.p.name == who) {
+                    i.events.iter().rev().take(cap.min(crate::limits::EVENTS_KEPT)).map(|(_, e)| e.clone()).collect()
+                } else if let Some(e) = st.endpoints.iter().find(|e| e.endpoint_id == who || e.name == who) {
+                    st.endpoint_telemetry.get(&e.endpoint_id).map_or_else(Vec::new, |et| {
+                        et.events.iter().rev().take(cap.min(crate::limits::EVENTS_KEPT)).map(|(_, ev)| ev.clone()).collect()
+                    })
+                } else {
+                    return Err(ApiError::new(Code::NotFound, format!("no instance or attached server {who}")));
+                }
+            }
+            (None, Some(who)) => {
+                let Some(e) = st.endpoints.iter().find(|e| e.endpoint_id == who || e.name == who) else {
+                    return Err(ApiError::new(Code::NotFound, format!("no attached server {who}")));
+                };
+                st.endpoint_telemetry.get(&e.endpoint_id).map_or_else(Vec::new, |et| {
+                    et.events.iter().rev().take(cap.min(crate::limits::EVENTS_KEPT)).map(|(_, ev)| ev.clone()).collect()
+                })
+            }
+            (Some(_), Some(_)) => unreachable!(),
+        };
+        Ok(json!(crate::telemetry::EventListResponse { events }))
     }
 
     pub fn status(&self) -> Result<Value, ApiError> {
@@ -3138,6 +3643,30 @@ impl Supervisor {
                     }
                     for e in &st.endpoints {
                         all.insert((*topic, e.endpoint_id.clone()), json!(self.telemetry_view_for_endpoint(st, e)));
+                    }
+                }
+                Topic::Turn => {
+                    for i in st.instances.iter() {
+                        for (_, t) in &i.turns {
+                            all.insert((*topic, t.request_id.clone()), json!(t));
+                        }
+                    }
+                    for et in st.endpoint_telemetry.values() {
+                        for (_, t) in &et.turns {
+                            all.insert((*topic, t.request_id.clone()), json!(t));
+                        }
+                    }
+                }
+                Topic::Event => {
+                    for i in st.instances.iter() {
+                        for (_, ev) in &i.events {
+                            all.insert((*topic, ev.event_id.clone()), json!(ev));
+                        }
+                    }
+                    for et in st.endpoint_telemetry.values() {
+                        for (_, ev) in &et.events {
+                            all.insert((*topic, ev.event_id.clone()), json!(ev));
+                        }
                     }
                 }
                 Topic::Machine => {
@@ -3487,6 +4016,7 @@ fn look_with_telemetry(e: &mut Endpoint, et: &mut EndpointTelemetry, seen: Optio
         let is_runner = s.server.as_deref() == Some("runner");
         (e.server, e.runner_version, e.resident_model, e.context, e.slots) = (s.server, s.version, s.model, s.context, s.slots);
         et.pid = s.pid;
+        et.tool_protocol = if is_runner && e.resident_model.is_some() { s.tool_protocol } else { None };
         if is_runner {
             et.caps_at = Some(ts.clone());
         }
@@ -3528,14 +4058,14 @@ mod tests {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::UnixStream;
         let b = Bench::new();
-        let connect = || {
+        let connect = |conn_id| {
             let (request, reply) = UnixStream::pair().unwrap();
             request.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             let sup = b.me.clone();
             sup.client_came();
             let job = std::thread::spawn(move || {
-                let lost = crate::server::client(&sup, reply);
-                sup.client_left(lost);
+                let lost = crate::server::client(&sup, reply, conn_id);
+                sup.client_left_conn(lost, conn_id);
             });
             (BufReader::new(request), job)
         };
@@ -3546,8 +4076,8 @@ mod tests {
             sock.read_line(&mut line).unwrap();
             serde_json::from_str::<Value>(&line).unwrap()["ok"] == true
         };
-        let (mut one, t1) = connect();
-        let (mut two, t2) = connect();
+        let (mut one, t1) = connect(1);
+        let (mut two, t2) = connect(2);
         let snapshot = |name| json!({"busy":{"i-1":[name]}});
         let premature = ask(&mut one, "pane.use", snapshot("first"));
         let hello = ask(&mut one, "desktop.hello", json!({})) && ask(&mut two, "desktop.hello", json!({}));
@@ -4072,7 +4602,7 @@ mod tests {
                     b.at,
                     Instant::now(),
                     Ok(h),
-                    Some(Capabilities { pid: None, version: None, resident: None, slots: None, context: None }),
+                    Some(Capabilities { pid: None, version: None, resident: None, slots: None, context: None, tool_protocol: None }),
                 );
             }
             assert!(!b.me.lock().op(&second).unwrap().settled, "{ends}");
@@ -4381,5 +4911,262 @@ mod tests {
             let _ = c.wait();
         }
         sup.end();
+    }
+
+    #[test]
+    fn pane_use_connection_drop_two_phase_turns_slot_attribution_bounded_eviction_and_events_work_end_to_end() {
+        use crate::roles::{Harness, Role};
+        use crate::telemetry::{
+            EventListResponse, PaneUseParams, ReliabilityEventView, TelemetryResponse, TurnListResponse, TurnReportParams, TurnView,
+        };
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+        let b = Bench::new();
+        {
+            let mut st = b.me.lock();
+            let i = &mut st.instances[b.at];
+            i.p.slots = Some(2);
+            i.p.context = Some(32_768);
+            i.p.active_requests = Some(1);
+            i.last_busy_slots = Some(1);
+            i.load_generation = Some(1);
+            i.last_health_at = Some("2026-12-18T12:20:00.000Z".into());
+            i.live_slots = vec![probe::LiveSlot { slot: 0, phase: "generate".into(), prompt_tokens: 512, prompt_done: 512, generated: 40 }];
+            b.me.sync_conditions(&mut st);
+        }
+
+        // 0. Unregistered `pane_id` in `turn.report` is refused with `Code::NotFound`.
+        let unregistered: TurnReportParams = serde_json::from_value(json!({
+            "pane_id": "unknown-pane",
+            "request_id": "dojo-p1-0001",
+            "sent_at": "2026-12-18T12:20:01.000Z"
+        }))
+        .unwrap();
+        assert_eq!(b.me.turn_report(unregistered).unwrap_err().code, Code::NotFound);
+
+        // 1. Before any Dojo pane reports a turn, 1 busy slot -> `unclaimed_slots == Some(1)`.
+        let t0: TelemetryResponse = serde_json::from_value(b.me.telemetry_get(Some("a"), None).unwrap()).unwrap();
+        assert_eq!(t0.telemetry[0].activity.unclaimed_slots, Some(1));
+
+        // 2. Register `pane-1` on connection 11 with `busy: true` and `pane-2` on connection 22, plus legacy `set_busy_panes`.
+        b.me.client_came();
+        b.me.client_came();
+        b.me.set_busy_panes("a", vec!["legacy-pane".into()]).unwrap();
+        b.me.pane_use(
+            11,
+            PaneUseParams {
+                pane_id: "pane-1".into(),
+                pane_name: "pi-1".into(),
+                harness: Harness::Pi,
+                role: Role::Primary,
+                instance_id: Some("a".into()),
+                endpoint_id: None,
+                busy: true,
+            },
+        )
+        .unwrap();
+        b.me.pane_use(
+            22,
+            PaneUseParams {
+                pane_id: "pane-2".into(),
+                pane_name: "deshi-1".into(),
+                harness: Harness::Deshi,
+                role: Role::Helper,
+                instance_id: Some("a".into()),
+                endpoint_id: None,
+                busy: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(Supervisor::effective_busy_panes(&b.me.lock(), b.at), vec!["legacy-pane".to_string(), "pi-1".to_string()]);
+
+        // 3. One open request + 1 busy slot -> `slot == Some(0)` attributed to `pi-1` (`unclaimed_slots == Some(0)`).
+        b.me.turn_report(
+            serde_json::from_value(json!({
+                "pane_id": "pane-1",
+                "request_id": "dojo-pi-1-0001",
+                "session_id": "s-1",
+                "sent_at": "2026-12-18T12:20:01.000Z"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let t1: TelemetryResponse = serde_json::from_value(b.me.telemetry_get(Some("a"), None).unwrap()).unwrap();
+        assert_eq!(t1.telemetry[0].activity.unclaimed_slots, Some(0));
+        assert_eq!(t1.telemetry[0].activity.panes.len(), 1);
+        assert_eq!(t1.telemetry[0].activity.panes[0].slot, Some(0));
+
+        // 4. Two open requests + 1 busy slot -> ambiguous attribution (`slot == None` on both)!
+        b.me.turn_report(
+            serde_json::from_value(json!({
+                "pane_id": "pane-2",
+                "request_id": "dojo-deshi-1-0001",
+                "session_id": "s-2",
+                "sent_at": "2026-12-18T12:20:02.000Z"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let t2: TelemetryResponse = serde_json::from_value(b.me.telemetry_get(Some("a"), None).unwrap()).unwrap();
+        assert_eq!(t2.telemetry[0].activity.panes.len(), 2);
+        assert!(t2.telemetry[0].activity.panes.iter().all(|p| p.slot.is_none()));
+
+        // 5. All 2 slots busy + 3rd open request -> `condition.code == "waiting_for_slot"`.
+        {
+            let mut st = b.me.lock();
+            st.instances[b.at].last_busy_slots = Some(2);
+            st.instances[b.at].p.active_requests = Some(2);
+            b.me.sync_conditions(&mut st);
+        }
+        b.me.pane_use(
+            22,
+            PaneUseParams {
+                pane_id: "pane-3".into(),
+                pane_name: "pi-3".into(),
+                harness: Harness::Pi,
+                role: Role::Primary,
+                instance_id: Some("a".into()),
+                endpoint_id: None,
+                busy: true,
+            },
+        )
+        .unwrap();
+        b.me.turn_report(
+            serde_json::from_value(json!({
+                "pane_id": "pane-3",
+                "request_id": "dojo-pi-3-0001",
+                "sent_at": "2026-12-18T12:20:03.000Z"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let t3: TelemetryResponse = serde_json::from_value(b.me.telemetry_get(Some("a"), None).unwrap()).unwrap();
+        assert_eq!(t3.telemetry[0].condition.code, "waiting_for_slot");
+        assert_eq!(t3.telemetry[0].condition.message, "1 turn waits for a slot");
+
+        // 6. Connection 22 drops (`client_left_conn(false, 22)`): `pane-2` and `pane-3` and their open requests vanish!
+        b.me.client_left_conn(false, 22);
+        let t4: TelemetryResponse = serde_json::from_value(b.me.telemetry_get(Some("a"), None).unwrap()).unwrap();
+        assert_eq!(t4.telemetry[0].open_requests.len(), 1);
+        assert_eq!(t4.telemetry[0].open_requests[0].pane_name, "pi-1");
+
+        // 7. Complete `dojo-pi-1-0001` with `low_confidence`, verify duplicate report idempotency,
+        //    and verify follow-up `held_by_harness: true` updates the event in place!
+        let finish_rep: TurnReportParams = serde_json::from_value(json!({
+            "pane_id": "pane-1",
+            "request_id": "dojo-pi-1-0001",
+            "ended_at": "2026-12-18T12:20:05.000Z",
+            "finish_reason": "stop",
+            "runner_telemetry": {
+                "prompt_cached_tokens": 400,
+                "prompt_eval_tokens": 112,
+                "generation_seconds": 1.0,
+                "generation_tok_s": 40.0,
+                "prompt_reuse": "extended",
+                "decision": {"confirm_below": 0.90, "decisions": 10, "min_chosen_prob": 0.75, "needs_confirmation": true}
+            }
+        }))
+        .unwrap();
+        b.me.turn_report(finish_rep.clone()).unwrap();
+        b.me.turn_report(finish_rep).unwrap();
+        let listed: TurnListResponse = serde_json::from_value(b.me.turn_list(Some("a"), None, None).unwrap()).unwrap();
+        assert_eq!(listed.turns.len(), 1, "duplicate request_id must be stored once");
+
+        let ev_before: EventListResponse = serde_json::from_value(b.me.event_list(Some("a"), None, None).unwrap()).unwrap();
+        assert_eq!(ev_before.events.len(), 1);
+        assert_eq!(ev_before.events[0].held_by_harness, None);
+
+        b.me.turn_report(
+            serde_json::from_value(json!({
+                "pane_id": "pane-1",
+                "request_id": "dojo-pi-1-0001",
+                "ended_at": "2026-12-18T12:20:05.000Z",
+                "harness": {"held_by_harness": true}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let ev_after: EventListResponse = serde_json::from_value(b.me.event_list(Some("a"), None, None).unwrap()).unwrap();
+        assert_eq!(ev_after.events.len(), 1);
+        assert_eq!(ev_after.events[0].held_by_harness, Some(true));
+
+        // 8. Start a `watch` on `[Turn, Event]`: existing turn & event arrive immediately after `status`,
+        //    and pushing 1,000 turns (each emitting an event) caps `turns` at 60 and `events` at 200 while emitting `removed`!
+        let stop_w = Arc::new(AtomicBool::new(false));
+        let removed_turns = Arc::new(Mutex::new(Vec::<String>::new()));
+        let removed_events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let initial_turns = Arc::new(Mutex::new(Vec::<TurnView>::new()));
+        let initial_events = Arc::new(Mutex::new(Vec::<ReliabilityEventView>::new()));
+        let (me_w, stop_wc, rt_c, re_c, it_c, ie_c) =
+            (b.me.clone(), stop_w.clone(), removed_turns.clone(), removed_events.clone(), initial_turns.clone(), initial_events.clone());
+        let watch_handle = std::thread::spawn(move || {
+            me_w.watch(&[Topic::Turn, Topic::Event], &|| !stop_wc.load(SeqCst), &mut |told| match told {
+                Told::Changed(Topic::Turn, v) => {
+                    it_c.lock().unwrap().push(serde_json::from_value(v).unwrap());
+                    true
+                }
+                Told::Changed(Topic::Event, v) => {
+                    ie_c.lock().unwrap().push(serde_json::from_value(v).unwrap());
+                    true
+                }
+                Told::Removed(Topic::Turn, id) => {
+                    rt_c.lock().unwrap().push(id);
+                    true
+                }
+                Told::Removed(Topic::Event, id) => {
+                    re_c.lock().unwrap().push(id);
+                    true
+                }
+                _ => true,
+            })
+            .unwrap();
+        });
+
+        b.within_5_s("initial turn and event delivered", || {
+            !initial_turns.lock().unwrap().is_empty() && !initial_events.lock().unwrap().is_empty()
+        });
+
+        // Push 1,000 second-phase-only turns (each with `budget_closed` so 1,000 events are also generated).
+        for n in 2..=1_001_u64 {
+            b.me.turn_report(
+                serde_json::from_value(json!({
+                    "pane_id": "pane-1",
+                    "request_id": format!("dojo-pi-1-{n:04}"),
+                    "session_id": "s-1",
+                    "ended_at": "2026-12-18T12:25:00.000Z",
+                    "finish_reason": "stop",
+                    "runner_telemetry": {
+                        "prompt_cached_tokens": 1000,
+                        "prompt_eval_tokens": 50,
+                        "generation_seconds": 1.0,
+                        "generation_tok_s": 35.0,
+                        "reasoning_budget": {"max_tokens": 500, "tokens": 500, "forced_close": true}
+                    }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+
+        let capped_turns: TurnListResponse = serde_json::from_value(b.me.turn_list(Some("a"), None, Some(500)).unwrap()).unwrap();
+        assert_eq!(capped_turns.turns.len(), crate::limits::TURNS_KEPT);
+        assert_eq!(capped_turns.turns[0].request_id, "dojo-pi-1-1001", "turn.list must be newest first");
+        assert_eq!(capped_turns.turns[59].request_id, "dojo-pi-1-0942");
+
+        let default_turns: TurnListResponse = serde_json::from_value(b.me.turn_list(Some("a"), None, None).unwrap()).unwrap();
+        assert_eq!(default_turns.turns.len(), crate::limits::LIST_LIMIT_DEFAULT);
+
+        let capped_events: EventListResponse = serde_json::from_value(b.me.event_list(Some("a"), None, Some(500)).unwrap()).unwrap();
+        assert_eq!(capped_events.events.len(), crate::limits::EVENTS_KEPT);
+
+        b.within_5_s("eviction removed events delivered", || {
+            !removed_turns.lock().unwrap().is_empty() && !removed_events.lock().unwrap().is_empty()
+        });
+
+        stop_w.store(true, SeqCst);
+        b.me.changed.notify_all();
+        watch_handle.join().unwrap();
+        b.me.pane_release(11, "pane-1").unwrap();
+        b.me.client_left_conn(false, 11);
     }
 }

@@ -23,6 +23,9 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   remove NAME                    take a stopped instance off the list, with its logs
   logs NAME [--lines N] [--follow]
   top [NAME]                     live telemetry, memory bars and machine health
+  turns [NAME] [--limit N]       recent finished turns, newest first
+  events [NAME] [--limit N] [--follow]
+                                 recent reliability events, or follow live ones
   watch                          everything that changes, until you stop it
   op ID [--wait]                 one operation
   cancel ID                      take an operation back
@@ -67,7 +70,7 @@ impl Args {
                 "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" | "--digests" | "--force" => {
                     a.flags.push(w)
                 }
-                "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" => {
+                "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" | "--limit" => {
                     let v = all.next().ok_or(format!("{w} needs a value"))?;
                     a.values.push((w, v));
                 }
@@ -138,6 +141,58 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
         ["top", name] => {
             a.only(&[])?;
             Ok(("telemetry.get", json!({"instance_id": name}), false))
+        }
+        ["turns"] => {
+            a.only(&["--limit", "--endpoint"])?;
+            let mut p = serde_json::Map::new();
+            if let Some(ep) = a.value("--endpoint") {
+                p.insert("endpoint_id".into(), json!(ep));
+            }
+            if let Some(lim) = a.number("--limit")? {
+                p.insert("limit".into(), json!(lim));
+            }
+            Ok(("turn.list", Value::Object(p), false))
+        }
+        ["turns", name] => {
+            a.only(&["--limit"])?;
+            let mut p = serde_json::Map::new();
+            p.insert("instance_id".into(), json!(name));
+            if let Some(lim) = a.number("--limit")? {
+                p.insert("limit".into(), json!(lim));
+            }
+            Ok(("turn.list", Value::Object(p), false))
+        }
+        ["events"] => {
+            a.only(&["--limit", "--follow", "--endpoint"])?;
+            if a.has("--follow") {
+                if a.value("--limit").is_some() {
+                    return Err("--limit does not go with --follow".into());
+                }
+                return Ok(("watch", json!({"topics": ["event"]}), false));
+            }
+            let mut p = serde_json::Map::new();
+            if let Some(ep) = a.value("--endpoint") {
+                p.insert("endpoint_id".into(), json!(ep));
+            }
+            if let Some(lim) = a.number("--limit")? {
+                p.insert("limit".into(), json!(lim));
+            }
+            Ok(("event.list", Value::Object(p), false))
+        }
+        ["events", name] => {
+            a.only(&["--limit", "--follow"])?;
+            if a.has("--follow") {
+                if a.value("--limit").is_some() {
+                    return Err("--limit does not go with --follow".into());
+                }
+                return Ok(("watch", json!({"topics": ["event"]}), false));
+            }
+            let mut p = serde_json::Map::new();
+            p.insert("instance_id".into(), json!(name));
+            if let Some(lim) = a.number("--limit")? {
+                p.insert("limit".into(), json!(lim));
+            }
+            Ok(("event.list", Value::Object(p), false))
         }
         ["watch"] => a.only(&[]).map(|_| ("watch", json!({}), false)),
         ["cancel", id] => a.only(&[]).map(|_| ("operation.cancel", json!({"operation_id": id}), false)),
@@ -326,10 +381,52 @@ pub fn run() -> i32 {
         }
     }
     let streams = op == "watch" || (op == "instance.logs" && args.has("--follow"));
+    let follow_events_only = args.words.first().map(String::as_str) == Some("events") && args.has("--follow");
     match asked {
         Ok(Ok(first)) if streams => {
-            out(&Ok(first), &|v| describe(op, v));
+            if args.json || !follow_events_only {
+                out(&Ok(first.clone()), &|v| describe(op, v));
+            }
+            let target_filter: Option<(Option<String>, Option<String>)> = if follow_events_only {
+                let wanted_name = args.words.get(1).map(String::as_str);
+                let wanted_ep = args.value("--endpoint");
+                if let Some(ep) = wanted_ep {
+                    let ep_id = first["endpoints"]
+                        .as_array()
+                        .and_then(|arr| arr.iter().find(|e| e["endpoint_id"].as_str() == Some(ep) || e["name"].as_str() == Some(ep)))
+                        .and_then(|e| e["endpoint_id"].as_str().map(str::to_string))
+                        .unwrap_or_else(|| ep.to_string());
+                    Some((None, Some(ep_id)))
+                } else if let Some(nm) = wanted_name {
+                    let inst_id = first["instances"]
+                        .as_array()
+                        .and_then(|arr| arr.iter().find(|i| i["instance_id"].as_str() == Some(nm) || i["name"].as_str() == Some(nm)))
+                        .and_then(|i| i["instance_id"].as_str().map(str::to_string));
+                    let ep_id = if inst_id.is_none() {
+                        first["endpoints"]
+                            .as_array()
+                            .and_then(|arr| arr.iter().find(|e| e["endpoint_id"].as_str() == Some(nm) || e["name"].as_str() == Some(nm)))
+                            .and_then(|e| e["endpoint_id"].as_str().map(str::to_string))
+                    } else {
+                        None
+                    };
+                    Some((inst_id.or_else(|| Some(nm.to_string())), ep_id))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let ended = client.follow(|mut v| {
+                if let Some((ref want_inst, ref want_ep)) = target_filter
+                    && v["event"] == "event"
+                {
+                    let matches_inst = want_inst.as_deref().is_some_and(|id| v["data"]["instance_id"].as_str() == Some(id));
+                    let matches_ep = want_ep.as_deref().is_some_and(|id| v["data"]["endpoint_id"].as_str() == Some(id));
+                    if !matches_inst && !matches_ep {
+                        return true;
+                    }
+                }
                 if args.json {
                     v["id"] = Value::Null;
                     put(&format!("{v}\n"));
@@ -389,6 +486,8 @@ fn describe_event(e: &Value) -> String {
         "instance" => describe("", &json!({"instances": [v]})),
         "endpoint" => describe("", &json!({"endpoints": [v]})),
         "telemetry" => crate::telemetry::describe_telemetry_item(v),
+        "turn" => crate::telemetry::describe_turn_item(v),
+        "event" => crate::telemetry::describe_event_item(v),
         "machine" => crate::telemetry::describe_machine(v),
         "removed" => format!("{} {} is gone\n", word(&v["object"]), word(&v["id"])),
         _ => String::new(),
@@ -407,6 +506,8 @@ fn describe(op: &str, v: &Value) -> String {
         "inventory.list" => return crate::fit::describe_inventory(v),
         "fit.check" => return crate::fit::describe_fit(v),
         "telemetry.get" => return crate::telemetry::describe_telemetry(v),
+        "turn.list" => return crate::telemetry::describe_turns(v),
+        "event.list" => return crate::telemetry::describe_events(v),
         "instance.logs" => return log_lines(v),
         "version.check" => {
             let have = if v["installed"] == json!(true) { "installed" } else { "not installed" };
@@ -532,6 +633,38 @@ mod tests {
         let text = describe("telemetry.get", &fixture);
         assert!(text.contains("primary-coder") && text.contains("Reading the prompt: 8,200 of 41,200 tokens"), "{text}");
         assert!(text.contains("VRAM (Live)") && text.contains("Host RAM (Live)") && text.contains("Model file:"), "{text}");
+    }
+
+    #[test]
+    fn turns_and_events_parse_limits_follow_and_render_fixtures() {
+        let t_all = super::Args::parse(["turns"].into_iter().map(String::from)).and_then(|a| super::request(&a)).unwrap();
+        assert_eq!(t_all, ("turn.list", json!({}), false));
+        let t_named = super::Args::parse(["turns", "primary-coder", "--limit", "5"].into_iter().map(String::from))
+            .and_then(|a| super::request(&a))
+            .unwrap();
+        assert_eq!(t_named, ("turn.list", json!({"instance_id": "primary-coder", "limit": 5}), false));
+
+        let e_named = super::Args::parse(["events", "primary-coder", "--limit", "10"].into_iter().map(String::from))
+            .and_then(|a| super::request(&a))
+            .unwrap();
+        assert_eq!(e_named, ("event.list", json!({"instance_id": "primary-coder", "limit": 10}), false));
+
+        let e_follow = super::Args::parse(["events", "--follow"].into_iter().map(String::from)).and_then(|a| super::request(&a)).unwrap();
+        assert_eq!(e_follow, ("watch", json!({"topics": ["event"]}), false));
+
+        let bad = super::Args::parse(["events", "--follow", "--limit", "5"].into_iter().map(String::from)).and_then(|a| super::request(&a));
+        assert!(bad.is_err());
+
+        let turns_fix: Value = serde_json::from_str(include_str!("../tests/contract/turns.json")).unwrap();
+        let turns_txt = describe("turn.list", &turns_fix);
+        assert!(turns_txt.contains("deshi-1") && turns_txt.contains("92% reused") && turns_txt.contains("31.0 tok/s"), "{turns_txt}");
+
+        let events_fix: Value = serde_json::from_str(include_str!("../tests/contract/events.json")).unwrap();
+        let events_txt = describe("event.list", &events_fix);
+        assert!(
+            events_txt.contains("document_closed") && events_txt.contains("low_confidence") && events_txt.contains("budget_closed"),
+            "{events_txt}"
+        );
     }
 
     #[test]

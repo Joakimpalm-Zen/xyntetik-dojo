@@ -1,0 +1,261 @@
+{
+  "turns": [
+    {
+      "instance_id": "i-19b23a0f100-1",
+      "endpoint_id": null,
+      "request_id": "dojo-deshi-1-000042",
+      "run_id": "run-77",
+      "session_id": "sess-alpha",
+      "pane_name": "deshi-1",
+      "role": "primary",
+      "ended_at": "2026-12-18T12:45:10.000Z",
+      "load_generation": 1,
+      "finish_reason": "stop",
+      "finish_detail": null,
+      "prompt": {
+        "total_tokens": {
+          "value": 41200,
+          "unit": "tokens",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "cached_tokens": {
+          "value": 38000,
+          "unit": "tokens",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "evaluated_tokens": {
+          "value": 3200,
+          "unit": "tokens",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "reused_share": {
+          "value": 0.9223300970873787,
+          "unit": "ratio",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "reason": "extended",
+        "reason_message": "Continued where the last turn ended",
+        "pinned": {
+          "id": "project",
+          "tokens": 6200
+        },
+        "known_cause": null
+      },
+      "context": {
+        "window_tokens": {
+          "value": 65536,
+          "unit": "tokens",
+          "at": "2026-12-18T12:35:00.000Z",
+          "source": "runner_capabilities",
+          "state": "measured",
+          "reason": null
+        },
+        "used_tokens": {
+          "value": 43340,
+          "unit": "tokens",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "markers": [
+          {
+            "code": "low_watermark",
+            "tokens": 27648
+          },
+          {
+            "code": "high_watermark",
+            "tokens": 44928
+          },
+          {
+            "code": "soft_budget",
+            "tokens": 47232
+          }
+        ]
+      },
+      "decode": {
+        "tokens": {
+          "value": 2140,
+          "unit": "tokens",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "seconds": {
+          "value": 69.032258,
+          "unit": "seconds",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "tok_s": {
+          "value": 31.0,
+          "unit": "tok_s",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "ms_per_token": {
+          "value": 32.25806451612903,
+          "unit": "ms",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "derived": [
+          "ms_per_token"
+        ]
+      },
+      "prefill": {
+        "tokens": {
+          "value": 3200,
+          "unit": "tokens",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "seconds": {
+          "value": 1.73913,
+          "unit": "seconds",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "tok_s": {
+          "value": 1840.0,
+          "unit": "tok_s",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        }
+      },
+      "speculation": {
+        "source": "mtp",
+        "rounds": 764,
+        "drafted": 2292,
+        "accepted": 1376,
+        "acceptance": {
+          "value": 0.600349040139616,
+          "unit": "ratio",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "tokens_per_step": {
+          "value": 2.801047120418848,
+          "unit": "tokens_per_step",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "derived": [
+          "acceptance",
+          "tokens_per_step"
+        ]
+      },
+      "waits": {
+        "queue_s": {
+          "value": 0.012,
+          "unit": "seconds",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "tokenize_s": {
+          "value": 0.008,
+          "unit": "seconds",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "device_s": {
+          "value": 0.004,
+          "unit": "seconds",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "first_visible_runner_s": {
+          "value": 63.1,
+          "unit": "seconds",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "first_visible_user_s": {
+          "value": 63.14,
+          "unit": "seconds",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "harness",
+          "state": "measured",
+          "reason": null
+        },
+        "connection_s": {
+          "value": 0.034612,
+          "unit": "seconds",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "harness",
+          "state": "measured",
+          "reason": null
+        }
+      },
+      "page_faults": {
+        "count": {
+          "value": 0,
+          "unit": "pages",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "kind": "major"
+      },
+      "reliability": {
+        "reasoning_tokens": {
+          "value": 1900,
+          "unit": "tokens",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "answer_tokens": {
+          "value": 240,
+          "unit": "tokens",
+          "at": "2026-12-18T12:45:10.000Z",
+          "source": "turn",
+          "state": "measured",
+          "reason": null
+        },
+        "events": [
+          "ev-19b23a0f100-1"
+        ]
+      }
+    }
+  ]
+}

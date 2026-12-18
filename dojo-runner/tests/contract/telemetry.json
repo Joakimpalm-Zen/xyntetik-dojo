@@ -5,6 +5,7 @@
       "endpoint_id": null,
       "name": "primary-coder",
       "at": "2026-12-18T12:40:00.000Z",
+      "tool_protocol": "qwen3_xml",
       "condition": {
         "code": "rebuilding_prefix",
         "message": "Reading the prompt: 8,200 of 41,200 tokens",

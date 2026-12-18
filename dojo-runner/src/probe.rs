@@ -46,6 +46,8 @@ pub struct Capabilities {
     pub slots: Option<u64>,
     /// None while nothing is loaded. Runner says 0 then.
     pub context: Option<u64>,
+    /// `tool_protocol.family` from `/v1/capabilities` (`"none"` when unsupported, `None` when absent or unloaded).
+    pub tool_protocol: Option<String>,
 }
 
 #[derive(Debug)]
@@ -121,6 +123,7 @@ fn read_capabilities(v: &Value) -> Option<Capabilities> {
         resident: text(v, "resident").or(listed),
         slots: v.get("slots").and_then(Value::as_u64),
         context: v.get("context").and_then(Value::as_u64).filter(|c| *c > 0),
+        tool_protocol: v.get("tool_protocol").and_then(|tp| text(tp, "family")),
     })
 }
 
@@ -142,6 +145,7 @@ pub struct Identity {
     pub model: Option<String>,
     pub context: Option<u64>,
     pub slots: Option<u64>,
+    pub tool_protocol: Option<String>,
 }
 
 /// None when nothing answers there.
@@ -155,6 +159,7 @@ pub fn identify(addr: SocketAddr, timeout: Duration) -> Option<Identity> {
                 model: c.resident,
                 context: c.context,
                 slots: c.slots,
+                tool_protocol: c.tool_protocol,
             });
         }
         Err(ProbeError::Silent(_)) => return None,
@@ -183,9 +188,13 @@ mod tests {
         let h = read_health(&json!({"status":"ok","version":"1.25.1","active_requests":0,"load_generation":1}));
         assert_eq!(h.resident, Resident::NotSaid);
         let c = read_capabilities(&json!({"object":"runner.capabilities","version":"1.25.1","pid":7,"resident":null,
-            "slots":2,"context":4096,"models":[{"id":"m.gguf","resident":true}]}))
+            "slots":2,"context":4096,"tool_protocol":{"family":"qwen3_xml","native":true},"models":[{"id":"m.gguf","resident":true}]}))
         .unwrap();
-        assert_eq!((c.resident.as_deref(), c.slots), (Some("m.gguf"), Some(2)));
+        assert_eq!((c.resident.as_deref(), c.slots, c.tool_protocol.as_deref()), (Some("m.gguf"), Some(2), Some("qwen3_xml")));
+        let c_none = read_capabilities(&json!({"object":"runner.capabilities","pid":7,"slots":1,"context":4096,
+            "tool_protocol":{"family":"none","native":false},"models":[{"id":"olmo3.gguf","resident":true}]}))
+        .unwrap();
+        assert_eq!(c_none.tool_protocol.as_deref(), Some("none"));
     }
 
     #[test]
