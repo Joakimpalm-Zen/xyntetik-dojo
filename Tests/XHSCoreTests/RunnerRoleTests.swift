@@ -31,7 +31,13 @@ import Testing
         #expect(!report.args[1].contains(text))
     }
 
-    @Test @MainActor func theWindowOwnsOneConnectionAndWaitsForTheLoadedModel() async throws {
+    @Test func theWindowOwnsOneConnectionAndWaitsForTheLoadedModel() async {
+        // The socket stand-in has a deadline. An unrelated test can keep the
+        // main actor busy longer than the entire lifetime of this server.
+        await #expect(processExitsWith: .success) { try await RunnerRoleTests().windowConnectionApart() }
+    }
+
+    @MainActor func windowConnectionApart() async throws {
         let home = try RunnerControlTests.folder()
         defer { try? FileManager.default.removeItem(at: home) }
         let program = home.appendingPathComponent("dojo")
