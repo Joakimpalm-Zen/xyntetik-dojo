@@ -207,9 +207,13 @@ def on_this_machine(dojo, cli, env, display, plan, folder, hands):
         wait_for(ours, lambda s: s["shown"] == "plan", "Alt+B did not show the plan with no panes open")
         hands.press("1", held="Control_L")
         hands.click(place(plans, "row", "Ready showed no row"))
-        before_empty = wait_for(plans, lambda s: s["selected"] != "", "a click on a row opened no item with no panes open")
+        wait_for(plans, lambda s: s["selected"] != "", "a click on a row opened no item with no panes open")
         hands.press("1", held="Alt_L")
         wait_for(ours, lambda s: s["shown"] == "panes", "Alt+1 did not leave the plan with no panes open", seconds=3)
+        # The previous selection can still be in the plan's last snapshot when
+        # the click returns. Take the baseline once the plan itself is hidden.
+        before_empty = wait_for(plans, lambda s: not s["where"] and s["selected"] != "",
+                                "the plan still showed controls after switching to All")
         hands.press("n", held="Control_L")
         hands.type("d")
         time.sleep(0.3)
