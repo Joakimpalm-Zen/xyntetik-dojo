@@ -434,7 +434,7 @@ struct Op {
     bound_profile: Option<Profile>,
     /// It stops an app's server that no role and no pane uses any more: what keeps it is looked at again until its
     /// first signal, and a person who takes it back keeps the server.
-    retire: bool,
+    retirement: Option<Wait>,
     /// What a pull is held to: the revision, and the files when they were given.
     pinned: Option<(String, Option<Vec<String>>)>,
 }
@@ -1173,7 +1173,7 @@ impl Supervisor {
             lost: None,
             bound_profile: None,
             pinned: None,
-            retire: false,
+            retirement: None,
         });
         let over = st.operations.iter().filter(|o| o.p.phase.over()).count();
         for _ in self.limits.operations_kept..over {
@@ -1224,7 +1224,8 @@ impl Supervisor {
             }
             o.cancel = true;
             o.p.waiting_for.clear();
-            let (kind, target, lost, p, retire) = (o.p.kind, o.p.target.clone(), o.lost.take().is_some(), o.p.clone(), o.retire);
+            let (kind, target, lost, p, retire) =
+                (o.p.kind, o.p.target.clone(), o.lost.take().is_some(), o.p.clone(), o.retirement.is_some());
             if retire && let Some(i) = st.instances.all.values_mut().find(|i| i.p.instance_id == target) {
                 // A person took its retirement back: it is theirs now, and nothing retires it again.
                 let from = i.p.started_by;
@@ -2031,13 +2032,15 @@ impl Supervisor {
             // More than one of these can be true by the time this looks. What a person asked for comes
             // first: they were told that it is so. Then the last turn's end, and the limit at last.
             self.notice_desktop_loss(&mut st);
-            let (now, asked, lost) = st.op(op).map_or((false, None, None), |o| (o.now, o.asked, o.lost));
-            let late = [asked, lost].iter().flatten().all(|w| w.over(began));
+            let (now, asked, lost, retirement) = st.op(op).map_or((false, None, None, None), |o| (o.now, o.asked, o.lost, o.retirement));
             // A retirement is withdrawn when what kept the server comes back, and takes no silence for idle. Once a
             // quit, a loss of the app or a shutdown joined it, it is their stop, as any other.
-            let retire = st.op(op).is_some_and(|o| o.retire) && !now && lost.is_none();
+            let retire = retirement.is_some() && !now && asked.is_none() && lost.is_none();
+            let asked = if retire { retirement } else { asked };
+            let late = [asked, lost].iter().flatten().all(|w| w.over(began));
             let withdrawn = match self.retirable(&st, at, Some(op)) {
                 Err(why) if retire => Some(why),
+                _ if retire && st.instances[at].quiet_since.is_none() => Some("a pane returned during the drain"),
                 _ if retire && unanswered => Some("it does not answer its health check"),
                 _ => None,
             };
@@ -2058,6 +2061,9 @@ impl Supervisor {
                 st = self.wait(st, Duration::from_millis(50));
                 continue;
             };
+            if retire {
+                st.instances[at].quiet_since = None;
+            }
             if !orphan {
                 let i = &mut st.instances[at];
                 let back = i.active;
@@ -3828,7 +3834,7 @@ impl Supervisor {
             let retiring =
                 i.p.operation_id
                     .as_ref()
-                    .is_some_and(|id| st.operations.iter().any(|o| &o.p.operation_id == id && o.retire && !o.p.phase.over()));
+                    .is_some_and(|id| st.operations.iter().any(|o| &o.p.operation_id == id && o.retirement.is_some() && !o.p.phase.over()));
             if retiring {
                 continue;
             }
@@ -3840,11 +3846,11 @@ impl Supervisor {
             if since.elapsed() < self.limits.desktop_grace {
                 continue;
             }
-            st.instances[at].quiet_since = None;
             match self.stop_at(st, at, Kind::Stop, false, None, false) {
                 Ok(op) => {
                     if let Some(o) = st.op(&op.operation_id) {
-                        o.retire = true;
+                        // A later explicit stop has its own deadline and is not withdrawn on a rebind.
+                        o.retirement = o.asked.take();
                     }
                     let i = &st.instances[at];
                     self.events.write(
@@ -3884,9 +3890,10 @@ impl Supervisor {
                 let i = &mut st.instances[at];
                 (i.displaced, i.quiet_since, i.p.displaced_since) = (None, None, None);
                 if let Some(id) = i.p.operation_id.clone()
-                    && let Some(o) = st.op(&id).filter(|o| o.retire && !o.p.phase.over())
+                    && let Some(o) = st.op(&id).filter(|o| o.retirement.is_some() && !o.p.phase.over())
                 {
-                    (o.retire, o.cancel) = (false, true);
+                    o.retirement = None;
+                    o.cancel |= !o.now && o.asked.is_none() && o.lost.is_none();
                 }
             }
             for profile in before {

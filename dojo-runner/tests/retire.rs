@@ -293,3 +293,23 @@ fn a_role_binding_withdraws_a_running_retirement_at_once() {
     let i = now(&s, &old);
     assert_eq!((i.started_by, &i.owner_change), (StartedBy::Desktop, &None), "{i:?}");
 }
+
+/// Changing a role can withdraw an automatic stop, but cannot undo a person's explicit stop.
+#[test]
+fn a_persons_stop_survives_a_role_returning_during_retirement() {
+    let (_h, s, _ends) = home();
+    window(&s);
+    set(&s, Role::Primary, "a");
+    let old = app_primary(&s);
+    set(&s, Role::Primary, "b");
+    let t = turn(old.port.unwrap(), 2500);
+    until("the retirement drains", Duration::from_secs(10), || now(&s, &old).state == State::Draining);
+    let id = now(&s, &old).operation_id.unwrap();
+    let stop = s.stop(Kind::Stop, &old.name, false, None).unwrap();
+    assert_eq!(stop.operation_id, id);
+    set(&s, Role::Helper, "a");
+    let ended = done(&s, &stop);
+    assert!(t.join().unwrap().unwrap().contains("\"finish_reason\":\"stop\""));
+    assert_eq!(ended.phase, Phase::Done, "{ended:?}");
+    assert_eq!(now(&s, &old).state, State::Stopped);
+}
