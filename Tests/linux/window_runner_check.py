@@ -403,7 +403,12 @@ def managing(dojo, env, display, folder, hands, port):
                 hands.click(place(ours, "runnerManage", "update controls missing"))
                 menu(6, dict(profile_id="example"))
                 print("%s: Status showed load, speed and reuse, then paused and resumed the right server" % NAME)
-                hands.click(place(ours, "runnerEdit", "no profile editor"))
+                # Both menus have an Edit button. The previous coordinates can
+                # still be on disk while the single-profile reply is in flight.
+                fresh = wait_for(ours, lambda s: not s["runnerLooking"] and "example" in s["runnerGroups"]
+                                 and "larger" not in s["runnerGroups"] and "runnerEdit" in s["where"],
+                                 "the single-profile menu did not replace the switch review")
+                hands.click(fresh["where"]["runnerEdit"])
                 profile = dict(schema="dojo.runner.profile.v1", profile_id="example", revision=7, min_runner="1.25.0",
                                model=dict(path="/tmp/model.gguf"), server=dict(kv="q8", slots=1))
                 reply("profile.get", dict(profile_id="example"), profile)
