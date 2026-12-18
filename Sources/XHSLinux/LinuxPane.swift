@@ -124,6 +124,8 @@ final class LinuxPane: PaneIO {
         Unmanaged<LinuxPane>.fromOpaque(ctx).takeUnretainedValue()
     }
 
+    func terminate() { process.terminate() }
+
     /// Out of the window, and its process ended.
     func remove() {
         onExit = nil

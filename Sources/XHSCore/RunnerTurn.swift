@@ -10,6 +10,14 @@ struct RunnerTurn: Codable {
     let harness: Harness?
     let runner_telemetry: Engine?
 
+    var tokensUsed: UInt64? {
+        guard let engine = runner_telemetry, let cached = engine.prompt_cached_tokens, let evaluated = engine.prompt_eval_tokens,
+              let produced = engine.generation_tokens ?? usage?.output_tokens ?? usage?.completion_tokens else { return nil }
+        let (prompt, overflow) = cached.addingReportingOverflow(evaluated)
+        let (total, tooLarge) = prompt.addingReportingOverflow(produced)
+        return overflow || tooLarge ? nil : total
+    }
+
     struct Usage: Codable {
         let completion_tokens, output_tokens: UInt64?
         struct Details: Codable { let reasoning_tokens: UInt64? }

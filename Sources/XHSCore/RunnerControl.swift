@@ -441,6 +441,7 @@ public final class RunnerTab {
     /// that was fit to run then can have been replaced by a link since, and a link is never run.
     public func look() {
         guard !looking else { return }
+        task?.cancel()
         stopMonitoring()
         groups = []
         switch RunnerControl.helper(beside: program) {
@@ -474,6 +475,7 @@ public final class RunnerTab {
             guard groups.indices.contains(group), groups[group].actions.indices.contains(action) else { return }
             choice = groups[group].actions[action]
         }
+        task?.cancel()
         stopMonitoring()
         if choice?.op == "live", let stream = roles.readings() {
             groups = [RunnerRoles.Group("Waiting for the first readings…")]
@@ -497,12 +499,17 @@ public final class RunnerTab {
             }
             return
         }
-        groups = []
-        set([RunnerControl.Line("Contacting the local supervisor…")], looking: true)
+        if roles.waitingForTurn(choice) {
+            groups = [.init("Reconnecting after this turn. Stay cancels the move.", [.init("Stay", "cancelEdit")])]
+            set([], looking: false)
+        } else {
+            groups = []
+            set([RunnerControl.Line("Contacting the local supervisor…")], looking: true)
+        }
         task = Task { [weak self] in
             let groups = await roles.manage(choice, form: form)
             guard let self else { return }
-            if Task.isCancelled { self.looking = false; return }
+            if Task.isCancelled { return }
             self.groups = groups
             self.set([], looking: false)
         }
