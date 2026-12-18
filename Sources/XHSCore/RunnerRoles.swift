@@ -487,10 +487,14 @@ public final class RunnerRoles {
             let id = ["instance_id": i.instance_id]
             var actions: [Control] = []
             let state = i.pause != nil && i.state == "stopped" ? "paused" : show(i.state)
+            let displaced = i.displaced_since != nil && i.started_by == "desktop" && i.pause == nil
             if let op = status.operations?.first(where: { $0.operation_id == i.operation_id }),
                !["done","cancelled","failed"].contains(op.phase) {
                 if ["queued", "waiting", "draining"].contains(op.phase) {
                     actions.append(Control("Cancel", "operation.cancel", ["operation_id": op.operation_id]))
+                }
+                if displaced && op.kind == "stop" && !actions.isEmpty {
+                    rows.append(Group("Cancelling keeps " + show(i.name) + " running under your control, even after Dojo quits."))
                 }
                 let waits = (op.waiting_for ?? []).map(show)
                 rows.append(Group(show(i.name) + " · " + show(op.phase) + (waits.isEmpty ? "" : " for " + waits.joined(separator: ", ")), actions))
@@ -503,6 +507,14 @@ public final class RunnerRoles {
                            Control("Stop", "instance.stop", id)]
             }
             rows.append(Group("\(show(i.name)) · \(state) · started by \(show(i.started_by))", actions))
+            if displaced {
+                let names = (i.bound_panes ?? []).map(show).sorted()
+                if names.isEmpty {
+                    rows.append(Group(show(i.name) + " will stop after a quiet period if it stays unused."))
+                } else {
+                    rows.append(Group(show(i.name) + " stays running for " + names.joined(separator: ", ") + "."))
+                }
+            }
             if let actual = i.override {
                 rows.append(Group("Override at start · " + show(actual.file ?? "unknown")))
                 if i.restart_needed?.contains("local_override") == true {
@@ -923,6 +935,7 @@ private struct Reply: Decodable {
         let name, state, instance_id, started_by: String
         let profile, origin, started_at: String?
         let bound_panes, busy_panes: [String]?
+        let displaced_since: String?
         let operation_id: String?
         let pause: Pause?
         let failure: Problem?
