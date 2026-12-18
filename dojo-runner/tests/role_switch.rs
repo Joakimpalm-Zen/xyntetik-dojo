@@ -333,7 +333,9 @@ fn a_new_profile_changed_during_its_launch_is_not_started() {
     let op = done(&s, &op);
     let e = op.error.unwrap();
     assert_eq!((op.phase, e.code), (Phase::Failed, Code::ProfileConflict), "{e:?}");
-    assert_eq!(e.details["switch"]["rollback"], json!("restored"), "{e:?}");
+    assert_eq!((&e.details["switch"]["rollback"], &e.details["switch"]["role_error"]), (&json!("restored"), &Value::Null), "{e:?}");
+    // Refused at its launch: Runner never ran with the changed profile, not even for a moment.
+    assert!(!h.dir.path().join("big.gguf.env").exists(), "the changed profile was started");
     assert!(s.instances().unwrap().iter().all(|i| i.profile.as_deref() != Some("big") || !i.state.answers()));
     assert_eq!((instance(&s, &old.name).state.answers(), primary_profile(&s)), (true, json!("small")));
 }
