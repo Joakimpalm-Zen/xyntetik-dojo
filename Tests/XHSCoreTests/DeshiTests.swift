@@ -134,7 +134,7 @@ import Testing
     }
 
     @Test func unattendedLeavesTheSkipPreferenceAlone() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = fixtureDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         Permissions.remember(.deshi, ticked: false, unattended: true, in: file)
         #expect(!FileManager.default.fileExists(atPath: file.path))
@@ -210,7 +210,7 @@ import Testing
     }
 
     @Test func runnerContextSaveLoadAndEffectiveFlags() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-ctx-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("dojo-ctx-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("context")
@@ -232,7 +232,7 @@ import Testing
     }
 
     @Test func runnerLocalOverrideLoadParkAndRestore() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-local-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("dojo-local-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let localFile = dir.appendingPathComponent("local")
@@ -257,7 +257,7 @@ import Testing
     /// D78: what the picker says under its model while ~/.dojo/runner/local is in place. Runner's start script
     /// serves nothing from a file it cannot use, so the picker says what is wrong in place of only a model.
     @Test func thePickerExplainsAnOverrideInPlace() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-local-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("dojo-local-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let gguf = dir.appendingPathComponent("my.gguf").path
@@ -286,7 +286,7 @@ import Testing
     /// moves to a dated name, and a second one in the same second does not take its place.
     @Test func parkingAnOverrideNeverLosesTheOneParkedBefore() throws {
         let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("dojo-local-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("dojo-local-\(UUID().uuidString)")
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: dir) }
         func write(_ text: String, _ name: String) throws { try text.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8) }
@@ -357,7 +357,7 @@ import Testing
         #expect(bus.info("owl")?.progress?.done == 2)
 
         // LiveState publishes progress to live.json for Bocka without leaking session_id.
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-progress-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("dojo-progress-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let live = LiveState(url: dir.appendingPathComponent("live.json"))
         live.write(bus.all)

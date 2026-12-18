@@ -166,7 +166,7 @@ import Testing
     // MARK: which program is asked
 
     static func folder() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("runner-control-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("runner-control-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         return folder
     }

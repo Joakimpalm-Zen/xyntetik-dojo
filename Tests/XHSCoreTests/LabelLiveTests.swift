@@ -55,7 +55,7 @@ import Testing
     }
 
     @Test func theRecordKeepsEachLabel() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-label-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("dojo-label-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let record = BusRecord(directory: dir)
         record.now = midnight(after: 1)
@@ -114,7 +114,7 @@ import Testing
     }
 
     @Test func theFileHoldsStatesAndLabelsAndNothingElse() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-live-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("dojo-live-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let live = LiveState(url: dir.appendingPathComponent("live.json"), started: clock.date)
         _ = label("review")
@@ -141,7 +141,7 @@ import Testing
     }
 
     @Test func manyChangesMakeOneWriteASecondAndNoneAfterQuit() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-live-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("dojo-live-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let live = LiveState(url: dir.appendingPathComponent("live.json"))
         var due: [() -> Void] = []

@@ -48,7 +48,7 @@ enum TestProgram {
         // What the program is to read stands in a file of its own, gone when the program has ended.
         var given: URL?
         if let input {
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("test-input-\(UUID().uuidString)")
+            let file = fixtureDirectory.appendingPathComponent("test-input-\(UUID().uuidString)")
             try input.write(to: file)
             given = file
         }
