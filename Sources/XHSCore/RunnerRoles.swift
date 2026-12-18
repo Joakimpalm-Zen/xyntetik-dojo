@@ -50,11 +50,13 @@ public final class RunnerRoles {
         public let title: String
         public let actions: [Control]
         public let form: RunnerProfileForm?
+        public let meter: RunnerMeter?
 
-        init(_ title: String, _ actions: [Control] = [], form: RunnerProfileForm? = nil) {
+        init(_ title: String, _ actions: [Control] = [], form: RunnerProfileForm? = nil, meter: RunnerMeter? = nil) {
             self.title = title
             self.actions = actions
             self.form = form
+            self.meter = meter
         }
     }
 
@@ -189,6 +191,7 @@ public final class RunnerRoles {
         } else {
             rows.append(Group("Cannot read the configured roles."))
         }
+        rows.append(Group("Local activity and memory", [Control("Live readings", "live")]))
         rows.append(Group("Runner cache on this computer", [Control("List cached models", "inventory.list")]))
         for i in status.instances ?? [] {
             let id = ["instance_id": i.instance_id]
@@ -281,6 +284,10 @@ public final class RunnerRoles {
         channel.activity(busy)
     }
 
+    func readings() -> AsyncThrowingStream<RunnerReadings, Error>? {
+        connection?.separate().readings()
+    }
+
     public func quit() {
         lastBusy = [:]
         generation += 1
@@ -331,6 +338,7 @@ private struct Reply: Decodable {
     struct CacheProblem: Decodable { let error: String? }
     struct Fit: Decodable { let refusal: Problem? }
     struct Result: Decodable, Sendable {
+        let estimated_bars: [RunnerReadings.Estimate]?
         var document: Data?
         let profile_id: String?
         let models: [Cached]?
@@ -384,7 +392,7 @@ private struct Reply: Decodable {
             var lines = [parts.joined(separator: " · ")]
             if let reason = fit?.refusal?.message { lines.append(reason) }
             lines += (missing ?? []).map(\.message)
-            return lines.map { RunnerRoles.Group(RunnerControl.shown($0)) }
+            return lines.map { RunnerRoles.Group(RunnerControl.shown($0)) } + (estimated_bars ?? []).map { $0.row(at: Date()) }
         }
 
         let profiles: [Profile]?
@@ -453,6 +461,46 @@ private final class RunnerConnection: @unchecked Sendable {
                     self.end()
                     continuation.resume(throwing: error)
                 }
+            }
+        }
+    }
+
+    // Watching never takes ownership. Closing this one connection stops the
+    // stream without affecting the window's separate pane activity channel.
+    func readings() -> AsyncThrowingStream<RunnerReadings, Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { output in
+            let stop = DispatchSemaphore(value: 0)
+            output.onTermination = { _ in stop.signal() }
+            queue.async {
+                defer { self.end() }
+                do {
+                    try self.open()
+                    let id = try self.write("watch", ["topics": ["telemetry", "machine"]])
+                    var monitor = RunnerMonitor(id: id)
+                    var pending = Data()
+                    var bytes = [UInt8](repeating: 0, count: 8192)
+                    let deadline = DispatchTime.now() + .seconds(10)
+                    while stop.wait(timeout: .now()) == .timedOut {
+                        if monitor.snapshot == nil && DispatchTime.now() > deadline { throw Failure.invalid }
+                        var poller = pollfd(fd: self.fd, events: Int16(POLLIN), revents: 0)
+                        let ready = poll(&poller, 1, 200)
+                        if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+                        guard ready > 0 else { throw Failure.invalid }
+                        let n = recv(self.fd, &bytes, bytes.count, 0)
+                        guard n > 0 else { throw Failure.invalid }
+                        pending.append(contentsOf: bytes.prefix(n))
+                        var changed = false
+                        while let newline = pending.firstIndex(of: 10) {
+                            guard newline - pending.startIndex <= RunnerControl.answerMax else { throw Failure.invalid }
+                            try monitor.receive(Data(pending[..<newline]))
+                            pending.removeSubrange(...newline)
+                            changed = true
+                        }
+                        guard pending.count <= RunnerControl.answerMax else { throw Failure.invalid }
+                        if changed, let snapshot = monitor.snapshot { output.yield(snapshot) }
+                    }
+                    output.finish()
+                } catch { output.finish(throwing: error) }
             }
         }
     }

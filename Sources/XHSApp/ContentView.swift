@@ -200,6 +200,16 @@ struct RunnerRows: View {
                     ForEach(Array(model.runnerGroups.enumerated()), id: \.offset) { index, group in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(verbatim: group.title).textSelection(.enabled)
+                            if let meter = group.meter {
+                                Canvas { context, size in
+                                    let a = size.width * meter.runner
+                                    let b = size.width * meter.other
+                                    context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.secondary.opacity(0.22)))
+                                    context.fill(Path(CGRect(x: 0, y: 0, width: a, height: size.height)), with: .color(.teal))
+                                    context.fill(Path(CGRect(x: a, y: 0, width: b, height: size.height)), with: .color(.secondary))
+                                }
+                                .frame(height: 8)
+                            }
                             ForEach(group.form?.fields ?? [], id: \.key) { field in
                                 HStack {
                                     Text(verbatim: field.label).frame(width: 260, alignment: .leading)
@@ -238,6 +248,10 @@ struct RunnerRows: View {
                     }
                 }
             }
+        }
+        .onDisappear { model.runnerTab?.stopMonitoring() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in
+            model.runnerTab?.stopMonitoring()
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

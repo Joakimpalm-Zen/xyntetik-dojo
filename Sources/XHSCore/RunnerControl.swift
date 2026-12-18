@@ -421,6 +421,7 @@ public final class RunnerTab {
     private let program: URL
     private let roles: RunnerRoles?
     public private(set) var groups: [RunnerRoles.Group] = []
+    private var monitoring: Task<Void, Never>?
     public var canManage: Bool { roles != nil }
     private let timeout: TimeInterval
     private var task: Task<Void, Never>?
@@ -440,6 +441,7 @@ public final class RunnerTab {
     /// that was fit to run then can have been replaced by a link since, and a link is never run.
     public func look() {
         guard !looking else { return }
+        stopMonitoring()
         groups = []
         switch RunnerControl.helper(beside: program) {
         case nil:
@@ -472,6 +474,29 @@ public final class RunnerTab {
             guard groups.indices.contains(group), groups[group].actions.indices.contains(action) else { return }
             choice = groups[group].actions[action]
         }
+        stopMonitoring()
+        if choice?.op == "live", let stream = roles.readings() {
+            groups = [RunnerRoles.Group("Waiting for the first readings…")]
+            set([], looking: false)
+            monitoring = Task { [weak self] in
+                do {
+                    for try await snapshot in stream {
+                        guard !Task.isCancelled, self != nil else { return }
+                        let rows = snapshot.rows(at: Date())
+                        if self?.groups != rows {
+                            self?.groups = rows
+                            self?.set([], looking: false)
+                        }
+                        try await Task.sleep(nanoseconds: 250_000_000)
+                    }
+                } catch {}
+                if !Task.isCancelled {
+                    self?.groups = [.init("Readings stopped. Update controls to reconnect.")]
+                    self?.set([], looking: false)
+                }
+            }
+            return
+        }
         groups = []
         set([RunnerControl.Line("Contacting the local supervisor…")], looking: true)
         task = Task { [weak self] in
@@ -485,8 +510,17 @@ public final class RunnerTab {
 
     /// The window closes: a look that is under way is given up, and the program it asked is ended.
     public func giveUp() {
+        stopMonitoring()
         task?.cancel()
         task = nil
+    }
+
+    public func stopMonitoring() {
+        guard let monitoring else { return }
+        self.monitoring = nil
+        monitoring.cancel()
+        groups = [.init("Readings paused. Update controls to reconnect.")]
+        set([], looking: false)
     }
 
     private func set(_ rows: [RunnerControl.Line], looking: Bool) {

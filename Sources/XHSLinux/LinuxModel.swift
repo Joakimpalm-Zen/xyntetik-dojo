@@ -151,6 +151,10 @@ final class LinuxModel {
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxModel.from(ctx).plan?.takeFocus() }
         }
+        callbacks.runner_hidden = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).runnerTab?.stopMonitoring() }
+        }
         callbacks.runner_asked = { ctx in
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxModel.from(ctx).runnerTab?.look() }
@@ -303,6 +307,7 @@ final class LinuxModel {
             }
             for (index, group) in tab.groups.enumerated() {
                 dojo_app_runner_line(app, group.title, 0)
+                if let meter = group.meter { dojo_app_runner_meter(app, meter.runner, meter.other) }
                 for field in group.form?.fields ?? [] {
                     dojo_app_runner_field(app, field.key, field.label, field.value)
                 }
@@ -388,7 +393,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerEdit", "runnerContext", "runnerSave", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerLive", "runnerEdit", "runnerContext", "runnerSave", "allTab", "pane", "paneClose", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }

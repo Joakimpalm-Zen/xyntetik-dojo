@@ -1,0 +1,85 @@
+import Foundation
+import Testing
+@testable import XHSCore
+
+@Suite struct RunnerReadingsTests {
+    private func reading(_ value: Double?, _ state: String = "measured", unit: String = "bytes") -> RunnerReadings.Measure {
+        .init(value: value, unit: unit, at: "2026-01-01T00:00:00Z", source: "driver", state: state, reason: "no counter")
+    }
+
+    @Test func aMissingOrStaleReadingIsNeverShownAsLiveZero() {
+        let then = Date(timeIntervalSince1970: 1767225661)
+        #expect(reading(nil, "unavailable").text(at: then).contains("no counter"))
+        #expect(reading(0, "unavailable").text(at: then).hasPrefix("Not available"))
+        #expect(reading(0).text(at: then) == "0 B")
+        #expect(reading(0, "estimated").text(at: then).contains("estimated"))
+        #expect(reading(0, "stale").text(at: then).contains("61 s ago"))
+        #expect(reading(10, "future-state").text(at: then).hasPrefix("Not available"))
+    }
+
+    @Test func aBarNeedsConsistentMeasurementsFromTheSameMemoryPool() throws {
+        func meter(_ total: Double, _ used: RunnerReadings.Measure, _ other: Double, _ free: Double) -> RunnerMeter? {
+            RunnerReadings.Bar(memory: "unified", device: nil, mode: "live", total: reading(total),
+                               this_runner: used, other: reading(other), free: reading(free)).meter
+        }
+        let m = try #require(meter(16, reading(8), 4, 4))
+        #expect(m.runner == 0.5)
+        #expect(m.other == 0.25)
+        #expect(meter(0, reading(0), 0, 0) == nil)
+        #expect(meter(16, reading(8), 5, 4) == nil)
+        #expect(meter(16, reading(8, "stale"), 4, 4) == nil)
+        #expect(meter(16, reading(8, unit: "slots"), 4, 4) == nil)
+        #expect(meter(16, reading(nil), 4, 4) == nil)
+    }
+
+    @Test func unifiedMemoryLabelsReclaimablePagesAsEstimates() throws {
+        let bar = RunnerReadings.Bar(memory: "unified", device: nil, mode: "live", total: reading(16),
+            this_runner: reading(8), other: reading(4, "estimated"), free: reading(4, "estimated"))
+        let row = bar.row(at: Date())
+        #expect(row.title.contains("free 4 B (estimated)"))
+        #expect(row.meter?.runner == 0.5)
+        #expect(row.meter?.other == 0.25)
+    }
+
+    @Test func watchStartsWithStatusAndReplacesOrRemovesTheWholeRecord() throws {
+        var monitor = RunnerMonitor(id: "test")
+        func frame(_ fields: [String: Any]) throws -> Data {
+            var object = fields
+            object["id"] = "test"
+            object["schema"] = RunnerControl.schema
+            return try JSONSerialization.data(withJSONObject: object)
+        }
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("dojo-runner/tests/contract/telemetry.json"))
+        let fixture = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var server = try #require((fixture["telemetry"] as? [[String: Any]])?.first)
+        let id = try #require(server["instance_id"] as? String)
+        let status = try frame(["ok": true, "result": ["supervisor": ["protocol": 1]]])
+        try monitor.receive(status)
+        #expect(monitor.snapshot?.telemetry.count == 0)
+        try monitor.receive(frame(["event": "telemetry", "data": server]))
+        server["name"] = "renamed"
+        try monitor.receive(frame(["event": "telemetry", "data": server]))
+        #expect(monitor.snapshot?.telemetry.map(\.name) == ["renamed"])
+        #expect(throws: (any Error).self) { try monitor.receive(status) }
+        #expect(throws: (any Error).self) { try monitor.receive(frame(["event": "telemetry", "data": ["name": "partial"]])) }
+        #expect(monitor.snapshot?.telemetry.count == 1)
+        try monitor.receive(frame(["event": "removed", "data": ["object": "telemetry", "id": id]]))
+        #expect(monitor.snapshot?.telemetry.count == 0)
+        var inline = RunnerMonitor(id: "test")
+        try inline.receive(frame(["ok": true, "result": fixture]))
+        #expect(inline.snapshot?.machine != nil)
+        #expect(inline.snapshot?.telemetry.first?.instance_id == id)
+    }
+
+    @Test func controllerFixtureShowsPlacementActivityAndMachine() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("dojo-runner/tests/contract/telemetry.json"))
+        let view = try JSONDecoder().decode(RunnerReadings.self, from: data)
+        let rows = view.rows(at: Date())
+        #expect(rows.contains { $0.title.contains("1 of 2 slots busy") })
+        #expect(rows.contains { $0.title.contains("Reading the prompt") })
+        #expect(rows.contains { $0.title.contains("VRAM") && $0.meter?.runner == 0.75 })
+        #expect(rows.contains { $0.title.contains("84%") })
+    }
+}
