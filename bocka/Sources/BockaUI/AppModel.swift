@@ -1444,6 +1444,7 @@ public final class AppModel: ObservableObject {
 
     /// The item's place in the owner's priority queue, counting from 1, and the queue's length.
     func queuePlace(_ id: String) -> (place: Int, of: Int)? {
+        guard store.item(id)?.priority != nil else { return nil }
         let queue = store.priorityQueue()
         return queue.firstIndex { $0.id == id }.map { ($0 + 1, queue.count) }
     }

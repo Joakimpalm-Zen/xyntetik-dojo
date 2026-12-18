@@ -772,21 +772,6 @@ struct SidebarRow<Content: View>: View {
     }
 }
 
-/// Give the lazy stack a small number of children even on a large plan. Each
-/// visible block lays out its own cards at their natural heights. A slice shares
-/// its array's storage, and the cards still have their individual identities.
-private struct CardBlock<Element: Identifiable>: Identifiable {
-    let cards: ArraySlice<Element>
-    var id: Element.ID { cards[cards.startIndex].id }
-
-    static func blocks(_ rows: ArraySlice<Element>) -> [Self] {
-        let size = 16
-        return stride(from: rows.startIndex, to: rows.endIndex, by: size).map { first in
-            Self(cards: rows[first..<min(first + size, rows.endIndex)])
-        }
-    }
-}
-
 /// What can be picked up now: the owner's priority queue in its order, then in plan order the
 /// reviewed, then the rest, each by project.
 struct ReadyView: View {
@@ -798,7 +783,7 @@ struct ReadyView: View {
             LazyVStack(alignment: .leading, spacing: FlatRow.spacing) {
                 if !list.priority.isEmpty {
                     Text("Priority (\(list.priority.count))").font(Theme.heading).padding(.top, 8)
-                    cards(list.priority[...])
+                    ForEach(list.priority) { entry in ListCard(item: entry.item, note: mentions(entry)) }
                 }
                 group("Reviewed (\(list.reviewed.count))", model.reviewedGroups)
                 group("\(ReadyList.notReviewedWarning) (\(list.notReviewed.count))", model.unreviewedGroups)
@@ -816,15 +801,7 @@ struct ReadyView: View {
             Text(title).font(Theme.heading).padding(.top, 8)
             ForEach(entries) { part in
                 Text(model.store.item(part.project)?.title ?? part.project).font(Theme.body).foregroundStyle(Color(Theme.muted)).padding(.top, 6)
-                cards(part.entries)
-            }
-        }
-    }
-
-    private func cards(_ rows: ArraySlice<ReadyEntry>) -> some View {
-        ForEach(CardBlock.blocks(rows)) { block in
-            VStack(alignment: .leading, spacing: FlatRow.spacing) {
-                ForEach(block.cards) { entry in ListCard(item: entry.item, note: mentions(entry)) }
+                ForEach(part.entries) { entry in ListCard(item: entry.item, note: mentions(entry)) }
             }
         }
     }
@@ -1242,26 +1219,24 @@ struct HoldMenu: View {
 }
 
 struct OutlineView: View {
-    private struct BlockID: Hashable { let first: String }
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
         let rows = model.rows
-        let blocks = CardBlock.blocks(rows[...])
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: FlatRow.spacing) {
-                    ForEach(blocks) { block in
-                        VStack(alignment: .leading, spacing: FlatRow.spacing) {
-                            ForEach(block.cards) { row in
-                                CardRow(row: row).id(row.id)
-                            }
-                        }
-                        .id(BlockID(first: block.id))
-                    }
-                }
-                .padding(12)
+            // The Mac list reuses visible rows. Keep one identity per item
+            // so a jump can also go straight to a row that has yet to draw.
+            List(rows) { row in
+                CardRow(row: row)
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 0)
+            .listRowSpacing(0)
+            .padding(.horizontal, 12)
             .backToOverview(model)
             .overlay {
                 if rows.isEmpty {
@@ -1270,13 +1245,7 @@ struct OutlineView: View {
             }
             .onChange(of: model.scrollTarget, initial: true) { _, target in
                 guard let target else { return }
-                // First bring the block into view so that a distant card exists
-                // when the second scroll asks for its exact position.
-                if let block = blocks.first(where: { $0.cards.contains { $0.id == target } }) {
-                    proxy.scrollTo(BlockID(first: block.id), anchor: .center)
-                }
                 DispatchQueue.main.async {
-                    guard model.scrollTarget == target else { return }
                     proxy.scrollTo(target, anchor: .center)
                     model.scrollTarget = nil
                 }
