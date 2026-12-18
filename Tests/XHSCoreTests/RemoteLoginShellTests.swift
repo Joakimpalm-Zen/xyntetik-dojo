@@ -61,7 +61,7 @@ import Testing
         /// `harnessInToolsOf`: the harness is only in that folder's `tools`, where a directory hook of the
         /// login shell puts it on the PATH; otherwise it is in ~/.dojo/bin, beside Runner's start script.
         init(harnessInToolsOf folder: String? = nil) throws {
-            root = fm.temporaryDirectory.appendingPathComponent("dojo-host-\(UUID().uuidString)")
+            root = fixtureDirectory.appendingPathComponent("dojo-host-\(UUID().uuidString)")
             localHome = root.appendingPathComponent("local")
             remoteHome = root.appendingPathComponent("remote")
             sshStandIn = root.appendingPathComponent("ssh-stand-in")
@@ -351,7 +351,7 @@ import Testing
             var readings: [(what: String, read: [String])] = []
             for shell in Self.shellsHere {
                 for command in [line, "exec " + shell + " -c " + Shell.quoteAnyShell(line)] {
-                    let ended = try TestProgram.run(shell, ["-c", command], environment: ["PATH": "/usr/bin:/bin", "HOME": NSTemporaryDirectory(),
+                    let ended = try TestProgram.run(shell, ["-c", command], environment: ["PATH": "/usr/bin:/bin", "HOME": fixtureDirectory.path,
                                                                                       "LANG": "en_US.UTF-8"], utility: true)
                     var read = ended.text.components(separatedBy: "\0")
                     if read.last == "" { read.removeLast() }
@@ -392,7 +392,7 @@ import Testing
         let readings: [[String]] = try await awayFromTheTests {
             try levels.map { command in
                 let ended = try TestProgram.run("/bin/zsh", ["-f", "-o", "MAGIC_EQUAL_SUBST", "-c", command],
-                                                environment: ["PATH": "/usr/bin:/bin", "HOME": NSTemporaryDirectory()], utility: true)
+                                                environment: ["PATH": "/usr/bin:/bin", "HOME": fixtureDirectory.path], utility: true)
                 var read = ended.text.components(separatedBy: "\0")
                 if read.last == "" { read.removeLast() }
                 return read

@@ -4,7 +4,7 @@ import Testing
 
 @Suite struct IssueLinkTests {
     @Test func aPaneKeepsItsItemAndPlanThroughReopen() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("issue-link-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("issue-link-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("panes.json")
         let link = IssueLink(id: "S1.2", store: "/tmp/example plan")

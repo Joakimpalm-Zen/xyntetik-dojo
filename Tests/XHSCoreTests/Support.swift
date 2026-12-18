@@ -147,9 +147,9 @@ let wellBeforeTheProgramWouldEnd: TimeInterval = 15
 /// The program gives up after 10 seconds and says so, so a bus that did wait for it still answers, and the
 /// test sees that it waited.
 struct RelayGate {
-    let started = FileManager.default.temporaryDirectory.appendingPathComponent("relay-started-\(UUID().uuidString)")
-    let release = FileManager.default.temporaryDirectory.appendingPathComponent("relay-go-\(UUID().uuidString)")
-    let abandoned = FileManager.default.temporaryDirectory.appendingPathComponent("relay-gave-up-\(UUID().uuidString)")
+    let started = fixtureDirectory.appendingPathComponent("relay-started-\(UUID().uuidString)")
+    let release = fixtureDirectory.appendingPathComponent("relay-go-\(UUID().uuidString)")
+    let abandoned = fixtureDirectory.appendingPathComponent("relay-gave-up-\(UUID().uuidString)")
 
     /// Prints the pane and its first word once the gate is open, as the relay tests' own programs do.
     var script: String {

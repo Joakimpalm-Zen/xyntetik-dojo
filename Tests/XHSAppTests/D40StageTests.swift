@@ -15,7 +15,7 @@ import Testing
     }
 
     private static func temp(_ tag: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("d40-\(tag)-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("d40-\(tag)-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

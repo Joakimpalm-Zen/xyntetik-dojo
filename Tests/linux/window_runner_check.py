@@ -313,7 +313,12 @@ def managing(dojo, env, display, folder, hands, port):
                 menu(5, None)
                 print("%s: Primary showed a local override before any profile and both switches reached the controller" % NAME)
                 print("%s: Previous model and context were offered once, without a download" % NAME)
-                hands.click(place(ours, "runnerChoice", "profile choice missing"))
+                # The first button on the previous screen starts the override.
+                # Wait for the unassigned role before reading its replacement.
+                ready = wait_for(ours, lambda s: not s["runnerLooking"] and
+                                 "Primary · Choose a profile below" in s["runnerGroups"] and
+                                 "runnerChoice" in s["where"], "profile choice missing")
+                hands.click(ready["where"]["runnerChoice"])
                 reply("role.set", dict(role="primary", profile_id="example", base_revision=5), {})
                 menu(6, dict(profile_id="example"))
                 wait_for(ours, lambda s: "Primary · example" in s["runnerGroups"], "the role did not change")

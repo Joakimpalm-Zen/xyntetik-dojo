@@ -155,7 +155,7 @@ import Testing
     }
 
     private func standIn(_ body: String) throws -> String {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-ssh-\(UUID().uuidString)")
+        let file = fixtureDirectory.appendingPathComponent("dojo-ssh-\(UUID().uuidString)")
         try writeScript(file, body)
         return file.path
     }
@@ -167,7 +167,7 @@ import Testing
     }
 
     func aSilentHostIsGivenUpOnApart() async throws {
-        let pid = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-ssh-pid-\(UUID().uuidString)").path
+        let pid = fixtureDirectory.appendingPathComponent("dojo-ssh-pid-\(UUID().uuidString)").path
         let ssh = try standIn("echo $$ > '\(pid)'; exec sleep 60")
         defer { for path in [ssh, pid] { try? FileManager.default.removeItem(atPath: path) } }
         let began = DispatchTime.now()

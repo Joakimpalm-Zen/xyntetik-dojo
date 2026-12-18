@@ -131,7 +131,7 @@ extension SuiteClock {
             say("suite clock: the main queue has run nothing for \(SuiteClock.seconds(seconds)) s; no \(tool) here to look at its thread")
             return
         }
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("suite-clock-\(UUID().uuidString).txt")
+        let file = fixtureDirectory.appendingPathComponent("suite-clock-\(UUID().uuidString).txt")
         defer { try? FileManager.default.removeItem(at: file) }
         let pid = ProcessInfo.processInfo.processIdentifier
         let ran = try? TestProgram.run(tool, ["\(pid)", "2", "-file", file.path], environment: ["PATH": "/usr/bin:/bin"], limit: 40)
