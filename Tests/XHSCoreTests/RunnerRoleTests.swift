@@ -221,6 +221,19 @@ import Testing
                                                     complete=False,used_by=['saved'])]))
         probe('fit.check',dict(profile_id='saved'),dict(answer='incomplete',missing=[dict(message='missing file')]))
         probe('fit.check',dict(profile_id='saved'),dict(answer='partial_gpu',layers=12,gpu_layers=7,context=8192))
+        query = dict(model='example/sample:Q4',context=8192,kv='q8',gpu=7,slots=2)
+        accepted = dict(model=query['model'],revision='b'*40,files=['one.gguf','two.gguf'])
+        probe('fit.check',query,dict(answer='incomplete',question=query,missing=[dict(message='No revision')]))
+        probe('fit.check',query,dict(answer='does_not_fit',source='header',question=accepted,
+                                     header_bytes=1000,download_bytes=80000,free_disk_bytes=70000,disk_short=True))
+        ask('model.pull',dict(operation_id='op-download',phase='queued'),accepted)
+        def job(phase, **data):
+            return dict(kind='pull',operation_id='op-download',target=query['model'],phase=phase,**data)
+        ask('status',dict(instances=[],operations=[
+            job('done',result=dict(check='size_only',revision='b'*40,path='/cache/one.gguf')),
+            job('failed',error=dict(message='Different content',code='model_changed')),
+            job('fetching',progress=dict(done_bytes=100,total_bytes=200))]))
+        ask('profile.list',dict(profiles=[]))
         installed = dict(version='1.25.0',binary_checks=['release_sums'])
         offer = dict(version='1.26.0',size_bytes=37128760)
         probe('version.list',{},dict(versions=[installed],offers=[offer],selected='path'))
@@ -318,6 +331,24 @@ import Testing
         #expect(missing.contains { $0.title == "missing file" })
         let partial = await roles.manage(check)
         #expect(partial.first?.title.contains("7 of 12 layers on GPU") == true)
+        let hub = try #require(after.flatMap(\.actions).first { $0.op == "hubForm" })
+        let editor = await roles.manage(hub)
+        let submit = try #require(editor.first?.actions.first)
+        let form = try #require(editor.first?.form?.filled(["model": "example/sample:Q4", "context": "8192",
+                                                            "kv": "q8", "gpu": "7", "slots": "2"]))
+        let incomplete = await roles.manage(submit, form: form)
+        #expect(incomplete.contains { $0.form == form })
+        #expect(!incomplete.flatMap(\.actions).contains { $0.op == "model.pull" })
+        let estimate = await roles.manage(submit, form: form)
+        #expect(estimate.contains { $0.title.contains("Not enough free space") })
+        #expect(!estimate.flatMap(\.actions).contains { $0.op == "model.pull" })
+        let review = try #require(estimate.flatMap(\.actions).first { $0.op == "reviewPull" })
+        let confirmation = await roles.manage(review)
+        let download = try #require(confirmation.flatMap(\.actions).first { $0.title == "Download anyway" })
+        let outcomes = await roles.manage(download)
+        #expect(outcomes.contains { $0.title.hasPrefix("Unverified download") && $0.actions.isEmpty })
+        #expect(outcomes.contains { $0.title.hasPrefix("Selection changed") && $0.actions.first?.op == "hubForm" })
+        #expect(outcomes.contains { $0.title.contains("100 of 200 bytes") && $0.actions.first?.op == "operation.cancel" })
         let list = try #require(after.flatMap(\.actions).first { $0.op == "version.list" })
         let versions = await roles.manage(list)
         #expect(versions.contains { $0.title.contains("1.26.0") && $0.title.contains("35.4 MiB") })
@@ -340,6 +371,27 @@ import Testing
         mock.outputEnded()
         #expect(mock.exitCode(timeout: .now() + 5) == 0)
     }
+    @Test func downloadsBindTheReviewedFilesAndNeverStartAnything() throws {
+        let form = RunnerProfileForm(hubModel: "org/sample")
+        #expect(throws: RunnerProfileForm.Invalid.self) { try form.request(["model": "https://example.org/sample"]) }
+        #expect(throws: RunnerProfileForm.Invalid.self) { try form.request(["slots": "0"]) }
+        let profile = try JSONDecoder().decode(RunnerDownload.Selection.self, from: Data(#"{"revision":7}"#.utf8))
+        #expect(profile.accepted(for: "org/sample") == nil)
+        let revision = String(repeating: "a", count: 40)
+        let model = RunnerDownload(model: "org/sample", revision: revision, files: ["sample.gguf"])
+        let selection = try JSONDecoder().decode(RunnerDownload.Selection.self, from: JSONEncoder().encode(model))
+        #expect(selection.accepted(for: "org/changed") == nil)
+        #expect(selection.accepted(for: model.model) == model)
+        for answer in ["unknown", "incomplete", "pages", "fits"] {
+            let actions = model.rows(answer: answer, diskShort: false).flatMap(\.actions)
+            #expect(actions.map(\.op) == ["model.pull"])
+            #expect(actions.first?.download == model)
+        }
+        let receipt = RunnerDownload.Receipt(check: "sha256", path: "/cache/sample.gguf", revision: revision)
+        #expect(receipt.row().actions.map(\.op) == ["newProfile"])
+        #expect(receipt.row().actions.first?.params["path"] == receipt.path)
+    }
+
     @Test func profileEditsKeepOtherFieldsAndRequireTheDisplayedRevision() throws {
         let doc = Data(#"{"schema":"dojo.runner.profile.v1","profile_id":"code","revision":4,"model":{"path":"/tmp/my model.gguf","source":"local"},"min_runner":"1.0.0","server":{"slots":1,"kv":"f16","context":{"mode":"fixed","tokens":4096}}}"#.utf8)
         let form = try RunnerProfileForm(document: doc)

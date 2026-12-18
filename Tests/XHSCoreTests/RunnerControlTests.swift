@@ -171,7 +171,7 @@ import Testing
     static func standIn(_ script: String, mode: Int = 0o755) throws -> (app: URL, helper: URL) {
         let folder = try folder()
         let helper = folder.appendingPathComponent(RunnerControl.helperName)
-        try Data(("#!/bin/sh\n" + script + "\n").utf8).write(to: helper)
+        try TestProgram.writeScript("#!/bin/sh\n" + script + "\n", to: helper)
         try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: helper.path)
         return (folder.appendingPathComponent("xyntetik-dojo"), helper)
     }

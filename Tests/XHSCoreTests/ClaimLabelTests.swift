@@ -75,7 +75,7 @@ import Testing
             echo '{"command":"active","schema_version":1,"items":[{"id":"T2","status":"open","claimed_by":"worker"}]}'
             \(mode)
             """
-            try Data(script.utf8).write(to: command)
+            try TestProgram.writeScript(script, to: command)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: command.path)
             let result = ClaimLabels.read(command.path, environment: env, timeout: mode.hasPrefix("exec") ? 0.1 : 5)
             bus.setClaims(result)

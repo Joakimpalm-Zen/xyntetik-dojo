@@ -718,6 +718,7 @@ void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, con
     gtk_widget_set_hexpand(entry, TRUE);
     gtk_editable_set_text(GTK_EDITABLE(entry), value);
     if (g_str_equal(key, "context")) gtk_widget_add_css_class(entry, "runner-context");
+    if (g_str_equal(key, "model")) gtk_widget_add_css_class(entry, "runner-model");
     gtk_box_append(GTK_BOX(row), name);
     gtk_box_append(GTK_BOX(row), entry);
     g_object_set_data_full(G_OBJECT(row), "field", g_strdup(key), g_free);
@@ -760,6 +761,9 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     if (g_str_equal(title, "Recent turns")) gtk_widget_add_css_class(button, "runner-history");
     if (g_str_equal(title, "Details")) gtk_widget_add_css_class(button, "runner-details");
     if (g_str_equal(title, "Versions")) gtk_widget_add_css_class(button, "runner-versions");
+    if (g_str_equal(title, "Download model")) gtk_widget_add_css_class(button, "runner-download");
+    if (g_str_equal(title, "Check headers")) gtk_widget_add_css_class(button, "runner-headers");
+    if (g_str_equal(title, "Check before download")) gtk_widget_add_css_class(button, "runner-hub");
     if (g_str_has_prefix(title, "Install ")) gtk_widget_add_css_class(button, "runner-install");
     if (g_str_equal(title, "Live readings")) gtk_widget_add_css_class(button, "runner-live");
     if (g_str_equal(title, "Edit")) gtk_widget_add_css_class(button, "runner-edit");
@@ -791,6 +795,10 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "runnerHistory") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-history");
     else if (g_strcmp0(what, "runnerDetails") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-details");
     else if (g_strcmp0(what, "runnerVersions") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-versions");
+    else if (g_strcmp0(what, "runnerDownload") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-download");
+    else if (g_strcmp0(what, "runnerHeaders") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-headers");
+    else if (g_strcmp0(what, "runnerModel") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-model");
+    else if (g_strcmp0(what, "runnerHub") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-hub");
     else if (g_strcmp0(what, "runnerInstall") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-install");
     else if (g_strcmp0(what, "runnerLive") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-live");
     else if (g_strcmp0(what, "runnerEdit") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-edit");

@@ -369,6 +369,36 @@ def managing(dojo, env, display, folder, hands, port):
                 if calls(helper) != [ASKED, "ensure --json", ASKED]:
                     failed("the control program was asked more than once for the same connection")
                 print("%s: Manage connected once and assigned a profile at the displayed revision" % NAME)
+                hands.click(place(ours, "runnerHub", "no Hub fit editor"))
+                hands.click(place(ours, "runnerModel", "no model field"))
+                hands.type("org")
+                hands.press("slash")
+                hands.type("example")
+                hands.click(place(ours, "runnerHeaders", "no header check"))
+                accepted = dict(model="org/example", revision="a" * 40, files=["model.gguf"])
+                probe, _ = server.accept()
+                probe.settimeout(4)
+                main = client, stream
+                with probe, probe.makefile("rb") as reader:
+                    client, stream = probe, reader
+                    reply("desktop.hello", {}, {})
+                    reply("fit.check", dict(model="org/example", slots=1, gpu="auto", kv="auto"),
+                          dict(question=accepted, source="header", answer="fits", download_bytes=200, free_disk_bytes=999))
+                    if json.loads(stream.readline())["op"] != "desktop.quit":
+                        failed("fit probe left the desktop open")
+                client, stream = main
+                menu(6, dict(profile_id="example"))
+                wait_for(ours, lambda s: any(accepted["revision"] in row for row in s["runnerGroups"]),
+                         "the revision was not displayed")
+                hands.click(place(ours, "runnerDownload", "no explicit download"))
+                reply("model.pull", accepted, dict(operation_id="download"))
+                job = dict(operation_id="download", kind="pull", phase="done", target=accepted["model"],
+                           result=dict(check="size_only", revision=accepted["revision"]))
+                reply("status", {}, dict(instances=[], operations=[job]))
+                reply("profile.list", {}, dict(profiles=[]))
+                wait_for(ours, lambda s: any(row.startswith("Unverified download") for row in s["runnerGroups"]),
+                         "a size-only download was not marked unverified")
+                print("%s: Hub fit and download were separate and the size-only result remained unverified" % NAME)
                 hands.click(place(ours, "runnerVersions", "versions control missing"))
                 probe, _ = server.accept()
                 probe.settimeout(4)
