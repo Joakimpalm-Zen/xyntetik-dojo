@@ -701,13 +701,20 @@ class Worker(unittest.TestCase):
     def test_comparison_local_capture_is_opt_in_and_separate(self):
         import sys
         script = pathlib.Path(__file__).resolve().parents[1] / 'scripts/compare-workers.py'
+        # The comparison asks for three versions before starting its first
+        # trial. Keep all three local even in a source archive without Git.
+        git = self.root / 'git'
+        git.write_text('#!/bin/sh\n[ "$*" = "rev-parse HEAD" ] || exit 1\necho fixture\n')
+        git.chmod(0o700)
+        (self.root / 'python3').symlink_to(sys.executable)
         for name in ('pi', 'deshi'):
             worker = self.root / name
             worker.write_text(r"""#!/usr/bin/env python3
-import json, pathlib, sys, urllib.request
+import sys
 if '--version' in sys.argv:
     print('scripted')
     sys.exit()
+import json, pathlib, urllib.request
 pi = pathlib.Path(sys.argv[0]).name == 'pi'
 url = (json.loads((pathlib.Path.home()/'models.json').read_text())['providers']['runner']['baseUrl']
        if pi else sys.argv[sys.argv.index('--url')+1])
@@ -742,7 +749,9 @@ print(json.dumps(dict(type='tool_execution_end' if pi else 'tool_result', conten
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(folder.exists(), enabled)
             self.assertNotIn('private', out.read_text() + proc.stdout + proc.stderr)
-            self.assertEqual(len(json.loads(out.read_text())['results']), 2)
+            report = json.loads(out.read_text())
+            self.assertEqual(report['versions'], dict(pi='scripted', deshi='scripted', deshi_commit='fixture'))
+            self.assertEqual(len(report['results']), 2)
         self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
         for name in ('pi', 'deshi'):
             trial = folder / ('01-single-edit-' + name)
