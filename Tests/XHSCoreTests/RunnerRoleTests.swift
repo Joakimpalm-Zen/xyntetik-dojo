@@ -105,6 +105,16 @@ import Testing
             ask('status', dict(roles=roles, instances=[local], endpoints=[endpoint], operations=[]))
             ask('profile.list', dict(profiles=[dict(profile_id='saved',revision=1)]))
         menu(False)
+        main = s, f
+        s, _ = server.accept()
+        f = s.makefile('rb')
+        ask('desktop.hello', {})
+        ask('turn.list', dict(turns=[]),dict(instance_id='i-1',limit=60))
+        ask('event.list', dict(events=[]),dict(instance_id='i-1',limit=200))
+        ask('desktop.quit')
+        f.close()
+        s.close()
+        s, f = main
         ask('instance.pause', dict(operation_id='op-1',target='i-1',phase='queued'),dict(instance_id='i-1'))
         menu(True)
         def probe(op, params, value):
@@ -181,6 +191,9 @@ import Testing
         #expect(start.op == "role.resolve" && start.revision == 5)
         let active = try #require(menu.first { $0.title.hasPrefix("coder · serving") })
         let pause = try #require(active.actions.first { $0.title == "Pause when idle" })
+        let history = try #require(menu.flatMap(\.actions).first { $0.op == "history" && $0.params["instance_id"] == "i-1" })
+        let rows = await roles.manage(history)
+        #expect(rows.contains { $0.title == "No completed turns." })
         let after = await roles.manage(pause)
         #expect(after.contains { $0.title == "Memory released" })
         #expect(after.first { $0.title.hasPrefix("coder · paused") }?.actions.map(\.title) == ["Resume"])

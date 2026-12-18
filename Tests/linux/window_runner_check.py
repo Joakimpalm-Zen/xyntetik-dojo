@@ -274,9 +274,16 @@ def managing(dojo, env, display, folder, hands, port):
                     out = dict(schema=msg["schema"], id=msg["id"], ok=True, result=value)
                     client.sendall((json.dumps(out) + "\n").encode())
 
+                with open(os.path.join(CONTRACT, "turns.json")) as fixture:
+                    turns = json.load(fixture)
+                with open(os.path.join(CONTRACT, "events.json")) as fixture:
+                    events = json.load(fixture)
+                instance_id = turns["turns"][0]["instance_id"]
+
                 def menu(revision, primary):
                     choices = dict(revision=revision, roles=dict(primary=primary, helper=None))
-                    reply("status", {}, dict(roles=choices, instances=[], endpoints=[], operations=[]))
+                    local = dict(instance_id=instance_id, name="example", state="serving", started_by="cli")
+                    reply("status", {}, dict(roles=choices, instances=[local], endpoints=[], operations=[]))
                     reply("profile.list", {}, {"profiles": [{"profile_id": "example", "revision": 1}]})
 
                 reply("desktop.hello", {}, {})
@@ -301,6 +308,25 @@ def managing(dojo, env, display, folder, hands, port):
                 if calls(helper) != [ASKED, "ensure --json"]:
                     failed("the control program was asked more than once for the same connection")
                 print("%s: Manage connected once and assigned a profile at the displayed revision" % NAME)
+                hands.click(place(ours, "runnerHistory", "recent turns control missing"))
+                probe, _ = server.accept()
+                probe.settimeout(4)
+                main = client, stream
+                with probe, probe.makefile("rb") as reader:
+                    client, stream = probe, reader
+                    reply("desktop.hello", {}, {})
+                    reply("turn.list", dict(instance_id=instance_id, limit=60), turns)
+                    reply("event.list", dict(instance_id=instance_id, limit=200), events)
+                    if json.loads(stream.readline())["op"] != "desktop.quit":
+                        failed("turn probe left the desktop open")
+                client, stream = main
+                wait_for(ours, lambda s: any("92.2%" in row for row in s["runnerGroups"]), "reuse missing")
+                hands.click(place(ours, "runnerDetails", "no turn details"))
+                wait_for(ours, lambda s: any("63.14 s for the user" in row for row in s["runnerGroups"])
+                         and any("budget_closed" in row for row in s["runnerGroups"]), "turn waits or event missing")
+                print("%s: Recent turns showed reuse, waits and the corresponding event" % NAME)
+                hands.click(place(ours, "runnerManage", "update controls missing"))
+                menu(6, dict(profile_id="example"))
                 hands.click(place(ours, "runnerLive", "live readings control missing"))
                 observer, _ = server.accept()
                 with observer, observer.makefile("rb") as watch_file:
