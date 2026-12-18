@@ -131,7 +131,7 @@ fn cancel_during_drain_restores_serving_and_hurry_or_stopping_behaves_safely() {
 
     // Resume, then verify cancel is refused once SIGTERM has been sent (Phase::Stopping).
     h.profile("a", json!({"ignore_term": true}), json!({}));
-    assert_eq!(done(&s, &s.resume("a", false, StartedBy::Cli).unwrap()).phase, Phase::Done);
+    assert_eq!(done(&s, &s.resume("a", StartedBy::Cli).unwrap()).phase, Phase::Done);
     let pid2 = instance(&s, "a").pid.unwrap();
     let op3 = s.pause("a", true).unwrap();
     until("stopping", S5, || instance(&s, "a").state == State::Stopping);
@@ -153,7 +153,7 @@ fn pause_survives_supervisor_restart_app_quit_and_refuses_accidental_start_and_e
     let ep = s.endpoint_add(&format!("http://127.0.0.1:{}", h.limits.ports_managed.end()), Some("ext")).unwrap();
     for who in ["ext", ep.endpoint_id.as_str()] {
         assert_eq!(s.pause(who, false).unwrap_err().code, Code::NotManaged);
-        assert_eq!(s.resume(who, false, StartedBy::Cli).unwrap_err().code, Code::NotManaged);
+        assert_eq!(s.resume(who, StartedBy::Cli).unwrap_err().code, Code::NotManaged);
     }
 
     s.client_came();
@@ -223,7 +223,7 @@ fn release_measurement_covers_confirmed_not_confirmed_unreadable_unified_and_not
         let rel = instance(&s, "a").pause.unwrap().release.unwrap();
         assert_eq!(rel.result, ReleaseResult::Confirmed);
         assert_eq!(rel.process_rss_bytes, Some(6 * GIB));
-        assert!(rel.message.contains("5.1 GB of GPU memory released"), "{}", rel.message);
+        assert!(rel.message.contains("5.1 GiB of GPU memory released"), "{}", rel.message);
         s.shutdown(true).unwrap();
         s.end();
     }
@@ -241,11 +241,11 @@ fn release_measurement_covers_confirmed_not_confirmed_unreadable_unified_and_not
             }
         });
         let s = sup_with_memory(&h, probe);
-        done(&s, &s.resume("a", false, StartedBy::Cli).unwrap());
+        done(&s, &s.resume("a", StartedBy::Cli).unwrap());
         done(&s, &s.pause("a", true).unwrap());
         let rel = instance(&s, "a").pause.unwrap().release.unwrap();
         assert_eq!(rel.result, ReleaseResult::NotConfirmed);
-        assert!(rel.message.contains("Runner has stopped, but the card still shows 6.0 GB in use"), "{}", rel.message);
+        assert!(rel.message.contains("Runner has stopped, but the card still shows 6.0 GiB in use"), "{}", rel.message);
         assert!(rel.message.contains("python3"), "{}", rel.message);
         s.shutdown(true).unwrap();
         s.end();
@@ -255,7 +255,7 @@ fn release_measurement_covers_confirmed_not_confirmed_unreadable_unified_and_not
     {
         let probe = MemoryProbe::from_fn(|pid| MemoryReading::from_nvidia_smi("[N/A]\n", None, pid));
         let s = sup_with_memory(&h, probe);
-        done(&s, &s.resume("a", false, StartedBy::Cli).unwrap());
+        done(&s, &s.resume("a", StartedBy::Cli).unwrap());
         done(&s, &s.pause("a", true).unwrap());
         let rel = instance(&s, "a").pause.unwrap().release.unwrap();
         assert_eq!(rel.result, ReleaseResult::ProcessGone);
@@ -279,6 +279,7 @@ fn release_measurement_covers_confirmed_not_confirmed_unreadable_unified_and_not
         let rel = instance(&s, "u").pause.unwrap().release.unwrap();
         assert_eq!(rel.result, ReleaseResult::Confirmed);
         assert_eq!(rel.process_footprint_bytes, Some(4 * GIB));
+        assert!(rel.message.contains("unified memory"));
         assert_eq!(rel.released_bytes, Some(4 * GIB));
         s.shutdown(true).unwrap();
         s.end();
@@ -287,14 +288,14 @@ fn release_measurement_covers_confirmed_not_confirmed_unreadable_unified_and_not
     // 5. Nothing is running -> paused with "Nothing to release", and unloaded skips drain.
     {
         let s = h.supervisor();
-        done(&s, &s.resume("a", false, StartedBy::Cli).unwrap());
+        done(&s, &s.resume("a", StartedBy::Cli).unwrap());
         let port = instance(&s, "a").port.unwrap();
         get(port, "/unload");
         until("unloaded", S5, || instance(&s, "a").state == State::Unloaded);
         let t0 = Instant::now();
         done(&s, &s.pause("a", false).unwrap());
         assert!(t0.elapsed() < Duration::from_millis(350), "unloaded skips the three-reading drain");
-        done(&s, &s.resume("a", false, StartedBy::Cli).unwrap());
+        done(&s, &s.resume("a", StartedBy::Cli).unwrap());
         done(&s, &s.stop(Kind::Stop, "a", true, None).unwrap());
         done(&s, &s.pause("a", false).unwrap());
         let rel = instance(&s, "a").pause.unwrap().release.unwrap();
@@ -322,7 +323,7 @@ fn resume_keeps_same_port_falls_back_when_taken_preserves_pause_on_failure_and_k
 
     // A failed resume keeps the instance paused with its original port preserved.
     h.profile("a", json!({"fail": "error: broken model"}), json!({}));
-    let bad = done(&s, &s.resume("a", false, StartedBy::Desktop).unwrap());
+    let bad = done(&s, &s.resume("a", StartedBy::Desktop).unwrap());
     assert_eq!(bad.phase, Phase::Failed);
     let i_bad = instance(&s, "a");
     assert_eq!((i_bad.state, i_bad.failure.as_ref().map(|f| f.code)), (State::Failed, Some(Code::ExitedAtStart)));
@@ -330,7 +331,7 @@ fn resume_keeps_same_port_falls_back_when_taken_preserves_pause_on_failure_and_k
 
     // Fix the profile and resume from Desktop: reclaims the exact same port, clears pause, and stays Cli-owned!
     h.profile("a", json!({}), json!({}));
-    let ok = done(&s, &s.resume("a", false, StartedBy::Desktop).unwrap());
+    let ok = done(&s, &s.resume("a", StartedBy::Desktop).unwrap());
     assert_eq!((ok.kind, ok.phase), (Kind::Resume, Phase::Done));
     let a1 = instance(&s, "a");
     assert_eq!((a1.state, a1.port, a1.pause, a1.started_by), (State::Serving, Some(a_port), None, StartedBy::Cli));
@@ -345,7 +346,7 @@ fn resume_keeps_same_port_falls_back_when_taken_preserves_pause_on_failure_and_k
     let mut theirs = Theirs::start(a_port, &h.dir.path().join("a.gguf"));
     until("theirs took a_port", S5, || TcpStream::connect(("127.0.0.1", a_port)).is_ok());
 
-    let moved = done(&s, &s.resume("a", true, StartedBy::Cli).unwrap());
+    let moved = done(&s, &s.resume("a", StartedBy::Cli).unwrap());
     assert_eq!(moved.phase, Phase::Done, "{:?}", moved.error);
     let a2 = instance(&s, "a");
     assert_eq!((a2.state, a2.pause), (State::Serving, None));
@@ -392,13 +393,19 @@ fn crash_during_drain_and_cli_socket_commands_work_end_to_end() {
     assert_eq!((code, &v["result"]["kind"], &v["result"]["phase"]), (0, &json!("pause"), &json!("done")));
     let human = String::from_utf8(guard::command(h.dir.path(), DOJO_RUNNER).args(["list"]).output().unwrap().stdout).unwrap();
     assert!(human.contains("PAUSED"), "{human}");
+    let (_, paused) = run_cli(&["list"]);
+    let release = &paused["result"]["instances"][0]["pause"]["release"];
+    assert_eq!(release["result"], "process_gone");
+    assert!(release["ram_available_before_bytes"].is_null());
+    assert!(release["gpu_used_before_bytes"].is_null());
 
     let (code, refused) = run_cli(&["start", "c"]);
     assert_eq!((code, &refused["error"]["code"]), (1, &json!("instance_paused")));
 
-    // Socket-level `instance.resume` with `force: true` brings `c` back on the exact same port.
+    // Socket-level `instance.resume` brings `c` back on the exact same port.
     let mut client = Client::find(&h.paths).unwrap().unwrap();
-    let res_op = client.ask("instance.resume", json!({"instance_id": "c", "force": true})).unwrap().unwrap();
+    assert!(client.ask("instance.resume", json!({"instance_id": "c", "force": true})).unwrap().is_err());
+    let res_op = client.ask("instance.resume", json!({"instance_id": "c"})).unwrap().unwrap();
     let done_op = client.ask("operation.get", json!({"operation_id": res_op["operation_id"], "wait": true})).unwrap().unwrap();
     assert_eq!(done_op["phase"], json!("done"));
     let (_, list2) = run_cli(&["list"]);
@@ -424,7 +431,7 @@ fn orphan_pause_and_killed_supervisor_mid_drain_and_cli_usage_checks() {
     assert!(!alive(orp_pid));
     let paused_orp = instance(&second, "orp");
     assert_eq!((paused_orp.state, paused_orp.pause.as_ref().and_then(|p| p.port)), (State::Stopped, Some(orp_port)));
-    assert_eq!(done(&second, &second.resume("orp", false, StartedBy::Cli).unwrap()).phase, Phase::Done);
+    assert_eq!(done(&second, &second.resume("orp", StartedBy::Cli).unwrap()).phase, Phase::Done);
     let resumed_orp = instance(&second, "orp");
     assert_eq!((resumed_orp.state, resumed_orp.port, resumed_orp.pause), (State::Serving, Some(orp_port), None));
     assert_ne!(resumed_orp.pid, Some(orp_pid));

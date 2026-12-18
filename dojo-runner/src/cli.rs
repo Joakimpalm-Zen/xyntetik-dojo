@@ -19,7 +19,7 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   stop NAME [--now] [--drain-timeout S] [--no-wait]
   restart NAME [--now] [--drain-timeout S] [--no-wait]
   pause NAME [--now] [--no-wait]
-  resume NAME [--force] [--no-wait]
+  resume NAME [--no-wait]
   remove NAME                    take a stopped instance off the list, with its logs
   logs NAME [--lines N] [--follow]
   watch                          everything that changes, until you stop it
@@ -61,7 +61,7 @@ impl Args {
         while let Some(w) = all.next() {
             match w.as_str() {
                 "--json" => a.json = true,
-                "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" | "--force" => a.flags.push(w),
+                "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" => a.flags.push(w),
                 "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" => {
                     let v = all.next().ok_or(format!("{w} needs a value"))?;
                     a.values.push((w, v));
@@ -115,8 +115,8 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
             Ok(("instance.pause", json!({"instance_id": name, "when": when}), wait))
         }
         ["resume", name] => {
-            a.only(&["--force", "--no-wait"])?;
-            Ok(("instance.resume", json!({"instance_id": name, "force": a.has("--force")}), wait))
+            a.only(&["--no-wait"])?;
+            Ok(("instance.resume", json!({"instance_id": name}), wait))
         }
         ["remove", name] => a.only(&[]).map(|_| ("instance.remove", json!({"instance_id": name}), false)),
         ["logs", name] => {
@@ -477,6 +477,12 @@ fn supervise(paths: Paths) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_refuses_an_unsupported_fit_override() {
+        let parsed = super::Args::parse(["resume", "local", "--force"].into_iter().map(String::from));
+        assert!(parsed.and_then(|a| super::request(&a)).is_err());
+    }
 
     #[test]
     fn the_list_says_why_an_instance_has_another_owner() {

@@ -87,6 +87,26 @@ dojo runner stop coding
 
 Use `dojo runner profile list` to see saved profiles. For example, `dojo runner profile set local server.kv=q8` updates the next start. Use `dojo runner profile show local > local.json` before editing the whole file. Keep its revision when saving again. If another client saved first, the controller refuses the older revision. Remove unused profiles with `dojo runner profile delete local`.
 
+#### Sharing a local server
+
+Use the controller to assign a profile or attached endpoint to a role. For example, after saving the profile above, run these commands to share it.
+
+```sh
+dojo runner role set primary --profile local
+dojo runner role default deshi helper
+dojo runner role resolve deshi
+```
+
+By default both Pi and Deshi use Primary. Helper uses Primary until you give it its own target, for example with `dojo runner role set helper --endpoint NAME`. Use `dojo runner role list` to see the choices. Changing a role leaves existing connections alone.
+
+Resolving a role from the command line can start the selected profile. Clients asking at the same time share one start. When the result includes a `wait` ID, run `dojo runner op ID --wait` and resolve again for the address. An attached endpoint must already be running. The desktop tab displays these settings. Pane launchers still use their existing connection settings.
+
+#### Pausing an instance
+
+Use `dojo runner pause coding --no-wait` to block new role connections, wait for the instance to go quiet and stop its process. The pause survives a supervisor restart. Check progress with `dojo runner op ID` or cancel the pause with `dojo runner cancel ID` before stopping begins. Use `--now` only if you intend to interrupt active work.
+
+Status shows whether memory release could be measured. Use `dojo runner resume coding` to reload the profile. The controller tries the previous port first. If that port is in use, check the new address before reconnecting. A failed reload leaves the instance paused.
+
 A normal stop waits for work in progress. A server you attach with `dojo runner endpoint add` stays under its original owner's control. The local supervisor keeps its files in `~/.dojo/runner-control`. Existing Runner panes, including those on SSH hosts, keep their current setup.
 
 ### macOS

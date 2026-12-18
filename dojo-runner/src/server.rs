@@ -450,8 +450,6 @@ struct PauseInstance {
 #[serde(deny_unknown_fields)]
 struct ResumeInstance {
     instance_id: String,
-    #[serde(default)]
-    force: bool,
 }
 
 #[derive(Deserialize)]
@@ -541,7 +539,7 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy) -> Result
         }
         "instance.resume" => {
             let p: ResumeInstance = params(v)?;
-            Ok(json!(sup.resume(&p.instance_id, p.force, by)?))
+            Ok(json!(sup.resume(&p.instance_id, by)?))
         }
         "instance.remove" => sup.remove(&params::<Remove>(v)?.instance_id).map(|_| json!({})),
         "operation.get" => {

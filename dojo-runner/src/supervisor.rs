@@ -170,7 +170,10 @@ pub struct Outside {
 
 impl Outside {
     pub fn real() -> Self {
-        Self { runner: Source::shipped(), around: std::env::vars_os().collect(), memory: MemoryProbe::real() }
+        // The socket tests run this binary in a guarded test home. They must use
+        // the same stand-in as the in-process tests, even on a machine with a GPU.
+        let memory = if std::env::var_os("DOJO_RUNNER_TEST").is_some() { MemoryProbe::none() } else { MemoryProbe::real() };
+        Self { runner: Source::shipped(), around: std::env::vars_os().collect(), memory }
     }
 }
 
@@ -569,6 +572,12 @@ pub enum Told {
     Removed(Topic, String),
 }
 
+fn alternate_name(profile: &str, suffix: u64) -> String {
+    // A non-hex digit keeps e.g. i-abc from producing another reserved id on every try.
+    let end = format!("-r{suffix}");
+    format!("{}{end}", &profile[..profile.len().min(64 - end.len())])
+}
+
 /// A name that somebody gives. One that looks like an id is nobody's: a stop of the one would reach the other.
 fn check_name(name: &str) -> Result<(), ApiError> {
     if !plain_name(name) {
@@ -612,7 +621,7 @@ fn paused_error(name: &str, pause: &Pause, what: &str) -> ApiError {
 }
 
 fn format_gib(bytes: u64) -> String {
-    format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
 }
 
 fn judge_release(before: &MemoryReading, after: &MemoryReading) -> Release {
@@ -649,7 +658,7 @@ fn judge_release(before: &MemoryReading, after: &MemoryReading) -> Release {
     {
         let gained = a_ram.saturating_sub(b_ram);
         let (result, message) = if u128::from(gained) * 5 >= u128::from(fp) * 4 {
-            (ReleaseResult::Confirmed, format!("{} of GPU memory released", format_gib(gained)))
+            (ReleaseResult::Confirmed, format!("{} of unified memory released", format_gib(gained)))
         } else {
             (ReleaseResult::NotConfirmed, format!("Runner has stopped, and available memory rose by {}", format_gib(gained)))
         };
@@ -1222,7 +1231,7 @@ impl Supervisor {
     }
 
     /// End a pause by starting the instance with its profile on the same port when free, or another managed port when taken.
-    pub fn resume(self: &Arc<Self>, who: &str, _force: bool, by: StartedBy) -> Result<Operation, ApiError> {
+    pub fn resume(self: &Arc<Self>, who: &str, by: StartedBy) -> Result<Operation, ApiError> {
         let mut st = self.lock();
         st.open()?;
         let at = st.find(who)?;
@@ -2290,8 +2299,7 @@ impl Supervisor {
             let mut name = profile.clone();
             let mut suffix = 2u64;
             while check_name(&name).is_err() || st.instances.named(&name).is_some() || st.endpoints.iter().any(|e| e.name == name) {
-                let end = format!("-{suffix}");
-                name = format!("{}{end}", &profile[..profile.len().min(64 - end.len())]);
+                name = alternate_name(&profile, suffix);
                 suffix += 1;
             }
             name
@@ -2719,6 +2727,16 @@ fn parse_url(url: &str) -> Result<SocketAddr, ApiError> {
 mod tests {
     use super::*;
     use std::process::Stdio;
+
+    #[test]
+    fn alternate_names_cannot_look_like_reserved_ids() {
+        for profile in ["i-abc", "op-f", "e-192", "h-abc", &"a".repeat(64)] {
+            for n in [2, 10, u64::MAX] {
+                let name = alternate_name(profile, n);
+                assert!(check_name(&name).is_ok(), "{name}");
+            }
+        }
+    }
 
     #[test]
     fn an_end_is_named_by_what_is_known() {
