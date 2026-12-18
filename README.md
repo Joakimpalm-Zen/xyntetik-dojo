@@ -117,7 +117,7 @@ dojo runner logs coding --lines 20
 dojo runner stop coding
 ```
 
-Use `dojo runner profile list` to see saved profiles. For example, `dojo runner profile set local server.kv=q8` updates the next start. Use `dojo runner profile show local > local.json` before editing the whole file. Keep its revision when saving again. If another client saved first, the controller refuses the older revision. Remove unused profiles with `dojo runner profile delete local`.
+Use `dojo runner profile list` to see saved profiles. Check a saved profile with `dojo runner profile options local`. For automatic context, the loaded settings show the size chosen at startup. The model signature line reports Runner’s signature check separately from the file digest. For example, `dojo runner profile set local server.kv=q8` updates the next start. Use `dojo runner profile show local > local.json` before editing the whole file. Keep its revision when saving again. If another client saved first, the controller refuses the older revision. Remove unused profiles with `dojo runner profile delete local`.
 
 #### Sharing a local server
 

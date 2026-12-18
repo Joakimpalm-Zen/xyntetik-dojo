@@ -39,6 +39,18 @@ import Testing
         }
     }
 
+    @Test func aSignatureAndAReportedDigestAreDifferentChecks() throws {
+        for (check, label) in [("signed", "Verified by Runner"), ("signature_unverified", "Not verified"),
+                               ("none", "No check reported"), ("other", "Not available")] {
+            let rows = try view("""
+                {"asked":{"context":4096,"context_mode":"auto"},"effective":{"context":4096,"provenance":"done"},
+                 "artifact":{"check":"\(check)","sha256_state":"hashing"}}
+                """)
+            #expect(rows.contains { $0.title == "Model signature · " + label })
+            #expect(rows.first { $0.title == "Context" }?.comparison?.requested == "Auto (4096)")
+        }
+    }
+
     @Test func pendingDeviceDetailsDoNotHideCapabilities() throws {
         let rows = try view(#"""
         {"effective":{"provenance":"pending","context":8192,"gpu_layers":null,
