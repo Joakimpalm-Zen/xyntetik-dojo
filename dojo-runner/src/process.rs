@@ -129,7 +129,7 @@ pub fn output_within(mut command: Command, timeout: Duration) -> Result<(Ended, 
             Ok(None) if Instant::now() >= until => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{what} did not answer within {} s", timeout.as_secs()));
+                return Err(format!("{what} did not answer within {} s", timeout.as_secs_f64()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(e) => {
