@@ -1078,7 +1078,7 @@ final class SelfTest {
         }) {}
         // The completed mirror replaced Show closed; there a header counts what is closed
         step("nothing closed: the header is not in the mirror", { [self] in
-            !model.rows.contains { $0.item.id == top } ? nil : "it is listed"
+            !model.rows.contains { $0.id == top } ? nil : "it is listed"
         }) { self.model.sidebar = .completed("T") }
         step("in the mirror a header counts the closed below it", { [self] in
             model.counterText(top) == "1" ? nil : "got \(model.counterText(top) ?? "nil")"
@@ -1086,7 +1086,7 @@ final class SelfTest {
             model.perform { try $0.setStatus(children[1], .done) }
         }
         step("the mirror shows the closed child and the open header above it", { [self] in
-            let ids = model.rows.map(\.item.id)
+            let ids = model.rows.map(\.id)
             guard ids.contains(top), ids.contains(children[1]) else { return "rows \(ids)" }
             return ids.contains(children[0]) || ids.contains(children[2]) ? "an open sibling is listed: \(ids)" : nil
         }) { self.model.expanded.insert(top) }
@@ -1682,6 +1682,14 @@ final class SelfTest {
             beginMeasure()
             model.undo()
             awaited = { [self] in item("K1")?.hold == nil }
+        }
+        step("a jump draws a distant card", { [self] in
+            model.lastJumpDrawn == model.rows.last?.id ? nil : "the last card never drew"
+        }) { [self] in
+            guard let target = model.rows.last?.id else { throw SelfTestProblem("no row to jump to") }
+            model.lastJumpDrawn = nil
+            model.jump(to: target)
+            awaited = { [self] in model.lastJumpDrawn == target }
         }
         step("the pauses are said", noMessage) { [self] in
             // Working the rows out, by itself: the window asks for them at every drawing.

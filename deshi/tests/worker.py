@@ -27,11 +27,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send(self, value, sse=False):
+    def send(self, value, sse=False, status=200):
         data = json.dumps(value)
         if sse:
             data = f'data: {data}\n\ndata: [DONE]\n\n'
-        self.send_response(200)
+        self.send_response(status)
         self.send_header('Content-Type', 'text/event-stream' if sse else 'application/json')
         self.end_headers()
         self.wfile.write(data.encode())
@@ -59,6 +59,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if result is None:
                 self.send_error(400, 'context length exceeded')
+            elif 'error' in result:
+                self.send(result, status=400)
             else:
                 self.send(result, body.get('stream', True))
         else:
@@ -204,6 +206,27 @@ class Worker(unittest.TestCase):
                            input=json.dumps(dict(command, id='request')) + '\n',
                            capture_output=True, text=True, timeout=10)
         return next(v for v in map(json.loads, p.stdout.splitlines()) if v.get('id') == 'request')
+
+    def test_loop_guard_without_a_reasoning_channel(self):
+        refusal = dict(code='unsupported_parameter', param='loop_guard', type='invalid_request_error',
+                       message='loop_guard watches the reasoning channel; this model declares none. '
+                               'Set loop_guard_everywhere to watch the whole turn')
+        self.play(dict(error=refusal), reply('answered'))
+        result = self.prompt()
+        self.assertEqual(len(self.requests), 2, result.stderr)
+        first, second = self.requests
+        self.assertTrue(first['loop_guard'])
+        self.assertEqual(second, {k: v for k, v in first.items() if k != 'loop_guard'})
+        self.assertIn('answered', result.stdout)
+        for change in (dict(param='reasoning_budget'), dict(code='invalid_value'), dict(message='other refusal')):
+            self.requests.clear()
+            self.play(dict(error=dict(refusal, **change)))
+            self.prompt()
+            self.assertEqual(len(self.requests), 1)
+        self.requests.clear()
+        self.play(dict(error=refusal), dict(error=refusal))
+        self.prompt()
+        self.assertEqual(len(self.requests), 2)
 
     def test_summary_restart_and_sampling(self):
         self.prompt('OLD-MARKER')

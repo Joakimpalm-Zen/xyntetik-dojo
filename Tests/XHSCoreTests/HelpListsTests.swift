@@ -28,12 +28,16 @@ import Testing
 
     /// As before: what the shell prints is what is asked about, and no answer in time is a no.
     @Test func itAnswersAsBefore() async {
+        await #expect(processExitsWith: .success) { await HelpListsTests().answersApart() }
+    }
+
+    func answersApart() async {
         #expect(await Launcher.helpLists("--session-id", command: "printf '%s\\n' --session-id", loginShell: "/bin/sh",
                                          timeout: wellBeforeTheProgramWouldEnd))
         #expect(!(await Launcher.helpLists("--session-id", command: "echo nothing of the kind", loginShell: "/bin/sh")))
-        let start = Date()
+        let start = DispatchTime.now()
         #expect(!(await Launcher.helpLists("late", command: "sleep 30; echo late", loginShell: "/bin/sh", timeout: 1)))
-        #expect(Date().timeIntervalSince(start) < wellBeforeTheProgramWouldEnd, "the time limit still holds")
+        #expect(DispatchTime.now() < start + wellBeforeTheProgramWouldEnd, "the time limit still holds")
     }
 
     /// The shell gets this process's environment, as it did. In a process of its own, where the variable
@@ -76,25 +80,35 @@ import Testing
     /// shell alone ended neither a shell that ignores it, as an interactive one does, nor a program the shell
     /// left behind holding its output, which kept the pipe, the thread reading it and the shell's exit for as
     /// long as it ran. Each shell writes its own pid and the program's; both must be gone, the shell reaped.
-    @Test func atTheTimeLimitTheShellAndWhatItStartedAreGone() async throws {
+    @Test func atTheTimeLimitTheShellAndWhatItStartedAreGone() async {
+        await #expect(processExitsWith: .success) { try await HelpListsTests().shellDeadlineApart() }
+    }
+
+    func shellDeadlineApart() async throws {
         let folder = fixtureDirectory.appendingPathComponent("helplists-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        // The real login shell is exercised above. Here both processes must
+        // exist before the one second limit. Reading login profiles can
+        // consume that second before the command writes either number.
+        let shell = folder.appendingPathComponent("shell")
+        try TestProgram.writeScript("#!/bin/sh\nexec /bin/sh -i -c \"$4\"\n", to: shell)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shell.path)
         let ways = ["ignores": #"trap "" TERM; echo $$ >> PIDS; sleep 30 & echo $! >> PIDS; wait"#,
                     "left": #"echo $$ >> PIDS; sleep 30 & echo $! >> PIDS"#]
         for (way, script) in ways {
             let pids = folder.appendingPathComponent(way).path
-            let start = Date()
+            let start = DispatchTime.now()
             #expect(!(await Launcher.helpLists("never", command: script.replacingOccurrences(of: "PIDS", with: Shell.quote(pids)),
-                                               loginShell: "/bin/sh", timeout: 1)), "\(way)")
-            #expect(Date().timeIntervalSince(start) < wellBeforeTheProgramWouldEnd, "\(way)")
+                                               loginShell: shell.path, timeout: 1)), "\(way)")
+            #expect(DispatchTime.now() < start + wellBeforeTheProgramWouldEnd, "\(way)")
             let written = (try? String(contentsOfFile: pids, encoding: .utf8)) ?? ""
             let started = written.split(separator: "\n").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
             #expect(started.count == 2, "\(way): \(written.debugDescription)")
             // gone: no process has the pid, not even a zombie, which still answers kill(pid, 0)
             func gone(_ pid: pid_t) -> Bool { kill(pid, 0) == -1 && errno == ESRCH }
-            let until = Date().addingTimeInterval(5)
-            while Date() < until, !started.allSatisfy(gone) { try await Task.sleep(nanoseconds: 50_000_000) }
+            let until = DispatchTime.now() + 5
+            while DispatchTime.now() < until, !started.allSatisfy(gone) { try await Task.sleep(nanoseconds: 50_000_000) }
             #expect(started.allSatisfy(gone), "\(way): \(started.map { "\($0) \(gone($0) ? "gone" : "still there")" })")
             for pid in started where !gone(pid) { kill(pid, SIGKILL) }
         }

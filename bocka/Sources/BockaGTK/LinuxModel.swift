@@ -1501,8 +1501,7 @@ final class LinuxModel {
     func release(_ id: String) { perform { try $0.release(id) } }
 
     func queuePlace(_ id: String) -> (place: Int, of: Int)? {
-        let queue = store.priorityQueue()
-        return queue.firstIndex { $0.id == id }.map { ($0 + 1, queue.count) }
+        lists.queuePlace(id)
     }
 
     func setQueued(_ id: String, _ queued: Bool) {

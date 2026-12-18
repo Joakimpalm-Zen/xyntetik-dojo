@@ -17,6 +17,13 @@ import Testing
         }
     }
 
+    @Test func aWideSubtreeKeepsBreadthFirstOrderAndVisitsEachItemOnce() {
+        let children = (1...4000).map { item("H\($0)", "H", rank: $0) }
+        let store = Store(items: [item("H", "last"), item("last", "H1")] + children)
+        let rows = store.subtree(of: "H")
+        #expect(rows.map(\.id) == ["H"] + children.map(\.id) + ["last"])
+    }
+
     @Test func aPlanOfEveryKindOfBranchIsListedAsBefore() {
         same(Store(items: [
             item("R", nil),

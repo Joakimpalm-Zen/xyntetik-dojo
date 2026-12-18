@@ -738,6 +738,24 @@ impl RunnerClient {
                     },
                     None => resp.text().await.unwrap_or_default(),
                 };
+                // Runner refuses this option before generation on models with no
+                // reasoning channel. Try once without it. Never widen the guard
+                // to visible output or replay a stream that has begun.
+                if status == reqwest::StatusCode::BAD_REQUEST
+                    && req.is_runner
+                    && body.get("loop_guard").is_some()
+                    && let Ok(error) = serde_json::from_str::<Value>(&err_body)
+                    && error["error"]["code"] == "unsupported_parameter"
+                    && error["error"]["param"] == "loop_guard"
+                    && error["error"]["message"].as_str().is_some_and(|message| {
+                        message.starts_with(
+                            "loop_guard watches the reasoning channel; this model declares none.",
+                        )
+                    })
+                {
+                    body.as_object_mut().unwrap().remove("loop_guard");
+                    continue;
+                }
                 let retryable = status.is_server_error()
                     || status == reqwest::StatusCode::TOO_MANY_REQUESTS
                     || status == reqwest::StatusCode::REQUEST_TIMEOUT;

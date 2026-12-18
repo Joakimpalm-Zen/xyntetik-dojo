@@ -398,12 +398,14 @@ public struct Store {
         guard let root = byID[id] else { return [] }
         var found = [root]
         var seen: Set<String> = [id]
-        var queue = children(of: id)
-        while !queue.isEmpty {
-            let next = queue.removeFirst()
-            guard seen.insert(next.id).inserted else { continue }
-            found.append(next)
-            queue += children(of: next.id)
+        // The result is also the queue. Removing its first element for
+        // every visit would shift thousands of items on wide projects.
+        var index = 0
+        while index < found.count {
+            for child in children(of: found[index].id) where seen.insert(child.id).inserted {
+                found.append(child)
+            }
+            index += 1
         }
         return found
     }
