@@ -1310,6 +1310,7 @@ void bocka_watcher_free(BockaWatcher *w) {
 typedef struct {
     void *ctx;
     BockaRowFn build;
+    int outline;
     BockaFreeFn release;
 } RowFactory;
 
@@ -1320,28 +1321,61 @@ static void rows_free(gpointer data, GClosure *closure) {
     g_free(rows);
 }
 
+// GTK binds hundreds of list items ahead of the visible ones. Reserve
+// the height of the single line and its padding. Create the controls
+// only when GTK maps the row. The snapshot stays fixed until unbind.
+static gboolean fill_outline(gpointer data) {
+    GtkWidget *box = data;
+    RowFactory *rows = g_object_get_data(G_OBJECT(box), "rows");
+    if (rows && gtk_widget_get_mapped(box) && !gtk_widget_get_first_child(box)) {
+        unsigned position = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(box), "position"));
+        gtk_box_append(GTK_BOX(box), rows->build(rows->ctx, position));
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void map_outline(GtkWidget *box, gpointer data) {
+    (void)data;
+    // At first even the offscreen rows map, until the first allocation.
+    if (!gtk_widget_get_first_child(box))
+        g_idle_add_full(G_PRIORITY_HIGH_IDLE + 30, fill_outline, g_object_ref(box), g_object_unref);
+}
+
 static void bind_row(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data) {
     (void)factory;
     RowFactory *rows = data;
     gtk_list_item_set_activatable(item, FALSE);
     gtk_list_item_set_selectable(item, FALSE);
-    gtk_list_item_set_child(item, rows->build(rows->ctx, gtk_list_item_get_position(item)));
+    unsigned position = gtk_list_item_get_position(item);
+    if (rows->outline) {
+        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_set_size_request(box, 1, 34);
+        g_object_set_data(G_OBJECT(box), "position", GUINT_TO_POINTER(position));
+        g_object_set_data(G_OBJECT(box), "rows", rows);
+        g_signal_connect(box, "map", G_CALLBACK(map_outline), NULL);
+        gtk_list_item_set_child(item, box);
+    } else {
+        gtk_list_item_set_child(item, rows->build(rows->ctx, position));
+    }
 }
 
 static void unbind_row(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data) {
     (void)factory;
     (void)data;
+    // A queued fill may still hold the box after its factory is gone.
+    GtkWidget *child = gtk_list_item_get_child(item);
+    if (child) g_object_set_data(G_OBJECT(child), "rows", NULL);
     gtk_list_item_set_child(item, NULL);
 }
 
-GtkWidget *bocka_rows(unsigned count, void *ctx, BockaRowFn build, BockaFreeFn release) {
+GtkWidget *bocka_rows(unsigned count, int outline, void *ctx, BockaRowFn build, BockaFreeFn release) {
     const char **places = g_new0(const char *, count + 1);
     for (unsigned i = 0; i < count; ++i) places[i] = "";
     GtkStringList *model = gtk_string_list_new(places);
     g_free(places);
     GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
     RowFactory *rows = g_new(RowFactory, 1);
-    *rows = (RowFactory){ctx, build, release};
+    *rows = (RowFactory){ctx, build, outline, release};
     g_signal_connect_data(factory, "bind", G_CALLBACK(bind_row), rows, rows_free, 0);
     g_signal_connect(factory, "unbind", G_CALLBACK(unbind_row), NULL);
     GtkWidget *view = gtk_list_view_new(GTK_SELECTION_MODEL(gtk_no_selection_new(G_LIST_MODEL(model))), factory);
@@ -1349,10 +1383,21 @@ GtkWidget *bocka_rows(unsigned count, void *ctx, BockaRowFn build, BockaFreeFn r
     return view;
 }
 
-void bocka_show_row(GtkWidget *view, unsigned position) {
+static gboolean scroll_allocated(GtkWidget *view, GdkFrameClock *clock, gpointer data) {
+    (void)clock;
+    GtkAdjustment *adj = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(view));
+    if (!adj || gtk_adjustment_get_page_size(adj) <= 0) return G_SOURCE_CONTINUE;
+    unsigned position = GPOINTER_TO_UINT(data);
 #if GTK_CHECK_VERSION(4, 12, 0)
     gtk_list_view_scroll_to(GTK_LIST_VIEW(view), position, GTK_LIST_SCROLL_NONE, NULL);
 #else
     gtk_widget_activate_action(view, "list.scroll-to-item", "u", position);
 #endif
+    return G_SOURCE_REMOVE;
+}
+
+void bocka_show_row(GtkWidget *view, unsigned position) {
+    // When jumping straight to a project its first allocation may still
+    // be pending. Wait until there is a viewport to scroll.
+    gtk_widget_add_tick_callback(view, scroll_allocated, GUINT_TO_POINTER(position), NULL);
 }

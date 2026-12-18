@@ -16,7 +16,7 @@ typedef int (*BockaDropMotionFn)(void *ctx, double x, double y, int width, int h
 typedef void (*BockaDropFn)(void *ctx, const char *text, double x, double y, int width, int height);
 
 typedef GtkWidget *(*BockaRowFn)(void *ctx, unsigned position);
-GtkWidget *bocka_rows(unsigned count, void *ctx, BockaRowFn build, BockaFreeFn release);
+GtkWidget *bocka_rows(unsigned count, int outline, void *ctx, BockaRowFn build, BockaFreeFn release);
 void bocka_show_row(GtkWidget *view, unsigned position);
 
 // libdispatch main queue <-> GLib main loop bridge

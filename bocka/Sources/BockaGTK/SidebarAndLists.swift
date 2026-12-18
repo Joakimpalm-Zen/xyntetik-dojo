@@ -328,7 +328,7 @@ enum ContentBuilder {
 
         let target = model.scrollTarget.flatMap { id in rows.firstIndex { $0.id == id } }
         if target != nil { model.scrollTarget = nil }
-        return scrollingRows(count: rows.count, target: target, model: model) { index in
+        return scrollingRows(count: rows.count, outline: true, target: target, model: model) { index in
             buildOutlineRow(row: rows[index], model: model)
         }
     }
@@ -340,9 +340,9 @@ enum ContentBuilder {
         init(_ build: @escaping (Int) -> Widget) { self.build = build }
     }
 
-    private static func scrollingRows(count: Int, target: Int? = nil, model: LinuxModel,
+    private static func scrollingRows(count: Int, outline: Bool = false, target: Int? = nil, model: LinuxModel,
                                       build: @escaping (Int) -> Widget) -> Widget {
-        let view = bocka_rows(UInt32(count), Unmanaged.passRetained(Rows(build)).toOpaque(), { ptr, index in
+        let view = bocka_rows(UInt32(count), outline ? 1 : 0, Unmanaged.passRetained(Rows(build)).toOpaque(), { ptr, index in
             Unmanaged<Rows>.fromOpaque(ptr!).takeUnretainedValue().build(Int(index))
         }, { ptr in Unmanaged<Rows>.fromOpaque(ptr!).release() })!
         Gtk.setAllMargins(view, 12)
