@@ -478,6 +478,19 @@ def managing(dojo, env, display, folder, hands, port):
                          "installation progress missing")
                 print("%s: Versions listed the size and checks before the requested install and displayed progress" % NAME)
                 hands.click(place(ours, "runnerManage", "update controls missing"))
+                settings = dict(managed, started_by="desktop", started_at="first", pid=42,
+                                asked=dict(source="profile", context=8192, slots=2, kv="q8", gpu="auto"))
+                reply("status", {}, dict(instances=[settings]))
+                reply("profile.list", {}, dict(profiles=[]))
+                hands.click(place(ours, "runnerSettings", "loaded settings control missing"))
+                loaded = dict(settings, effective=dict(started_at="first", pid=42, context=4096, slots=2,
+                              device="Local GPU", provenance="done"), differences=[dict(field="context",
+                              asked=8192, effective=4096, severity="warning", reason="limited by memory")])
+                reply("status", {}, dict(instances=[loaded]))
+                wait_for(ours, lambda s: "Warning · limited by memory" in s["runnerGroups"] and
+                         "Device · Local GPU" in s["runnerGroups"], "loaded settings or context warning missing")
+                print("%s: Loaded settings showed the device and a context warning" % NAME)
+                hands.click(place(ours, "runnerManage", "update controls missing"))
                 menu(6, dict(profile_id="example"))
                 hands.click(place(ours, "runnerHistory", "recent turns control missing"))
                 probe, _ = server.accept()

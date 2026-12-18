@@ -150,6 +150,7 @@ void dojo_app_runner_meter(DojoApp *app, double runner, double other);
 void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, const char *value);
 const char *dojo_app_runner_value(DojoApp *app, const char *key);
 void dojo_app_runner_action(DojoApp *app, const char *title, int group, int action);
+void dojo_app_runner_comparison(DojoApp *app, const char *label, const char *requested, const char *loaded, int heading);
 void dojo_app_runner_line(DojoApp *app, const char *text, int warns);
 // For a check that drives the real window with clicks and keys (DOJO_SMOKE_DRIVEN). The middle of one
 // of the window's own things, in the coordinates of the window's surface, which are the screen's in

@@ -649,6 +649,24 @@ void dojo_app_runner_clear(DojoApp *app) {
 }
 
 // A row is text and nothing else: no markup is read in it, whatever the control program said.
+void dojo_app_runner_comparison(DojoApp *app, const char *label, const char *requested, const char *loaded, int heading) {
+    if (!app->runner_rows) return;
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_box_set_homogeneous(GTK_BOX(row), TRUE);
+    const char *cells[] = {label, requested, loaded};
+    for (size_t i = 0; i < G_N_ELEMENTS(cells); i++) {
+        GtkWidget *cell = gtk_label_new(cells[i]);
+        gtk_label_set_selectable(GTK_LABEL(cell), TRUE);
+        gtk_label_set_xalign(GTK_LABEL(cell), 0);
+        gtk_label_set_wrap(GTK_LABEL(cell), TRUE);
+        gtk_label_set_wrap_mode(GTK_LABEL(cell), PANGO_WRAP_WORD_CHAR);
+        gtk_widget_set_hexpand(cell, TRUE);
+        if (heading) gtk_widget_add_css_class(cell, "heading");
+        gtk_box_append(GTK_BOX(row), cell);
+    }
+    gtk_box_append(GTK_BOX(app->runner_rows), row);
+}
+
 void dojo_app_runner_line(DojoApp *app, const char *text, int warns) {
     if (!app->runner_rows) return;
     GtkWidget *row = gtk_label_new(text ? text : "");
@@ -761,6 +779,7 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     if (g_str_equal(title, "Review switch")) gtk_widget_add_css_class(button, "runner-switch");
     if (g_str_equal(title, "Review")) gtk_widget_add_css_class(button, "runner-review");
     if (g_str_equal(title, "Switch when they are idle")) gtk_widget_add_css_class(button, "runner-switch-confirm");
+    if (g_str_equal(title, "Loaded settings")) gtk_widget_add_css_class(button, "runner-settings");
     if (g_str_equal(title, "Recent turns")) gtk_widget_add_css_class(button, "runner-history");
     if (g_str_equal(title, "Details")) gtk_widget_add_css_class(button, "runner-details");
     if (g_str_equal(title, "Versions")) gtk_widget_add_css_class(button, "runner-versions");
@@ -798,6 +817,7 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "runnerSwitch") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-switch");
     else if (g_strcmp0(what, "runnerReview") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-review");
     else if (g_strcmp0(what, "runnerSwitchConfirm") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-switch-confirm");
+    else if (g_strcmp0(what, "runnerSettings") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-settings");
     else if (g_strcmp0(what, "runnerHistory") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-history");
     else if (g_strcmp0(what, "runnerDetails") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-details");
     else if (g_strcmp0(what, "runnerVersions") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-versions");
