@@ -548,6 +548,45 @@ import Testing
         #expect(receipt.row().actions.first?.params["path"] == receipt.path)
     }
 
+    @Test func advancedProfileSettingsSurviveEditingAndCanBeCleared() throws {
+        let form = RunnerProfileForm(path: "/tmp/example.gguf")
+        var input = ["id": "test", "context": "auto", "server.cpu_moe": "auto",
+                     "server.reasoning.budget_tokens": "0", "server.reasoning.temperature": "0.75",
+                     "server.reasoning.loop_guard": "yes", "server.draft.source": "lookup",
+                     "server.draft.k": "8", "server.lora.path": "/tmp/style.gguf",
+                     "server.lora.scale": "0.5", "limits.reserve_vram_pct": "15", "limits.vram_priority": "-7",
+                     "trust.require_signed": "yes", "trust.public_key": "/tmp/key.pem",
+                     "request_defaults.enable_thinking": "no", "request_defaults.confirm_below": "0.3"]
+        func profile(_ data: Data) throws -> [String: Any] {
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return try #require(body["profile"] as? [String: Any])
+        }
+        var doc = try profile(form.request(input))
+        let server = try #require(doc["server"] as? [String: Any])
+        #expect(server["context"] as? [String: String] == ["mode": "auto"])
+        #expect(server["cpu_moe"] as? String == "auto")
+        #expect((server["reasoning"] as? [String: Any])?["budget_tokens"] as? Int == 0)
+        #expect((doc["request_defaults"] as? [String: Any])?["enable_thinking"] as? Bool == false)
+        doc["revision"] = 9
+        let edit = try RunnerProfileForm(document: JSONSerialization.data(withJSONObject: doc))
+        let roundTrip = try JSONSerialization.data(withJSONObject: profile(edit.request()), options: .sortedKeys)
+        let expected = try JSONSerialization.data(withJSONObject: doc, options: .sortedKeys)
+        #expect(String(decoding: roundTrip, as: UTF8.self) == String(decoding: expected, as: UTF8.self))
+        let changed = try profile(edit.request(["server.lora.path": "", "server.lora.scale": ""]))
+        #expect((changed["server"] as? [String: Any])?["lora"] == nil)
+        for (key, bad) in [("slots", "17"), ("gpu", "0"), ("limits.reserve_vram_pct", "101"),
+                           ("server.reasoning.temperature", "nan"), ("server.draft.k", "16"),
+                           ("trust.public_key", ""), ("server.lora.path", "relative")] {
+            var invalid = input
+            invalid[key] = bad
+            #expect(throws: RunnerProfileForm.Invalid.self) { try form.request(invalid) }
+        }
+        input = ["id": "alt", "gpu": "off", "adapter0": "style=/tmp/with space.gguf"]
+        let alt = try profile(form.request(input))
+        let values = try #require(alt["server"] as? [String: Any])
+        #expect(values["adapters"] as? [[String: String]] == [["name": "style", "path": "/tmp/with space.gguf"]])
+    }
+
     @Test func profileEditsKeepOtherFieldsAndRequireTheDisplayedRevision() throws {
         let doc = Data(#"{"schema":"dojo.runner.profile.v1","profile_id":"code","revision":4,"model":{"path":"/tmp/my model.gguf","source":"local"},"min_runner":"1.0.0","server":{"slots":1,"kv":"f16","context":{"mode":"fixed","tokens":4096}}}"#.utf8)
         let form = try RunnerProfileForm(document: doc)
