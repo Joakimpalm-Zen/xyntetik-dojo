@@ -218,6 +218,8 @@ final class AppModel: NSObject, ObservableObject {
         lastPanes = SavedPanes.load(state.panesFile)
         // D21.2: one line per bus operation, in the app's own folder (a smoke's/test's is an isolated one).
         bus.record = BusRecord(directory: state.auditFolder)
+        runnerRoles.sessionForReview = { [weak self] binding in self?.bus.sessionId(binding.name) }
+        runnerRoles.reopen = { [weak self] binding, next in self?.moveSession(binding, to: next) ?? false }
         bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
         bus.onChange = { [weak self] in
             guard let self else { return }
@@ -587,6 +589,34 @@ final class AppModel: NSObject, ObservableObject {
         Task { await launch(view, kind: kind, host: host, token: token, directory: directory, unrestricted: unrestricted, unattended: unattended, saved: session, reopened: reopened) }
         give(keys: view)
         return nil
+    }
+
+    private func moveSession(_ binding: RunnerRoles.Binding, to target: RunnerRoles.Target) -> Bool {
+        guard let item = items.first(where: { $0.runnerPaneID == binding.id }), item.name == binding.name,
+              item.runnerTarget == binding.target, let session = bus.sessionId(item.name),
+              tokens[item.name] != nil, bus.beginRunnerChange(item.name, session: session) else { return false }
+        let terminal = item.view
+        let previous = terminal.onExit
+        terminal.onExit = { [weak self, weak terminal] _ in
+            guard let self, let terminal, let index = self.items.firstIndex(where: { $0.view === terminal }) else { return }
+            terminal.onExit = previous
+            let current = self.items[index]
+            guard let token = self.tokens[current.name] else {
+                self.bus.finishRunnerChange(current.name)
+                self.bus.setState(current.name, .exited)
+                return
+            }
+            self.items[index].runnerTarget = target
+            self.bus.setModel(current.name, target.role.capitalized + " · " + target.model)
+            self.bus.finishRunnerChange(current.name)
+            let plan = Launcher.plan(kind: current.kind, paneName: current.name, host: nil, port: self.port,
+                                     token: token, runnerModel: target.model, loginShell: self.loginShell,
+                                     directory: current.directory, unrestricted: current.unrestricted, unattended: current.unattended,
+                                     session: session, runnerURL: target.url, runnerRole: target.role, issue: current.issue)
+            self.start(terminal, plan)
+        }
+        terminal.terminate()
+        return true
     }
 
     private func launch(_ view: TerminalPane, kind: HarnessKind, host: String, token: String, directory: String, unrestricted: Bool, unattended: Bool,

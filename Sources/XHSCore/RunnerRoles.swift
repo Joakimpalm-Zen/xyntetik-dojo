@@ -46,6 +46,12 @@ public final class RunnerRoles {
     private let record: URL?
     private var connection: RunnerConnection?
     private var generation = 0
+    /// Called only on the main actor after a second, matching resolution.
+    public var reopen: ((Binding, Target) -> Bool)?
+    /// The local session ID stays in the window. It is never part of a role lookup.
+    public var sessionForReview: ((Binding) -> String?)?
+    private var proposed: (Binding, Target, UInt64?, String)?
+    private var usage: [String: UInt64] = [:]
     private var registrations: [String: Binding] = [:]
 
     public init(program: URL? = RunnerControl.ownProgram(), home: String? = ProcessInfo.processInfo.environment["HOME"]) {
@@ -103,6 +109,10 @@ public final class RunnerRoles {
             if let problem { rows.insert(Group(problem), at: 0) }
             return rows
         }
+        if let action, action.op == "preview" || action.op == "move" {
+            return await reconnect(action)
+        }
+        proposed = nil
         if action?.op == "newProfile" { return editor(RunnerProfileForm(path: action?.params["path"] ?? "")) }
         guard let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
             return [Group("The local controller is unavailable.")]
@@ -154,7 +164,7 @@ public final class RunnerRoles {
             wire = client
             let status = try await client.ask("status", [:])
             let list = try await client.ask("profile.list", [:])
-            return receipt + Self.controls(status, profiles: list.profiles ?? [])
+            return receipt + Self.controls(status, profiles: list.profiles ?? []) + reconnectRows()
         } catch {
             if let invalid = error as? RunnerProfileForm.Invalid {
                 if let form { return editor(form, problem: invalid.message) }
@@ -299,6 +309,76 @@ public final class RunnerRoles {
         }
     }
 
+    private func reconnectRows() -> [Group] {
+        guard reopen != nil else { return [] }
+        return registrations.values.sorted { $0.name < $1.name }.map { pane in
+            let current = pane.target.role.capitalized + " · " + RunnerControl.shown(pane.target.model)
+            let label = RunnerControl.shown(pane.name) + " · " + current
+            return Group(label, [Control("Review reconnect", "preview", ["id": pane.id])])
+        }
+    }
+
+    static func changeNote(from pane: Binding, to next: Target, used: UInt64?) -> String {
+        var lines = [RunnerControl.shown(pane.name) + " · " + RunnerControl.shown(pane.target.model) +
+                     " to " + next.role.capitalized + " · " + RunnerControl.shown(next.model)]
+        if pane.target.model != next.model { lines.append("The next turn reads the session again.") }
+        if let size = next.context {
+            if let used, used > UInt64(max(0, size)) {
+                lines.append("Last turn used \(used) tokens. The new limit is \(size). The session needs compaction.")
+            } else if let previous = pane.target.context, previous > size {
+                lines.append("Context drops from \(previous) to \(size) tokens. The session may need compaction.")
+            } else { lines.append("Context: \(size) tokens.") }
+        } else { lines.append("Context limit unknown.") }
+        if used == nil { lines.append("Session size unknown.") }
+        if next.tools == nil { lines.append("Tool support unknown.") }
+        lines.append("Reopen the same session when idle?")
+        return lines.joined(separator: " ")
+    }
+
+    private func reconnect(_ action: Control) async -> [Group] {
+        let saved = proposed
+        proposed = nil
+        guard let id = action.params["id"], let pane = registrations[id], let reopen else {
+            return [Group("This pane is no longer connected.")]
+        }
+        guard let session = sessionForReview?(pane), !session.isEmpty else {
+            return [Group("The pane needs a saved session before it can move.")] + reconnectRows()
+        }
+        if action.op == "move" {
+            while let current = registrations[id], current.busy, current.target == pane.target, current.name == pane.name,
+                  sessionForReview?(current) == session {
+                do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return [] }
+            }
+            guard !Task.isCancelled, registrations[id]?.target == pane.target, sessionForReview?(pane) == session else { return [Group("The pane changed. Review it again.")] }
+        }
+        let choice = await resolve(pane.kind, stillOpen: { self.registrations[id]?.target == pane.target }, loading: { _ in })
+        guard let current = registrations[id], current.target == pane.target, current.name == pane.name,
+              sessionForReview?(current) == session else {
+            return [Group("The pane changed. Review it again.")]
+        }
+        switch choice {
+        case .legacy: return [Group("No local role is configured. The pane stays on its server.")]
+        case .blocked(let why): return [Group(why)]
+        case .selected(let next):
+            if next.tools == "none" { return [Group("This model does not support tools. The pane stays on its server.")] }
+            if next == pane.target { return [Group("This pane already uses the selected Runner.")] }
+            let used = usage[id]
+            let newRisk = used.map { $0 > UInt64(max(0, next.context ?? Int.max)) } ?? false
+            if action.op == "move", let (before, shown, seen, original) = saved,
+               original == session, before.id == id, before.target == current.target,
+               !Task.isCancelled, (!newRisk || seen == used),
+               before.name == current.name, shown == next {
+                guard !current.busy, reopen(current, next) else {
+                    return [Group("The pane needs a saved session, an idle turn and an empty input. Review again when ready.")] + reconnectRows()
+                }
+                return [Group("Reconnecting " + RunnerControl.shown(current.name) + " with the same session.")]
+            }
+            proposed = (current, next, used, session)
+            let note = (action.op == "move" ? "The selection changed. " : "") + Self.changeNote(from: pane, to: next, used: used)
+            return [Group(note, [Control("Stay", "cancelEdit"), Control(current.busy ? "Move after this turn" : "Move session", "move", ["id": id])])]
+        }
+    }
+
     /// Reconcile on the same connection as desktop.hello. The server drops all
     /// its registrations when this window disconnects, including on a crash.
     public func activity(_ snapshot: @autoclosure () -> [Binding]) {
@@ -307,13 +387,22 @@ public final class RunnerRoles {
         guard current != registrations else { return }
         let changed = current.values.filter { registrations[$0.id] != $0 }
         let released = registrations.keys.filter { current[$0] == nil }
+        for id in released { usage[id] = nil }
         registrations = current
         channel.activity(changed, released: released)
     }
 
     public func report(_ data: Data, from name: String) {
         guard let pane = registrations.values.first(where: { $0.name == name }) else { return }
+        if let turn = try? JSONDecoder().decode(RunnerTurn.self, from: data), turn.ended_at != nil {
+            usage[pane.id] = turn.tokensUsed
+        }
         connection?.report(data, pane: pane.id)
+    }
+
+    func waitingForTurn(_ choice: Control?) -> Bool {
+        guard choice?.op == "move", let id = choice?.params["id"] else { return false }
+        return registrations[id]?.busy == true
     }
 
     func readings() -> AsyncThrowingStream<RunnerReadings, Error>? {

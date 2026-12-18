@@ -89,6 +89,12 @@ import Testing
         ask('pane.use',{},pane)
         ask('turn.report',{},dict(pane_id='stable',request_id='sample',context_tokens=1024))
         ask('pane.use',{},dict(pane,pane_name='renamed',busy=False))
+        for index, (tools, size) in enumerate([('none', 4096), ('first',4096), ('first',2048), ('first',2048), ('first',2048)]):
+            target = dict(model='new',context=size,tool_protocol=tools)
+            if index == 4:
+                ask('pane.use',{},dict(pane,pane_name='renamed',busy=True))
+                ask('pane.use',{},dict(pane,pane_name='renamed',busy=False))
+            ask('role.resolve',dict(instance_id='i-2',url='http://127.0.0.1:9002',target=target,effective_role='helper'),dict(harness='pi'))
         ask('pane.release',{},dict(pane_id='stable'))
         ask('role.resolve',params=dict(harness='deshi'),error=dict(message='Helper is paused'))
         def menu(paused):
@@ -136,6 +142,38 @@ import Testing
         roles.report(report, from: "active")
         roles.activity([binding])
         roles.activity([.init(id: "stable", name: "renamed", kind: .pi, target: target, busy: false)])
+        var moved: [Int] = []
+        var session = "initial"
+        roles.sessionForReview = { _ in session }
+        roles.reopen = { pane, target in
+            guard pane.id == "stable", pane.name == "renamed", let size = target.context else { return false }
+            moved.append(size)
+            return true
+        }
+        let preview = RunnerRoles.Control("Review", "preview", ["id": "stable"])
+        let unsupported = await roles.manage(preview)
+        #expect(unsupported.first?.title.contains("does not support tools") == true)
+        let proposed = await roles.manage(preview)
+        let action = try #require(proposed.first?.actions.last)
+        #expect(proposed.first?.title.contains("4096") == true)
+        let changed = await roles.manage(action)
+        #expect(changed.first?.title.contains("2048") == true)
+        #expect(moved.isEmpty)
+        let firstSession = try #require(changed.first?.actions.last)
+        session = "other"
+        let replacement = await roles.manage(firstSession)
+        #expect(moved.isEmpty)
+        #expect(replacement.first?.title.contains("changed") == true)
+        let accept = try #require(replacement.first?.actions.last)
+        let busyBinding = RunnerRoles.Binding(id: "stable", name: "renamed", kind: .pi, target: target, busy: true)
+        roles.activity([busyBinding])
+        #expect(roles.waitingForTurn(accept))
+        let work = Task { await roles.manage(accept) }
+        await Task.yield()
+        #expect(moved.isEmpty)
+        roles.activity([.init(id: "stable", name: "renamed", kind: .pi, target: target, busy: false)])
+        _ = await work.value
+        #expect(moved == [2048])
         roles.activity([])
         #expect(await resolve(.deshi) == .blocked("Helper is paused"))
         let menu = await roles.manage(nil)
@@ -217,5 +255,42 @@ import Testing
         let text = String(decoding: data, as: UTF8.self)
         #expect(!text.contains("private") && !text.contains("foreign"))
         #expect(try JSONDecoder().decode(RunnerTurn.self, from: data).runner_telemetry?.timing?.prefill_tokens == 20)
+    }
+
+    @Test @MainActor func aReconnectProtectsTheOwnerDraftAndMessagesDuringRelaunch() {
+        let r = CompactTests().rig(.deshi)
+        r.bus.setSession("worker", "same")
+        #expect(!r.bus.beginRunnerChange("worker", session: "other"))
+        r.bus.setState("worker", .running)
+        #expect(!r.bus.beginRunnerChange("worker", session: "same"))
+        r.bus.setState("worker", .idle)
+        r.io.screen = CompactTests().deshi("draft")
+        #expect(!r.bus.beginRunnerChange("worker", session: "same"))
+        r.io.screen = CompactTests().deshi("")
+        #expect(r.bus.beginRunnerChange("worker", session: "same"))
+        #expect(r.send("wait for the new process")["delivered"] as? Bool == false)
+        r.hook("Stop")
+        r.wait(20)
+        #expect(r.io.written.isEmpty)
+        #expect(r.bus.info("worker")?.queued == 1)
+        #expect(r.bus.info("worker")?.state == .starting)
+        r.bus.finishRunnerChange("worker")
+        r.hook("SessionStart")
+        r.bus.setState("worker", .idle)
+        r.bus.tick()
+        #expect(r.io.written.count == 1)
+        #expect(r.bus.sessionId("worker") == "same")
+    }
+
+    @Test @MainActor func contextWarningIncludesTheLastPromptAndCompletionOnce() throws {
+        let data = Data(#"{"request_id":"r","runner_telemetry":{"prompt_cached_tokens":3000,"prompt_eval_tokens":500,"generation_tokens":600}}"#.utf8)
+        let used = try JSONDecoder().decode(RunnerTurn.self, from: data).tokensUsed
+        #expect(used == 4100)
+        var next = RunnerRoles.Target(url: "http://127.0.0.1:8080/v1", model: "next", role: "primary", instance: "i-2")
+        let binding = RunnerRoles.Binding(id: "b", name: "one", kind: .pi, target: next, busy: false)
+        next.context = 4096
+        let words = RunnerRoles.changeNote(from: binding, to: next, used: used)
+        #expect(words.contains("4100") && words.contains("4096") && words.contains("compaction"))
+        #expect(words.contains("Tool support unknown"))
     }
 }

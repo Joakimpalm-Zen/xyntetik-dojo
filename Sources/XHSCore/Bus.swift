@@ -317,6 +317,8 @@ public final class Bus {
         /// A hook reported this turn running, and none has reported its end. The still-screen rule may have
         /// called the pane idle in the meantime; that leaves the turn open, so a late Stop still counts.
         var turnOpen = false
+        /// The old harness is leaving. Hold the queue until its replacement takes over.
+        var switchingRunner = false
         /// The harness's session, to resume it. Never in what the bus tells other panes.
         var sessionId: String?
         /// Panes that asked to hear when this one next stops, and since when.
@@ -518,6 +520,29 @@ public final class Bus {
         }
     }
 
+    /// Claim the gap between turns synchronously, before asking the old process
+    /// to exit. The terminal, session, grants and queued messages belong to the pane.
+    public func beginRunnerChange(_ name: String, session: String) -> Bool {
+        guard let p = pane(named: name), p.host.isEmpty, p.kind.usesRunner, p.sessionId == session, !session.isEmpty,
+              !p.switchingRunner, p.state == .idle, !p.turnOpen, !p.hasDraft, p.queue.isEmpty, !p.enterPending,
+              let io = p.io, readyForPaste(p, io),
+              p.kind == .pi || Composer.shownEmpty(kind: p.kind, screen: io.liveScreen(), columns: io.columns) else { return false }
+        p.switchingRunner = true
+        setState(name, .starting)
+        return true
+    }
+
+    public func finishRunnerChange(_ name: String) {
+        guard let p = pane(named: name), p.switchingRunner else { return }
+        p.switchingRunner = false
+        p.quietSince = nil
+        p.harnessBuffer = nil
+        p.usage = nil
+        p.usageHold = UsageHold()
+        p.stateSince = now()
+        onChange?()
+    }
+
     /// A quiet screen between tools is not proof of a completed turn.
     public func hasOpenTurn(_ name: String) -> Bool {
         guard let pane = pane(named: name) else { return false }
@@ -566,7 +591,7 @@ public final class Bus {
     /// approve, in a pane that has ended, and in the model server.
     @discardableResult
     public func sendNow(_ name: String) -> Bool {
-        guard let p = pane(named: name), let io = p.io, p.state != .prompt, p.state != .exited else { return false }
+        guard let p = pane(named: name), !p.switchingRunner, let io = p.io, p.state != .prompt, p.state != .exited else { return false }
         let agyNow = p.kind == .agy && p.host.isEmpty && SendNow.agySendsImmediately(agySettings)
         guard let keys = SendNow.keys(for: p.kind, busy: p.state == .running, agySendsImmediately: agyNow) else { return false }
         noteOwnerInput(name, .submit)
@@ -712,7 +737,7 @@ public final class Bus {
         noteUnknownCallersLeftOut()
         refreshClaims()
         for p in panes {
-            if p.state == .running || p.state == .starting { watchQuiet(p) }
+            if !p.switchingRunner && (p.state == .running || p.state == .starting) { watchQuiet(p) }
             if p.queue.isEmpty { readUsage(p) }
             flush(p)
             warnIfLow(p)
@@ -924,6 +949,7 @@ public final class Bus {
         }
         // A hook is the pane reporting on itself; the state change it causes is what the record keeps.
         if op == "hook" {
+            if sender.switchingRunner { return (200, Data()) }
             if args["hook_event_name"] as? String == "RunnerTurn" {
                 guard sender.host.isEmpty, sender.kind.usesRunner, sender.state != .exited else {
                     return error(403, "Turn reports require a local Runner pane")
@@ -1367,6 +1393,7 @@ public final class Bus {
     /// there and has nothing unsent. A running harness keeps the input in its own queue and reads it
     /// when its current step ends, which is sooner than the end of its turn.
     private func flush(_ p: Pane) {
+        guard !p.switchingRunner else { return }
         if !p.queue.isEmpty { readUsage(p) }
         // An owed Enter goes first, and nothing more is typed on top of the text it is owed for.
         if p.enterOwed {
