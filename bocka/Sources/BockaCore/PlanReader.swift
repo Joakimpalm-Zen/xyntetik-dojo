@@ -36,6 +36,11 @@ public struct PlanLists: @unchecked Sendable {
     /// What each project's outline and completed mirror list under each parent.
     public private(set) var outline = OutlineIndex()
 
+    // A card can show its place even when a hold keeps it off the ready list.
+    // Order the full queue once per read, alongside the other window lists.
+    private var places: [String: (place: Int, of: Int)] = [:]
+    public func queuePlace(_ id: String) -> (place: Int, of: Int)? { places[id] }
+
     public init() {}
 
     public init(_ store: Store) {
@@ -45,6 +50,10 @@ public struct PlanLists: @unchecked Sendable {
         claims = store.claims()
         projects = store.projects
         outline = OutlineIndex(store)
+        let queue = store.priorityQueue()
+        for (index, item) in queue.enumerated() where places[item.id] == nil {
+            places[item.id] = (index + 1, queue.count)
+        }
         for item in store.items where item.kind != .project {
             var count = counts[item.project] ?? Totals()
             count.total += 1

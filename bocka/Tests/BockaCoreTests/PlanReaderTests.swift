@@ -158,6 +158,24 @@ import Testing
         #expect(failed.wait(timeout: .now() + 5) == .success)
     }
 
+    @Test func queuePositionsIncludeHeldItemsAndFollowThePlan() throws {
+        var (dir, mutator) = try plan()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try mutator.create(parent: "T", title: "Second")
+        _ = try mutator.setPriority("T1", .end)
+        _ = try mutator.setPriority("T2", .first)
+        _ = try mutator.setHold("T2", "Later")
+        let first = PlanLists(mutator.store)
+        #expect(first.queuePlace("T2")?.place == 1)
+        #expect(first.queuePlace("T1")?.place == 2)
+        #expect(first.queuePlace("T1")?.of == 2)
+        _ = try mutator.setPriority("T2", nil)
+        let next = PlanLists(mutator.store)
+        #expect(next.queuePlace("T2") == nil)
+        #expect(next.queuePlace("T1")?.place == 1)
+        #expect(next.queuePlace("T1")?.of == 1)
+    }
+
     /// After a change of its own a window has the plan in hand, read by the change: what stands beside
     /// it (the lists, the log, the news) is worked out from that plan and the files are not read again.
     @Test func whatStandsBesideAPlanInHandIsWhatAReadWouldGive() throws {
