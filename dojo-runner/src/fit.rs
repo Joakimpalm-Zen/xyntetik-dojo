@@ -303,9 +303,20 @@ pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profil
         }
     }
 
-    match run_fit(&binary, profile.fit_arguments(), env, &profile.environment(), limits, &runner_version, &|| false)? {
-        Ok(raw) => Ok(interpret_fit_v1(question, runner_version, running, raw)),
-        Err(m) => Ok(incomplete_fit(question, Some(runner_version), running, m.code, m.message, m.part)),
+    match profile_plan(&binary, &runner_version, env, limits, profile, &|| false) {
+        Ok((chosen, raw)) => {
+            let mut question = question;
+            if let Some(choice) = chosen {
+                question["context_mode"] = json!("auto");
+                question["context"] = json!(choice.tokens);
+                if let Some(kv) = choice.kv {
+                    question["kv"] = json!(kv);
+                }
+            }
+            Ok(interpret_fit_v1(question, runner_version, running, raw))
+        }
+        Err(NoRunner::Missing(m, rv)) => Ok(incomplete_fit(question, rv, running, m.code, m.message, m.part)),
+        Err(NoRunner::Error(e)) => Err(e),
     }
 }
 
@@ -430,16 +441,35 @@ pub fn plan_start(
         return Ok(None);
     }
     let field = gated.first().copied().filter(|_| !auto).unwrap_or("server.context");
-    let ask = |args: Vec<std::ffi::OsString>| -> Result<Value, ApiError> {
+    let (chosen, raw) = profile_plan(binary, version, env, limits, profile, cancelled).map_err(|why| match why {
+        NoRunner::Missing(m, _) => unavailable(field, format!("could not be checked with Runner {version}: {}", m.message)),
+        NoRunner::Error(e) if matches!(e.code, Code::CpuUnsupported | Code::Cancelled) => e,
+        NoRunner::Error(e) => unavailable(field, format!("could not be checked with Runner {version}: {}", e.message)),
+    })?;
+    if let Some((field, why)) = gates(profile, &raw).into_iter().next() {
+        return Err(unavailable(field, why));
+    }
+    Ok(chosen)
+}
+
+/// Use the same context and cache selection for launch, resume, the editor and a fit preview.
+/// Keep the last answer so that estimates describe the selected size without asking twice.
+fn profile_plan(
+    binary: &Path,
+    version: &str,
+    env: &Env,
+    limits: &Limits,
+    profile: &Profile,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(Option<Chosen>, Value), NoRunner> {
+    let auto = profile.context_is_auto();
+    let ask = |args| {
         if cancelled() {
-            return Err(ApiError::new(Code::Cancelled, "the start was cancelled"));
+            return Err(NoRunner::Error(ApiError::new(Code::Cancelled, "the fit was cancelled")));
         }
-        match run_fit(binary, args, env, &profile.environment(), limits, version, cancelled) {
-            Ok(Ok(raw)) => Ok(raw),
-            Ok(Err(m)) => Err(unavailable(field, format!("could not be checked with Runner {version}: {}", m.message))),
-            Err(e) if matches!(e.code, Code::CpuUnsupported | Code::Cancelled) => Err(e),
-            Err(e) => Err(unavailable(field, format!("could not be checked with Runner {version}: {}", e.message))),
-        }
+        run_fit(binary, args, env, &profile.environment(), limits, version, cancelled)
+            .map_err(NoRunner::Error)?
+            .map_err(|m| NoRunner::Missing(m, Some(version.to_string())))
     };
     let kv = profile.kv().filter(|k| *k != "auto");
     let (chosen, raw) = if auto {
@@ -471,10 +501,7 @@ pub fn plan_start(
     } else {
         (None, ask(profile.fit_arguments())?)
     };
-    if let Some((field, why)) = gates(profile, &raw).into_iter().next() {
-        return Err(unavailable(field, why));
-    }
-    Ok(chosen)
+    Ok((chosen, raw))
 }
 
 /// The parameters of `profile.options`: a saved profile by its id, or a draft as `profile.save` takes it, which is
@@ -520,7 +547,7 @@ fn option(available: &str, reason: Option<String>) -> Value {
     json!({"available": available, "reason": reason})
 }
 
-/// Which options the selected Runner and the model offer for `profile`, from one fit with its own words, and what
+/// Which options the selected Runner and the model offer for `profile`, from the fit for the chosen context, and what
 /// a start of it would be refused for now. Starts nothing, writes nothing, and asks nothing of the network.
 pub fn options(paths: &Paths, env: &Env, limits: &Limits, profile: &Profile, revision: Option<u64>) -> Result<Value, ApiError> {
     use crate::profile::DraftSource;
@@ -540,9 +567,10 @@ pub fn options(paths: &Paths, env: &Env, limits: &Limits, profile: &Profile, rev
                     stops = Some(json!({"field": "model.path", "code": "model_not_found", "reason": why}));
                     (Some(version), None, Some(why))
                 } else {
-                    match run_fit(&binary, profile.fit_arguments(), env, &profile.environment(), limits, &version, &|| false)? {
-                        Ok(raw) => (Some(version), Some(raw), None),
-                        Err(m) => (Some(version), None, Some(m.message)),
+                    match profile_plan(&binary, &version, env, limits, profile, &|| false) {
+                        Ok((_, raw)) => (Some(version), Some(raw), None),
+                        Err(NoRunner::Missing(m, _)) => (Some(version), None, Some(m.message)),
+                        Err(NoRunner::Error(e)) => return Err(e),
                     }
                 }
             }

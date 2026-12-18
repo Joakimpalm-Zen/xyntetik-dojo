@@ -232,3 +232,29 @@ fn a_cancel_ends_a_fit_that_does_not_answer() {
     assert_eq!(asking(), 0, "the fit's Runner is still there");
     assert!(given(&model).is_empty());
 }
+
+#[test]
+fn preview_and_options_use_the_context_and_cache_of_an_automatic_start() {
+    let h = Home::new();
+    let mut chosen = fit("qwen3", "fits_with_kv", "q8", 40, 40960);
+    chosen["context"]["effective"] = json!(32768);
+    chosen["context"]["requested"] = json!(32768);
+    let how = json!({
+        "fit": fit("qwen3", "fits", "f16", 40, 40960),
+        "fit_at": {
+            "262144": fit("qwen3", "pages", "f16", 40, 40960),
+            "32768": chosen
+        }
+    });
+    let model = h.profile("small", how, json!({"context": {"mode": "auto"}, "kv": "auto"}));
+    let s = h.supervisor();
+    let preview = s.fit_check("small").unwrap();
+    assert_eq!(preview["context"], 32768);
+    assert_eq!(preview["question"]["context"], 32768);
+    assert_eq!(preview["question"]["context_mode"], "auto");
+    assert_eq!(preview["kv_format"], "q8");
+    assert_eq!(preview["question"]["kv"], "q8");
+    let options = s.profile_options(dojo_runner::fit::OptionsAsk { profile_id: Some("small".into()), profile: None }).unwrap();
+    assert_eq!(options["fit_answer"], "fits_with_kv");
+    assert!(given(&model).is_empty());
+}
