@@ -14,6 +14,7 @@ public struct RunnerProfileForm: Sendable, Equatable {
     }
 
     struct Invalid: Error { let message: String }
+    private static let identifier = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\z"#)
     private let document: Data?
     public let title: String
     public private(set) var fields: [Field]
@@ -73,7 +74,8 @@ public struct RunnerProfileForm: Sendable, Equatable {
             body["base_revision"] = revision
             doc = original
         } else {
-            guard let id = input["id"], id.range(of: #"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\z"#, options: .regularExpression) != nil
+            guard let id = input["id"],
+                  Self.identifier.firstMatch(in: id, range: NSRange(id.startIndex..., in: id)) != nil
                 else { throw Invalid(message: "Use a short profile ID with letters, numbers, underscores, dots or hyphens.") }
             guard let path = input["path"], path.hasPrefix("/"), !path.contains("="),
                   path.rangeOfCharacter(from: .controlCharacters) == nil
