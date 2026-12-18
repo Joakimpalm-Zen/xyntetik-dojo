@@ -302,7 +302,12 @@ private final class Counter: @unchecked Sendable {
 
     /// D74 (F14): a relayed program past its time limit must end its own children too, whether they take
     /// SIGTERM or ignore it, and whether the parent exits on SIGTERM or ignores it as well.
-    @Test func aProgramPastItsTimeEndsItsChildren() async throws {
+    @Test func aProgramPastItsTimeEndsItsChildren() async {
+        // A busy test executor can delay resuming the caller long after the child has ended.
+        await #expect(processExitsWith: .success) { try await RelayRunTests().aProgramPastItsTimeEndsItsChildrenApart() }
+    }
+
+    func aProgramPastItsTimeEndsItsChildrenApart() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("relay-children-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -338,24 +343,24 @@ private final class Counter: @unchecked Sendable {
             var checked = false
             while !checked {
                 let pids = folder.appendingPathComponent("\(way)-\(limit)").path
-                let began = Date()
+                let began = DispatchTime.now()
                 let out = await run(try Rig(script: script), [pids], timeout: limit)
                 #expect(out.timedOut, "\(way): code=\(out.code) stderr=\(out.stderr.debugDescription)")
-                #expect(Date().timeIntervalSince(began) < limit + wellBeforeTheProgramWouldEnd, "\(way)")
+                #expect(DispatchTime.now() < began + (limit + wellBeforeTheProgramWouldEnd), "\(way)")
                 let written = (try? String(contentsOfFile: pids, encoding: .utf8)) ?? ""
                 let started = written.split(separator: "\n").compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) }
                 defer { for pid in started where !gone(pid) { kill(pid, SIGKILL) } }
                 if started.count < 2, limit < 8 {
                     // whatever it did start is ended like the rest, checked or not
-                    let until = Date().addingTimeInterval(3)
-                    while Date() < until, !started.allSatisfy(gone) { try await Task.sleep(nanoseconds: 50_000_000) }
+                    let until = DispatchTime.now() + 3
+                    while DispatchTime.now() < until, !started.allSatisfy(gone) { try await Task.sleep(nanoseconds: 50_000_000) }
                     limit *= 2
                     continue
                 }
                 checked = true
                 #expect(started.count == 2, "\(way), with \(limit) s: \(written.debugDescription) stderr=\(out.stderr.debugDescription)")
-                let until = Date().addingTimeInterval(3)
-                while Date() < until, !started.allSatisfy(gone) { try await Task.sleep(nanoseconds: 50_000_000) }
+                let until = DispatchTime.now() + 3
+                while DispatchTime.now() < until, !started.allSatisfy(gone) { try await Task.sleep(nanoseconds: 50_000_000) }
                 #expect(started.allSatisfy(gone), "\(way): \(started.map { "\($0) \(gone($0) ? "gone" : "still there")" })")
             }
         }

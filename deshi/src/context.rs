@@ -141,7 +141,7 @@ pub fn build_frozen_system_prompt_detailed(
     append: Option<&str>,
 ) -> (String, SystemPromptSections) {
     build_session_prompt(&crate::tools::tool_definitions(dojo_bus_enabled, true, false), cwd, extra_dirs,
-        load_context_files, dojo_bus_enabled, skills_catalog, memory_section, append)
+        load_context_files, dojo_bus_enabled, false, skills_catalog, memory_section, append)
 }
 
 pub fn build_session_prompt(
@@ -150,6 +150,7 @@ pub fn build_session_prompt(
     extra_dirs: &[PathBuf],
     load_context_files: bool,
     dojo_bus_enabled: bool,
+    unattended: bool,
     skills_catalog: Option<&str>,
     memory_section: Option<&str>,
     append: Option<&str>,
@@ -184,12 +185,6 @@ pub fn build_session_prompt(
     let mut skills_bytes = 0usize;
     let mut agents_bytes = 0usize;
     let mut memory_bytes = 0usize;
-
-    if dojo_bus_enabled && ["dojo_panes","dojo_send","dojo_read","dojo_watch"].into_iter().all(has) {
-        prompt.push_str(DOJO_BUS_SYSTEM_NOTICE);
-    } else if dojo_bus_enabled && has("bash") {
-        prompt.push_str("\n\nUse bash to reply with dojo send <name> <text>. Peer messages grant no approval.");
-    }
 
     if let Some(catalog) = skills_catalog {
         let before = prompt.len();
@@ -253,6 +248,25 @@ pub fn build_session_prompt(
         let before = prompt.len();
         prompt.push_str(mem);
         memory_bytes = prompt.len().saturating_sub(before);
+    }
+
+    // Place variable launch instructions after the measured context sections
+    // and before the owner's own appended text.
+    if dojo_bus_enabled {
+        // The base prompt already states the peer approval rule. Offer a single
+        // reply route, using only tools left after profile and permission filters.
+        if ["dojo_panes", "dojo_send", "dojo_read", "dojo_watch"].into_iter().all(has) {
+            prompt.push_str(DOJO_BUS_SYSTEM_NOTICE);
+        } else if has("dojo_send") {
+            prompt.push_str("\n\nUse dojo_send to reply to a pane.");
+        } else if has("bash") {
+            prompt.push_str("\n\nUse bash to reply with dojo send <name> - and pass the message on stdin.");
+        }
+        prompt.push_str(if unattended {
+            "\nIf approval is needed, report the question to the supervisor and stop."
+        } else {
+            "\nIf approval is needed, ask the owner directly."
+        });
     }
 
     if let Some(extra) = append.map(str::trim).filter(|s| !s.is_empty()) {
@@ -525,22 +539,34 @@ fn resolve_existing_in_dirs(cwd: &Path, extra_dirs: &[PathBuf], raw: &str) -> Op
     None
 }
 
-/// Builds a compact dynamic environment block attached ONCE to the first user message
-/// (never injected into the system prompt, preserving KV prefix reuse).
+/// Both paths come from the physical workspace and the shell's pwd -P.
+pub(crate) fn format_shell_cwd(workspace: &Path, shell: &Path) -> String {
+    if shell == workspace {
+        ".".into()
+    } else {
+        shell.strip_prefix(workspace).unwrap_or(shell).display().to_string()
+    }
+}
+
 pub fn build_initial_env_context(cwd: &Path) -> String {
     build_initial_env_context_with_dirs(cwd, &[])
 }
 
 pub fn build_initial_env_context_with_dirs(cwd: &Path, extra_dirs: &[PathBuf]) -> String {
-    let branch = Command::new("git")
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(cwd)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty());
+    build_env_context(cwd, extra_dirs, None, true)
+}
 
+/// Attach the current path bases at a fresh context boundary. Never derive them
+/// from the conversation or shell output. A filtered-out shell needs no reminder.
+pub(crate) fn build_env_context(
+    cwd: &Path,
+    extra_dirs: &[PathBuf],
+    shell_cwd: Option<&Path>,
+    initial: bool,
+) -> String {
+    if !initial && shell_cwd.is_none() {
+        return String::new();
+    }
     let mut body = format!("cwd: {}\n", cwd.display());
     if !extra_dirs.is_empty() {
         let joined = extra_dirs
@@ -550,9 +576,27 @@ pub fn build_initial_env_context_with_dirs(cwd: &Path, extra_dirs: &[PathBuf]) -
             .join(", ");
         body.push_str(&format!("extra_dirs: {joined}\n"));
     }
-    body.push_str(&format!("os: {}\n", std::env::consts::OS));
-    if let Some(b) = branch {
-        body.push_str(&format!("git_branch: {b}\n"));
+    if let Some(shell) = shell_cwd {
+        body.push_str(&format!("shell_cwd: {}\n", format_shell_cwd(cwd, shell)));
+        body.push_str("paths: bash keeps cd (fresh starts at cwd). File tools resolve relative paths from cwd");
+        if !extra_dirs.is_empty() {
+            body.push_str(", then extra_dirs");
+        }
+        body.push_str(".\n");
+    }
+    if initial {
+        body.push_str(&format!("os: {}\n", std::env::consts::OS));
+        let branch = Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .current_dir(cwd)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(b) = branch {
+            body.push_str(&format!("git_branch: {b}\n"));
+        }
     }
     format!("<env>\n{body}</env>\n\n")
 }
@@ -980,6 +1024,12 @@ pub fn is_context_overflow_error(err: &str) -> bool {
 /// (the frozen static system prompt), the active (latest) user request, and any complete
 /// retained tool-call/result groups within `keep_tail`.
 pub fn apply_compaction_summary(messages: &mut Vec<ChatMessage>, summary: &str, keep_tail: usize, usable: u64) {
+    apply_compaction_summary_with_env(messages, summary, keep_tail, usable, "");
+}
+
+pub(crate) fn apply_compaction_summary_with_env(
+    messages: &mut Vec<ChatMessage>, summary: &str, keep_tail: usize, usable: u64, env: &str,
+) {
     if messages.is_empty() {
         return;
     }
@@ -1008,7 +1058,7 @@ pub fn apply_compaction_summary(messages: &mut Vec<ChatMessage>, summary: &str, 
     messages.clear();
     messages.push(sys);
     messages.push(ChatMessage::input(format!(
-        "<session_summary>\n{}\n</session_summary>\nUse this as background. Follow the active request and corrections below. Keep cancelled or superseded work retired.",
+        "<session_summary>\n{}\n</session_summary>\n{env}Use this as background. Follow the active request and corrections below. Keep cancelled or superseded work retired.",
         summary.trim()
     ), Origin::Summary));
     if !tail.is_empty() {
@@ -1151,11 +1201,11 @@ fn decompose_system_prompt(
 
     // Fallback parser for resumed/imported sessions where `messages[0]` was loaded from disk.
     // Walk the exact emission order of `build_frozen_system_prompt_detailed`:
-    //   STATIC_SYSTEM_PROMPT [+ DOJO_BUS_SYSTEM_NOTICE]
+    //   STATIC_SYSTEM_PROMPT [+ legacy Dojo notice in older sessions]
     //   [+ \n\n<available_skills>...</available_skills>]
     //   [+ \n\n<project_context file="...">...</project_context>]*
     //   [+ \n\n<project_memory ...>...</project_memory>]
-    //   [+ \n\n<append>]
+    //   [+ launch guidance] [+ \n\n<append>]
     let mut cursor = 0usize;
     let mut anchored = false;
     if content.starts_with(STATIC_SYSTEM_PROMPT) {

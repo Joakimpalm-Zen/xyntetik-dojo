@@ -253,3 +253,77 @@ async fn total_round_guard_and_worker_profile_follow_model_changes() {
     agent.shutdown().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn clear_and_in_process_resume_restore_shell_and_path_facts() {
+    use xyntetik_deshi::{composer::PinnedComposer, ui::Theme};
+    let root = tempfile::tempdir().unwrap();
+    let sessions = tempfile::tempdir().unwrap();
+    let pkg = root.path().join("pkg");
+    std::fs::create_dir(&pkg).unwrap();
+    let (url, server) = mock_shell_runner(vec![
+        reply(vec![tool_call(0, "bash", json!({ "command": "cd pkg" }))]),
+        answer(),
+        answer(),
+        reply(vec![tool_call(1, "bash", json!({ "command": "cd pkg" }))]),
+        answer(),
+        answer(),
+        answer(),
+    ])
+    .await;
+    let cli = Cli::parse_from([
+        "deshi",
+        "--url",
+        &url,
+        "--cwd",
+        root.path().to_str().unwrap(),
+        "--session-dir",
+        sessions.path().to_str().unwrap(),
+        "--no-mcp",
+        "--no-skills",
+        "--no-memory",
+        "--no-color",
+        "--permission-mode",
+        "auto",
+    ]);
+    let mut agent = Agent::from_cli(&cli).await.unwrap();
+    let first_id = agent.session.id.clone();
+    agent.run_prompt("enter pkg").await.unwrap();
+    assert!(agent.render_statusline().contains("shell cwd:"));
+    let moved_tool = agent
+        .messages
+        .iter()
+        .find(|m| m.role == "tool")
+        .and_then(|m| m.content.as_deref())
+        .unwrap();
+    assert_eq!(moved_tool, "exit 0\n[shell cwd: pkg]");
+
+    agent.start_new_session(None).await.unwrap();
+    assert!(!agent.render_statusline().contains("shell cwd:"));
+    agent.resume_session(&first_id).await.unwrap();
+    assert!(!agent.render_statusline().contains("shell cwd:"));
+    agent.run_prompt("after in-process resume").await.unwrap();
+    let resumed_user = agent
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .and_then(|m| m.content.as_deref())
+        .unwrap();
+    assert!(resumed_user.contains("shell_cwd: .\n"));
+    assert!(resumed_user.contains("File tools resolve relative paths from cwd"));
+
+    agent.run_prompt("enter pkg again").await.unwrap();
+    assert!(agent.render_statusline().contains("shell cwd:"));
+    let mut composer = PinnedComposer::new(Theme::new(false));
+    agent.dispatch_interactive_slash(&mut composer, "/clear").await;
+    assert!(agent.render_statusline().contains("shell cwd:"));
+    agent.run_prompt("after clear").await.unwrap();
+    let cleared_user = agent.messages[1].content.as_deref().unwrap();
+    assert!(cleared_user.contains("shell_cwd: pkg\n"));
+    assert!(cleared_user.contains("paths:"));
+    assert!(cleared_user.contains("File tools resolve relative paths from cwd"));
+
+    agent.shutdown().await;
+    server.abort();
+}
