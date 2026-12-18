@@ -173,3 +173,10 @@ pub fn clear(home: &Path) {
     let run = run_folder(home);
     judge(home, &run, ask_here(home, &run)).unwrap_or_else(|e| panic!("nothing is started: {e}"));
 }
+
+/// Spawn while port probes are excluded. Waiting for the command must happen
+/// outside that lock because an in-process supervisor may need to start a child.
+pub fn output(command: &mut Command) -> Output {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    dojo_runner::process::spawn(command).unwrap().wait_with_output().unwrap()
+}
