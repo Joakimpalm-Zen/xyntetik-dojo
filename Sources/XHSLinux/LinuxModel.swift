@@ -424,7 +424,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerDetails", "runnerEdit", "runnerContext", "runnerSave", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerDetails", "runnerEdit", "runnerContext", "runnerSave", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }

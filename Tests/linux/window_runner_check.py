@@ -376,6 +376,30 @@ def managing(dojo, env, display, folder, hands, port):
                 send_strip(event="role", seq=6, data=dict(revision=7, roles=dict(primary=None)))
                 wait_for(ours, lambda s: s.get("runnerStatusLine") is None, "removed role stayed visible")
                 hands.click(place(ours, "runnerManage", "update controls missing"))
+                def switch_menu(operations):
+                    local = dict(managed, started_by="desktop")
+                    reply("status", {}, dict(roles=roles, instances=[local], endpoints=[], operations=operations))
+                    reply("profile.list", {}, dict(profiles=[dict(profile_id="example", revision=7),
+                                                              dict(profile_id="larger", revision=3)]))
+                switch_menu([])
+                hands.click(place(ours, "runnerSwitch", "no review switch action"))
+                switch_menu([])
+                hands.click(place(ours, "runnerReview", "no destination to review"))
+                wait_for(ours, lambda s: any("example to larger" in row for row in s["runnerGroups"]),
+                         "the review did not show both profiles")
+                hands.click(place(ours, "runnerSwitchConfirm", "no explicit idle switch"))
+                job = dict(kind="switch", operation_id="swap", phase="waiting", target="primary", waiting_for=["busy-pane"])
+                reply("role.switch", dict(role="primary", profile_id="larger", base_revision=6,
+                                          instance_id=instance_id, profile_revision=3), job)
+                switch_menu([job])
+                wait_for(ours, lambda s: any("waiting for busy-pane" in row for row in s["runnerGroups"]),
+                         "the pending switch did not say which pane was busy")
+                hands.click(place(ours, "runnerManage", "update controls missing"))
+                switch_menu([dict(job, phase="failed", waiting_for=[], result=dict(rollback="restored"))])
+                wait_for(ours, lambda s: any("previous server was restored" in row for row in s["runnerGroups"]),
+                         "the previous server's recovery was not shown")
+                print("%s: Idle switch required confirmation, named the busy pane and reported recovery" % NAME)
+                hands.click(place(ours, "runnerManage", "update controls missing"))
                 menu(6, dict(profile_id="example"))
                 print("%s: Status showed load, speed and reuse, then paused and resumed the right server" % NAME)
                 hands.click(place(ours, "runnerEdit", "no profile editor"))
