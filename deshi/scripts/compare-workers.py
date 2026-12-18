@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import signal
+from socketserver import TCPServer
 import subprocess
 import tempfile
 import threading
@@ -197,6 +198,14 @@ class LocalCapture:
             # Relay handlers run on other threads. Surface a failed capture to the trial.
             self.error = exc
             raise
+
+
+class RelayServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # The relay advertises its numeric loopback address. HTTPServer would
+        # wait for a reverse lookup here, up to 35 seconds on a hosted Mac.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 class Relay(BaseHTTPRequestHandler):
@@ -410,7 +419,7 @@ def main():
                   context=args.context, pi_safety_tokens=PI_SAFETY_TOKENS, pi_recent_tokens=PI_RECENT_TOKENS,
                   timeout=args.timeout, output_tokens=args.output_tokens, rounds=args.rounds,
                   suite_sha256=hashlib.sha256(suite).hexdigest(), results=rows)
-    with ThreadingHTTPServer(('127.0.0.1', 0), Relay) as relay:
+    with RelayServer(('127.0.0.1', 0), Relay) as relay:
         relay.runner_port = args.port
         # A short poll: shutdown waits for the next one, half a second by default, at the end of every run.
         threading.Thread(target=relay.serve_forever, args=(0.05,), daemon=True).start()
