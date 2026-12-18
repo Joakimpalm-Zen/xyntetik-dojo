@@ -50,6 +50,7 @@ public final class RunnerRoles {
     public var reopen: ((Binding, Target) -> Bool)?
     /// The local session ID stays in the window. It is never part of a role lookup.
     public var sessionForReview: ((Binding) -> String?)?
+    private var history: RunnerHistory?
     private var proposed: (Binding, Target, UInt64?, String)?
     private var usage: [String: UInt64] = [:]
     private var registrations: [String: Binding] = [:]
@@ -104,6 +105,10 @@ public final class RunnerRoles {
     /// Called only by a press in the Manage view. All writes go over the
     /// desktop connection, including starting a server for a selected role.
     func manage(_ action: Control?, form: RunnerProfileForm? = nil) async -> [Group] {
+        if let action, action.op == "browse" {
+            return history?.rows(action.params, at: Date()) ?? [Group("Open recent turns again.")]
+        }
+        history = nil
         func editor(_ draft: RunnerProfileForm, problem: String? = nil) -> [Group] {
             var rows = [Group(draft.title, [Control("Save profile", "profile.save"), Control("Cancel", "cancelEdit")], form: draft)]
             if let problem { rows.insert(Group(problem), at: 0) }
@@ -124,6 +129,25 @@ public final class RunnerRoles {
             let client = try await channel(using: helper)
             wire = client
             if let action, action.op != "cancelEdit" {
+                if action.op == "history" {
+                    let source = action.params.filter { ["instance_id", "endpoint_id"].contains($0.key) }
+                    func request(_ limit: Int) throws -> Data {
+                        var params: [String: Any] = source
+                        params["limit"] = limit
+                        return try JSONSerialization.data(withJSONObject: params)
+                    }
+                    if !wasConnected { _ = try await client.ask("status", [:]) }
+                    wire = nil
+                    let probe = client.separate()
+                    defer { probe.quit() }
+                    let turns = try await probe.ask("turn.list", [:], payload: request(60)).turns
+                    let events = try await probe.ask("event.list", [:], payload: request(200)).events
+                    guard let turns, let events, let page = RunnerHistory(source: action.params, turns: turns, events: events) else {
+                        throw Failure.invalid
+                    }
+                    history = page
+                    return page.rows(at: Date())
+                }
                 if action.op == "profile.get" {
                     let result = try await client.ask(action.op, action.params)
                     guard let document = result.document, result.profile_id == action.params["profile_id"] else {
@@ -223,6 +247,12 @@ public final class RunnerRoles {
             rows.append(Group("Cannot read the configured roles."))
         }
         rows.append(Group("Local activity and memory", [Control("Live readings", "live")]))
+        for instance in status.instances ?? [] {
+            rows.append(Group(show(instance.name), [Control("Recent turns", "history", ["instance_id": instance.instance_id, "name": instance.name])]))
+        }
+        for endpoint in status.endpoints ?? [] {
+            rows.append(Group(show(endpoint.name), [Control("Recent turns", "history", ["endpoint_id": endpoint.endpoint_id, "name": endpoint.name])]))
+        }
         rows.append(Group("Runner cache on this computer", [Control("List cached models", "inventory.list")]))
         for i in status.instances ?? [] {
             let id = ["instance_id": i.instance_id]
@@ -410,6 +440,9 @@ public final class RunnerRoles {
     }
 
     public func quit() {
+        history = nil
+        proposed = nil
+        usage = [:]
         registrations = [:]
         generation += 1
         connection?.quit()
@@ -459,6 +492,8 @@ private struct Reply: Decodable {
     struct CacheProblem: Decodable { let error: String? }
     struct Fit: Decodable { let refusal: Problem? }
     struct Result: Decodable, Sendable {
+        let turns: [RunnerHistory.Turn]?
+        let events: [RunnerHistory.Event]?
         let estimated_bars: [RunnerReadings.Estimate]?
         var document: Data?
         let profile_id: String?

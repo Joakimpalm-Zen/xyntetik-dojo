@@ -37,6 +37,13 @@ struct RunnerReadings: Decodable, Sendable {
             switch unit {
             case "bytes": number = Self.size(value)
             case "percent": number += "%"
+            case "ratio":
+                guard value <= 1 else { return "Not available" }
+                number = String(format: "%.1f%%", value * 100)
+            case "tok_s": number += " tok/s"
+            case "seconds": number = String(format: "%.4g s", value)
+            case "ms": number += " ms"
+            case "tokens": number = String(format: "%.0f", value)
             case "watts": number += " W"
             case "celsius": number += " °C"
             case "slots", "cores": number = String(format: "%.0f", value)

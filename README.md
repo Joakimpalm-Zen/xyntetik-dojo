@@ -70,6 +70,8 @@ The controller is bundled with Dojo. The inference engine and model files are se
 
 Choose **Live readings** under **Manage** to see current requests, memory use, CPU load and GPU readings when available. The coloured part of a memory bar shows the server's share. The darker grey part shows other use. On Apple silicon, Dojo estimates available memory from free and inactive pages. A fit check shows a separate estimate of the memory a profile would need. Missing readings stay blank or say why they are unavailable. Stale readings show their age when known. Leaving the view stops the live feed.
 
+**Recent turns** shows a snapshot of the last 60 reported turns for one server. Choose a pane or role to filter the list. **Details** separates time to first output at Runner from the wait seen by the user. It also shows prompt reuse, context limits, reading and decoding rates, draft acceptance and linked events when reported. **Events** lists up to 200 recent signals. A warning from Runner alone does not establish that the harness held the answer. Use **Refresh** to fetch a new snapshot.
+
 Under **Manage**, select **New profile** and browse to a local GGUF, or pick a complete model under **List cached models**. Enter a profile ID, then set the context, KV cache, GPU layers, slot count and idle unload timer as needed. **Save profile** keeps the settings for the next start. It does not load a model or change any role. Use **Edit** to change the settings of a saved profile. If someone else has saved it meanwhile, cancel and reopen the editor to see their changes.
 
 To create a profile from a terminal, put this example in `local.json` and replace the path with the absolute path to your GGUF.
