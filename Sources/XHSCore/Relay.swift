@@ -38,17 +38,28 @@ public enum Relay {
         var info = stat()
         guard stat(config.path, &info) == 0 else { return nil }
         if let why = unsafe(info, "the relay config") { return .failure(why) }
+        // Resolve the private group at most once per request, only on a group-writable path.
+        var exclusive: Bool?
+        func privateGroup(_ gid: gid_t) -> Bool {
+            guard gid == getgid() else { return false }
+            if exclusive == nil { exclusive = ownsGroup(gid) }
+            return exclusive == true
+        }
+        if let why = unsafePath(config.path, package: false, privateGroup: privateGroup) { return .failure(why) }
         guard let text = try? String(contentsOf: config, encoding: .utf8) else {
             return .failure("the relay config cannot be read")
         }
         let path = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard path.hasPrefix("/") else { return .failure("the relay program must be an absolute path") }
+        guard path.hasPrefix("/"), !path.utf8.contains(0) else { return .failure("the relay program must be an absolute path") }
         guard stat(path, &info) == 0 else { return .failure("no relay program at \(path)") }
         if info.st_uid == 0 && getuid() != 0 {
-            if let why = unsafePackagePath(path) { return .failure(why) }
+            if let why = unsafePath(path, package: true, privateGroup: privateGroup) { return .failure(why) }
         } else if info.st_uid != getuid() {
             return .failure("the relay program belongs to user \(info.st_uid), expected you or root")
         } else if let why = unsafe(info, "the relay program") { return .failure(why) }
+        if info.st_uid == getuid(), let why = unsafePath(path, package: false, privateGroup: privateGroup) {
+            return .failure(why)
+        }
         guard info.st_mode & 0o111 != 0 else { return .failure("the relay program is not executable") }
         return .success(path)
     }
@@ -63,7 +74,7 @@ public enum Relay {
     /// A package can install a link beside its executable. Check each
     /// directory on the way to the link and on the way to its target.
     /// Keep the configured name for exec, since it selects the relay mode.
-    private static func unsafePackagePath(_ path: String) -> String? {
+    private static func unsafePath(_ path: String, package: Bool, privateGroup: (gid_t) -> Bool) -> String? {
         var pending = Array(path.components(separatedBy: "/").reversed())
         var folders = [String]()
         var links = 0
@@ -81,7 +92,9 @@ public enum Relay {
             if info.st_mode & S_IFMT == S_IFLNK {
                 // A symlink's own mode bits are ignored. The containing
                 // directory controls replacement of the link.
-                guard info.st_uid == 0 else { return "relay link \(name) belongs to user \(info.st_uid), expected root" }
+                guard info.st_uid == 0 || (!package && info.st_uid == getuid()) else {
+                    return "relay link \(name) belongs to user \(info.st_uid)"
+                }
                 links += 1
                 guard links <= 40, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: name) else {
                     return "cannot resolve relay link \(name)"
@@ -90,11 +103,69 @@ public enum Relay {
                 pending.append(contentsOf: target.components(separatedBy: "/").reversed())
                 continue
             }
-            if let why = unsafePackagePart(info, path: name, folder: !pending.isEmpty) { return why }
+            if package {
+                if let why = unsafePackagePart(info, path: name, folder: !pending.isEmpty) { return why }
+            } else if !pending.isEmpty {
+                if let why = unsafeFolder(info, path: name, privateGroup: privateGroup) { return why }
+            } else {
+                return unsafe(info, "relay file " + name)
+            }
             if pending.isEmpty { return nil }
             folders.append(part)
         }
         return "the relay program is not a regular file"
+    }
+
+    static func unsafeFolder(_ info: stat, path: String, privateGroup: (gid_t) -> Bool) -> String? {
+        let what = "relay folder " + path
+        guard info.st_mode & S_IFMT == S_IFDIR else { return what + " is not a folder" }
+        guard info.st_uid == 0 || info.st_uid == getuid() else { return what + " belongs to another user" }
+        // In the system temporary directory only root or the next entry's owner
+        // can replace that entry. The walk checks that owner, including for links.
+        if info.st_uid == 0 && info.st_mode & 0o1000 != 0 { return nil }
+        if info.st_mode & 0o002 != 0 { return what + " is writable by others" }
+        if info.st_mode & 0o020 != 0 && !privateGroup(info.st_gid) {
+            return what + " is writable by a shared group"
+        }
+        return nil
+    }
+
+    private static let membershipLock = NSLock()
+
+    /// A user-private group has the user's name and no other members.
+    /// The group record alone omits accounts with this group as their primary.
+    static func ownsGroup(_ gid: gid_t) -> Bool {
+        guard gid == getgid() else { return false }
+        membershipLock.lock()
+        defer { membershipLock.unlock() }
+        var storage = [CChar](repeating: 0, count: 65536), record = group()
+        var result: UnsafeMutablePointer<group>?
+        let uid = getuid()
+        return storage.withUnsafeMutableBufferPointer { buf in
+            var account = passwd()
+            var user: UnsafeMutablePointer<passwd>?
+            guard getpwuid_r(uid, &account, buf.baseAddress!, buf.count, &user) == 0,
+                  user != nil, let login = account.pw_name else { return false }
+            let name = String(cString: login)
+            guard getgrgid_r(gid, &record, buf.baseAddress!, buf.count, &result) == 0,
+                  result != nil, let groupName = record.gr_name, String(cString: groupName) == name else { return false }
+            var member = record.gr_mem
+            while let entry = member?.pointee {
+                if String(cString: entry) != name { return false }
+                member = member?.advanced(by: 1)
+            }
+            setpwent()
+            defer { endpwent() }
+            var found = false
+            while true {
+                errno = 0
+                guard let entry = getpwent() else { return found && (errno == 0 || errno == ENOENT) }
+                if entry.pointee.pw_gid == gid {
+                    guard entry.pointee.pw_uid == uid else { return false }
+                    found = true
+                }
+            }
+        }
     }
 
     static func unsafePackagePart(_ info: stat, path: String, folder: Bool) -> String? {
