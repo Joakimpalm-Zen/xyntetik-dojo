@@ -96,6 +96,15 @@ public final class RunnerRoles {
             }
         }
     }
+    public private(set) var statusLine: RunnerStatusLine?
+    public private(set) var statusActionBusy = false
+    public var onStatusLine: ((RunnerStatusLine?) -> Void)?
+    private var statusVisible = false
+    private var statusFocus: Target?
+    private var statusSnapshot: RunnerStatusState?
+    private var statusWatch: Task<Void, Never>?
+    private var statusWatchPath: String?
+    private var statusWatchEndedPath: String?
 
     public init(program: URL? = RunnerControl.ownProgram(), home: String? = ProcessInfo.processInfo.environment["HOME"]) {
         self.program = program
@@ -167,6 +176,8 @@ public final class RunnerRoles {
         }
         var wire: RunnerConnection?
         var receipt: [Group] = []
+        statusWatchEndedPath = nil
+        defer { syncStatusWatch() }
         do {
             let wasConnected = connection != nil
             let client = try await channel(using: helper)
@@ -354,6 +365,8 @@ public final class RunnerRoles {
         func active() -> Bool { epoch == generation && stillOpen() && !Task.isCancelled }
         loading("Connecting to Runner")
         var wire: RunnerConnection?
+        statusWatchEndedPath = nil
+        defer { syncStatusWatch() }
         do {
             let channel = try await channel(using: helper)
             wire = channel
@@ -485,6 +498,7 @@ public final class RunnerRoles {
         }
         observeDelivery(channel)
         channel.activity(changed, released: released)
+        publishStatusLine()
     }
 
     public func report(_ data: Data, from name: String) {
@@ -504,7 +518,105 @@ public final class RunnerRoles {
         connection?.separate().watch(RunnerMonitor.self)
     }
 
+    public func setStatusLineVisible(_ visible: Bool) {
+        guard statusVisible != visible else { return }
+        statusVisible = visible
+        if visible { statusWatchEndedPath = nil }
+        syncStatusWatch()
+    }
+
+    public func setStatusFocus(_ target: Target?) {
+        guard statusFocus != target else { return }
+        statusFocus = target
+        publishStatusLine()
+    }
+
+    public func perform(_ action: RunnerStatusLine.Action) async -> String? {
+        guard !statusActionBusy, let client = connection else { return nil }
+        statusActionBusy = true
+        publishStatusLine(force: true)
+        defer {
+            statusActionBusy = false
+            publishStatusLine(force: true)
+        }
+        do {
+            let params = ["instance_id": action.instanceID]
+            switch action.kind {
+            case .yieldGPU:
+                _ = try await client.ask(action.kind.rawValue, params)
+            case .resume:
+                let probe = client.separate()
+                defer { probe.quit() }
+                _ = try await probe.ask(action.kind.rawValue, params)
+            }
+            return nil
+        } catch Failure.refused(let why) {
+            return RunnerControl.shown(why)
+        } catch {
+            if action.kind == .yieldGPU, client === connection {
+                connection = nil
+                syncStatusWatch()
+            }
+            return "Cannot confirm controller status. Refresh before trying again."
+        }
+    }
+
+    private func publishStatusLine(at now: Date = Date(), force: Bool = false) {
+        let busy = Set(registrations.values.compactMap { $0.busy ? $0.target.instance : nil })
+        let next = statusSnapshot?.line(focus: statusFocus, at: now, busyInstances: busy)
+        if force || statusLine != next {
+            statusLine = next
+            onStatusLine?(next)
+        }
+    }
+
+    private func syncStatusWatch() {
+        let path = connection?.socketPath
+        if path != statusWatchEndedPath { statusWatchEndedPath = nil }
+        guard statusVisible, let path, statusWatchEndedPath != path else {
+            if statusWatch != nil {
+                statusWatch?.cancel()
+                statusWatch = nil
+                statusWatchPath = nil
+            }
+            if statusSnapshot != nil {
+                statusSnapshot = nil
+                publishStatusLine()
+            }
+            return
+        }
+        if statusWatch != nil, statusWatchPath == path { return }
+        statusWatch?.cancel()
+        statusWatchPath = path
+        guard let stream = connection?.separate().watch(RunnerStatusState.self) else { return }
+        statusWatch = Task { [weak self] in
+            do {
+                for try await snapshot in stream {
+                    guard !Task.isCancelled, let self else { return }
+                    self.statusSnapshot = snapshot
+                    self.publishStatusLine()
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                }
+            } catch {}
+            guard !Task.isCancelled, let self, self.statusWatchPath == path else { return }
+            self.statusWatch = nil
+            self.statusWatchPath = nil
+            self.statusWatchEndedPath = path
+            self.statusSnapshot = nil
+            self.publishStatusLine()
+        }
+    }
+
     public func quit() {
+        statusWatch?.cancel()
+        statusWatch = nil
+        statusWatchPath = nil
+        statusWatchEndedPath = nil
+        statusSnapshot = nil
+        if statusLine != nil {
+            statusLine = nil
+            onStatusLine?(nil)
+        }
         history = nil
         proposed = nil
         usage = [:]
@@ -721,6 +833,7 @@ private final class RunnerConnection: @unchecked Sendable {
         self.path = path
         self.initial = initial
     }
+    fileprivate var socketPath: String { path }
     func separate() -> RunnerConnection { RunnerConnection(path: path) }
     deinit { if fd >= 0 { close(fd) } }
 

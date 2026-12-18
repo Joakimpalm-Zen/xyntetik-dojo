@@ -86,6 +86,8 @@ final class AppModel: NSObject, ObservableObject {
     @Published var runnerValues: [String: String] = [:]
     @Published private(set) var runnerGroups: [RunnerRoles.Group] = []
     @Published private(set) var runnerLooking = false
+    @Published private(set) var runnerStatusLine: RunnerStatusLine?
+    @Published private(set) var runnerStatusBusy = false
     /// The tabs before the panes' own: the plan's when there is a plan, the Runner's when there is a control
     /// program, then All.
     var fixedTabs: [Shown<ObjectIdentifier>] {
@@ -156,9 +158,10 @@ final class AppModel: NSObject, ObservableObject {
     private var focusWatch: NSKeyValueObservation?
     private weak var mainWindow: NSWindow?
     private var restoreWatch: NSObjectProtocol?
+    private var statusWindowWatches: [NSObjectProtocol] = []
     /// The pane that should hold the keys. A move between the grid and a tab drops them, at a moment SwiftUI
     /// picks, so this pane takes them back when it lands.
-    private weak var keyPane: TerminalPane? { didSet { dimPanes() } }
+    private weak var keyPane: TerminalPane? { didSet { dimPanes(); syncRunnerStatusScope() } }
 
     let bus = Bus()
     let port: Int
@@ -221,6 +224,13 @@ final class AppModel: NSObject, ObservableObject {
         runnerRoles.sessionForReview = { [weak self] binding in self?.bus.sessionId(binding.name) }
         runnerRoles.reopen = { [weak self] binding, next in self?.moveSession(binding, to: next) ?? false }
         runnerRoles.protectDelivery(on: bus)
+        if policy == .app, !smoke {
+            runnerRoles.onStatusLine = { [weak self] line in
+                guard let self else { return }
+                self.runnerStatusLine = line
+                self.runnerStatusBusy = self.runnerRoles.statusActionBusy
+            }
+        }
         bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
         bus.onChange = { [weak self] in
             guard let self else { return }
@@ -231,6 +241,7 @@ final class AppModel: NSObject, ObservableObject {
                 return RunnerRoles.Binding(id: item.runnerPaneID, name: item.name, kind: item.kind, target: target,
                                            busy: self.bus.hasOpenTurn(item.name))
             })
+            self.syncRunnerStatusScope()
             // D15: the panes as a file other tools can read (LiveState), at most once a second.
             self.live.changed { [weak self] in self?.bus.all ?? [] }
         }
@@ -264,6 +275,7 @@ final class AppModel: NSObject, ObservableObject {
 
     /// Stops timers/listeners, closes every pane, and removes `live.json` when a test finishes.
     func stopForTesting() {
+        clearStatusWindowWatches()
         timer?.invalidate()
         timer = nil
         for name in items.map(\.name) { close(name) }
@@ -285,6 +297,7 @@ final class AppModel: NSObject, ObservableObject {
     /// Shows a tab of the strip and gives its pane the keys. A tab the strip does not have shows All.
     func show(_ tab: Shown<ObjectIdentifier>) {
         shown = tabStrip.contains(tab) ? tab : .all
+        defer { syncRunnerStatusScope() }
         if shown == .bocka {
             // The keys leave the panes: with nothing that is shown holding them, they are the plan's
             // (its own rule), until a click gives them to something.
@@ -319,17 +332,81 @@ final class AppModel: NSObject, ObservableObject {
     /// Keeps `focusedPane` true to the window. SwiftTerm closes its responder methods to subclasses, so the
     /// window is the one to ask.
     func watchFocus(of window: NSWindow) {
+        clearStatusWindowWatches()
         mainWindow = window
+        syncRunnerStatusWindowVisibility()
+        let center = NotificationCenter.default
         // Restoring a minimized window does not activate the app, which was active all along.
-        restoreWatch = NotificationCenter.default.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.markSeen() }
+        restoreWatch = center.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.markSeen()
+                self?.syncRunnerStatusWindowVisibility()
+            }
         }
+        statusWindowWatches = [
+            // A window can first become visible after the focus observer is installed.
+            center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncRunnerStatusWindowVisibility() }
+            },
+            center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncRunnerStatusWindowVisibility() }
+            },
+            center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.runnerRoles.setStatusLineVisible(false) }
+            },
+            center.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncRunnerStatusWindowVisibility() }
+            },
+            center.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncRunnerStatusWindowVisibility() }
+            },
+        ]
         focusWatch = window.observe(\.firstResponder, options: [.initial]) { [weak self] window, _ in
             MainActor.assumeIsolated {
                 let pane = window.firstResponder as? TerminalPane
                 self?.focusedPane = pane.map(ObjectIdentifier.init)
                 if let pane { self?.keyPane = pane }
+                self?.syncRunnerStatusScope()
                 self?.markSeen()
+            }
+        }
+    }
+
+    private func clearStatusWindowWatches() {
+        let center = NotificationCenter.default
+        if let restoreWatch {
+            center.removeObserver(restoreWatch)
+            self.restoreWatch = nil
+        }
+        for token in statusWindowWatches { center.removeObserver(token) }
+        statusWindowWatches = []
+    }
+
+    private func syncRunnerStatusWindowVisibility() {
+        guard policy == .app, !smoke, runnerTab != nil else { return }
+        let visible = (mainWindow.map { $0.isVisible && !$0.isMiniaturized } ?? false) && !NSApp.isHidden
+        runnerRoles.setStatusLineVisible(visible)
+    }
+
+    private func syncRunnerStatusScope() {
+        guard policy == .app, !smoke else { return }
+        let focus = focusedPane ?? keyPane.map(ObjectIdentifier.init)
+        let panes = agents.map { item -> (id: ObjectIdentifier, live: Bool, target: RunnerRoles.Target?) in
+            (item.id, bus.info(item.name)?.state != .exited, item.runnerTarget)
+        }
+        runnerRoles.setStatusFocus(RunnerStatusLine.focusTarget(shown: shown, focusedPane: focus, panes: panes))
+    }
+
+    func openRunnerFromStatusLine() {
+        guard runnerTab != nil else { return }
+        if shown != .runner { show(.runner) }
+    }
+
+    func triggerRunnerStatusAction() {
+        guard let action = runnerStatusLine?.action, !runnerStatusBusy else { return }
+        Task { [weak self] in
+            if let trouble = await self?.runnerRoles.perform(action), !trouble.isEmpty {
+                self?.problem = trouble
             }
         }
     }
@@ -608,6 +685,7 @@ final class AppModel: NSObject, ObservableObject {
                 return
             }
             self.items[index].runnerTarget = target
+            self.syncRunnerStatusScope()
             self.bus.setModel(current.name, target.role.capitalized + " · " + target.model)
             self.bus.finishRunnerChange(current.name)
             let plan = Launcher.plan(kind: current.kind, paneName: current.name, host: nil, port: self.port,
@@ -669,6 +747,7 @@ final class AppModel: NSObject, ObservableObject {
             case .selected(let target):
                 if let index = items.firstIndex(where: { $0.view === view }) {
                     items[index].runnerTarget = target
+                    syncRunnerStatusScope()
                 }
                 runnerRole = target.role
                 model = target.model
@@ -771,6 +850,7 @@ final class AppModel: NSObject, ObservableObject {
         // The keys go to the pane in its place, or the next key would reach no pane at all.
         if hadKeys, let place, let heir = TabOrder.heir(of: place, among: agents.count) { focused = agents[heir].view }
         if let focused { give(keys: focused) }
+        syncRunnerStatusScope()
         savePanes()
     }
 
@@ -781,6 +861,7 @@ final class AppModel: NSObject, ObservableObject {
 
     /// Quitting, and the end of a smoke. The list stays: this is what the next launch offers to reopen.
     func closeAll() {
+        clearStatusWindowWatches()
         // A look at the Runner control plane that is under way is given up, which ends the program it asked.
         runnerTab?.giveUp()
         runnerRoles.quit()

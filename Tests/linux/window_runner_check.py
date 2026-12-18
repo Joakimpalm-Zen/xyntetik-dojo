@@ -292,6 +292,67 @@ def managing(dojo, env, display, folder, hands, port):
                 reply("role.set", dict(role="primary", profile_id="example", base_revision=5), {})
                 menu(6, dict(profile_id="example"))
                 wait_for(ours, lambda s: "Primary · example" in s["runnerGroups"], "the role did not change")
+                # The compact status row has its own read-only watch while the
+                # window is visible. It should not need a hardware sample.
+                strip, _ = server.accept()
+                strip.settimeout(4)
+                with strip.makefile("rb") as incoming:
+                    watch = json.loads(incoming.readline())
+                if watch["op"] != "watch" or set(watch["params"]["topics"]) != {
+                        "role", "instance", "endpoint", "operation", "telemetry", "turn"}:
+                    failed("unexpected status row subscription")
+
+                def send_strip(**fields):
+                    frame = dict(schema=watch["schema"], id=watch["id"], **fields)
+                    strip.sendall((json.dumps(frame) + "\n").encode())
+
+                def expect_strip(**fields):
+                    wait_for(ours, lambda s: all((s.get("runnerStatusLine") or {}).get(k) == v
+                                                for k, v in fields.items()), "status row missing %s" % fields)
+
+                managed = dict(instance_id=instance_id, name="example", state="serving", profile="example",
+                               resident_model="Small", origin="managed")
+                roles = dict(revision=6, roles=dict(primary=dict(profile_id="example")))
+                send_strip(ok=True, result=dict(roles=roles, instances=[managed]))
+                with open(os.path.join(CONTRACT, "telemetry.json")) as fixture:
+                    server_view = json.load(fixture)["telemetry"][0]
+                send_strip(event="telemetry", seq=1, data=server_view)
+                send_strip(event="turn", seq=2, data=turns["turns"][0])
+                expect_strip(scope="Primary · Small", slots="1 of 2 busy", hasMeter=True,
+                             sparklineCount=1, reuse="92.2% reused", action="")
+                server_view["condition"].update(code="idle", message="Ready")
+                server_view["slots"]["busy"]["value"] = 0
+                server_view["live"] = []
+                send_strip(event="telemetry", seq=3, data=server_view)
+                expect_strip(action="Yield GPU")
+                hands.click(place(ours, "runnerStatusAction", "no yield action"))
+                reply("instance.pause", dict(instance_id=instance_id), dict(operation_id="pause-1"))
+                paused = dict(managed, state="stopped", pause=dict(method="stop"))
+                send_strip(event="instance", seq=4, data=paused)
+                expect_strip(action="Resume")
+                hands.click(place(ours, "runnerStatusAction", "no resume action"))
+                probe, _ = server.accept()
+                probe.settimeout(4)
+                main = client, stream
+                with probe, probe.makefile("rb") as reader:
+                    client, stream = probe, reader
+                    reply("desktop.hello", {}, {})
+                    reply("instance.resume", dict(instance_id=instance_id), dict(operation_id="resume-1"))
+                    if json.loads(stream.readline())["op"] != "desktop.quit":
+                        failed("resume probe left the desktop open")
+                client, stream = main
+                send_strip(event="instance", seq=5, data=managed)
+                expect_strip(action="Yield GPU")
+                hands.click(place(ours, "allTab", "All missing"))
+                wait_for(ours, lambda s: s["shown"] == "panes", "All not shown with the status row")
+                expect_strip(scope="Primary · Small", action="Yield GPU")
+                hands.click(place(ours, "runnerStatus", "status row missing"))
+                wait_for(ours, lambda s: s["shown"] == "runner", "status row did not open the Runner tab")
+                send_strip(event="role", seq=6, data=dict(revision=7, roles=dict(primary=None)))
+                wait_for(ours, lambda s: s.get("runnerStatusLine") is None, "removed role stayed visible")
+                hands.click(place(ours, "runnerManage", "update controls missing"))
+                menu(6, dict(profile_id="example"))
+                print("%s: Status showed load, speed and reuse, then paused and resumed the right server" % NAME)
                 hands.click(place(ours, "runnerEdit", "no profile editor"))
                 profile = dict(schema="dojo.runner.profile.v1", profile_id="example", revision=7, min_runner="1.25.0",
                                model=dict(path="/tmp/model.gguf"), server=dict(kv="q8", slots=1))
@@ -305,7 +366,7 @@ def managing(dojo, env, display, folder, hands, port):
                 wait_for(ours, lambda s: any(row.startswith("Saved example.") for row in s["runnerGroups"]),
                          "the profile was not saved")
                 print("%s: Edit preserved the model, version and cache format and saved the new context" % NAME)
-                if calls(helper) != [ASKED, "ensure --json"]:
+                if calls(helper) != [ASKED, "ensure --json", ASKED]:
                     failed("the control program was asked more than once for the same connection")
                 print("%s: Manage connected once and assigned a profile at the displayed revision" % NAME)
                 hands.click(place(ours, "runnerVersions", "versions control missing"))
@@ -378,6 +439,10 @@ def managing(dojo, env, display, folder, hands, port):
                     hands.click(place(ours, "allTab", "All missing"))
                     if watch_file.read(1) != b"":
                         failed("leaving the tab did not end the live watch")
+                send_strip(event="role", seq=7, data=roles)
+                expect_strip(scope="Primary · Small")
+                strip.close()
+                wait_for(ours, lambda s: s.get("runnerStatusLine") is None, "lost status stayed visible")
                 print("%s: Live readings consumed split messages, removed a server and ended on hide" % NAME)
     finally:
         RUNNING[:] = []

@@ -64,6 +64,9 @@ struct ContentView: View {
             ForEach(model.items.filter { $0.kind == .runner }, id: \.id) { runner in
                 RunnerStrip(item: runner).id(runner.id)
             }
+            if let status = model.runnerStatusLine {
+                RunnerStatusBar(line: status, busy: model.runnerStatusBusy)
+            }
         }
         .background(Paper())
         .frame(minWidth: 640, minHeight: 400)
@@ -174,6 +177,263 @@ struct RunnerStrip: View {
         case .exited: return "open the log to see why"
         default: return info.model.isEmpty ? "picking a model that fits \(info.host.isEmpty ? "this Mac" : info.host)"
                                            : info.model.replacingOccurrences(of: "fetching ", with: "fetching and loading ")
+        }
+    }
+}
+
+/// One bottom row for the local Runner of the focused pane, or the Primary role fallback.
+struct RunnerStatusBar: View {
+    @EnvironmentObject private var model: AppModel
+    let line: RunnerStatusLine
+    let busy: Bool
+
+    private static func toneColor(_ tone: RunnerStatusLine.Tone) -> NSColor {
+        switch tone {
+        case .ready: return Theme.tealInk
+        case .active: return Theme.blue
+        case .warning: return Theme.coralInk
+        case .muted: return Theme.muted
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(Color(Theme.rule)).frame(height: Theme.ruleWidth)
+            HStack(spacing: 10) {
+                HStack(spacing: 0) {
+                    RunnerStatusRowLayout(
+                        hasSparkline: line.decode.hasSparkline,
+                        trailingReserved: line.action != nil ? 96 : 16
+                    ) {
+                        Text(verbatim: line.scope)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Color(Theme.ink))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(line.scope)
+                            .accessibilityLabel(line.scope)
+
+                        Text(verbatim: line.condition)
+                            .font(.system(.caption, design: .rounded).weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(Self.toneColor(line.tone)).opacity(0.14), in: Capsule())
+                            .foregroundStyle(Color(Self.toneColor(line.tone)))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(line.conditionDetail)
+                            .accessibilityLabel(line.conditionDetail)
+
+                        HStack(spacing: 5) {
+                            if !line.memory.label.isEmpty {
+                                Text(verbatim: line.memory.label)
+                                    .foregroundStyle(Color(Theme.muted))
+                            }
+                            if let meter = line.memory.meter {
+                                RunnerStatusMeterView(meter: meter)
+                                    .frame(width: 44, height: 8)
+                            }
+                            Text(verbatim: line.memory.figure)
+                                .foregroundStyle(Color(line.memory.stale ? Theme.muted : Theme.ink))
+                        }
+                        .opacity(line.memory.stale ? 0.65 : 1)
+                        .fixedSize()
+                        .help(line.memory.detail)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(line.memory.detail)
+
+                        RunnerDecodeSparklineView(samples: line.decode.samples)
+                            .frame(width: 56, height: 14)
+                            .opacity(line.decode.stale ? 0.65 : 1)
+                            .help(line.decode.detail)
+                            .accessibilityLabel(line.decode.detail)
+
+                        Text(verbatim: line.decode.rate)
+                            .foregroundStyle(Color(line.decode.stale || line.decode.rate == "Not available" ? Theme.muted : Theme.ink))
+                            .opacity(line.decode.stale ? 0.65 : 1)
+                            .fixedSize()
+                            .help(line.decode.detail)
+                            .accessibilityLabel(line.decode.detail)
+
+                        Text(verbatim: line.reuse.text)
+                            .foregroundStyle(Color(line.reuse.stale || line.reuse.text == "Not available" ? Theme.muted : Theme.ink))
+                            .opacity(line.reuse.stale ? 0.65 : 1)
+                            .fixedSize()
+                            .help(line.reuse.detail)
+                            .accessibilityLabel(line.reuse.detail)
+
+                        Text(verbatim: line.slots.text)
+                            .foregroundStyle(Color(line.slots.stale || line.slots.text == "Not available" ? Theme.muted : Theme.ink))
+                            .opacity(line.slots.stale ? 0.65 : 1)
+                            .fixedSize()
+                            .help(line.slots.detail)
+                            .accessibilityLabel(line.slots.detail)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { model.openRunnerFromStatusLine() }
+                .help(line.summary)
+
+                if let action = line.action {
+                    Button(action.title) { model.triggerRunnerStatusAction() }
+                        .buttonStyle(.quiet)
+                        .disabled(busy)
+                        .fixedSize()
+                        .layoutPriority(1)
+                        .help(action.detail)
+                        .accessibilityLabel(action.detail)
+                }
+            }
+            .font(.caption)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Paper(tone: Theme.surface, density: 0.6))
+        }
+    }
+}
+
+private struct RunnerStatusMeterView: View {
+    let meter: RunnerMeter
+
+    var body: some View {
+        Canvas { context, size in
+            let runner = min(1, max(0, meter.runner))
+            let other = min(1 - runner, max(0, meter.other))
+            let rect = CGRect(origin: .zero, size: size)
+            context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(Color(Theme.line).opacity(0.65)))
+            let a = size.width * CGFloat(runner)
+            let b = size.width * CGFloat(other)
+            if a > 0 {
+                context.fill(Path(CGRect(x: 0, y: 0, width: a, height: size.height)), with: .color(Color(Theme.teal)))
+            }
+            if b > 0 {
+                context.fill(Path(CGRect(x: a, y: 0, width: b, height: size.height)), with: .color(Color(Theme.muted).opacity(0.65)))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct RunnerDecodeSparklineView: View {
+    let samples: [RunnerStatusLine.Sample]
+
+    var body: some View {
+        Canvas { context, size in
+            let count = samples.count
+            guard count > 0, size.width > 2, size.height > 2 else { return }
+            let padY: CGFloat = 2
+            let plotHeight = max(1, size.height - padY * 2)
+            func xPos(_ index: Int) -> CGFloat {
+                count == 1 ? size.width / 2 : 1 + (CGFloat(index) / CGFloat(count - 1)) * (size.width - 2)
+            }
+            for index in 0..<count where samples[index].newLoad {
+                let splitX = (xPos(max(0, index - 1)) + xPos(index)) / 2
+                var rule = Path()
+                rule.move(to: CGPoint(x: splitX, y: 0))
+                rule.addLine(to: CGPoint(x: splitX, y: size.height))
+                context.stroke(rule, with: .color(Color(Theme.rule)), lineWidth: 1)
+            }
+            var run: [CGPoint] = []
+            func flush() {
+                guard !run.isEmpty else { return }
+                if run.count == 1 {
+                    let pt = run[0]
+                    let dot = CGRect(x: pt.x - 1.6, y: pt.y - 1.6, width: 3.2, height: 3.2)
+                    context.fill(Path(ellipseIn: dot), with: .color(Color(Theme.tealInk)))
+                } else {
+                    var stroke = Path()
+                    stroke.move(to: run[0])
+                    for pt in run.dropFirst() { stroke.addLine(to: pt) }
+                    context.stroke(stroke, with: .color(Color(Theme.tealInk)),
+                                   style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                }
+                run.removeAll(keepingCapacity: true)
+            }
+            for (index, sample) in samples.enumerated() {
+                if sample.newLoad { flush() }
+                guard let norm = sample.normalized else {
+                    flush()
+                    continue
+                }
+                let clamped = min(1, max(0, norm))
+                let y = padY + CGFloat(1 - clamped) * plotHeight
+                run.append(CGPoint(x: xPos(index), y: y))
+            }
+            flush()
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Progressive right-to-left collapse for the status row:
+/// drops 6 (slots), 5 (reuse), 3 (memory), then the sparkline, while keeping 1 (scope) and 2 (condition).
+private struct RunnerStatusRowLayout: Layout {
+    var spacing: CGFloat = 12
+    var hasSparkline: Bool
+    var trailingReserved: CGFloat
+
+    private func compute(_ subviews: Subviews, in availableWidth: CGFloat?) -> [CGSize?] {
+        guard subviews.count == 7 else { return subviews.map { $0.sizeThatFits(.unspecified) } }
+        let ideals = subviews.map { $0.sizeThatFits(.unspecified) }
+        let baseStep = availableWidth.map { RunnerStatusLine.step(forWidth: Double($0 + trailingReserved)) } ?? 0
+
+        for step in baseStep...5 {
+            let flags = RunnerStatusLine.steppedLayout(step: step, hasSparkline: hasSparkline)
+            let enabled: [Bool] = [
+                true,
+                true,
+                flags.showsMemory,
+                flags.showsSparkline,
+                flags.showsDecodeText,
+                flags.showsReuse,
+                flags.showsSlots,
+            ]
+            var optionalWidth: CGFloat = 0
+            for idx in 2..<7 where enabled[idx] {
+                optionalWidth += spacing + ideals[idx].width
+            }
+            let totalIdeal = ideals[0].width + spacing + ideals[1].width + optionalWidth
+            if let limit = availableWidth {
+                if totalIdeal <= limit + 0.5 || step == 5 {
+                    var result: [CGSize?] = Array(repeating: nil, count: 7)
+                    for idx in 2..<7 where enabled[idx] { result[idx] = ideals[idx] }
+                    if totalIdeal <= limit + 0.5 {
+                        result[0] = ideals[0]
+                        result[1] = ideals[1]
+                    } else {
+                        let room = max(0, limit - optionalWidth - spacing)
+                        let w0 = min(ideals[0].width, max(60, room * 0.55))
+                        let s0 = subviews[0].sizeThatFits(ProposedViewSize(width: w0, height: nil))
+                        let w1 = max(40, room - s0.width)
+                        let s1 = subviews[1].sizeThatFits(ProposedViewSize(width: w1, height: nil))
+                        result[0] = s0
+                        result[1] = s1
+                    }
+                    return result
+                }
+            } else {
+                return (0..<7).map { enabled[$0] ? ideals[$0] : nil }
+            }
+        }
+        return ideals.map { Optional($0) }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let shown = compute(subviews, in: proposal.width).compactMap { $0 }
+        let width = shown.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(0, shown.count - 1))
+        return CGSize(width: width, height: shown.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (subview, size) in zip(subviews, compute(subviews, in: bounds.width)) {
+            guard let size else {
+                subview.place(at: CGPoint(x: -100_000, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+                continue
+            }
+            subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(size))
+            x += size.width + spacing
         }
     }
 }
