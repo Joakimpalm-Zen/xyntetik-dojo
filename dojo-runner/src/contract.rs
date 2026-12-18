@@ -51,6 +51,9 @@ pub enum Code {
     OverrideInvalid,
     /// The repository is no longer what the fit that was accepted read: another revision, or other files.
     ModelChanged,
+    /// A field asks for what Runner cannot do with this model or on this computer, which it would otherwise do
+    /// without in silence. The detail `field` names it.
+    OptionUnavailable,
 }
 
 impl Code {

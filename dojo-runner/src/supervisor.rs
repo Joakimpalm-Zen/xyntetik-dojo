@@ -491,6 +491,8 @@ struct Inst {
     live_slots: Vec<probe::LiveSlot>,
     model_size_bytes: Option<u64>,
     placement_layers: Option<(u64, u64)>,
+    /// What the last start chose for a context of `auto`.
+    chosen: Option<crate::fit::Chosen>,
     condition_code: String,
     condition_since: String,
     idle_unload_release: Option<crate::telemetry::MemoryReleaseView>,
@@ -653,6 +655,7 @@ impl Inst {
             live_slots: vec![],
             model_size_bytes: None,
             placement_layers: None,
+            chosen: None,
             condition_code: "stopped".into(),
             condition_since: ts,
             idle_unload_release: None,
@@ -2348,6 +2351,12 @@ impl Supervisor {
         let binary = setup::select_binary(&self.paths, env.get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str()))?;
         let checks = releases::checks_of(&self.paths, &binary);
         let version = setup::check_version(&binary, min_runner.as_deref(), env, self.limits.version_timeout)?;
+        // An automatic context, and the fields Runner would do without in silence, are asked of this binary in this
+        // environment, before a port is claimed.
+        let chosen = match &serves {
+            Serves::Profile(p) => crate::fit::plan_start(&binary, &version, env, &self.limits, p, &|| self.lock().cancelled(op))?,
+            Serves::Local(_) => None,
+        };
 
         let mut st = self.lock();
         if st.cancelled(op) {
@@ -2411,7 +2420,7 @@ impl Supervisor {
         // their names.
         let (arguments, recorded, over) = match &serves {
             Serves::Profile(p) => {
-                let a = p.arguments(number, std::process::id());
+                let a = p.arguments_with(number, std::process::id(), chosen.as_ref().map(|c| (c.tokens, c.kv.as_deref())));
                 let kept = a.iter().map(|a| a.to_string_lossy().into_owned()).collect();
                 (a, kept, p.environment())
             }
@@ -2427,6 +2436,7 @@ impl Supervisor {
         i.events.clear();
         i.recent_turn_summaries.clear();
         i.model_size_bytes = model_size_bytes;
+        i.chosen = chosen;
         i.p.failure = None;
         i.p.port = Some(number);
         i.p.url_here = Some(format!("http://127.0.0.1:{number}"));
@@ -3023,6 +3033,9 @@ impl Supervisor {
                 if i.orphan.as_ref().is_some_and(|o| !o.has_handle()) {
                     p.warnings.push("no_process_handle".into());
                 }
+                if i.child.is_some() && i.chosen.as_ref().is_some_and(|c| c.may_page) {
+                    p.warnings.push("context_may_page".into());
+                }
                 if i.child.is_some() {
                     if let Some(now) = &selected
                         && p.binary.as_deref() != Some(&*now.to_string_lossy())
@@ -3079,7 +3092,15 @@ impl Supervisor {
             return Some(asked);
         }
         let q = i.profile.as_ref()?.fit_question();
-        Some(json!({"source": "profile", "context": q["context"], "kv": q["kv"], "slots": q["slots"], "gpu": q["gpu"]}))
+        let mut asked = json!({"source": "profile", "context": q["context"], "kv": q["kv"], "slots": q["slots"], "gpu": q["gpu"]});
+        // A context of `auto` is what the start chose, and so is the cache format it chose with it.
+        if let Some(c) = i.chosen.as_ref().filter(|_| i.profile.as_ref().is_some_and(Profile::context_is_auto)) {
+            (asked["context"], asked["context_mode"]) = (json!(c.tokens), json!("auto"));
+            if let Some(kv) = &c.kv {
+                asked["kv"] = json!(kv);
+            }
+        }
+        Some(asked)
     }
 
     /// What the running process's load runs with: only for the process and the start it was asked of.

@@ -302,6 +302,174 @@ pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profil
     }
 }
 
+// ------------------------------------------------------------ at a start
+
+/// The sizes an automatic context tries, largest first, as `runner-start.sh` did. None above the model's trained
+/// context.
+pub const LADDER: [u32; 5] = [262_144, 131_072, 65_536, 32_768, 16_384];
+
+/// Runner's cache formats, the one that takes most memory first: the order its fit tries them in.
+const KV_ORDER: [&str; 4] = ["f16", "q8", "k8v4", "fp4"];
+
+/// What a start chose for a context of `auto`: the first size that fits, and the cache format it fits with when
+/// the profile leaves that to Runner. When none fits, the smallest, with `q8` when the format is Runner's choice,
+/// and `may_page` said.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Chosen {
+    pub tokens: u32,
+    pub kv: Option<String>,
+    pub may_page: bool,
+}
+
+/// Whether a fit lets a start run: with `kv` as the profile asks it (None for Runner's choice), and on a card with
+/// memory of its own with every layer on it. Some(the format to ask for) when it does.
+pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
+    let code = raw["verdict"]["code"].as_str()?;
+    if code != "fits" && code != "fits_with_kv" {
+        return None;
+    }
+    // Runner's fit tries the formats in order and names the first that fits, whatever was asked.
+    let first = raw["verdict"]["kv_format"].as_str()?;
+    let at = |k: &str| KV_ORDER.iter().position(|x| *x == k);
+    let (used, ask) = match kv {
+        None => (first, (code == "fits_with_kv").then(|| first.to_string())),
+        Some(k) if at(k)? >= at(first)? => (k, None),
+        Some(_) => return None,
+    };
+    if raw["verdict"]["plan"] == "device" {
+        let layers = raw["model"]["layers"].as_i64()?;
+        let on_card = raw["plans"]["device"]["placement"]["per_kv_format"][used]["gpu_layers"].as_i64()?;
+        if on_card < layers {
+            return None;
+        }
+    }
+    Some(ask)
+}
+
+/// What a start of `profile` would be refused for by the fit's facts about the model and the computer, field by
+/// field: what Runner would otherwise do without in silence, or refuse to load. Read in Runner 1.26.0's source.
+pub fn gates(profile: &Profile, raw: &Value) -> Vec<(&'static str, String)> {
+    use crate::profile::DraftSource;
+    let model = &raw["model"];
+    let Some(arch) = model["architecture"].as_str() else {
+        let why = raw["refusal"]["message"].as_str().unwrap_or("it gave no facts about the model");
+        return profile.gated().into_iter().map(|f| (f, format!("the fit could not read the model: {why}"))).collect();
+    };
+    let mut out = vec![];
+    if profile.inkling2_cuda() && arch != "inkling2_loop" {
+        out.push((
+            "server.inkling2_cuda",
+            format!("Runner reads {} for Inkling 2 Mini only, and this model is {arch}", crate::profile::INKLING2_CUDA),
+        ));
+    }
+    if profile.cpu_moe().is_some() {
+        let sparse = model["sparse"] == json!(true) && model["experts"].as_i64().is_some_and(|n| n > 0);
+        if arch == "nemochonk" {
+            out.push(("server.cpu_moe", "NemoChonk places its experts by a plan of its own and does not read --cpu-moe".into()));
+        } else if !sparse {
+            out.push(("server.cpu_moe", "this model has no expert banks to keep on the CPU".into()));
+        } else if raw["machine"]["gpu"].is_null() {
+            out.push(("server.cpu_moe", "Runner sees no GPU here, so the expert banks are on the CPU already".into()));
+        }
+    }
+    let declared = model["nextn_blocks_declared"].as_i64().unwrap_or(0);
+    let refused_mtp = || {
+        let gate = raw["gates"].as_array().into_iter().flatten().find(|g| g["code"] == "mtp_partial_split");
+        let refusal = Some(&raw["refusal"]).filter(|r| r["message"].as_str().is_some_and(|m| m.contains("mtp")));
+        gate.or(refusal).and_then(|g| g["message"].as_str()).map(str::to_owned)
+    };
+    match profile.draft().map(|d| &d.source) {
+        Some(DraftSource::Mtp) if declared != 1 => out.push((
+            "server.draft",
+            format!("Runner drafts from exactly one predictor block of the model, and this one declares {declared}"),
+        )),
+        Some(DraftSource::MtpFile(_)) if arch == "inkling2_loop" || arch == "nemochonk" => {
+            out.push(("server.draft", format!("Runner takes no predictor head from another file for {arch}")))
+        }
+        Some(DraftSource::MtpFile(_)) if declared != 0 => {
+            out.push(("server.draft", "the model carries a predictor block of its own: the source is mtp".into()))
+        }
+        Some(DraftSource::Mtp | DraftSource::MtpFile(_)) => {
+            if let Some(why) = refused_mtp() {
+                out.push(("server.draft", why));
+            }
+        }
+        _ => {}
+    }
+    if profile.reserve_ram().is_some() && arch == "inkling2_loop" {
+        out.push(("limits.reserve_ram_pct", "Runner applies no RAM reserve to Inkling 2 Mini".into()));
+    }
+    out
+}
+
+fn unavailable(field: &str, why: impl std::fmt::Display) -> ApiError {
+    ApiError::new(Code::OptionUnavailable, format!("{field}: {why}")).with("field", field)
+}
+
+/// The questions a start asks the Runner it is about to run, in the environment it runs it in, before it claims a
+/// port: the context, when that is `auto`, and the fields Runner would do without in silence. None are asked for
+/// a profile that sets neither. Refused, naming the field, when a field cannot be kept or checked.
+pub fn plan_start(
+    binary: &Path,
+    version: &str,
+    env: &Env,
+    limits: &Limits,
+    profile: &Profile,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Chosen>, ApiError> {
+    let auto = profile.context_is_auto();
+    let gated = profile.gated();
+    if !auto && gated.is_empty() {
+        return Ok(None);
+    }
+    let field = gated.first().copied().filter(|_| !auto).unwrap_or("server.context");
+    let ask = |args: Vec<std::ffi::OsString>| -> Result<Value, ApiError> {
+        if cancelled() {
+            return Err(ApiError::new(Code::Cancelled, "the start was cancelled"));
+        }
+        match run_fit(binary, args, env, &profile.environment(), limits, version) {
+            Ok(Ok(raw)) => Ok(raw),
+            Ok(Err(m)) => Err(unavailable(field, format!("could not be checked with Runner {version}: {}", m.message))),
+            Err(e) if e.code == Code::CpuUnsupported => Err(e),
+            Err(e) => Err(unavailable(field, format!("could not be checked with Runner {version}: {}", e.message))),
+        }
+    };
+    let kv = profile.kv().filter(|k| *k != "auto");
+    let (chosen, raw) = if auto {
+        let mut trained: Option<u32> = None;
+        let mut found = None;
+        let mut last = Value::Null;
+        for step in LADDER.into_iter().chain([0]) {
+            // The last question, at the trained context, only when that is below every size of the ladder.
+            let step = match (step, trained) {
+                (0, Some(t)) if t < LADDER[LADDER.len() - 1] => t,
+                (0, _) => break,
+                (s, Some(t)) if s > t => continue,
+                (s, _) => s,
+            };
+            let raw = ask(profile.fit_arguments_at(step))?;
+            trained = raw["context"]["trained"].as_u64().filter(|t| *t > 0).map(|t| t.min(u64::from(u32::MAX)) as u32);
+            let above = trained.is_some_and(|t| step > t);
+            if !above && let Some(ask_kv) = fits_at(&raw, kv) {
+                found = Some(Chosen { tokens: step, kv: ask_kv, may_page: false });
+            }
+            last = raw;
+            if found.is_some() {
+                break;
+            }
+        }
+        let smallest = trained.map_or(LADDER[LADDER.len() - 1], |t| t.min(LADDER[LADDER.len() - 1]));
+        let chosen = found.unwrap_or_else(|| Chosen { tokens: smallest, kv: kv.is_none().then(|| "q8".to_string()), may_page: true });
+        (Some(chosen), last)
+    } else {
+        (None, ask(profile.fit_arguments())?)
+    };
+    if let Some((field, why)) = gates(profile, &raw).into_iter().next() {
+        return Err(unavailable(field, why));
+    }
+    Ok(chosen)
+}
+
 // ------------------------------------------------------------ before a download
 
 /// A model on the Hub, and the settings that change the answer.

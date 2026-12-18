@@ -65,7 +65,9 @@ fn main() {
     let how: Value = serde_json::from_str(&std::fs::read_to_string(&model).unwrap()).unwrap();
     if value("--info").as_deref() == Some("fit") {
         std::thread::sleep(Duration::from_millis(how["fit_ms"].as_u64().unwrap_or(0)));
-        if let Some(fit) = how.get("fit") {
+        // `fit_at`: the answer at the context `-c` asks for, where there is one; `fit` otherwise.
+        let at = value("-c").and_then(|c| how["fit_at"].get(&c).cloned());
+        if let Some(fit) = at.as_ref().or(how.get("fit")) {
             println!("{fit}");
             std::process::exit(how["fit_exit"].as_i64().unwrap_or(0) as i32);
         }

@@ -542,6 +542,31 @@ impl Profile {
         self.words(false, None)
     }
 
+    /// The fit's question at a context of the start's choosing, with the profile's own cache format.
+    pub(crate) fn fit_arguments_at(&self, tokens: u32) -> Vec<OsString> {
+        self.words(false, Some((tokens, None)))
+    }
+
+    /// The fields set that Runner would do without in silence where the model or the computer has no use for
+    /// them: these are held to a fit before a start.
+    pub fn gated(&self) -> Vec<&'static str> {
+        let set = &self.set;
+        let mut out = vec![];
+        if set.inkling2_cuda {
+            out.push("server.inkling2_cuda");
+        }
+        if set.cpu_moe.is_some() {
+            out.push("server.cpu_moe");
+        }
+        if matches!(set.draft.as_ref().map(|d| &d.source), Some(DraftSource::Mtp | DraftSource::MtpFile(_))) {
+            out.push("server.draft");
+        }
+        if set.reserve_ram.is_some() {
+            out.push("limits.reserve_ram_pct");
+        }
+        out
+    }
+
     /// The environment Runner gets beside the supervisor's own, for the fit and for the start alike.
     pub fn environment(&self) -> Vec<(String, String)> {
         if self.set.inkling2_cuda { vec![(INKLING2_CUDA.into(), "1".into())] } else { vec![] }
