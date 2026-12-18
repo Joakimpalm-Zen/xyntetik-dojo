@@ -248,6 +248,10 @@ def managing(dojo, env, display, folder, hands, port):
         f.write(STAND_IN)
     os.chmod(helper, 0o755)
     shutil.copy(os.path.join(CONTRACT, "look-none.json"), helper + ".answer")
+    previous = os.path.join(folder, ".dojo", "runner")
+    os.makedirs(previous)
+    with open(os.path.join(previous, "model"), "x") as f:
+        f.write("org/old:Q8_0\n")
     ours = os.path.join(folder, "manage.json")
     shown = start(copy, env, display, ours, port)
     try:
@@ -287,7 +291,15 @@ def managing(dojo, env, display, folder, hands, port):
                     reply("profile.list", {}, {"profiles": [{"profile_id": "example", "revision": 1}]})
 
                 reply("desktop.hello", {}, {})
+                reply("profile.import", {}, dict(imported=False, previous_model="org/old:Q8_0", previous_context=32768))
                 menu(5, None)
+                wait_for(ours, lambda s: any("org/old:Q8_0" in row and "32768" in row for row in s["runnerGroups"]),
+                         "the previous choice could not be recovered")
+                hands.click(place(ours, "runnerChoice", "previous choice missing"))
+                place(ours, "runnerHeaders", "review should open a form without contacting the Hub")
+                hands.click(place(ours, "runnerManage", "update controls missing"))
+                menu(5, None)
+                print("%s: Previous model and context were offered once, without a download" % NAME)
                 hands.click(place(ours, "runnerChoice", "profile choice missing"))
                 reply("role.set", dict(role="primary", profile_id="example", base_revision=5), {})
                 menu(6, dict(profile_id="example"))
@@ -543,6 +555,14 @@ def main():
         with_a_stand_in(dojo, env, display, folder, hands, port)
         with_a_link(dojo, env, display, folder, hands, port)
         managing(dojo, env, display, folder, hands, port)
+        # The previous selection is our own fixture. Only remove it after
+        # confirming that the window left it and its folder unchanged.
+        old = os.path.join(folder, ".dojo", "runner")
+        with open(os.path.join(old, "model"), "rb") as choice:
+            if choice.read() != b"org/old:Q8_0\n":
+                failed("the old model changed")
+        os.unlink(os.path.join(old, "model"))
+        os.rmdir(old)
         # Nothing of the control plane was made in the home the window ran with.
         made = [name for name in (".dojo/run", ".dojo/runner", ".dojo/runner-control") if os.path.lexists(os.path.join(folder, name))]
         if made:

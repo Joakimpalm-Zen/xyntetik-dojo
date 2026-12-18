@@ -334,8 +334,16 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
 }
 
 fn can_take_long(op: &str) -> bool {
-    matches!(op, "operation.get" | "endpoint.add" | "supervisor.shutdown" | "inventory.list" | "instance.resume" | "telemetry.get")
-        || op.starts_with("version.")
+    matches!(
+        op,
+        "operation.get"
+            | "endpoint.add"
+            | "profile.import"
+            | "supervisor.shutdown"
+            | "inventory.list"
+            | "instance.resume"
+            | "telemetry.get"
+    ) || op.starts_with("version.")
 }
 
 /// Who asks, by the connection: the app said so on its own.
@@ -594,6 +602,7 @@ fn params<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ApiError> {
 fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy, conn_id: u64) -> Result<Value, ApiError> {
     match op {
         "status" => params::<Nothing>(v).and_then(|_| sup.status()),
+        "profile.import" => params::<Nothing>(v).and_then(|_| sup.import_previous()),
         "role.resolve" => sup.resolve_role(params(v)?, by),
         op if op.starts_with("role.") => sup.role_request(params(json!({"op":op,"params":v}))?),
         op if op.starts_with("profile.") => sup.profile_request(params(json!({"op":op,"params":v}))?),
