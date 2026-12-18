@@ -298,29 +298,28 @@ fn a_failed_health_check_is_not_idle() {
     assert!(s.instances().unwrap().iter().all(|i| i.profile.as_deref() != Some("big")), "nothing new was started");
 }
 
-/// The role cannot be saved: the new one does not serve on in its place, and the restore of the old one is tried
-/// and said.
+/// Block only the role save. The new server must stop and the original profile and address must be restored.
 #[test]
 fn a_role_that_cannot_be_saved_leaves_no_new_one_serving() {
-    use std::os::unix::fs::PermissionsExt;
-    let (h, s) = home(json!({}), json!({"load_ms": 1500}));
-    app_primary(&s);
-    let op = s.role_switch(ask("big"), StartedBy::Desktop).unwrap();
-    until("the new one runs", Duration::from_secs(10), || instance_named(&s, "big").is_some_and(|i| i.pid.is_some()));
-    let folder = h.paths.runner.clone();
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let op = done(&s, &op);
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (h, s) = home(json!({}), json!({}));
+    let old = app_primary(&s);
+    let roles = h.paths.runner.join("roles.json");
+    let before = std::fs::read(&roles).unwrap();
+    // A folder at the temporary file refuses the atomic role write, leaving managed.json writable on every platform.
+    std::fs::create_dir(roles.with_extension("part")).unwrap();
+    let op = done(&s, &s.role_switch(ask("big"), StartedBy::Desktop).unwrap());
+    assert_eq!(op.phase, Phase::Failed);
     let e = op.error.unwrap();
     let sw = &e.details["switch"];
-    assert!(sw["role_error"]["message"].is_string(), "{e:?}");
-    assert!(matches!(sw["rollback"].as_str(), Some("restored" | "failed")), "{e:?}");
-    assert!(!instance(&s, "big").state.answers(), "the new one does not serve on");
+    assert_eq!(sw["role_error"]["code"], "internal", "{e:?}");
+    assert_eq!(sw["rollback"], "restored", "{e:?}");
+    let new = instance(&s, "big");
+    assert_eq!((new.state, new.pid), (State::Stopped, None));
+    let restored = by_id(&s, &old.instance_id);
+    assert!(restored.state.answers());
+    assert_eq!(restored.port, old.port);
     assert_eq!(primary_profile(&s), json!("small"));
-}
-
-fn instance_named(s: &Arc<Supervisor>, name: &str) -> Option<Instance> {
-    s.instances().unwrap().into_iter().find(|i| i.name == name)
+    assert_eq!(std::fs::read(&roles).unwrap(), before);
 }
 
 /// Runner's version is asked slowly from here on, and the test learns when it is asked.
