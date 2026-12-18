@@ -575,7 +575,6 @@ impl Agent {
             (None, Some(extra)) => Some(extra.to_string()),
             (None, None) => None,
         };
-        let dojo_tools_advertised = dojo.is_enabled() && !cli.no_tools && !cli.no_builtin_tools;
         let memory_section = if !tools.iter().any(|t| t.function.name == "memory") {
             None
         } else {
@@ -586,7 +585,8 @@ impl Agent {
             &cwd,
             &extra_dirs,
             !cli.no_context_files,
-            dojo_tools_advertised,
+            dojo.is_enabled(),
+            cli.unattended,
             skills_catalog.as_deref(),
             memory_section.as_deref(),
             combined_append.as_deref(),
@@ -4677,8 +4677,6 @@ Suggest a short session title.")),
 
     fn build_current_system_prompt(&self) -> (String, SystemPromptSections) {
         let skills_catalog = self.resources.format_skills_catalog();
-        let dojo_tools_advertised =
-            self.dojo.is_enabled() && !self.no_tools && !self.no_builtin_tools;
         let memory_section = if !self.tools.iter().any(|t| t.function.name == "memory") {
             None
         } else {
@@ -4704,7 +4702,8 @@ Suggest a short session title.")),
             &self.cwd,
             &self.extra_dirs,
             !self.no_context_files,
-            dojo_tools_advertised,
+            self.dojo.is_enabled(),
+            self.unattended,
             skills_catalog.as_deref(),
             memory_section.as_deref(),
             combined_append.as_deref(),

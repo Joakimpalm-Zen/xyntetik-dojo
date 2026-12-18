@@ -146,6 +146,17 @@ import Testing
         #expect(Permissions.launchModes(.deshi, unrestricted: true, unattended: false).unrestricted)
     }
 
+    @Test func deshiSuppliesItsOwnToolAndApprovalGuidance() {
+        for model in ["Inkling-2-Mini", "other"] {
+            for unattended in [false, true] {
+                let words = Launcher.harnessWords(kind: .deshi, paneName: "worker", port: 7788,
+                                                   runnerModel: model, unattended: unattended)
+                #expect(words.last == .literal("You are in Dojo pane worker."))
+                #expect(words.filter { $0 == .literal("--append-system-prompt") }.count == 1)
+            }
+        }
+    }
+
     @Test func workerLaunch() {
         let model = "Inkling-2-Mini-selective-q6_k-expiq3_xxs-mix.gguf"
         let base = Launcher.harnessWords(kind: .deshi, paneName: "worker", port: 7788, runnerModel: model)
