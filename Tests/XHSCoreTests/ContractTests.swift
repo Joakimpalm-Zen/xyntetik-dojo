@@ -263,20 +263,14 @@ import Testing
         }
         /// One event handed to the script for a pane, and the state the bus has for the pane after it.
         ///
-        /// The script gives the bus one second to answer and never fails its harness over it: a hook
-        /// must not hold a harness up. In the app the bus answers in milliseconds. Here it answers on
-        /// the main actor of a process that runs hundreds of other tests at the same moment, and an
-        /// event can go unanswered. So an event that did not bring the state it must is handed over
-        /// again, a few times, as no harness would: that is this test's surroundings, not the contract.
+        /// One invocation per event. Replaying a hook can conceal missed delivery.
         func hook(_ pane: String, _ words: [String], _ event: [String: Any], _ more: [String: String] = [:],
                   to wanted: PaneState) async throws -> (SuitePrograms.Ran, PaneState?) {
             var environment = ["PATH": path, "HOME": root.path, "TMPDIR": root.path, "DOJO_PORT": String(port),
                                "DOJO_PANE": pane, "DOJO_TOKEN": tokens[pane]!]
             environment.merge(more) { $1 }
-            var ran = try await SuitePrograms.run("/usr/bin/env", ["python3", script] + words, environment, input: try json(event))
-            for _ in 0..<5 where bus.info(pane)?.state != wanted {
-                ran = try await SuitePrograms.run("/usr/bin/env", ["python3", script] + words, environment, input: try json(event))
-            }
+            let ran = try await SuitePrograms.run("/usr/bin/env", ["python3", script] + words, environment, input: try json(event))
+            #expect(bus.info(pane)?.state == wanted)
             return (ran, bus.info(pane)?.state)
         }
 

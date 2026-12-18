@@ -152,6 +152,44 @@ def bus_call(op, payload, timeout=10):
     return json.loads(body.decode("utf-8")) if body else {}
 
 
+def post_hook(event):
+    """Retry only while connecting. A late reply can mean the event already took effect."""
+    token = os.environ.get("DOJO_TOKEN")
+    if not token:
+        raise BusError("not inside Xyntetik Dojo: DOJO_TOKEN is not set")
+    port = int(os.environ.get("DOJO_PORT", DEFAULT_PORT))
+    body = json.dumps(event).encode("utf-8")
+    headers = {"Content-Type": "application/json", "X-Dojo-Token": token}
+    # Leave room for interpreter startup under the three-second harness limit.
+    deadline = time.monotonic() + 2
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("hook deadline")
+        return seconds
+
+    for attempt in range(2):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=min(0.5, remaining()))
+        try:
+            try:
+                connection.connect()
+            except OSError:
+                if attempt:
+                    raise
+                time.sleep(0.05)
+                continue
+            connection.sock.settimeout(remaining())
+            connection.request("POST", "/hook", body, headers)
+            connection.sock.settimeout(remaining())
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    raise BusError("hook refused (%d)" % response.status)
+            return
+        finally:
+            connection.close()
+
+
 def outside_token_file():
     return os.path.join(os.path.expanduser("~"), ".dojo", "outside-token")
 
@@ -985,7 +1023,7 @@ class AgyPane:
 
     def report(self, event):
         """Posts `event`; the state it leaves the pane in is kept once it has reached the bus."""
-        bus_call("hook", event, timeout=1)
+        post_hook(event)
         self.record["state"] = AGY_EVENT_STATES.get(event["hook_event_name"], self.record.get("state"))
 
     def __exit__(self, *exc):
@@ -1152,7 +1190,7 @@ def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
     if cmd == "hook":
         try:
             event = json.loads(stdin.read(HOOK_READ_LIMIT) or "{}")
-            bus_call("hook", hook_payload(event), timeout=1)  # the loopback bus answers in milliseconds; Codex allows 3 s
+            post_hook(hook_payload(event))
         except Exception:
             pass
         return 0
