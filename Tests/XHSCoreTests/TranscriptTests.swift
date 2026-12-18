@@ -4,8 +4,11 @@ import Testing
 
 /// D29: a resumed Claude pane takes its model from the transcript, since the resume's SessionStart names none.
 @Suite struct TranscriptTests {
+    private let scratch = TestScratch("transcript")
+
     private func file(_ lines: [String]) throws -> String {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("transcript-\(UUID().uuidString).jsonl")
+        try FileManager.default.createDirectory(at: scratch.url, withIntermediateDirectories: true)
+        let url = scratch.url.appendingPathComponent("transcript-\(UUID().uuidString).jsonl")
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: url)
         return url.path
     }

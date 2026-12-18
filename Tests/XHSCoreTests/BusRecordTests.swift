@@ -10,13 +10,13 @@ import Testing
 /// The record of bus traffic (D21.2): the file format, then what the bus writes into it.
 @MainActor
 @Suite struct BusRecordTests {
-    let folder: URL
+    private let scratch = TestScratch("dojo-record")
+    var folder: URL { scratch.url }
     let record: BusRecord
     var clock = Date(timeIntervalSince1970: 1_793_000_000)   // 2026-10-26 07:33:20Z
 
     init() {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-record-\(UUID().uuidString)")
-        record = BusRecord(directory: folder)
+        record = BusRecord(directory: scratch.url)
         let start = clock
         record.now = { start }
     }
@@ -49,7 +49,6 @@ import Testing
     }
 
     @Test func twoWritersKeepOneChainAfterAnInterveningBurst() {
-        defer { try? FileManager.default.removeItem(at: folder) }
         record.append(["op": "first"])
         let other = BusRecord(directory: folder)
         let start = clock
@@ -87,7 +86,6 @@ import Testing
     }
 
     @Test func anAppendWaitsForAnotherProcessAndUsesItsTail() throws {
-        defer { try? FileManager.default.removeItem(at: folder) }
         record.append(["op": "first"])
         let raw = try JSONSerialization.data(withJSONObject: [
             "op": "other process", "prev": BusRecord.hash(Data(rawLines()[0].utf8)),
@@ -107,7 +105,6 @@ import Testing
     }
 
     @Test func aKilledWriterLeavesNoStaleLock() throws {
-        defer { try? FileManager.default.removeItem(at: folder) }
         record.append(["op": "before"])
         let child = try lockedProcess(afterLock: "signal.pause()")
         kill(child.pid, SIGKILL)
@@ -120,7 +117,6 @@ import Testing
     }
 
     @Test func theTailMayCrossReadChunksAndAnEmptyDay() throws {
-        defer { try? FileManager.default.removeItem(at: folder) }
         record.append(["op": "long", "text": String(repeating: "wide 界\n", count: 2000)])
         let first = rawLines()[0]
         let next = folder.appendingPathComponent("2026-10-27.jsonl")

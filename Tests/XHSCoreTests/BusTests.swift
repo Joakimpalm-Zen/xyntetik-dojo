@@ -247,6 +247,7 @@ import Testing
     /// D29: a resume names no model in its SessionStart; a Claude pane on this Mac reads it from the transcript.
     @Test func aResumedClaudePaneTakesItsModelFromTheTranscript() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("resumed-\(UUID().uuidString).jsonl")
+        defer { try? FileManager.default.removeItem(at: url) }
         try Data(#"{"type":"assistant","message":{"model":"claude-fable-5-2","content":[]}}"#.utf8).write(to: url)
         hook(senderToken, "SessionStart", ["source": "resume", "transcript_path": url.path])
         #expect(bus.info("claude-1")?.model == "claude-fable-5-2")

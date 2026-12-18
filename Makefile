@@ -20,7 +20,7 @@ build:
 	swift build -c release $(SWIFT_BUILD_FLAGS)
 
 test:
-	swift test
+	python3 tools/test-swift.py
 	python3 tools/version.py --check
 	python3 tools/notices.py
 	python3 -m unittest discover -s tools -p 'test_*.py'
@@ -156,7 +156,7 @@ linux:
 # The core's tests and the tools' tests, as make test runs them on the Mac. The pi extension's test is left
 # to the Mac: it needs node --test, which Ubuntu 26.04's own node cannot run (a symbol its library lacks).
 linux-test:
-	swift test
+	python3 tools/test-swift.py
 	python3 tools/version.py --check
 	python3 tools/notices.py --checkouts .build/checkouts
 	python3 -m unittest discover -s tools -p 'test_*.py'

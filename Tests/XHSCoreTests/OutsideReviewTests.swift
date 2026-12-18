@@ -182,7 +182,8 @@ import Testing
 /// D35.5 and D35.6: what the record keeps of a send, and of a caller with no valid token.
 @MainActor
 @Suite struct RecordOfUnknownCallersTests {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-review-\(UUID().uuidString)")
+    private let scratch = TestScratch("dojo-review")
+    var folder: URL { scratch.url }
     let bus = Bus()
     let io = MockIO()
     var sender = ""

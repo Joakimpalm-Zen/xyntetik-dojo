@@ -51,32 +51,36 @@ import Testing
         }
     }
 
+    private static func askBusApart() async {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("dojo-queue-\(UUID().uuidString)")
+        try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let tool = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("tools/dojo-mcp.py").path
+        let dojo = root.appendingPathComponent("dojo").path
+        try? fm.createSymbolicLink(atPath: dojo, withDestinationPath: tool)
+        guard let bus = await SharedQueueTests.servedBusApart() else {
+            fputs("the bus did not start\n", stderr)
+            return
+        }
+        SharedQueueTests.takeTheSharedQueue()
+        let path = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"
+        let began = Date()
+        let asked = try? TestProgram.run(dojo, ["panes"], environment: ["PATH": path, "HOME": root.path, "DOJO_PORT": String(bus.port),
+                                                                       "DOJO_PANE": "worker", "DOJO_TOKEN": bus.token],
+                                         limit: wellBeforeTheProgramWouldEnd)
+        let seconds = Date().timeIntervalSince(began)
+        if asked?.status != 0 || asked?.text.contains("helper") != true {
+            fputs("dojo panes got no answer from the bus in \(Int(seconds)) s: status \(asked?.status ?? -9), \(asked?.said ?? "")\n", stderr)
+        }
+    }
+
     /// The bus answers a pane's own `dojo` command while the shared queue is taken. The command is the
     /// real one, the tool script under the name a pane calls it by.
     @Test func theBusAnswersAPanesCommandWhenTheSharedQueueIsBusy() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardErrorContent]) {
-            let fm = FileManager.default
-            let root = fm.temporaryDirectory.appendingPathComponent("dojo-queue-\(UUID().uuidString)")
-            try? fm.createDirectory(at: root, withIntermediateDirectories: true)
-            defer { try? fm.removeItem(at: root) }
-            let tool = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("tools/dojo-mcp.py").path
-            let dojo = root.appendingPathComponent("dojo").path
-            try? fm.createSymbolicLink(atPath: dojo, withDestinationPath: tool)
-            guard let bus = await SharedQueueTests.servedBusApart() else {
-                fputs("the bus did not start\n", stderr)
-                exit(0)
-            }
-            SharedQueueTests.takeTheSharedQueue()
-            let path = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"
-            let began = Date()
-            let asked = try? TestProgram.run(dojo, ["panes"], environment: ["PATH": path, "HOME": root.path, "DOJO_PORT": String(bus.port),
-                                                                           "DOJO_PANE": "worker", "DOJO_TOKEN": bus.token],
-                                             limit: wellBeforeTheProgramWouldEnd)
-            let seconds = Date().timeIntervalSince(began)
-            if asked?.status != 0 || asked?.text.contains("helper") != true {
-                fputs("dojo panes got no answer from the bus in \(Int(seconds)) s: status \(asked?.status ?? -9), \(asked?.said ?? "")\n", stderr)
-            }
+            await SharedQueueTests.askBusApart()
             exit(0)
         }
         let said = String(decoding: result?.standardErrorContent ?? [], as: UTF8.self)

@@ -15,7 +15,8 @@ import Testing
         var pending: [() -> Void] = []
         var clock = Date(timeIntervalSince1970: 1_000_000)
         var sender = ""
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("enter-\(UUID().uuidString)")
+        private let scratch = TestScratch("enter")
+        var folder: URL { scratch.url }
 
         init() {
             bus.submitDelay = 0.15

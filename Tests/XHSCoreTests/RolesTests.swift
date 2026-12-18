@@ -99,6 +99,7 @@ import Testing
 
     @Test func marksGrantsAndRefusalsAreRecorded() {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-roles-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
         bus.record = BusRecord(directory: folder)
         bus.setCoordinator("coord")
         bus.setRead("w1", of: "w2", allowed: true)

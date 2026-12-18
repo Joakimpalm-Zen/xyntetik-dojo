@@ -61,7 +61,8 @@ import Testing
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         // only the shell's own words on the PATH, and an empty folder: no stty
-        let none = try Self.run(rows: 45, path: folder.path + ":" + Self.pythonFolder())
+        let python = Self.pythonFolder(in: folder)
+        let none = try Self.run(rows: 45, path: folder.path + ":" + python)
         #expect(none.status == 0)
         #expect(none.out.hasSuffix("AGY-STARTED"))
         #expect(!none.out.contains("\r\n"), "\(none.out.debugDescription)")
@@ -69,7 +70,7 @@ import Testing
             let stty = folder.appendingPathComponent("stty")
             try "#!/bin/sh\necho '\(answer)'\n".write(to: stty, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stty.path)
-            let odd = try Self.run(rows: 45, path: folder.path + ":" + Self.pythonFolder())
+            let odd = try Self.run(rows: 45, path: folder.path + ":" + python)
             #expect(odd.status == 0, "\(answer)")
             #expect(odd.out == "AGY-STARTED", "\(answer): \(odd.out.debugDescription)")
         }
@@ -92,14 +93,14 @@ import Testing
     }
 
     /// The folder python3 is in, for the pty harness, without the system folders that hold stty.
-    static func pythonFolder() -> String {
+    static func pythonFolder(in parent: URL) -> String {
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
         let found = path.split(separator: ":").map(String.init).first {
             FileManager.default.isExecutableFile(atPath: $0 + "/python3") && !["/bin", "/usr/bin"].contains($0)
         }
         if let found { return found }
         // python3 is only in a system folder, next to stty (a Linux host): a folder with a link to it alone
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("python-\(UUID().uuidString)")
+        let folder = parent.appendingPathComponent("python-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let python = ["/usr/bin/python3", "/bin/python3"].first { FileManager.default.isExecutableFile(atPath: $0) }
         guard let python, (try? FileManager.default.createSymbolicLink(atPath: folder.path + "/python3",
