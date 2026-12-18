@@ -1040,3 +1040,44 @@ fn the_limits_are_the_designs() {
     assert_eq!((l.health_poll_starting.as_millis(), l.drain_timeout_default.as_secs(), l.orphan_wait.as_secs()), (250, 600, 5));
     assert_eq!((l.log_cap, l.log_keep, l.ports_managed), (8 << 20, 5, 18200..=18299));
 }
+
+#[test]
+fn profiles_are_serialized_and_an_instance_keeps_its_profile() {
+    use dojo_runner::profiles::Request;
+    let h = Home::new();
+    h.profile("a", json!({}), json!({}));
+    let s = h.supervisor();
+    let get = || s.profile_request(Request::Get { profile_id: "a".into() }).unwrap();
+    let original = get();
+    let answers = std::thread::scope(|scope| {
+        let run = |slots| {
+            let client = s.clone();
+            let mut profile = original.clone();
+            scope.spawn(move || {
+                profile["server"]["slots"] = json!(slots);
+                client.profile_request(Request::Save { profile, base_revision: Some(0) })
+            })
+        };
+        let a = run(1);
+        let b = run(2);
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    let mut updates = answers.iter().filter_map(|r| r.as_ref().ok());
+    assert_eq!(updates.next(), Some(&get()));
+    assert_eq!(updates.next(), None);
+    assert_eq!(answers.iter().find_map(|r| r.as_ref().err()).unwrap().code, Code::ProfileConflict);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let op = s.start("work", Some("a"), Some(port), StartedBy::Cli).unwrap();
+    assert_eq!(done(&s, &op).phase, Phase::Done);
+    let delete = || s.profile_request(Request::Delete { profile_id: "a".into() });
+    assert_eq!(delete().unwrap_err().code, Code::ProfileInUse);
+    let before = instance(&s, "work");
+    s.profile_request(Request::Set { profile_id: "a".into(), changes: vec!["server.kv=q8".into()] }).unwrap();
+    assert_eq!(instance(&s, "work").restart_needed, ["profile"]);
+    assert_eq!(instance(&s, "work").pid, before.pid);
+    done(&s, &s.stop(Kind::Stop, "work", true, None).unwrap());
+    assert_eq!(delete().unwrap_err().code, Code::ProfileInUse);
+    s.remove("work").unwrap();
+    delete().unwrap();
+    assert!(!h.paths.profiles().join("a.json").exists());
+}

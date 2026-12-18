@@ -502,6 +502,7 @@ fn params<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ApiError> {
 fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy) -> Result<Value, ApiError> {
     match op {
         "status" => params::<Nothing>(v).and_then(|_| sup.status()),
+        op if op.starts_with("profile.") => sup.profile_request(params(json!({"op":op,"params":v}))?),
         "instance.list" => {
             params::<Nothing>(v)?;
             Ok(json!({"instances": sup.instances()?}))

@@ -1145,3 +1145,37 @@ fn a_stream_ends_when_asked_and_the_others_on_the_connection_go_on() {
     }
     assert!(seen.iter().all(|id| *id == json!("two")), "{seen:?}");
 }
+
+#[test]
+fn profile_commands_keep_revisions_and_reject_stale_or_invalid_edits() {
+    let d = Desk::new(Home::new());
+    let file = d.h.dir.path().join("import.json");
+    let path = file.to_str().unwrap();
+    let mut profile = json!({"schema":"dojo.runner.profile.v1","profile_id":"sample","model":{"path":"/models/a b.gguf"}});
+    std::fs::write(&file, profile.to_string()).unwrap();
+    d.h.made(&file);
+    assert_eq!(d.json(&["profile", "list"]).1["profiles"], json!([]));
+    let save = ["profile", "save", path];
+    assert_eq!(d.json(&save).1["revision"], 1);
+    let stored = d.h.paths.profiles().join("sample.json");
+    assert_eq!(std::fs::metadata(&stored).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(d.json(&save).1["code"], "profile_conflict");
+    profile["revision"] = json!(1);
+    std::fs::write(&file, profile.to_string()).unwrap();
+    let edits = ["profile", "set", "sample", "server.slots=2", "server.kv=q8", "name=Small model"];
+    let result = d.json(&edits).1;
+    assert_eq!(result["revision"], 2);
+    assert_eq!(d.json(&save).1["code"], "profile_conflict");
+    assert_eq!(d.json(&["profile", "list"]).1["profiles"][0]["profile_id"], "sample");
+    let view = d.json(&["profile", "resolve", "sample"]).1;
+    assert_eq!(view["args"], json!(["-m", "/models/a b.gguf", "--kv", "q8", "--parallel", "2"]));
+    assert_eq!(view["model_present"], false);
+    assert_eq!(d.json(&["list"]).1["instances"], json!([]));
+    for field in ["server.slots=0", "server.port=12345", "server.extra=--flag", "profile_id=other", "revision=0", "model.path=x"] {
+        assert_ne!(d.json(&["profile", "set", "sample", field]).0, 0, "{field}");
+        assert_eq!(d.json(&["profile", "show", "sample"]).1, result);
+    }
+    assert_eq!(d.json(&["profile", "delete", "sample"]).0, 0);
+    assert!(!stored.exists());
+    assert_eq!(d.json(&["profile", "show", "sample"]).1["code"], "not_found");
+}

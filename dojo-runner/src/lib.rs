@@ -11,6 +11,7 @@ pub mod logs;
 pub mod probe;
 pub mod process;
 pub mod profile;
+pub mod profiles;
 pub mod releases;
 pub mod server;
 pub mod setup;
