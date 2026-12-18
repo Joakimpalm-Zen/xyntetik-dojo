@@ -82,11 +82,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: swift --version && python3 --version
+      - name: Rust for the app and controller
+        if: needs.changes.outputs.linux == 'true' || needs.changes.outputs.runner-linux == 'true'
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Runner controller on macOS
         if: needs.changes.outputs.runner-linux == 'true'
         working-directory: dojo-runner
         run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           cargo test --locked
           rustup toolchain install "$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)" --profile minimal
           cd ..
@@ -101,6 +103,8 @@ jobs:
         run: |
           make test
           make app
+          build/XyntetikDojo.app/Contents/Resources/tools/dojo-mcp.py runner --version
+          codesign --verify --deep --strict build/XyntetikDojo.app
           make smoke
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: needs.changes.outputs.bocka-linux == 'true'

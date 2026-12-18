@@ -1,3 +1,4 @@
+import XHSCore
 import Foundation
 
 /// Puts the shim and the pi extension in ~/.dojo and runs "dojo install" (the dojo command and the Codex entries).
@@ -24,7 +25,11 @@ enum ToolInstall {
         let target = fm.homeDirectoryForCurrentUser.appendingPathComponent(".dojo")
         let moved = moveOldHome(to: target)
         do {
-            try place(from: source, to: target)
+            var controller: URL?
+            if let app = RunnerControl.ownProgram(), case .success(let file)? = RunnerControl.helper(beside: app) {
+                controller = file
+            }
+            try place(from: source, to: target, controller: controller)
             return moved
         } catch {
             return "Could not install the dojo tools in ~/.dojo: \(error.localizedDescription)"
@@ -35,7 +40,7 @@ enum ToolInstall {
     /// renamed over it once all are there: a copy that fails (a full disk, a damaged bundle) leaves every tool
     /// as it was, and a tool is the old one or the new one at every moment, never absent. D58: each was removed
     /// and then copied before, so a failure left no shim, and with it no hooks and no dojo command.
-    static func place(from source: URL, to target: URL) throws {
+    static func place(from source: URL, to target: URL, controller: URL? = nil) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: target, withIntermediateDirectories: true)
         let staged = files.map { target.appendingPathComponent(".\($0).installing") }
@@ -48,6 +53,19 @@ enum ToolInstall {
             guard rename(stage.path, target.appendingPathComponent(file).path) == 0 else {
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
             }
+        }
+        // A copy in the home folder loses the app's location. Keep the executable in the bundle.
+        let marker = target.appendingPathComponent("runner-program")
+        if let controller {
+            let temp = target.appendingPathComponent(".runner-\(UUID().uuidString)")
+            try Data(controller.path.utf8).write(to: temp, options: .withoutOverwriting)
+            defer { try? fm.removeItem(at: temp) }
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temp.path)
+            guard rename(temp.path, marker.path) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        } else if unlink(marker.path) != 0 && errno != ENOENT {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
     }
 

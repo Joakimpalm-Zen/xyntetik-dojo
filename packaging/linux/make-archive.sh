@@ -7,13 +7,14 @@
 #     bin/bocka
 #     bin/bocka-relay   -> bocka
 #     bin/deshi
+#     bin/dojo-runner
 #     lib/dojo/         dojo-mcp.py, dojo-pi.ts, runner-start.sh
 #     share/doc/        LICENSE, THIRD-PARTY-NOTICES, README.md
 #     VERSION
 #
 # whose bin folder goes on the PATH. The file's name carries no version, so the address of the latest
 # release's file stays the same; the folder and VERSION carry it. bocka has the Swift runtime inside
-# it and deshi is one Rust program: the machine needs neither Swift nor Rust, nor GTK. dojo needs
+# it and deshi and dojo-runner are Rust programs: the machine needs neither Swift nor Rust, nor GTK. dojo needs
 # python3, and a Dojo to talk to.
 #
 #   sh packaging/linux/make-archive.sh      # from the repository root; `make linux-archive` runs it
@@ -35,6 +36,7 @@ plan_scratch="$root/.build/deb-bocka"
 swift build -c release --package-path bocka --product bocka --static-swift-stdlib --scratch-path "$plan_scratch" --force-resolved-versions
 plan_bin=$(swift build -c release --package-path bocka --static-swift-stdlib --scratch-path "$plan_scratch" --show-bin-path)
 cargo build --release --locked --manifest-path deshi/Cargo.toml
+cargo build --release --locked --manifest-path dojo-runner/Cargo.toml
 python3 tools/notices.py
 
 stage="$root/build/archive"
@@ -48,13 +50,14 @@ ln -s ../lib/dojo/dojo-mcp.py "$top/bin/dojo"
 cp "$plan_bin/bocka" "$top/bin/bocka"
 ln -s bocka "$top/bin/bocka-relay"
 cp "$root/deshi/target/release/deshi" "$top/bin/deshi"
-strip "$top/bin/bocka" "$top/bin/deshi"
+cp "$root/dojo-runner/target/release/dojo-runner" "$top/bin/dojo-runner"
+strip "$top/bin/dojo-runner" "$top/bin/bocka" "$top/bin/deshi"
 cp LICENSE THIRD-PARTY-NOTICES README.md "$top/share/doc/"
 printf '%s\n' "$version" > "$top/VERSION"
 
 find "$top" -type d -exec chmod 755 {} +
 find "$top" -type f -exec chmod 644 {} +
-chmod 755 "$top/bin/bocka" "$top/bin/deshi" "$top/lib/dojo/dojo-mcp.py" "$top/lib/dojo/runner-start.sh"
+chmod 755 "$top/bin/dojo-runner" "$top/bin/bocka" "$top/bin/deshi" "$top/lib/dojo/dojo-mcp.py" "$top/lib/dojo/runner-start.sh"
 
 # The same bytes from the same files: names in order, no owner, no time of making.
 archive="$root/build/xyntetik-dojo-cli_linux_${machine}.tar.gz"

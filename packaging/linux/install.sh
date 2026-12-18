@@ -1,7 +1,7 @@
 #!/bin/sh
 # Puts the Linux app in your home folder: the program and its tools in ~/.local/lib/xyntetik-dojo, a
 # xyntetik-dojo command in ~/.local/bin, and a launcher with its icon for the applications menu.
-# Nothing here needs root. Run it from the repository root after `make linux`, or let `make linux-install`.
+# Nothing here needs root. Run it from the repository root with Cargo after `make linux`, or let `make linux-install`.
 #
 #   sh packaging/linux/install.sh            # install
 #   sh packaging/linux/install.sh uninstall  # remove what it put there (~/.dojo stays)
@@ -27,8 +27,11 @@ if [ ! -x "$program" ]; then
     exit 1
 fi
 
+cargo build --release --locked --manifest-path "$root/dojo-runner/Cargo.toml"
 mkdir -p "$lib/tools" "$bin" "$(dirname "$launcher")" "$(dirname "$icon")"
 # Beside its place first, then renamed over it: a copy that is running keeps the file it has open.
+install -m 755 "$root/dojo-runner/target/release/dojo-runner" "$lib/.dojo-runner.installing"
+mv -f "$lib/.dojo-runner.installing" "$lib/dojo-runner"
 cp "$program" "$lib/.xyntetik-dojo.installing"
 mv -f "$lib/.xyntetik-dojo.installing" "$lib/xyntetik-dojo"
 cp "$root/tools/dojo-mcp.py" "$root/tools/dojo-pi.ts" "$root/tools/runner-start.sh" "$lib/tools/"

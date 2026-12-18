@@ -87,5 +87,12 @@ import Testing
             #expect((try? String(contentsOf: target.appendingPathComponent(file), encoding: .utf8)) == "new \(file)")
         }
         #expect(try fm.contentsOfDirectory(atPath: target.path).sorted() == ToolInstall.files.sorted())
+        let program = source.appendingPathComponent("dojo-runner")
+        let marker = target.appendingPathComponent("runner-program")
+        try ToolInstall.place(from: source, to: target, controller: program)
+        #expect(try String(contentsOf: marker, encoding: .utf8) == program.path)
+        #expect((try fm.attributesOfItem(atPath: marker.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        try ToolInstall.place(from: source, to: target)
+        #expect(!fm.fileExists(atPath: marker.path))
     }
 }

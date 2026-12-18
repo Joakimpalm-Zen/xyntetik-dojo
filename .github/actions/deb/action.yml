@@ -21,4 +21,6 @@ runs:
       shell: bash
       run: |
         sudo apt-get install -y ./xyntetik-dojo_amd64.deb xvfb
+        dojo runner --version
+        HOME="$(mktemp -d)" dojo runner status --if-running --json | grep -q '"supervisor":null'
         DOJO_SMOKE=1 DOJO_PORT=7791 xvfb-run -a xyntetik-dojo

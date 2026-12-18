@@ -80,10 +80,13 @@ build/AppIcon.icns: packaging/make-icon.swift
 icon: build/AppIcon.icns
 
 app: build build/AppIcon.icns
+	cargo build --release --locked --manifest-path dojo-runner/Cargo.toml
 	python3 tools/notices.py
 	rm -rf $(APP)
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources/tools
 	cp $(BIN) $(APP)/Contents/MacOS/
+	install -m 755 dojo-runner/target/release/dojo-runner $(APP)/Contents/MacOS/dojo-runner
+	codesign --force --sign "$(SIGN)" $(APP)/Contents/MacOS/dojo-runner
 	cp THIRD-PARTY-NOTICES $(APP)/Contents/Resources/
 	cp tools/dojo-mcp.py tools/dojo-pi.ts tools/runner-start.sh $(APP)/Contents/Resources/tools/
 	cp packaging/Info.plist $(APP)/Contents/Info.plist
