@@ -281,7 +281,7 @@ import Testing
         probe('inventory.list',{},dict(models=[dict(path='/test/example.gguf',size_bytes=1073741824,
                                                     complete=False,used_by=['saved'])]))
         probe('fit.check',dict(profile_id='saved'),dict(answer='incomplete',missing=[dict(message='missing file')]))
-        probe('fit.check',dict(profile_id='saved'),dict(answer='partial_gpu',layers=12,gpu_layers=7,context=8192))
+        probe('fit.check',dict(profile_id='saved'),dict(answer='partial_gpu',layers=12,gpu_layers=7,context=8192,kv_format='f16',question=dict(kv='q8')))
         query = dict(model='example/sample:Q4',context=8192,kv='q8',gpu=7,slots=2)
         accepted = dict(model=query['model'],revision='b'*40,files=['one.gguf','two.gguf'])
         probe('fit.check',query,dict(answer='incomplete',question=query,missing=[dict(message='No revision')]))
@@ -487,6 +487,7 @@ import Testing
         #expect(missing.contains { $0.title == "missing file" })
         let partial = await roles.manage(check)
         #expect(partial.first?.title.contains("7 of 12 layers on GPU") == true)
+        #expect(partial.contains { $0.title == "Runner estimated memory for KV f16. You requested q8." })
         let hub = try #require(after.flatMap(\.actions).first { $0.op == "hubForm" })
         let editor = await roles.manage(hub)
         let submit = try #require(editor.first?.actions.first)

@@ -1169,6 +1169,9 @@ private struct Reply: Decodable {
             if let runner_version { parts.append("Runner " + runner_version) }
             if let checked_at { parts.append(checked_at) }
             var lines = [parts.joined(separator: " · ")]
+            if let kv_format, let asked = question?.kv, asked != "auto", asked != kv_format {
+                lines.append("Runner estimated memory for KV \(kv_format). You requested \(asked).")
+            }
             if let reason = fit?.refusal?.message { lines.append(reason) }
             for issue in missing ?? [] {
                 if let part = issue.part, part > 0, let files = question?.files, part <= files.count {

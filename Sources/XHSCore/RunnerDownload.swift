@@ -8,12 +8,13 @@ struct RunnerDownload: Codable, Equatable, Sendable {
     let files: [String]
 
     struct Selection: Decodable {
-        let model, revision: String?
+        let model, revision, kv: String?
         let files: [String]?
-        enum Keys: CodingKey { case model, revision, files }
+        enum Keys: CodingKey { case model, revision, files, kv }
 
         init(from decoder: Decoder) throws {
             let item = try decoder.container(keyedBy: Keys.self)
+            kv = try item.decodeIfPresent(String.self, forKey: .kv)
             model = try item.decodeIfPresent(String.self, forKey: .model)
             revision = model == nil ? nil : try item.decodeIfPresent(String.self, forKey: .revision)
             files = try item.decodeIfPresent([String].self, forKey: .files)

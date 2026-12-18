@@ -1152,6 +1152,12 @@ pub fn describe_fit(v: &Value) -> String {
     if let Some(ctx) = v["context"].as_i64() {
         let kv = v["kv_format"].as_str().unwrap_or("-");
         out += &format!("context: {ctx}, kv: {kv}\n");
+        if let (Some(estimated), Some(asked)) = (v["kv_format"].as_str(), v["question"]["kv"].as_str())
+            && asked != "auto"
+            && asked != estimated
+        {
+            out += &format!("Runner estimated memory for KV {estimated}. You requested {asked}.\n");
+        }
     }
     for gate in v["fit"]["gates"].as_array().into_iter().flatten() {
         if let Some(msg) = gate["message"].as_str() {
@@ -1232,6 +1238,16 @@ mod tests {
             "xfit-0123456789abcdef",
         ] {
             assert!(!ours(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_fit_names_the_cache_it_estimated_when_the_request_differs() {
+        let mut v = json!({"answer":"fits", "context":8192, "kv_format":"f16", "question":{"kv":"q8"}});
+        assert!(describe_fit(&v).contains("Runner estimated memory for KV f16. You requested q8."));
+        for same in ["auto", "f16"] {
+            v["question"]["kv"] = json!(same);
+            assert!(!describe_fit(&v).contains("You requested"));
         }
     }
 
