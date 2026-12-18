@@ -1096,7 +1096,7 @@ fn two_harnesses_share_a_start_and_role_changes_leave_them_running() {
     };
     bind(Role::Primary, "one");
     s.role_request(Request::Default { role: Role::Helper, harness: Harness::Deshi, base_revision: None }).unwrap();
-    let resolve = |harness| s.resolve_role(Resolve { role: None, harness: Some(harness) }, StartedBy::Cli).unwrap();
+    let resolve = |harness| s.resolve_role(Resolve { base_revision: None, role: None, harness: Some(harness) }, StartedBy::Cli).unwrap();
     let (a, b) = std::thread::scope(|scope| {
         let first = scope.spawn(|| resolve(Harness::Pi));
         let second = resolve(Harness::Deshi);
@@ -1116,12 +1116,20 @@ fn two_harnesses_share_a_start_and_role_changes_leave_them_running() {
     assert_eq!(helper["effective_role"], "helper");
     assert_eq!(running["url"], helper["url"]);
     let pid = instance(&s, "one").pid;
+    s.client_came();
+    s.desktop_came();
+    let clicked = Resolve { role: Some(Role::Primary), harness: None, base_revision: helper["revision"].as_u64() };
+    assert!(clicked.base_revision.is_some());
     bind(Role::Primary, "two");
+    assert_eq!(s.resolve_role(clicked, StartedBy::Desktop).unwrap_err().code, Code::RoleConflict);
+    assert!(s.desktop_quit().is_empty());
+    s.client_left(false);
     assert_eq!(s.instances().unwrap().len(), 1);
     assert_eq!(instance(&s, "one").pid, pid);
     assert_eq!(resolve(Harness::Deshi)["url"], running["url"]);
     let pause = s.pause("one", false).unwrap();
-    let blocked = || s.resolve_role(Resolve { role: Some(Role::Helper), harness: None }, StartedBy::Cli).unwrap_err().code;
+    let blocked =
+        || s.resolve_role(Resolve { base_revision: None, role: Some(Role::Helper), harness: None }, StartedBy::Cli).unwrap_err().code;
     assert_eq!(blocked(), Code::RolePaused);
     assert_eq!(done(&s, &pause).phase, Phase::Done);
     assert_eq!(blocked(), Code::RolePaused);

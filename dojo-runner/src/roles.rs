@@ -178,4 +178,5 @@ impl Stored {
 pub struct Resolve {
     pub role: Option<Role>,
     pub harness: Option<Harness>,
+    pub base_revision: Option<u64>,
 }

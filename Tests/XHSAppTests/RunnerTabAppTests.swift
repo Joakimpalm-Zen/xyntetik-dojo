@@ -79,7 +79,7 @@ import Testing
         let until = Date().addingTimeInterval(20)
         while model.runnerLooking || model.runnerRows.count != 2, Date() < until { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(model.runnerRows.map(\.text) == ["No Runner supervisor runs, so nothing is managed here.",
-                                                 "This tab only looks. It started and changed nothing."])
+                                                 "This status check started and changed nothing."])
         #expect(calls() == ["status --if-running --json"])
 
         // Away from the tab nothing asks.

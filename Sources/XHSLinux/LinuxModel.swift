@@ -155,6 +155,10 @@ final class LinuxModel {
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxModel.from(ctx).runnerTab?.look() }
         }
+        callbacks.runner_manage = { ctx, group, action in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).runnerTab?.manage(group: Int(group), action: Int(action)) }
+        }
         callbacks.may_close = { ctx in
             guard let ctx else { return 1 }
             return MainActor.assumeIsolated {
@@ -278,11 +282,20 @@ final class LinuxModel {
     /// has no such tab, and nothing here runs. Nothing is asked now either: the look waits for the tab to be
     /// opened or its Refresh to be pressed (`RunnerTab`), and this only draws the rows it has.
     private func addRunnerTab(_ app: OpaquePointer) {
-        guard let tab = RunnerTab(beside: RunnerControl.ownProgram()) else { return }
+        guard let tab = RunnerTab(beside: RunnerControl.ownProgram(), roles: smoke && !driven ? nil : runnerRoles) else { return }
         runnerTab = tab
         tab.onChange = { [weak self, weak tab] in
             guard let app = self?.app, let tab else { return }
             dojo_app_runner_clear(app)
+            if tab.canManage && !tab.looking {
+                dojo_app_runner_action(app, tab.groups.isEmpty ? "Manage" : "Update controls", -1, -1)
+            }
+            for (index, group) in tab.groups.enumerated() {
+                dojo_app_runner_line(app, group.title, 0)
+                for (key, action) in group.actions.enumerated() {
+                    dojo_app_runner_action(app, action.title, Int32(index), Int32(key))
+                }
+            }
             for row in tab.rows { dojo_app_runner_line(app, row.text, row.warns ? 1 : 0) }
         }
         dojo_app_set_runner(app)
@@ -361,13 +374,14 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "allTab", "pane", "paneClose", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
         let state: [String: Any] = [
             "shown": dojo_app_shows_plan(app) != 0 ? "plan" : dojo_app_shows_runner(app) != 0 ? "runner" : "panes",
             "runnerRows": runnerTab?.rows.map(\.text) ?? [],
+            "runnerGroups": runnerTab?.groups.map(\.title) ?? [],
             "runnerLooking": runnerTab?.looking ?? false,
             "panes": items.count,
             "live": livePanes,
