@@ -115,6 +115,8 @@ To move an existing local pane to its new role or address, choose **Manage**, th
 
 Once you configure roles, opening a local Pi or Deshi pane connects it to the selected server. Dojo waits for the model to load. If the role is paused or unavailable, the pane shows the reason. Resume or repair that role and reopen the pane. A running turn holds a pause even between model requests. Quitting the last window stops the servers the app started. Servers started from a terminal remain under your control.
 
+While a managed server is paused, messages to its panes wait in Dojo. If the pause begins after a paste, Dojo also waits to press Enter. Delivery resumes when the same server accepts requests at the pane's address. If the server moves, reconnect the session first. A lost status connection holds messages until Dojo can check the server again. Attached servers and SSH panes keep their existing delivery behavior.
+
 With no roles configured, Dojo continues to look for an existing Runner. Panes on SSH hosts always use the Runner on that host.
 
 #### Checking a local model

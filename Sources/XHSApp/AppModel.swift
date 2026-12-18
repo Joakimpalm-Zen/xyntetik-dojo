@@ -220,6 +220,7 @@ final class AppModel: NSObject, ObservableObject {
         bus.record = BusRecord(directory: state.auditFolder)
         runnerRoles.sessionForReview = { [weak self] binding in self?.bus.sessionId(binding.name) }
         runnerRoles.reopen = { [weak self] binding, next in self?.moveSession(binding, to: next) ?? false }
+        runnerRoles.protectDelivery(on: bus)
         bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
         bus.onChange = { [weak self] in
             guard let self else { return }

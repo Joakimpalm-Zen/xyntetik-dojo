@@ -3,6 +3,84 @@ import Testing
 @testable import XHSCore
 
 @Suite struct RunnerRoleTests {
+    @Test func onlyTheBoundInstanceAndAddressCanReleaseDelivery() throws {
+        let local = RunnerRoles.Target(url: "http://127.0.0.1:9001/v1", model: "small", role: "primary", instance: "i")
+        let attached = RunnerRoles.Target(url: local.url, model: local.model, role: local.role, instance: nil, endpoint: "e")
+        var monitor = RunnerAvailability(id: "watch")
+        func hold() -> String? { RunnerAvailability.hold(local, in: monitor.snapshot) }
+        #expect(hold() != nil)
+        #expect(RunnerAvailability.hold(attached, in: nil) == nil)
+        func apply(_ fields: [String: Any]) throws {
+            var frame = fields
+            frame["schema"] = RunnerControl.schema
+            frame["id"] = "watch"
+            try monitor.receive(JSONSerialization.data(withJSONObject: frame))
+        }
+        try apply(["ok": true, "result": ["instances": []]])
+        var item = ["instance_id": "another", "state": "serving", "url_here": "http://127.0.0.1:9001"]
+        try apply(["event": "instance", "data": item])
+        #expect(hold() != nil)
+        item["instance_id"] = "i"
+        for state in ["starting", "stopped", "failed", "serving", "loading", "unloaded"] {
+            item["state"] = state
+            try apply(["event": "instance", "data": item])
+            #expect((hold() == nil) == ["serving", "loading", "unloaded"].contains(state))
+        }
+        try apply(["event": "removed", "data": ["object": "instance", "id": "i"]])
+        #expect(hold() != nil)
+    }
+
+    @Test @MainActor func pauseRetainsMessagesAndDoesNotBlockAnExplicitReconnect() {
+        let c = CompactTests()
+        let r = c.rig(.deshi)
+        r.bus.setSession("worker", "same")
+        r.bus.runnerHold = { $0 == "worker" ? "Runner is paused" : nil }
+        let receipt = r.send("first")
+        #expect(receipt["delivered"] as? Bool == false)
+        #expect((receipt["note"] as? String)?.contains("Runner is paused") == true)
+        r.wait(3)
+        #expect(r.io.written.isEmpty)
+        #expect(r.bus.info("worker")?.queued == 1)
+        #expect(r.bus.beginRunnerChange("worker", session: "same"))
+        r.bus.runnerHold = nil
+        r.wait(2)
+        #expect(r.io.written.isEmpty)
+        r.bus.finishRunnerChange("worker")
+        r.bus.setState("worker", .idle)
+        r.wait(1)
+        r.io.screen = c.deshi(r.io.typed)
+        r.fire()
+        #expect(r.enters == 1)
+        #expect(r.recorded("deliver").count == 1)
+    }
+
+    @Test @MainActor func pauseHoldsAnOwedEnterWithoutOverwritingOwnerInput() {
+        let c = CompactTests()
+        for edit in [false, true] {
+            let r = c.rig(.deshi)
+            r.bus.setSession("worker", "same")
+            r.send("go")
+            r.io.screen = c.deshi(r.io.typed)
+            r.bus.runnerHold = { _ in "Runner is paused" }
+            r.fire()
+            r.wait(2)
+            #expect(r.enters == 0)
+            #expect(!r.bus.beginRunnerChange("worker", session: "same"))
+            if edit {
+                r.bus.noteOwnerInput("worker", .text)
+                r.io.screen = c.deshi("my draft")
+            }
+            r.bus.runnerHold = nil
+            r.wait(3)
+            #expect(r.enters == (edit ? 0 : 1))
+            #expect(r.recorded("deliver").count == (edit ? 0 : 1))
+        }
+        let r = c.rig(.pi)
+        r.bus.runnerHold = { _ in "Runner is paused" }
+        #expect(c.compact(r) == 409)
+        #expect(r.io.written.isEmpty)
+    }
+
     @Test func onlyLocalControllerAddressesReachThePane() {
         for host in ["localhost", "127.0.0.1", "127.0.0.2", "[::1]"] {
             #expect(RunnerRoles.localAPI("http://\(host):8000/") == "http://\(host):8000/v1")
@@ -87,8 +165,17 @@ import Testing
         ask('role.resolve', dict(instance_id='i-1',url='http://127.0.0.1:9001',target=dict(model='small'),effective_role='primary'),dict(harness='pi'))
         pane = dict(pane_id='stable', pane_name='active', harness='pi', role='primary', instance_id='i-1', busy=True)
         ask('pane.use',{},pane)
+        w, _ = server.accept()
+        watch = json.loads(w.makefile('rb').readline())
+        assert watch['op']=='watch' and watch['params']=={'topics':['instance']}
+        def send_watch(**kw):
+            w.sendall((json.dumps(dict(schema=watch['schema'],id=watch['id'],**kw))+'\n').encode())
+        live = dict(state='serving',instance_id='i-1',url_here='http://127.0.0.1:9001')
+        send_watch(ok=True,result=dict(instances=[dict(live,pause={'since':'now'})]))
         ask('turn.report',{},dict(pane_id='stable',request_id='sample',context_tokens=1024))
+        send_watch(event='instance',data=dict(live,url_here='http://127.0.0.1:9002'))
         ask('pane.use',{},dict(pane,pane_name='renamed',busy=False))
+        send_watch(event='instance',data=live)
         for index, (tools, size) in enumerate([('none', 4096), ('first',4096), ('first',2048), ('first',2048), ('first',2048)]):
             target = dict(model='new',context=size,tool_protocol=tools)
             if index == 4:
@@ -146,12 +233,25 @@ import Testing
         #expect(found == .selected(.init(url: "http://127.0.0.1:9001/v1", model: "small", role: "primary", instance: "i-1")))
         guard case .selected(let target) = found else { return }
         let binding = RunnerRoles.Binding(id: "stable", name: "active", kind: .pi, target: target, busy: true)
+        let bus = Bus()
+        roles.protectDelivery(on: bus)
+        @MainActor func status(_ name: String, _ expected: String?) async throws {
+            let until = ContinuousClock.now + .seconds(3)
+            while bus.runnerHold?(name) != expected, ContinuousClock.now < until {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(bus.runnerHold?(name) == expected)
+        }
         roles.activity([binding])
+        try await status("active", "Runner is paused")
         let report = try #require(RunnerTurn.filtered(["pane_id": "spoof", "request_id": "sample", "context_tokens": 1024]))
         roles.report(report, from: "absent")
         roles.report(report, from: "active")
+        try await status("active", "Runner moved, reconnect the pane")
         roles.activity([binding])
         roles.activity([.init(id: "stable", name: "renamed", kind: .pi, target: target, busy: false)])
+        try await status("renamed", nil)
+        #expect(bus.runnerHold?("active") == nil)
         var moved: [Int] = []
         var session = "initial"
         roles.sessionForReview = { _ in session }
