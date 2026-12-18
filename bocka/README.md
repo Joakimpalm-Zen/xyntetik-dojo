@@ -35,7 +35,7 @@ or Ubuntu and a `bocka` command for them, both reading and writing the same item
 - **Claims that stick.** An agent claims an item and it leaves `ready`. `ready --claim` picks and claims in one locked step, so two agents on one machine never take the same one, and a lease that runs out is flagged for you instead of released behind your back.
 - **Questions with the answer first.** An agent asks with two to four options, the recommended one first and each with its reason. You answer with one click under Needs you, and the agent reads your answer from the item.
 - **Pictures where you decide.** `bocka attach <ID> <file> --caption "..."` puts a screenshot or render in the item, in the plan folder beside it. You see it in the item, in its history and beside the answers under Needs you; a click opens it full size.
-- **A done carries its proof.** `status=done` is refused without evidence: a pull request, a commit, a test or a file. `tools/check-evidence` asks GitHub whether each one really merged.
+- **Evidence.** Agents closing an item supply a pull request, commit, test or file as evidence. Where none applies, use `evidence=none` and a `note=` explaining why. `tools/check-evidence` checks pull requests and commits against GitHub.
 - **A brief for every session.** `bocka prime --as <name>` prints what that agent holds, what is ready for it and the rules for working an item, short enough to run from a session-start hook.
 - **Nothing changes unnoticed.** `bocka changes --as <name>` lists what others changed since that agent last looked, once each and yours starred: a hold you removed, a question you answered, an item closed. The brief opens with it.
 - **Holds with dates.** An item can wait until a date, and `bocka due` brings it back when the date comes.

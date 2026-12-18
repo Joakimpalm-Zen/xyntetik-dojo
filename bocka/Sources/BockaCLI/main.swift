@@ -50,7 +50,7 @@ usage:
   bocka link <ID> blocked_by|same_as|related <ID>
   bocka unlink <ID> blocked_by|same_as|related <ID>
 
-Read commands list, show, ready, waiting, active, log, search, prime, due and changes take --json.
+Read commands list, show, ready, waiting, active, log, search, prime, due, changes and prio take --json.
 Commands that work on a store take --dir <dir>. Without it: BOCKA_STORE, then the folder from
 bocka use. Commands that change a store take --as <name> for the change log. Without it:
 BOCKA_ACTOR, then the Dojo pane name, then "cli".

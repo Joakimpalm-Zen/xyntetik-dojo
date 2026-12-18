@@ -32,7 +32,7 @@ review, hears when it is done and reads the answer. Mark one as the coordinator
 and the others become its workers. You see every message land, and no message
 ever answers a prompt for you.
 
-Two companions come in the same suite: [Bocka](#bocka), one plan that you and your agents work from, and [Deshi](#deshi), a coding agent built for the local models that Runner serves.
+Use [Bocka](#bocka) to plan the work and [Deshi](#deshi) to work on an item with a local model. Both are part of Dojo.
 
 - **Every agent in one window.** Claude Code, Codex, Google's Antigravity CLI, pi and Deshi side by side in real terminals, on this machine or on a Linux, Mac or Windows host over SSH. Press plus to add one; each pane also has a tab of its own for a close look.
 - **They talk, you see it.** `dojo send codex-1 "review the diff"` lands in that terminal as typed input, tagged with who sent it. `dojo watch` tells a pane when another finishes, and `dojo read` shows another pane's screen.
@@ -40,7 +40,7 @@ Two companions come in the same suite: [Bocka](#bocka), one plan that you and yo
 - **It tells you when you are needed.** Each pane shows whether it is working, idle or waiting on you. A prompt or a finished turn in a pane you cannot see raises a notification, and on a Mac counts on the Dock.
 - **One plan for all of them.** [Bocka](#bocka) keeps the work as small text files in a folder you choose. You read and answer it in the Bocka tab; agents claim and close items with the `bocka` command.
 - **A coding agent for local models.** [Deshi](#deshi) is one Rust program made for the model Runner serves on this machine, and it takes jobs from the other panes over the bus.
-- **A local model that fits.** A Runner pane fetches [Xyntetik Runner](https://github.com/Joakimpalm-Zen/xyntetik-runner) and serves the largest model on its roster whose weights fit in half of this machine's memory, or in three quarters of its graphics card's own memory where it has one (or a share you set), for the pi panes. The [Runner controller](#local-runner-controller) manages saved profiles and shares one server between panes.
+- **Local models with Runner.** Use the [Runner tab](#local-runner-controller) to check a model’s memory requirements before downloading it. Share one server between Pi and Deshi, or give each a different model.
 - **Back where you left off.** After a restart, one button reopens your panes, and each harness that reported its session picks up the conversation.
 - **Small on purpose.** SwiftPM, no Xcode, one port on the loopback interface, and a few plain files in `~/.dojo`. Apache 2.0.
 
@@ -55,7 +55,7 @@ Two companions come in the same suite: [Bocka](#bocka), one plan that you and yo
 <a id="install"></a><a id="build-and-run"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Install
 
-Dojo runs on macOS and on Ubuntu. The steps for [Ubuntu](#install-ubuntu) follow the Mac's. Version 0.4.0 is the first suite release: the window, the Runner controller, Bocka and Deshi come from this one repository. Earlier packages contain the desktop alone, without the plan tab or the worker.
+Choose [macOS](#macos) or [Ubuntu](#install-ubuntu). Starting with 0.4.0, both packages include Dojo, Bocka, Deshi and the Runner controller. The inference engine and model weights are separate downloads.
 
 ### macOS
 
@@ -141,12 +141,12 @@ That puts the app in `~/.local/lib/xyntetik-dojo`, an `xyntetik-dojo` command in
 
 The same on Ubuntu as on a Mac: the panes, the tabs, the bus and the `dojo` command, renaming and swapping panes, the Runner strip, notifications and the picker. [What differs on Ubuntu](docs/guide.md#ubuntu), the keys among them, and what is not there yet.
 
-### Both
+### First launch on either system
 
 You need macOS 14 or later, or Ubuntu as above; `python3` on every host that runs a harness; and the harness commands you use on your login shell's PATH. Claude, Codex, and Antigravity need their own sign-ins. The first run copies a few small tools to `~/.dojo`, adds Codex's bus entry to `~/.codex/config.toml` once if you have Codex, and installs Dojo's agy plugin (the bus and its state hooks) if you have agy. [What it asks for, and why](docs/guide.md#first-run).
 
 <a id="plan-and-worker-commands"></a>
-#### The plan and worker commands from source
+### The plan and worker commands from source
 
 A source build of the app does not install the `bocka` and `deshi` commands that agents run. Build them from the same checkout, on either system:
 
@@ -190,42 +190,44 @@ Mark one pane as the coordinator (right-click its name) and the others become wo
 The strip below the tabs shows five-hour and weekly balances for all live metered panes. Scroll sideways to see more. Below 15% the amount is highlighted, and a known reset appears beside it. An empty window says **out**. A question mark means the pane did not show a readable figure. The usage balances in `dojo panes` and `dojo state` come from recognized Claude Code, Codex and agy status lines.
 
 <a id="bocka"></a>
-## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Bocka: one plan for you and your agents
+## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Bocka keeps a shared plan
 
 <p align="center">
   <img src="bocka/packaging/readme/window.png" alt="The Bocka window on an example plan: the views and projects on the left, the items of one project in the middle with an agent's claim and a hold, and on the right an item asking the owner where the new site should run, with the recommended answer first" width="900">
 </p>
 
-Every coding agent keeps its own idea of what comes next. Two of them pick up the same task, one calls something done that never merged, and the questions they have for you scroll away in a terminal. Bocka gives you and them one plan: one small text file per item in a folder you choose, with a change log beside them. You work in the Bocka tab, agents use the `bocka` command, and both read and write the same items. The name is Swedish: "bocka" means to bow, which is how you enter a dojo, and "bocka av" means to tick something off a list.
+You can see who claimed an item, what’s blocking it and which questions need your answer. The Bocka tab and the `bocka` command use the same plan. Each item lives in a small text file in a folder you choose.
 
-**Open a plan.** Choose **Bocka** in the tab strip. On macOS press **Command+B** for the plan and **Command+1** for the pane grid; on Ubuntu use **Alt+B** and **Alt+1**. The tab shows the plan selected with `bocka use`, or lets you open one, create one or import a Markdown plan. From a terminal:
+**Open a plan** with **Command+B** on macOS or **Alt+B** on Ubuntu. The tab opens the folder selected with `bocka use`. You can also choose a different folder or import a Markdown plan. Return to your panes with **Command+1** or **Alt+1**. To start a new plan from a terminal, run
 
 ```sh
 bocka init ~/plans/work --name "Work"    # a new plan folder
 bocka use ~/plans/work                   # the plan every command and the tab use
-bocka where                              # which plan, and why
+bocka where                              # show the active plan
+bocka project new M "Manual"
+bocka new --parent M --title "Update the guide"
 ```
 
 Dojo checks for unsaved plan edits before it asks about closing running sessions. Bocka also has a window of its own: the Ubuntu package puts it in the applications menu, and on a Mac `make -C bocka install` installs `XyntetikBocka.app` with the commands.
 
-**What an agent does with it.** In a Dojo pane, the change log names the pane by itself; elsewhere add `--as <name>`.
+**Claim and update work.** In a Dojo pane the change log records the pane name. Elsewhere add `--as <name>`. In the new plan above, the first item is M1. Use the ID returned by `ready --claim` and the actual pull request number when you finish.
 
 ```sh
 bocka prime                        # the session's brief: what changed, its claims, what is ready, the rules
 bocka ready --claim                # picks and claims the first ready item in one locked step
-bocka show M2
-bocka set M2 body+="Found the cause in the parser."
-bocka set M2 status=done evidence=pr:42
+bocka show M1
+bocka set M1 body+="Added the installation steps."
+bocka set M1 status=done evidence=pr:42
 ```
 
 - **What can be worked on now.** `bocka ready` lists the items nothing blocks, in plan order. `bocka waiting` lists what needs you and what is held.
-- **Your priority queue.** Mark the items that matter most, in your order, from the tab or with `bocka prio <ID>`. Ready and each agent's brief show the queue first. It is an order, not a lock: everything else can still be picked up.
-- **Claims that stick.** A claimed item leaves `ready`. `ready --claim` picks and claims in one locked step, so two agents on one machine never take the same item. A claim lasts four hours unless `--ttl` says otherwise, and claiming again renews it. A claim that is not renewed stays claimed, and `bocka active` shows how long it has gone without renewal.
+- **Your priority queue.** Mark the items that matter most, in your order, from the tab or with `bocka prio <ID>`. Ready and each agent's brief show the queue first. Agents can still pick up other ready items.
+- **Claims.** Claiming removes the item from the ready list. The default lease is four hours. Use `--ttl` to change it, claim again to renew, or run `bocka release <ID>` to hand the item back. An expired lease stays visible in `bocka active` until someone releases or renews the claim.
 - **Questions with the answer first.** An agent asks with `bocka set <ID> owner_decision="Which?" owner_options="Recommended :: why | Other"`. You answer with one click under **Needs you**, and the agent reads your answer from the item.
-- **A done carries its proof.** `status=done` needs `evidence=`: `pr:<n>`, `commit:<sha>`, `test:<target>`, `file:<path>`, or `none` with a `note=` saying why. `bocka/tools/check-evidence` asks GitHub, through `gh`, whether each `pr:` merged and each `commit:` is on the default branch.
-- **Nothing changes unnoticed.** `bocka changes` lists what others changed since that agent last looked: a hold you removed, a question you answered, an item closed. `bocka prime` opens with the same list.
-- **Holds with dates and pictures in the item.** `bocka set <ID> hold="why" hold_until=2026-12-15` holds an item until a date, and `bocka due` brings it back. `bocka attach <ID> <picture> --caption "..."` puts a PNG, JPEG, GIF, HEIC or WebP of up to 10 MB beside the item.
-- **Plain files you own.** Put the folder in iCloud Drive or OneDrive and that is your backup. A file changed on disk while you edit is never overwritten. A plan folder reached through a mounted share is refused, because two machines writing one folder that way lose changes.
+- **Evidence.** When marking an item done, supply `evidence=` with `pr:<n>`, `commit:<sha>`, `test:<target>`, `file:<path>`, or `none` with a `note=` saying why. `bocka/tools/check-evidence` asks GitHub, through `gh`, whether each `pr:` merged and each `commit:` is on the default branch.
+- **Change history.** `bocka changes` lists what others changed since that agent last looked: a hold you removed, a question you answered, an item closed. `bocka prime` opens with the same list.
+- **Holds with dates and pictures in the item.** `bocka set <ID> hold="why" hold_until=YYYY-MM-DD` holds an item until a date, and `bocka due` lists it when that date arrives. `bocka attach <ID> <picture> --caption "..."` puts a PNG, JPEG, GIF, HEIC or WebP of up to 10 MB beside the item.
+- **Storage.** Keep a local folder or sync it with iCloud Drive or OneDrive. Bocka checks for changes before writing and refuses to open a plan over a mounted network share.
 - **One plan, several machines.** From another machine, open the plan by its address, `bocka use ssh://user@host/path/to/plan`, or from the tab. Every change is made on the plan's own machine over your `ssh`, and reads use a checked copy while that machine is away.
 - **Reads for scripts.** `list`, `show`, `ready`, `waiting`, `active`, `log`, `search`, `prime`, `due`, `changes` and `prio` take `--json`. `bocka export` writes the open items as Markdown for a reader without Bocka.
 
@@ -236,11 +238,11 @@ To work on a Bocka item, select it, choose **Start Deshi** and confirm the local
 [Bocka's guide](bocka/docs/guide.md) has every command, the JSON fields, plans on other machines and [the file format](bocka/docs/format.md).
 
 <a id="deshi"></a>
-## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Deshi: a coding agent for local models
+## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Deshi codes with a local model
 
-Deshi is a coding agent in one Rust program, made for the models [Xyntetik Runner](https://github.com/Joakimpalm-Zen/xyntetik-runner) serves. It also works with vLLM and other OpenAI-compatible servers. With no Node.js or Python runtime beside it, the memory stays with the model. It reads Runner's own measurements of each reply, such as generation speed and prompt reuse, and uses the standard usage fields elsewhere. It keeps its working context below the model's real window and prunes stale tool output in batches, so later turns can reuse the server's prompt cache.
+Deshi reads code, runs commands and edits files with a model you choose. It runs as a single Rust program and connects to [Xyntetik Runner](https://github.com/Joakimpalm-Zen/xyntetik-runner), vLLM or another OpenAI-compatible server. With Runner, it reports generation speed and prompt reuse. As a session grows, Deshi prunes stale tool output in batches so later turns can reuse the prompt cache.
 
-**In Dojo.** Press plus, pick Deshi and press Open. Dojo connects it to the server of the role chosen for Deshi under **Runner → Manage**, or to the Runner it finds when no roles are configured. Over the bus, `dojo_send` sends a message and `dojo_delegate` hands an assignment to another pane and can wait for its report. Picking an Inkling 2 Mini model selects the four-tool profile (read, bash, edit and write) and leaves permissions alone.
+**Open a Deshi pane** with **+ → Deshi → Open**. Dojo connects it to the server of the role chosen for Deshi under **Runner → Manage**, or to the Runner it finds when no roles are configured. Over the bus, `dojo_send` sends a message and `dojo_delegate` hands an assignment to another pane and can wait for its report. Picking an Inkling 2 Mini model selects the four-tool profile (read, bash, edit and write) and leaves permissions alone.
 
 **Unattended worker** lets Deshi use tools automatically and refuses requests that need a person. It disables **Skip permission prompts** without changing your remembered choice. With Skip alone, Deshi can still ask about incomplete calls. Reconnecting or reopening a saved worker restores its mode, including Unattended. Older saves without the Unattended field load with that option off.
 
@@ -249,10 +251,10 @@ Deshi is a coding agent in one Rust program, made for the models [Xyntetik Runne
 - **Summarize between jobs** from the designated coordinator with exactly `dojo send worker /compact`. The worker must be idle with an empty composer. Wait for compaction to finish before sending the next job. This works for idle pi, Claude Code, Codex and agy panes too.
 - **Check progress** with `dojo state worker` for the session and any unfinished stop reason, count and limit. Deshi has no usage meter in Dojo.
 
-**On its own.** Deshi runs in any terminal:
+**In a terminal**, point Deshi at a running model. The default URL comes from `DOJO_RUNNER_URL` and falls back to `http://127.0.0.1:8080/v1`.
 
 ```sh
-deshi                                                  # against Runner at http://127.0.0.1:8080/v1
+deshi
 deshi --url http://127.0.0.1:8000/v1 --model Qwen/Qwen3-30B-A3B   # vLLM or another OpenAI-compatible server
 deshi --permission-mode plan --tools read,grep,glob --mode json -p "Audit error handling in src/"
 deshi doctor                                           # checks the server and integrations
