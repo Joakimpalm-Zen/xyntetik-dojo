@@ -54,7 +54,7 @@ struct ContentView: View {
                     .inOwnWindow(!model.isHosted, else: { $0.toolbar(removing: .sidebarToggle) }) { $0 }
             } content: {
                 Group {
-                    if model.store.projects.isEmpty {
+                    if model.sidebarLists.projects.isEmpty {
                         NoProjectsView()
                     } else if let note = model.selectedNote, !model.isSearching {
                         NoteView(note: note)
@@ -647,7 +647,7 @@ struct SidebarView: View {
     private var rows: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 2) {
-                list("Ready", "checkmark.circle", model.ready.pickOrder.count, .ready)
+                list("Ready", "checkmark.circle", model.ready.priority.count + model.ready.reviewed.count, .ready)
                 list("In progress", "hammer", model.claims.count, .inProgress)
                 list("Needs you", "person.crop.circle", model.requests.count, .needsYou)
                 HStack {
@@ -661,12 +661,12 @@ struct SidebarView: View {
                             .padding(.top, 12)
                     }
                 }
-                ForEach(model.store.projects, id: \.id) { project in
-                    let count = model.store.reviewedCount(project: project.id)
+                ForEach(model.sidebarLists.projects, id: \.id) { project in
+                    let count = model.sidebarLists.totals(for: project.id)
                     SidebarRow(entry: .project(project.id)) {
                         Text(project.title)
                         Spacer()
-                        counter(model.store.openCount(project: project.id))
+                        counter(count.open)
                     }
                     .help("Reviewed \(count.reviewed) of \(count.total)")
                     .onDrop(of: [.text], isTargeted: nil) { providers in
@@ -676,17 +676,17 @@ struct SidebarView: View {
                     }
                 }
                 // The completed mirror of the project list, each with its done count
-                let finished = model.store.projects.filter { model.store.closedCount(project: $0.id) > 0 }
+                let finished = model.sidebarLists.projects.filter { model.sidebarLists.totals(for: $0.id).closed > 0 }
                 if !finished.isEmpty {
                     header("Completed")
                     ForEach(finished, id: \.id) { project in
                         SidebarRow(entry: .completed(project.id)) {
                             Text(project.title)
                             Spacer()
-                            counter(model.store.doneCount(project: project.id))
+                            counter(model.sidebarLists.totals(for: project.id).done)
                         }
-                        .help("\(model.store.doneCount(project: project.id)) done of "
-                              + "\(model.store.closedCount(project: project.id)) closed (declined, deferred and killed show by status)")
+                        .help("\(model.sidebarLists.totals(for: project.id).done) done of "
+                              + "\(model.sidebarLists.totals(for: project.id).closed) closed (declined, deferred and killed show by status)")
                     }
                 }
                 if !model.store.notes.isEmpty {
@@ -785,8 +785,8 @@ struct ReadyView: View {
                     Text("Priority (\(list.priority.count))").font(Theme.heading).padding(.top, 8)
                     ForEach(list.priority) { entry in ListCard(item: entry.item, note: mentions(entry)) }
                 }
-                group("Reviewed (\(list.reviewed.count))", list.reviewed)
-                group("\(ReadyList.notReviewedWarning) (\(list.notReviewed.count))", list.notReviewed)
+                group("Reviewed (\(list.reviewed.count))", model.reviewedGroups)
+                group("\(ReadyList.notReviewedWarning) (\(list.notReviewed.count))", model.unreviewedGroups)
             }
             .padding(12)
         }
@@ -796,10 +796,10 @@ struct ReadyView: View {
         }
     }
 
-    @ViewBuilder private func group(_ title: String, _ entries: [ReadyEntry]) -> some View {
+    @ViewBuilder private func group(_ title: String, _ entries: [AppModel.ReadyGroup]) -> some View {
         if !entries.isEmpty {
             Text(title).font(Theme.heading).padding(.top, 8)
-            ForEach(projects(of: entries), id: \.project) { part in
+            ForEach(entries) { part in
                 Text(model.store.item(part.project)?.title ?? part.project).font(Theme.body).foregroundStyle(Color(Theme.muted)).padding(.top, 6)
                 ForEach(part.entries) { entry in ListCard(item: entry.item, note: mentions(entry)) }
             }
@@ -810,18 +810,6 @@ struct ReadyView: View {
         entry.openMentions.isEmpty ? nil : "Open mentions: \(entry.openMentions.joined(separator: ", "))"
     }
 
-    /// The entries are in plan order already, so a project's run of them stays together.
-    private func projects(of entries: [ReadyEntry]) -> [(project: String, entries: [ReadyEntry])] {
-        var parts: [(project: String, entries: [ReadyEntry])] = []
-        for entry in entries {
-            if parts.last?.project == entry.item.project {
-                parts[parts.count - 1].entries.append(entry)
-            } else {
-                parts.append((entry.item.project, [entry]))
-            }
-        }
-        return parts
-    }
 }
 
 /// What someone has claimed, grouped by who.
@@ -1238,7 +1226,9 @@ struct OutlineView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: FlatRow.spacing) {
-                    ForEach(rows) { CardRow(row: $0).id($0.id) }
+                    // ForEach supplies the identity used by scrollTo. A second ID makes SwiftUI
+                    // resolve individual card views even outside the viewport.
+                    ForEach(rows) { CardRow(row: $0) }
                 }
                 .padding(12)
             }

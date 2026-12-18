@@ -83,7 +83,9 @@ public final class AppModel: ObservableObject {
         didSet {
             let lists = listsWithTheRead ?? PlanLists(store)
             listsWithTheRead = nil
-            ready = lists.ready
+            sidebarLists = lists
+            reviewedGroups = Self.projects(of: lists.ready.reviewed)
+            unreviewedGroups = Self.projects(of: lists.ready.notReviewed)
             // What the owner has handed back to talk through is not something they still owe.
             requests = lists.requests.filter { !($0.kind == .decision && $0.item.ownerDiscuss != nil) }
             decisions = lists.decisions
@@ -106,7 +108,30 @@ public final class AppModel: ObservableObject {
         var query: String?
     }
     /// The two lists at the top of the sidebar, made once per change of the store.
-    private(set) var ready = ReadyList()
+    private(set) var sidebarLists = PlanLists()
+    var ready: ReadyList { sidebarLists.ready }
+
+    struct ReadyGroup: Identifiable {
+        let project: String
+        let entries: ArraySlice<ReadyEntry>
+        var id: String { project }
+    }
+    private(set) var reviewedGroups: [ReadyGroup] = []
+    private(set) var unreviewedGroups: [ReadyGroup] = []
+
+    /// Entries are in project order. Keep the ranges with this read so a repaint does no grouping.
+    private static func projects(of entries: [ReadyEntry]) -> [ReadyGroup] {
+        var groups: [ReadyGroup] = []
+        var start = entries.startIndex
+        while start < entries.endIndex {
+            let project = entries[start].item.project
+            var end = start + 1
+            while end < entries.endIndex && entries[end].item.project == project { end += 1 }
+            groups.append(ReadyGroup(project: project, entries: entries[start..<end]))
+            start = end
+        }
+        return groups
+    }
     private(set) var requests: [OwnerRequest] = []
     private(set) var decisions: [DecisionGroup] = []
     private(set) var claims: [Item] = []
