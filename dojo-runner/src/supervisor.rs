@@ -1807,7 +1807,7 @@ impl Supervisor {
     }
 
     /// Wait until no turn runs. Ok when it may be stopped now.
-    fn drain<'a>(&'a self, mut st: MutexGuard<'a, St>, at: usize, op: &str) -> Result<MutexGuard<'a, St>, ApiError> {
+    fn drain<'a>(self: &'a Arc<Self>, mut st: MutexGuard<'a, St>, at: usize, op: &str) -> Result<MutexGuard<'a, St>, ApiError> {
         let began = Instant::now();
         st.phase(op, Phase::Draining);
         let orphan = st.instances[at].orphan.is_some();
@@ -1841,6 +1841,7 @@ impl Supervisor {
             let idle = idle || orphan_idle || silent >= self.limits.missed_polls;
             // More than one of these can be true by the time this looks. What a person asked for comes
             // first: they were told that it is so. Then the last turn's end, and the limit at last.
+            self.notice_desktop_loss(&mut st);
             let (now, asked, lost) = st.op(op).map_or((false, None, None), |o| (o.now, o.asked, o.lost));
             let late = [asked, lost].iter().flatten().all(|w| w.over(began));
             let e = if st.cancelled(op) {
@@ -1866,7 +1867,7 @@ impl Supervisor {
         }
     }
 
-    fn do_stop(&self, at: usize, op: &str) -> Result<EndedBy, ApiError> {
+    fn do_stop(self: &Arc<Self>, at: usize, op: &str) -> Result<EndedBy, ApiError> {
         let mut st = self.lock();
         if st.cancelled(op) {
             return Err(cancelled());
@@ -2563,6 +2564,16 @@ impl Supervisor {
         ops
     }
 
+    // Housekeeping and an expiring stop compete for this lock. Both must see
+    // the same loss before deciding which waits still apply.
+    fn notice_desktop_loss(self: &Arc<Self>, st: &mut St) {
+        if st.desktop.as_ref().and_then(|d| d.gone).is_some_and(|t| t.elapsed() >= self.limits.desktop_grace) {
+            self.events.write("desktop_lost", json!({}));
+            st.desktop = None;
+            self.stop_desktop_instances(st, true);
+        }
+    }
+
     fn housekeeping(self: Arc<Self>) {
         let mut looked = Instant::now();
         loop {
@@ -2590,11 +2601,7 @@ impl Supervisor {
             if st.over {
                 return;
             }
-            if st.desktop.as_ref().and_then(|d| d.gone).is_some_and(|t| t.elapsed() >= self.limits.desktop_grace) {
-                self.events.write("desktop_lost", json!({}));
-                st.desktop = None;
-                self.stop_desktop_instances(&mut st, true);
-            }
+            self.notice_desktop_loss(&mut st);
             if st.clients > 0 || st.at_work() || st.closing {
                 st.idle_since = None;
             } else if st.idle_since.get_or_insert_with(Instant::now).elapsed() >= self.limits.supervisor_idle_exit {
@@ -4210,6 +4217,25 @@ mod tests {
             let (me, at, pid) = (self.me.clone(), self.at, self.pid);
             std::thread::spawn(move || me.keep(at, 9, pid))
         }
+    }
+
+    #[test]
+    fn an_expired_desktop_grace_counts_before_the_next_housekeeping_poll() {
+        let b = Bench::with(Limits { desktop_grace: Duration::ZERO, drain_timeout_default: Duration::ZERO, ..Limits::default() });
+        b.of_the_app();
+        // Keep the lock across both deadlines. The waiting stop runs before housekeeping.
+        let mut st = b.me.lock();
+        let target = st.instances[b.at].p.instance_id.clone();
+        let op = b.me.enlist(&mut st, Kind::Stop, target, false).operation_id;
+        st.instances[b.at].p.operation_id = Some(op.clone());
+        st.op(&op).unwrap().asked = Some(Wait { since: Instant::now(), limit: Duration::ZERO });
+        let app = st.desktop.as_mut().unwrap();
+        app.connections = 0;
+        app.gone = Some(Instant::now());
+        let mut st = b.me.drain(st, b.at, &op).expect("a lost window joined the stop");
+        assert!(st.op(&op).unwrap().lost.is_some());
+        assert_eq!(st.instances[b.at].p.operation_id.as_deref(), Some(op.as_str()));
+        st.settle(&op);
     }
 
     impl Drop for Bench {

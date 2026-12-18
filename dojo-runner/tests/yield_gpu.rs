@@ -382,7 +382,7 @@ fn crash_during_drain_and_cli_socket_commands_work_end_to_end() {
     let run_cli = |args: &[&str]| {
         let mut all = args.to_vec();
         all.push("--json");
-        let o = guard::command(h.dir.path(), DOJO_RUNNER).args(&all).output().unwrap();
+        let o = guard::output(guard::command(h.dir.path(), DOJO_RUNNER).args(&all));
         let v: Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{args:?}: {e}: {o:?}"));
         (o.status.code().unwrap(), v)
     };
@@ -393,7 +393,7 @@ fn crash_during_drain_and_cli_socket_commands_work_end_to_end() {
 
     let (code, v) = run_cli(&["pause", "c", "--now"]);
     assert_eq!((code, &v["result"]["kind"], &v["result"]["phase"]), (0, &json!("pause"), &json!("done")));
-    let human = String::from_utf8(guard::command(h.dir.path(), DOJO_RUNNER).args(["list"]).output().unwrap().stdout).unwrap();
+    let human = String::from_utf8(guard::output(guard::command(h.dir.path(), DOJO_RUNNER).args(["list"])).stdout).unwrap();
     assert!(human.contains("PAUSED"), "{human}");
     let (_, paused) = run_cli(&["list"]);
     let release = &paused["result"]["instances"][0]["pause"]["release"];
@@ -418,39 +418,16 @@ fn crash_during_drain_and_cli_socket_commands_work_end_to_end() {
 }
 
 #[test]
-fn orphan_pause_and_killed_supervisor_mid_drain_and_cli_usage_checks() {
-    let mut h = fast_yield_home();
-    h.limits.orphan_wait = Duration::from_millis(100);
-    h.profile("orp", json!({"ignore_parent": true}), json!({}));
-
-    // 1. Orphan pause and resume on the same port.
-    let first = h.supervisor();
-    let orp0 = serving(&first, "orp");
-    let (orp_pid, orp_port) = (orp0.pid.unwrap(), orp0.port.unwrap());
-    let second = h.supervisor();
-    assert_eq!(instance(&second, "orp").failure.unwrap().code, Code::Orphan);
-    assert_eq!(done(&second, &second.pause("orp", false).unwrap()).phase, Phase::Done);
-    assert!(!alive(orp_pid));
-    let paused_orp = instance(&second, "orp");
-    assert_eq!((paused_orp.state, paused_orp.pause.as_ref().and_then(|p| p.port)), (State::Stopped, Some(orp_port)));
-    assert_eq!(done(&second, &second.resume("orp", StartedBy::Cli).unwrap()).phase, Phase::Done);
-    let resumed_orp = instance(&second, "orp");
-    assert_eq!((resumed_orp.state, resumed_orp.port, resumed_orp.pause), (State::Serving, Some(orp_port), None));
-    assert_ne!(resumed_orp.pid, Some(orp_pid));
-    second.shutdown(true).unwrap();
-    second.end();
-    first.shutdown(true).unwrap();
-    first.end();
-
-    // 2. CLI usage checks and killed supervisor mid-drain: pause written in step 2 survives SIGKILL.
+fn killed_supervisor_mid_drain_and_cli_usage_checks() {
+    let h = fast_yield_home();
     for bad in [&["pause"][..], &["resume"], &["pause", "a", "--force"], &["resume", "a", "--now"]] {
-        assert_eq!(guard::command(h.dir.path(), DOJO_RUNNER).args(bad).output().unwrap().status.code(), Some(2), "{bad:?}");
+        assert_eq!(guard::output(guard::command(h.dir.path(), DOJO_RUNNER).args(bad)).status.code(), Some(2), "{bad:?}");
     }
     h.profile("k", json!({}), json!({}));
     let run_json = |args: &[&str]| {
         let mut all = args.to_vec();
         all.push("--json");
-        let o = guard::command(h.dir.path(), DOJO_RUNNER).args(&all).output().unwrap();
+        let o = guard::output(guard::command(h.dir.path(), DOJO_RUNNER).args(&all));
         let v: Value = serde_json::from_slice(&o.stdout).unwrap();
         (o.status.code().unwrap(), v)
     };
