@@ -432,6 +432,9 @@ struct Op {
     /// on: nobody would come back for it. An app that returns takes this back, and nothing else.
     lost: Option<Wait>,
     bound_profile: Option<Profile>,
+    /// It stops an app's server that no role and no pane uses any more: what keeps it is looked at again until its
+    /// first signal, and a person who takes it back keeps the server.
+    retirement: Option<Wait>,
     /// What a pull is held to: the revision, and the files when they were given.
     pinned: Option<(String, Option<Vec<String>>)>,
 }
@@ -501,6 +504,10 @@ struct Inst {
     /// It serves the local override for Primary, and the digest of the text it was started with.
     serves_local: bool,
     local_digest: Option<String>,
+    /// A role change left it with no role (`displaced_since` in its object says when), and since when all else that
+    /// keeps it has been gone too: no pane, no turn, the app here and not in its grace.
+    displaced: Option<Instant>,
+    quiet_since: Option<Instant>,
 }
 
 /// One instance in `managed.json`. Environment variables by name only: HF_TOKEN is one of them.
@@ -588,6 +595,7 @@ impl Inst {
                 local_override: None,
                 busy_panes: vec![],
                 bound_panes: vec![],
+                displaced_since: None,
             },
             fixed_port: None,
             port: None,
@@ -630,6 +638,8 @@ impl Inst {
             resume_port: None,
             serves_local: false,
             local_digest: None,
+            displaced: None,
+            quiet_since: None,
         }
     }
 
@@ -1163,6 +1173,7 @@ impl Supervisor {
             lost: None,
             bound_profile: None,
             pinned: None,
+            retirement: None,
         });
         let over = st.operations.iter().filter(|o| o.p.phase.over()).count();
         for _ in self.limits.operations_kept..over {
@@ -1213,8 +1224,17 @@ impl Supervisor {
             }
             o.cancel = true;
             o.p.waiting_for.clear();
-            let (kind, target, lost, p) = (o.p.kind, o.p.target.clone(), o.lost.take().is_some(), o.p.clone());
-            if kind == Kind::Pause
+            let (kind, target, lost, p, retire) =
+                (o.p.kind, o.p.target.clone(), o.lost.take().is_some(), o.p.clone(), o.retirement.is_some());
+            if retire && let Some(i) = st.instances.all.values_mut().find(|i| i.p.instance_id == target) {
+                // A person took its retirement back: it is theirs now, and nothing retires it again.
+                let from = i.p.started_by;
+                i.belongs_to(StartedBy::Cli);
+                let reason = "a person cancelled its retirement, after its roles and panes had left it. It is theirs now".into();
+                i.p.owner_change = Some(OwnerChange { from, at: now(), reason });
+                (i.displaced, i.quiet_since, i.p.displaced_since) = (None, None, None);
+                self.save_or_say(&st);
+            } else if kind == Kind::Pause
                 && let Some(at) = st.instances.all.iter().find(|(_, i)| i.p.instance_id == target).map(|(at, _)| *at)
             {
                 self.undo_pause_locked(&mut st, at);
@@ -1325,6 +1345,8 @@ impl Supervisor {
         });
         let i = &mut st.instances[at];
         i.p.profile = Some(profile);
+        // Started again on purpose: what displaced it is over.
+        (i.displaced, i.quiet_since, i.p.displaced_since) = (None, None, None);
         // A start that does not say it is for Primary starts the profile, also while the override is there.
         (i.serves_local, i.local_digest, i.p.local_override) = (false, None, None);
         i.belongs_to(by);
@@ -1689,6 +1711,9 @@ impl Supervisor {
         for i in instances.all.values_mut() {
             i.busy_panes = activity.values().filter_map(|panes| panes.get(&i.p.instance_id)).flatten().cloned().collect();
             i.busy_panes.sort();
+            if !i.busy_panes.is_empty() {
+                i.quiet_since = None;
+            }
         }
         self.changed.notify_all();
     }
@@ -1698,6 +1723,9 @@ impl Supervisor {
         let mut st = self.lock();
         st.open()?;
         let at = st.find(who)?;
+        if !panes.is_empty() {
+            st.instances[at].quiet_since = None;
+        }
         st.instances[at].busy_panes = panes;
         self.changed.notify_all();
         Ok(())
@@ -1999,16 +2027,31 @@ impl Supervisor {
             }
             // An answer from before the wait says nothing about now. One that does not answer has no turn that
             // anybody could wait for.
-            let idle = i.p.active_requests == Some(0) && i.fresh.is_some_and(|t| t >= began);
-            let idle = idle || orphan_idle || silent >= self.limits.missed_polls;
+            let fresh_idle = i.p.active_requests == Some(0) && i.fresh.is_some_and(|t| t >= began);
+            let unanswered = silent >= self.limits.missed_polls || i.missed >= self.limits.missed_polls;
             // More than one of these can be true by the time this looks. What a person asked for comes
             // first: they were told that it is so. Then the last turn's end, and the limit at last.
             self.notice_desktop_loss(&mut st);
-            let (now, asked, lost) = st.op(op).map_or((false, None, None), |o| (o.now, o.asked, o.lost));
+            let (now, asked, lost, retirement) = st.op(op).map_or((false, None, None, None), |o| (o.now, o.asked, o.lost, o.retirement));
+            // A retirement is withdrawn when what kept the server comes back, and takes no silence for idle. Once a
+            // quit, a loss of the app or a shutdown joined it, it is their stop, as any other.
+            let retire = retirement.is_some() && !now && asked.is_none() && lost.is_none();
+            let asked = if retire { retirement } else { asked };
             let late = [asked, lost].iter().flatten().all(|w| w.over(began));
+            let withdrawn = match self.retirable(&st, at, Some(op)) {
+                Err(why) if retire => Some(why),
+                _ if retire && st.instances[at].quiet_since.is_none() => Some("a pane returned during the drain"),
+                _ if retire && unanswered => Some("it does not answer its health check"),
+                _ => None,
+            };
+            let idle = if retire { fresh_idle } else { fresh_idle || orphan_idle || silent >= self.limits.missed_polls };
             let e = if st.cancelled(op) {
                 cancelled()
+            } else if let Some(why) = withdrawn {
+                ApiError::new(Code::Cancelled, format!("its retirement was withdrawn: {why}"))
             } else if idle || now || late && lost.is_some() {
+                // For a retirement: a fresh answer with no request, and all else looked at in this same hold, which
+                // lasts to the first signal.
                 return Ok(st);
             } else if late {
                 let waited = asked.map_or(0, |w| w.limit.as_secs());
@@ -2018,6 +2061,9 @@ impl Supervisor {
                 st = self.wait(st, Duration::from_millis(50));
                 continue;
             };
+            if retire {
+                st.instances[at].quiet_since = None;
+            }
             if !orphan {
                 let i = &mut st.instances[at];
                 let back = i.active;
@@ -2812,6 +2858,7 @@ impl Supervisor {
                 return;
             }
             self.notice_desktop_loss(&mut st);
+            self.retire_displaced(&mut st);
             if st.clients > 0 || st.at_work() || st.closing {
                 st.idle_since = None;
             } else if st.idle_since.get_or_insert_with(Instant::now).elapsed() >= self.limits.supervisor_idle_exit {
@@ -3674,6 +3721,148 @@ impl Supervisor {
         Ok(v)
     }
 
+    // ------------------------------------------------------------- displaced
+
+    fn role_uses(st: &St, profile: Option<&str>) -> bool {
+        st.roles.get().is_ok_and(|r| [&r.roles.primary, &r.roles.helper].into_iter().flatten().any(|t| t.profile_id.as_deref() == profile))
+    }
+
+    /// After a role change moved off `profile`: when no role uses it any more, its server is marked, if it is the one
+    /// server of it and the app's. Nothing else is ever marked.
+    fn mark_displaced(&self, st: &mut St, profile: &str) {
+        if Self::role_uses(st, Some(profile)) {
+            return;
+        }
+        let of: Vec<usize> = st
+            .instances
+            .all
+            .iter()
+            .filter(|(_, i)| i.p.profile.as_deref() == Some(profile) && !i.serves_local && i.running())
+            .map(|(at, _)| *at)
+            .collect();
+        let why_not = match of.as_slice() {
+            [] => return,
+            [at] => {
+                let i = &st.instances[*at];
+                if !i.is_the_apps() || i.p.owner_change.is_some() {
+                    Some("it is not the app's")
+                } else if i.orphan.is_some() || i.stuck {
+                    Some("its process is not known for certain")
+                } else if i.p.pause.is_some() {
+                    Some("it is paused")
+                } else if st.not_held(Some(*at), "").is_err() {
+                    Some("a role switch holds it")
+                } else {
+                    None
+                }
+            }
+            _ => Some("more than one server runs the profile: which was the role's is not certain"),
+        };
+        if let Some(why) = why_not {
+            self.events.write("instance_not_displaced", json!({"profile": profile, "reason": why}));
+            return;
+        }
+        let i = &mut st.instances[of[0]];
+        (i.displaced, i.quiet_since, i.p.displaced_since) = (Some(Instant::now()), None, Some(now()));
+        self.events.write("instance_displaced", json!({"instance_id": i.p.instance_id, "profile": profile}));
+    }
+
+    /// Whether the marked server at `at` may stop now, but for how long that has been so: `own` is its own retirement
+    /// stop, which is no other operation on it.
+    fn retirable(&self, st: &St, at: usize, own: Option<&str>) -> Result<(), &'static str> {
+        let i = &st.instances[at];
+        if i.displaced.is_none() {
+            return Err("it is not displaced");
+        }
+        if !i.is_the_apps() || i.p.owner_change.is_some() {
+            return Err("it is not the app's any more");
+        }
+        if i.orphan.is_some() || i.stuck {
+            return Err("its process is not known for certain");
+        }
+        if i.p.pause.is_some() {
+            return Err("it is paused");
+        }
+        if i.serves_local {
+            return Err("it serves the local override");
+        }
+        if st.not_held(Some(at), "").is_err() {
+            return Err("a role switch holds it");
+        }
+        if Self::role_uses(st, i.p.profile.as_deref()) {
+            return Err("a role uses its profile again");
+        }
+        let me = PaneTarget::Instance(i.p.instance_id.clone());
+        if st.panes.values().any(|p| p.target == me) {
+            return Err("a pane uses it");
+        }
+        if !i.open_requests.is_empty() || !Self::effective_busy_panes(st, at).is_empty() {
+            return Err("a turn runs on it");
+        }
+        if !st.desktop.as_ref().is_some_and(|d| d.connections > 0 && d.gone.is_none()) {
+            return Err("the app is not here, or may come back");
+        }
+        if st.closing {
+            return Err("the supervisor ends");
+        }
+        if let Some(id) = &i.p.operation_id
+            && Some(id.as_str()) != own
+            && st.operations.iter().any(|o| &o.p.operation_id == id && !o.settled)
+        {
+            return Err("another operation runs on it");
+        }
+        Ok(())
+    }
+
+    /// The marked servers: a mark that no longer holds goes, and one whose server has been left alone for the
+    /// reconnect interval (`desktop_grace`) begins its stop after the turns.
+    fn retire_displaced(self: &Arc<Self>, st: &mut St) {
+        let marked: Vec<usize> = st.instances.all.iter().filter(|(_, i)| i.displaced.is_some()).map(|(at, _)| *at).collect();
+        for at in marked {
+            let i = &st.instances[at];
+            let over = !i.running()
+                || !i.is_the_apps()
+                || i.p.owner_change.is_some()
+                || i.p.pause.is_some()
+                || Self::role_uses(st, i.p.profile.as_deref());
+            if over {
+                let i = &mut st.instances[at];
+                (i.displaced, i.quiet_since, i.p.displaced_since) = (None, None, None);
+                self.changed.notify_all();
+                continue;
+            }
+            let retiring =
+                i.p.operation_id
+                    .as_ref()
+                    .is_some_and(|id| st.operations.iter().any(|o| &o.p.operation_id == id && o.retirement.is_some() && !o.p.phase.over()));
+            if retiring {
+                continue;
+            }
+            if self.retirable(st, at, None).is_err() {
+                st.instances[at].quiet_since = None;
+                continue;
+            }
+            let since = *st.instances[at].quiet_since.get_or_insert_with(Instant::now);
+            if since.elapsed() < self.limits.desktop_grace {
+                continue;
+            }
+            match self.stop_at(st, at, Kind::Stop, false, None, false) {
+                Ok(op) => {
+                    if let Some(o) = st.op(&op.operation_id) {
+                        // A later explicit stop has its own deadline and is not withdrawn on a rebind.
+                        o.retirement = o.asked.take();
+                    }
+                    let i = &st.instances[at];
+                    self.events.write(
+                        "instance_retiring",
+                        json!({"instance_id": i.p.instance_id, "profile": i.p.profile, "operation_id": op.operation_id}),
+                    );
+                }
+                Err(e) => self.events.write("instance_not_retired", json!({"instance_id": st.instances[at].p.instance_id, "error": e})),
+            }
+        }
+    }
+
     pub fn role_request(&self, request: crate::roles::Request) -> Result<Value, ApiError> {
         let mut st = self.lock();
         st.open()?;
@@ -3685,7 +3874,31 @@ impl Supervisor {
         let current = st.roles.get()?;
         let next = current.edit(&self.paths, &st.endpoints, request)?;
         if current.revision != next.revision {
+            let before: Vec<String> =
+                [&current.roles.primary, &current.roles.helper].into_iter().flatten().filter_map(|t| t.profile_id.clone()).collect();
             st.roles = crate::roles::Stored(Ok(next));
+            // A server whose profile a role uses again is no longer displaced, now and not at the next look. Its
+            // retirement, if one runs, is withdrawn by the supervisor: nobody took it over.
+            let back: Vec<usize> = st
+                .instances
+                .all
+                .iter()
+                .filter(|(_, i)| i.displaced.is_some() && Self::role_uses(&st, i.p.profile.as_deref()))
+                .map(|(at, _)| *at)
+                .collect();
+            for at in back {
+                let i = &mut st.instances[at];
+                (i.displaced, i.quiet_since, i.p.displaced_since) = (None, None, None);
+                if let Some(id) = i.p.operation_id.clone()
+                    && let Some(o) = st.op(&id).filter(|o| o.retirement.is_some() && !o.p.phase.over())
+                {
+                    o.retirement = None;
+                    o.cancel |= !o.now && o.asked.is_none() && o.lost.is_none();
+                }
+            }
+            for profile in before {
+                self.mark_displaced(&mut st, &profile);
+            }
             self.changed.notify_all();
         }
         // The same object as status and the watch give for the roles.
@@ -4266,6 +4479,12 @@ impl Supervisor {
         }
         if st.panes.get(&p.pane_id).is_some_and(|old| old.target != target) {
             Self::drop_open_requests_for_pane(&mut st, &p.pane_id);
+        }
+        // A pane that comes, even for a moment between two looks, starts the interval of its server anew.
+        if let PaneTarget::Instance(id) = &target
+            && let Some(i) = st.instances.all.values_mut().find(|i| &i.p.instance_id == id)
+        {
+            i.quiet_since = None;
         }
         st.panes.insert(
             p.pane_id.clone(),
