@@ -524,7 +524,8 @@ public final class Bus {
     /// to exit. The terminal, session, grants and queued messages belong to the pane.
     public func beginRunnerChange(_ name: String, session: String) -> Bool {
         guard let p = pane(named: name), p.host.isEmpty, p.kind.usesRunner, p.sessionId == session, !session.isEmpty,
-              !p.switchingRunner, p.state == .idle, !p.turnOpen, !p.hasDraft, p.queue.isEmpty, !p.enterPending,
+              !p.switchingRunner, p.state == .idle, !p.turnOpen, !p.hasDraft, !p.enterPending, !p.enterOwed, p.pastedCount == 0,
+              p.queue.isEmpty || runnerHold?(p.name) != nil,
               let io = p.io, readyForPaste(p, io),
               p.kind == .pi || Composer.shownEmpty(kind: p.kind, screen: io.liveScreen(), columns: io.columns) else { return false }
         p.switchingRunner = true
@@ -927,6 +928,7 @@ public final class Bus {
     // MARK: HTTP entry point
 
     /// Optional local measurements keyed by the authenticated pane.
+    public var runnerHold: ((String) -> String?)?
     public var onRunnerTurn: ((String, Data) -> Void)?
 
     /// Handles one request. `path` is the operation: /panes, /send, /read, /state, /watch, /label or /hook.
@@ -1153,6 +1155,7 @@ public final class Bus {
             guard [.pi, .deshi, .claude, .codex, .agy].contains(target.kind) else {
                 return error(409, "Compaction is unavailable for \(target.kind.title)")
             }
+            if let reason = runnerHold?(target.name) { return error(409, reason) }
             readUsage(target)
             guard target.state == .idle, !target.turnOpen, target.queue.isEmpty, !target.hasDraft,
                   let io = target.io, readyForPaste(target, io),
@@ -1175,6 +1178,8 @@ public final class Bus {
             if target.state == .running {
                 result["note"] = "\(target.name) is busy; the message is in its input and it reads it when its current step ends."
             }
+        } else if let reason = runnerHold?(target.name) {
+            result["note"] = "Queued for \(target.name). Delivery on hold (\(reason))."
         } else if heldForUsage(target) {
             result["note"] = "Queued until the printed reset or an earlier recovery."
         } else if target.state == .prompt {
@@ -1401,7 +1406,7 @@ public final class Bus {
             if p.enterOwed { return }
         }
         guard p.state == .idle || p.state == .running, !p.queue.isEmpty, p.pastedCount == 0, !p.enterPending, let io = p.io else { return }
-        guard readyForPaste(p, io) else { return }
+        guard runnerHold?(p.name) == nil, readyForPaste(p, io) else { return }
         pasteBatch(p, io)
     }
 
@@ -1629,6 +1634,7 @@ public final class Bus {
     }
 
     private func afterPasteDecision(_ p: Pane, _ io: PaneIO) -> AfterPasteDecision {
+        if let reason = runnerHold?(p.name) { return .wait(reason) }
         guard Composer.rule(for: p.kind) != nil else { return .send(headHidden: false) }
         let screen = io.liveScreen()
         if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home { return .wait("other terminal buffer") }

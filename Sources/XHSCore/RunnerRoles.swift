@@ -54,6 +54,48 @@ public final class RunnerRoles {
     private var proposed: (Binding, Target, UInt64?, String)?
     private var usage: [String: UInt64] = [:]
     private var registrations: [String: Binding] = [:]
+    private var observesDelivery = false
+    private var servers: [String: RunnerAvailability.Server]?
+    private var deliveryWatch: Task<Void, Never>?
+
+    public func protectDelivery(on bus: Bus) {
+        observesDelivery = true
+        bus.runnerHold = { [weak self] name in
+            guard let self, let pane = self.registrations.values.first(where: { $0.name == name }) else { return nil }
+            return RunnerAvailability.hold(pane.target, in: self.servers)
+        }
+    }
+
+    private func stopObserving() {
+        deliveryWatch?.cancel()
+        deliveryWatch = nil
+        servers = nil
+    }
+
+    /// Never start a supervisor on behalf of a queued message. A lost
+    /// connection leaves delivery held until a fresh snapshot arrives.
+    private func observeDelivery(_ channel: RunnerConnection) {
+        guard observesDelivery else { return }
+        guard registrations.values.contains(where: { $0.target.instance != nil }) else {
+            stopObserving()
+            return
+        }
+        guard deliveryWatch == nil else { return }
+        let observer = channel.separate()
+        deliveryWatch = Task { [weak self] in
+            while !Task.isCancelled, self != nil {
+                do {
+                    for try await update in observer.watch(RunnerAvailability.self) {
+                        guard !Task.isCancelled, let self else { return }
+                        self.servers = update
+                    }
+                } catch {}
+                guard !Task.isCancelled else { return }
+                self?.servers = nil
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
 
     public init(program: URL? = RunnerControl.ownProgram(), home: String? = ProcessInfo.processInfo.environment["HOME"]) {
         self.program = program
@@ -96,9 +138,10 @@ public final class RunnerRoles {
         if let connection { return connection }
         guard case .response(let data, 0) = reply,
               let path = try JSONDecoder().decode(Reply.self, from: data).checked().socket else { throw Failure.invalid }
-        let new = RunnerConnection(path: path)
-        registrations = [:]
+        let new = RunnerConnection(path: path, initial: Array(registrations.values))
+        stopObserving()
         connection = new
+        observeDelivery(new)
         return new
     }
 
@@ -412,13 +455,18 @@ public final class RunnerRoles {
     /// Reconcile on the same connection as desktop.hello. The server drops all
     /// its registrations when this window disconnects, including on a crash.
     public func activity(_ snapshot: @autoclosure () -> [Binding]) {
-        guard let channel = connection else { return }
+        guard connection != nil || !registrations.isEmpty else { return }
         let current = Dictionary(uniqueKeysWithValues: snapshot().map { ($0.id, $0) })
         guard current != registrations else { return }
         let changed = current.values.filter { registrations[$0.id] != $0 }
         let released = registrations.keys.filter { current[$0] == nil }
         for id in released { usage[id] = nil }
         registrations = current
+        guard let channel = connection else {
+            if current.isEmpty { stopObserving() }
+            return
+        }
+        observeDelivery(channel)
         channel.activity(changed, released: released)
     }
 
@@ -436,13 +484,14 @@ public final class RunnerRoles {
     }
 
     func readings() -> AsyncThrowingStream<RunnerReadings, Error>? {
-        connection?.separate().readings()
+        connection?.separate().watch(RunnerMonitor.self)
     }
 
     public func quit() {
         history = nil
         proposed = nil
         usage = [:]
+        stopObserving()
         registrations = [:]
         generation += 1
         connection?.quit()
@@ -598,7 +647,11 @@ private final class RunnerConnection: @unchecked Sendable {
     private var fd: Int32 = -1
     private var ended = false
 
-    init(path: String) { self.path = path }
+    private var initial: [RunnerRoles.Binding]
+    init(path: String, initial: [RunnerRoles.Binding] = []) {
+        self.path = path
+        self.initial = initial
+    }
     func separate() -> RunnerConnection { RunnerConnection(path: path) }
     deinit { if fd >= 0 { close(fd) } }
 
@@ -610,6 +663,8 @@ private final class RunnerConnection: @unchecked Sendable {
                     if self.fd < 0 {
                         try self.open()
                         _ = try self.call("desktop.hello", [:])
+                        try self.register(self.initial)
+                        self.initial = []
                     }
                     var body: [String: Any] = params
                     if let payload {
@@ -630,7 +685,7 @@ private final class RunnerConnection: @unchecked Sendable {
 
     // Watching never takes ownership. Closing this one connection stops the
     // stream without affecting the window's separate pane activity channel.
-    func readings() -> AsyncThrowingStream<RunnerReadings, Error> {
+    func watch<M: RunnerWatch>(_ type: M.Type) -> AsyncThrowingStream<M.Snapshot, Error> {
         AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { output in
             let stop = DispatchSemaphore(value: 0)
             output.onTermination = { _ in stop.signal() }
@@ -638,8 +693,8 @@ private final class RunnerConnection: @unchecked Sendable {
                 defer { self.end() }
                 do {
                     try self.open()
-                    let id = try self.write("watch", ["topics": ["telemetry", "machine"]])
-                    var monitor = RunnerMonitor(id: id)
+                    let id = try self.write("watch", ["topics": M.topics])
+                    var monitor = M(id: id)
                     var pending = Data()
                     var bytes = [UInt8](repeating: 0, count: 8192)
                     let deadline = DispatchTime.now() + .seconds(10)
@@ -682,18 +737,22 @@ private final class RunnerConnection: @unchecked Sendable {
         }
     }
 
+    private func register(_ changes: [RunnerRoles.Binding]) throws {
+        for item in changes {
+            var fields: [String: Any] = ["pane_id": item.id, "pane_name": item.name, "harness": item.kind.rawValue,
+                                          "role": item.target.role, "busy": item.busy]
+            fields["instance_id"] = item.target.instance
+            fields["endpoint_id"] = item.target.endpoint
+            do { _ = try call("pane.use", fields) }
+            catch Failure.refused { continue } // A removed target cannot drop another pane's hold.
+        }
+    }
+
     func activity(_ changes: [RunnerRoles.Binding], released: [String]) {
         queue.async {
             guard self.fd >= 0 else { return }
             do {
-                for item in changes {
-                    var fields: [String: Any] = ["pane_id": item.id, "pane_name": item.name, "harness": item.kind.rawValue,
-                                                  "role": item.target.role, "busy": item.busy]
-                    fields["instance_id"] = item.target.instance
-                    fields["endpoint_id"] = item.target.endpoint
-                    do { _ = try self.call("pane.use", fields) }
-                    catch Failure.refused { continue } // A removed target cannot drop another pane's hold.
-                }
+                try self.register(changes)
                 for id in released { _ = try self.call("pane.release", ["pane_id": id]) }
             } catch {
                 // A stale hold is worse than a disconnect. The supervisor
