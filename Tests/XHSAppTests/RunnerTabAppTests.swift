@@ -12,7 +12,7 @@ import Testing
 /// is a temporary folder and every port a free one. No supervisor, Runner or model is started.
 @MainActor @Suite struct RunnerTabAppTests {
     private static func temp(_ tag: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("runner-tab-\(tag)-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("runner-tab-\(tag)-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

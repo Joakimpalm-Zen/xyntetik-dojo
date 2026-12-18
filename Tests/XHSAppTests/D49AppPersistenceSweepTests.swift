@@ -6,7 +6,7 @@ import Testing
 
 @MainActor @Suite struct D49AppPersistenceSweepTests {
     private static func makeTempDir(_ tag: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("d49-app-\(tag)-\(UUID().uuidString)")
+        let dir = fixtureDirectory.appendingPathComponent("d49-app-\(tag)-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return dir
     }

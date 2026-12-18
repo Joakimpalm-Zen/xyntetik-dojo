@@ -87,7 +87,7 @@ import Testing
 
     @Test func remotePiDiscoversOnTheHostBeforeChoosingTheProvider() throws {
         // Run the host's actual last command. Stand in only for the HTTP server and pi.
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = fixtureDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let plan = Launcher.plan(kind: .pi, paneName: "pi-1", host: "box", port: 7788, token: "t",
@@ -212,7 +212,7 @@ import Testing
     }
 
     @Test func recentHostsRememberTheLatestFirst() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-hosts-\(UUID().uuidString)")
+        let file = fixtureDirectory.appendingPathComponent("dojo-hosts-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: file) }
         #expect(RecentHosts.load(file) == [])
         #expect(RecentHosts.remember("me@box", in: file) == ["me@box"])
@@ -402,7 +402,7 @@ import Testing
         #expect(PaneNames.next(for: .agy, taken: ["agy-1"]) == "agy-2")
         #expect(Permissions.canAsk(.agy))
         #expect(!Permissions.unrestricted(.agy, ticked: false) && Permissions.unrestricted(.agy, ticked: true))
-        let f = FileManager.default.temporaryDirectory.appendingPathComponent("unrestricted-\(UUID().uuidString)")
+        let f = fixtureDirectory.appendingPathComponent("unrestricted-\(UUID().uuidString)")
         #expect(Permissions.remember(.agy, ticked: true, in: f) == [.agy])
         #expect(Permissions.remembered(f) == [.agy])
         try? FileManager.default.removeItem(at: f)
@@ -417,7 +417,7 @@ import Testing
     }
 
     @Test func theTickIsRememberedPerHarnessAndNoneOnAFreshInstall() {
-        let f = FileManager.default.temporaryDirectory.appendingPathComponent("unrestricted-\(UUID().uuidString)")
+        let f = fixtureDirectory.appendingPathComponent("unrestricted-\(UUID().uuidString)")
         #expect(Permissions.remembered(f).isEmpty)
         #expect(Permissions.remember(.claude, ticked: true, in: f) == [.claude])
         #expect(Permissions.remember(.pi, ticked: true, in: f) == [.claude], "pi has nothing to remember")

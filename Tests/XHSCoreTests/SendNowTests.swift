@@ -35,7 +35,7 @@ import Testing
                       (#"{"model": "any"}"#, "\u{1b}m"), ("not json", "\u{1b}m")])
     func agysOwnSettingChoosesTheKey(_ settings: String, _ keys: String) throws {
         let (bus, io) = pane(.agy, .running)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("agy-\(UUID().uuidString).json")
+        let file = fixtureDirectory.appendingPathComponent("agy-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }
         bus.agySettings = file
         #expect(bus.sendNow("p"))
@@ -49,7 +49,7 @@ import Testing
 
     /// The file is this machine's; an agy on a host has its own, which Dojo does not read.
     @Test func anAgyOnAHostIsTakenToHaveTheDefault() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("agy-\(UUID().uuidString).json")
+        let file = fixtureDirectory.appendingPathComponent("agy-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }
         try #"{"queuedMessages": "send-immediately"}"#.write(to: file, atomically: true, encoding: .utf8)
         let bus = Bus(), io = MockIO(kind: .agy)

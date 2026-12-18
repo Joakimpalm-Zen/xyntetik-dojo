@@ -10,7 +10,7 @@ func writeScript(_ url: URL, _ body: String) throws {
 
 /// The same for a program given whole, its first line included: one that names another shell, say.
 func writeProgram(_ url: URL, _ text: String) throws {
-    let draft = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-draft-\(UUID().uuidString)")
+    let draft = fixtureDirectory.appendingPathComponent("dojo-draft-\(UUID().uuidString)")
     try Data(text.utf8).write(to: draft)
     defer { try? FileManager.default.removeItem(at: draft) }
     guard let child = Launcher.Detached("/bin/sh", ["-c", "cat \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", draft.path, url.path]) else {
@@ -27,7 +27,7 @@ func writeProgram(_ url: URL, _ text: String) throws {
     /// "Text file busy" with status 126. The remote pane tests failed on that now and then, with the stand-in
     /// for the shim never run.
     @Test func aScriptRunsWhileOtherThreadsStartPrograms() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dojo-script-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("dojo-script-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let refused: [String] = try await awayFromTheTests {

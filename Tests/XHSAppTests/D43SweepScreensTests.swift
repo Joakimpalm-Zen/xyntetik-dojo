@@ -222,7 +222,7 @@ import XHSCore
             let entry = try #require(Self.cases.first { $0.id == id })
             let pasted = String(decoding: try Data(contentsOf: Self.sweepDir.appendingPathComponent("\(entry.id).txt")), as: UTF8.self)
             let rig = Self.makeBusRig(entry: entry)
-            let recDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let recDir = fixtureDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: recDir, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: recDir) }
             rig.bus.record = BusRecord(directory: recDir)

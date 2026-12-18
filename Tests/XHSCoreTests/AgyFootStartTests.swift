@@ -57,7 +57,7 @@ import Testing
 
     /// No stty at all, or one that answers what is no size (a host where it fails another way): agy starts.
     @Test func withNoUsableSttyAgyStartsAsBefore() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("foot-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("foot-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         // only the shell's own words on the PATH, and an empty folder: no stty

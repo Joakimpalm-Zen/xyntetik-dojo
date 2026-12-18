@@ -23,7 +23,7 @@ import Testing
     }
 
     @Test func theInstallDoesNotHoldTheCallerAndSaysWhenItIsDone() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tool-install-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("tool-install-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let (script, said) = try Self.standIn(folder, sleep: 2)
@@ -39,7 +39,7 @@ import Testing
     }
 
     @Test func aFailedInstallIsSaid() async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tool-install-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("tool-install-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let script = folder.appendingPathComponent("dojo-mcp.py")
@@ -54,7 +54,7 @@ import Testing
     /// shim in ~/.dojo at all. A failure leaves every file as it was.
     @Test func aCopyThatFailsLeavesTheToolsAsTheyWere() throws {
         let fm = FileManager.default
-        let folder = fm.temporaryDirectory.appendingPathComponent("tool-place-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("tool-place-\(UUID().uuidString)")
         let source = folder.appendingPathComponent("bundle"), target = folder.appendingPathComponent("state")
         try fm.createDirectory(at: source, withIntermediateDirectories: true)
         try fm.createDirectory(at: target, withIntermediateDirectories: true)
@@ -73,7 +73,7 @@ import Testing
 
     @Test func aCopyPutsEveryToolInPlace() throws {
         let fm = FileManager.default
-        let folder = fm.temporaryDirectory.appendingPathComponent("tool-place-\(UUID().uuidString)")
+        let folder = fixtureDirectory.appendingPathComponent("tool-place-\(UUID().uuidString)")
         let source = folder.appendingPathComponent("bundle"), target = folder.appendingPathComponent("state")
         try fm.createDirectory(at: source, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: folder) }

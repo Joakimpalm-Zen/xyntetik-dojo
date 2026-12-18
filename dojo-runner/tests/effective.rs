@@ -115,7 +115,9 @@ fn an_answer_for_an_earlier_load_is_not_kept() {
     get(port, "/unload");
     until("nothing loaded, nothing effective", Duration::from_secs(5), || listed(&s, "main")["effective"].is_null());
     // A turn loads it again: a new load, whose own answer comes at once.
-    turn(port, 100).join().unwrap().unwrap();
+    // Only the completed turn matters. Polling for a short busy interval can miss the whole request.
+    let reply: Value = serde_json::from_str(&get(port, "/turn?100")).unwrap();
+    assert_eq!(reply["finish_reason"], "stop");
     until("the new load's answer", Duration::from_secs(10), || listed(&s, "main")["effective"]["device"] == json!("Test GPU #2"));
     assert_eq!(listed(&s, "main")["effective"]["load_generation"], json!(2));
     // The first answer arrives now, late, for the first load.
