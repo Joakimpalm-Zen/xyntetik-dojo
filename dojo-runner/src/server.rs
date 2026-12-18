@@ -467,6 +467,9 @@ struct Start {
     name: String,
     profile: Option<String>,
     port: Option<u16>,
+    /// `primary`: the start is for Primary, and serves the local override while it is there.
+    #[serde(default)]
+    role: Option<crate::roles::Role>,
 }
 
 #[derive(Deserialize)]
@@ -629,9 +632,11 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy, conn_id: 
             params::<Nothing>(v)?;
             Ok(json!({"instances": sup.instances()?}))
         }
+        // The owner turns the local override off or on: a rename that never writes over a file.
+        "override.off" | "override.on" => params::<Nothing>(v).and_then(|_| sup.local_toggle(op == "override.on")),
         "instance.start" => {
             let p: Start = params(v)?;
-            Ok(json!(sup.start(&p.name, p.profile.as_deref(), p.port, by)?))
+            Ok(json!(sup.start_as(&p.name, p.profile.as_deref(), p.port, p.role, by)?))
         }
         "instance.stop" | "instance.restart" => {
             let p: Stop = params(v)?;

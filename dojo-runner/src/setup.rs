@@ -57,6 +57,10 @@ impl Paths {
     pub fn managed(&self) -> PathBuf {
         self.runner.join("managed.json")
     }
+    /// The folder of the user's own Runner files, beside this one: `~/.dojo/runner`. The local override lies there.
+    pub fn local_folder(&self) -> PathBuf {
+        self.runner.with_file_name("runner")
+    }
     /// The first bytes that a fit before a download fetches, in one folder for each question.
     pub fn fit(&self) -> PathBuf {
         self.runner.join("fit")

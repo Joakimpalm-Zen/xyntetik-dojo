@@ -16,6 +16,9 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
                                  With --if-running it starts no supervisor and makes nothing
   list                           the instances
   start NAME [--profile P] [--port N] [--no-wait]
+  start NAME --role primary      for Primary: its local override while one is there, else its profile
+  override off | on              set the local override aside as local.saved, or put it back. Never
+                                 writes over a file
   stop NAME [--now] [--drain-timeout S] [--no-wait]
   restart NAME [--now] [--drain-timeout S] [--no-wait]
   pause NAME [--now] [--no-wait]
@@ -76,8 +79,8 @@ impl Args {
                 "--now" | "--no-wait" | "--wait" | "--stop-instances" | "--follow" | "--if-running" | "--digests" | "--force" => {
                     a.flags.push(w)
                 }
-                "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" | "--limit" | "-c"
-                | "--kv" | "--slots" => {
+                "--profile" | "--endpoint" | "--revision" | "--port" | "--drain-timeout" | "--name" | "--lines" | "--role" | "--limit"
+                | "-c" | "--kv" | "--slots" => {
                     let v = all.next().ok_or(format!("{w} needs a value"))?;
                     a.values.push((w, v));
                 }
@@ -118,9 +121,15 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
         ["status"] => a.only(&["--if-running"]).map(|_| ("status", json!({}), false)),
         ["list"] => a.only(&[]).map(|_| ("instance.list", json!({}), false)),
         ["start", name] => {
-            a.only(&["--profile", "--port", "--no-wait"])?;
-            let p = json!({"name": name, "profile": a.value("--profile"), "port": a.number("--port")?});
+            a.only(&["--profile", "--port", "--no-wait", "--role"])?;
+            let mut p = json!({"name": name, "profile": a.value("--profile"), "port": a.number("--port")?});
+            if let Some(role) = a.value("--role") {
+                p["role"] = json!(role);
+            }
             Ok(("instance.start", p, wait))
+        }
+        ["override", turn @ ("on" | "off")] => {
+            a.only(&[]).map(|_| (if *turn == "on" { "override.on" } else { "override.off" }, json!({}), false))
         }
         ["stop", _] => stop("instance.stop"),
         ["restart", _] => stop("instance.restart"),
@@ -672,6 +681,23 @@ mod tests {
             &["fit"],
             &["fit", "a", "b"],
         ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_start_may_say_it_is_for_primary_and_the_override_is_turned_by_its_own_words() {
+        let parse = |w: &[&str]| super::Args::parse(w.iter().copied().map(String::from)).and_then(|a| super::request(&a));
+        assert_eq!(
+            parse(&["start", "p", "--role", "primary"]).unwrap().1,
+            json!({"name": "p", "profile": null, "port": null, "role": "primary"})
+        );
+        assert_eq!(parse(&["start", "p"]).unwrap().1, json!({"name": "p", "profile": null, "port": null}));
+        assert_eq!(parse(&["override", "off"]).unwrap(), ("override.off", json!({}), false));
+        assert_eq!(parse(&["override", "on"]).unwrap(), ("override.on", json!({}), false));
+        for bad in
+            [&["override"][..], &["override", "toggle"], &["override", "on", "--role", "primary"], &["stop", "p", "--role", "primary"]]
+        {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
     }

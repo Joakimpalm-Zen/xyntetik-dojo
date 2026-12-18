@@ -192,6 +192,8 @@ pub struct Supervisor {
     program: PathBuf,
     outside: Outside,
     env: OnceLock<Env>,
+    /// The local override as it was last read, for status and the watch.
+    local_seen: crate::local::Cache,
     events: Events,
     info: SupervisorInfo,
     /// Stands in front of every id, so that none comes back after this process is gone.
@@ -437,6 +439,9 @@ struct Inst {
     recent_turn_summaries: VecDeque<crate::telemetry::TurnDecodeSummary>,
     busy_panes: Vec<String>,
     resume_port: Option<u16>,
+    /// It serves the local override for Primary, and the digest of the text it was started with.
+    serves_local: bool,
+    local_digest: Option<String>,
 }
 
 /// One instance in `managed.json`. Environment variables by name only: HF_TOKEN is one of them.
@@ -463,6 +468,14 @@ struct Record {
     failure: Option<Failure>,
     #[serde(default)]
     pause: Option<Pause>,
+    /// Started for Primary from the local override: what may be shown of it, never the values of its variables
+    /// or its private arguments.
+    #[serde(default)]
+    serves_local: bool,
+    #[serde(default)]
+    local_digest: Option<String>,
+    #[serde(default)]
+    local_override: Option<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -477,6 +490,12 @@ const ORPHAN: &str = "it still runs, though the supervisor that started it is go
                       or restarted after that: this supervisor did not start it, so it hears neither its end nor its output";
 
 const RECORDS_SCHEMA: &str = "dojo.runner.managed.v1";
+
+/// What a launch serves: a profile, or the local override for Primary.
+enum Serves {
+    Profile(Box<Profile>),
+    Local(crate::local::Override),
+}
 
 impl Inst {
     fn new(id: String, name: &str, by: StartedBy) -> Self {
@@ -507,6 +526,7 @@ impl Inst {
                 failure: None,
                 operation_id: None,
                 pause: None,
+                local_override: None,
             },
             fixed_port: None,
             port: None,
@@ -547,6 +567,8 @@ impl Inst {
             recent_turn_summaries: VecDeque::new(),
             busy_panes: vec![],
             resume_port: None,
+            serves_local: false,
+            local_digest: None,
         }
     }
 
@@ -837,6 +859,7 @@ impl Supervisor {
             program,
             outside,
             env: OnceLock::new(),
+            local_seen: Default::default(),
             info: SupervisorInfo {
                 version: env!("CARGO_PKG_VERSION").into(),
                 pid: std::process::id(),
@@ -916,6 +939,9 @@ impl Supervisor {
                     environment_names: i.environment_names.clone(),
                     failure: i.p.failure.clone(),
                     pause: i.p.pause.clone(),
+                    serves_local: i.serves_local,
+                    local_digest: i.local_digest.clone(),
+                    local_override: i.p.local_override.clone(),
                 })
                 .collect(),
             endpoints: st.endpoints.iter().map(|e| (e.endpoint_id.clone(), e.name.clone(), e.url.clone())).collect(),
@@ -956,6 +982,7 @@ impl Supervisor {
             i.environment_names = r.environment_names;
             i.p.failure = r.failure;
             i.p.pause = r.pause;
+            (i.serves_local, i.local_digest, i.p.local_override) = (r.serves_local, r.local_digest, r.local_override);
             i.p.state = State::Stopped;
             if let Some(pid) = r.pid {
                 let was = Held::new(pid, r.process_start.clone(), r.binary.unwrap_or_default().into());
@@ -1166,7 +1193,10 @@ impl Supervisor {
                 return Err(paused_error(name, pz, "starting it"));
             }
             let i = &st.instances[at];
-            let same = i.p.profile.as_deref() == Some(&profile) && port.is_none_or(|p| i.fixed_port == Some(p) || i.p.port == Some(p));
+            // One that serves the override is not the profile, though it keeps the role's profile beside it.
+            let same = i.p.profile.as_deref() == Some(&profile)
+                && !i.serves_local
+                && port.is_none_or(|p| i.fixed_port == Some(p) || i.p.port == Some(p));
             let running = i.running();
             if let Some(op) = st.current_op(at) {
                 if op.p.kind == Kind::Start && !op.cancel && same {
@@ -1196,6 +1226,8 @@ impl Supervisor {
         });
         let i = &mut st.instances[at];
         i.p.profile = Some(profile);
+        // A start that does not say it is for Primary starts the profile, also while the override is there.
+        (i.serves_local, i.local_digest, i.p.local_override) = (false, None, None);
         i.belongs_to(by);
         i.fixed_port = port.or(i.fixed_port);
         Ok(self.begin(st, at, Kind::Start, false, None, move |me, op| me.do_start(at, op).map(|_| None)))
@@ -1363,6 +1395,14 @@ impl Supervisor {
     /// End a pause, optionally overriding a confirmed insufficient-memory fit refusal when `force` is set.
     /// Binds the pre-resume check to the original `instance_id` and exact `Profile` value all the way through `launch`.
     pub fn resume_with(self: &Arc<Self>, who: &str, force: bool, by: StartedBy) -> Result<Operation, ApiError> {
+        {
+            let st = self.lock();
+            st.open()?;
+            if st.instances[st.find(who)?].serves_local {
+                drop(st);
+                return self.resume_local(who, by);
+            }
+        }
         let (original_at, instance_id, instance_name, checked_profile, running) = {
             let mut st = self.lock();
             st.open()?;
@@ -2060,10 +2100,10 @@ impl Supervisor {
 
     /// Everything up to a running process. What can be refused is refused before anything is started.
     fn launch(self: &Arc<Self>, at: usize, op: &str, expected: Option<&(String, Profile)>) -> Result<(), ApiError> {
-        let (instance_id, profile_id, fixed, resume_port) = {
+        let (instance_id, profile_id, fixed, resume_port, serves_local) = {
             let st = self.lock();
             let i = &st.instances[at];
-            (i.p.instance_id.clone(), i.p.profile.clone().unwrap_or_default(), i.fixed_port, i.resume_port)
+            (i.p.instance_id.clone(), i.p.profile.clone().unwrap_or_default(), i.fixed_port, i.resume_port, i.serves_local)
         };
         let is_resume = {
             let mut st = self.lock();
@@ -2080,20 +2120,47 @@ impl Supervisor {
         {
             return Err(stale_conflict(exp_id, exp_prof));
         }
-        let profile = Profile::load(&self.paths.profiles(), &profile_id)?;
-        if let Some((exp_id, exp_prof)) = expected
-            && &profile != exp_prof
-        {
-            return Err(stale_conflict(exp_id, exp_prof));
-        }
-        if !profile.model_path().is_file() {
-            return Err(ApiError::new(Code::ModelNotFound, format!("no model file at {}", profile.model_path().display())));
+        // One started from the local override reads it again, as it is now. Gone, set aside or broken, it is
+        // refused with the reason, and its profile is not served in its place.
+        let serves = if serves_local {
+            match crate::local::read(&self.paths) {
+                crate::local::Found::Active(o) if expected.is_none() => Serves::Local(o),
+                crate::local::Found::Active(_) => return Err(ApiError::new(Code::Internal, "an override is not bound to a profile")),
+                crate::local::Found::Invalid(why) => return Err(crate::local::invalid(&self.paths, &why)),
+                crate::local::Found::Absent => {
+                    let why = "it is not there, or it is set aside. Start Primary again to serve its profile";
+                    return Err(crate::local::invalid(&self.paths, why));
+                }
+            }
+        } else {
+            let profile = Profile::load(&self.paths.profiles(), &profile_id)?;
+            if let Some((exp_id, exp_prof)) = expected
+                && &profile != exp_prof
+            {
+                return Err(stale_conflict(exp_id, exp_prof));
+            }
+            Serves::Profile(Box::new(profile))
+        };
+        let (model_path, min_runner) = match &serves {
+            Serves::Profile(p) => (p.model_path().to_path_buf(), p.min_runner.clone()),
+            Serves::Local(o) => (o.file.clone(), None),
+        };
+        // What the override was when it was read, to hold against it again just before Runner starts: the probes
+        // below take time, and the file may change meanwhile.
+        let held = match &serves {
+            Serves::Local(o) => Some((o.digest.clone(), o.model_stamp())),
+            Serves::Profile(_) => None,
+        };
+        // Runner may print what it was given, and a private value would land in its log and a failure's tail.
+        let private = matches!(&serves, Serves::Local(o) if o.has_private());
+        if !model_path.is_file() {
+            return Err(ApiError::new(Code::ModelNotFound, format!("no model file at {}", model_path.display())));
         }
         process::cpu_runs_runner()?;
         let env = self.env();
         let binary = setup::select_binary(&self.paths, env.get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str()))?;
         let checks = releases::checks_of(&self.paths, &binary);
-        let version = setup::check_version(&binary, profile.min_runner.as_deref(), env, self.limits.version_timeout)?;
+        let version = setup::check_version(&binary, min_runner.as_deref(), env, self.limits.version_timeout)?;
 
         let mut st = self.lock();
         if st.cancelled(op) {
@@ -2153,8 +2220,17 @@ impl Supervisor {
         st.instances[at].port = Some(port);
 
         let is_restart = st.op(op).is_some_and(|o| o.p.kind == Kind::Restart);
-        let arguments = profile.arguments(number, std::process::id());
-        let model_size_bytes = std::fs::metadata(profile.model_path()).ok().map(|m| m.len());
+        // What is kept of the arguments holds none of the override's private values, and of its variables only
+        // their names.
+        let (arguments, recorded, over) = match &serves {
+            Serves::Profile(p) => {
+                let a = p.arguments(number, std::process::id());
+                let kept = a.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+                (a, kept, vec![])
+            }
+            Serves::Local(o) => (o.arguments(number, std::process::id()), o.recorded(number, std::process::id()), o.env.clone()),
+        };
+        let model_size_bytes = std::fs::metadata(&model_path).ok().map(|m| m.len());
         let output = Output::new(&self.paths.logs().join(&st.instances[at].p.instance_id), self.limits.log_cap, self.limits.log_keep)
             .map_err(|e| ApiError::internal("the log", e))?;
         let i = &mut st.instances[at];
@@ -2169,19 +2245,39 @@ impl Supervisor {
         i.p.binary = Some(binary.to_string_lossy().into_owned());
         i.p.binary_checks = checks;
         i.p.runner_version = Some(version);
-        i.arguments = arguments.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        i.environment_names = env.keys().map(|k| k.to_string_lossy().into_owned()).collect();
-        i.profile = Some(profile);
+        i.arguments = recorded;
+        i.environment_names = env.keys().map(|k| k.to_string_lossy().into_owned()).chain(over.iter().map(|(n, _)| n.clone())).collect();
+        i.environment_names.sort();
+        i.environment_names.dedup();
+        match serves {
+            Serves::Profile(p) => i.profile = Some(*p),
+            Serves::Local(o) => {
+                i.profile = None;
+                (i.p.local_override, i.local_digest) = (Some(o.shown()), Some(o.digest));
+            }
+        }
         (i.stop_asked, i.sigkilled, i.stuck, i.active, i.missed) = (false, false, false, State::Serving, 0);
         (i.refused, i.fresh, i.last_poll, i.load_generation, i.ended) = (None, None, None, None, None);
         // On disk before there is a process, so that a disk that takes nothing starts nothing.
         self.save(&st).map_err(|e| ApiError::internal("managed.json", e))?;
 
+        if let Some((digest, stamp)) = &held {
+            let same = matches!(crate::local::read(&self.paths),
+                crate::local::Found::Active(now) if &now.digest == digest && now.model_stamp() == *stamp);
+            if !same {
+                return Err(crate::local::invalid(&self.paths, "it changed while Runner was being checked. Start Primary again"));
+            }
+        }
         let mut command = Command::new(&binary);
-        command.args(&arguments).env_clear().envs(env).current_dir("/");
+        command.args(&arguments).env_clear().envs(env).envs(over.iter().map(|(n, v)| (n, v))).current_dir("/");
         let (child, written) =
             process::spawn_piped(command).map_err(|e| ApiError::new(Code::NoBinary, format!("cannot start {}: {e}", binary.display())))?;
-        output.read(written);
+        if private {
+            let note = "Runner's output is not kept for this start: the local override holds values that stay private, and Runner may print them. Start Runner with it in a terminal to see what it says.";
+            output.discard(written, note);
+        } else {
+            output.read(written);
+        }
         let pid = child.id();
         let i = &mut st.instances[at];
         i.output = Some(output);
@@ -2663,6 +2759,8 @@ impl Supervisor {
     }
 
     fn list(&self, st: &St) -> Vec<Instance> {
+        // The override as it is now, read once, and only when an instance serves one.
+        let local_now = st.instances.iter().any(|i| i.serves_local && i.child.is_some()).then(|| self.local_seen.get(&self.paths).0);
         let selected = self
             .env
             .get()
@@ -2684,6 +2782,12 @@ impl Supervisor {
                         && Profile::load(&self.paths.profiles(), id).is_ok_and(|now| now.arguments(0, 0) != was.arguments(0, 0))
                     {
                         p.restart_needed.push("profile".into());
+                    }
+                    // The file changed since this one was started from it, or it is gone or set aside.
+                    if i.serves_local
+                        && !matches!(&local_now, Some(crate::local::Found::Active(o)) if Some(&o.digest) == i.local_digest.as_ref())
+                    {
+                        p.restart_needed.push("local_override".into());
                     }
                 }
                 p
@@ -2707,9 +2811,22 @@ impl Supervisor {
             (None, Some(Harness::Deshi)) => roles.harness_roles.deshi,
             _ => return Err(ApiError::new(Code::InvalidRequest, "resolve one role or one harness")),
         };
-        let (effective, target) = match (role, roles.roles.helper.as_ref()) {
-            (Role::Helper, Some(helper)) => (Role::Helper, helper),
-            _ => (Role::Primary, roles.roles.primary.as_ref().ok_or_else(|| ApiError::new(Code::RoleNotSet, "Primary is not set"))?),
+        let helper = roles.roles.helper.as_ref().filter(|_| role == Role::Helper);
+        // While the local override is there, Primary serves it: in place of its profile or its attached server, and
+        // also when Primary is not set. A configured Helper is not touched. A broken one is refused, never passed by.
+        if helper.is_none() {
+            match crate::local::read(&self.paths) {
+                crate::local::Found::Active(o) => {
+                    let (profile, revision) = (roles.roles.primary.as_ref().and_then(|t| t.profile_id.clone()), roles.revision);
+                    return self.resolve_local(&mut st, role, revision, profile, o, by);
+                }
+                crate::local::Found::Invalid(why) => return Err(crate::local::invalid(&self.paths, &why)),
+                crate::local::Found::Absent => {}
+            }
+        }
+        let (effective, target) = match helper {
+            Some(helper) => (Role::Helper, helper),
+            None => (Role::Primary, roles.roles.primary.as_ref().ok_or_else(|| ApiError::new(Code::RoleNotSet, "Primary is not set"))?),
         };
         let mut answer = json!({"role":role,"effective_role":effective,"revision":roles.revision,
             "instance_id":null,"endpoint_id":target.endpoint_id,"url":null,"target":null,"wait":null});
@@ -2731,7 +2848,7 @@ impl Supervisor {
         let existing = st
             .instances
             .iter()
-            .filter(|i| i.p.profile.as_ref() == Some(&profile))
+            .filter(|i| i.p.profile.as_ref() == Some(&profile) && !i.serves_local)
             .min_by_key(|i| (!i.p.state.answers(), i.p.state != State::Starting));
         let name = if let Some(i) = existing {
             // Pause is durable before the process starts draining. Even while it
@@ -2766,6 +2883,225 @@ impl Supervisor {
         answer["instance_id"] = json!(op.target);
         answer["wait"] = json!(op.operation_id);
         Ok(answer)
+    }
+
+    /// Primary's instance while the local override is there: the one that serves it, started if there is none.
+    /// A new one is named `local`, or another name when that one is taken, so that it never meets a profile's
+    /// instance or an attached server.
+    fn resolve_local(
+        self: &Arc<Self>,
+        st: &mut St,
+        role: crate::roles::Role,
+        revision: u64,
+        profile: Option<String>,
+        o: crate::local::Override,
+        by: StartedBy,
+    ) -> Result<Value, ApiError> {
+        let mut answer = json!({"role":role,"effective_role":crate::roles::Role::Primary,"revision":revision,
+            "instance_id":null,"endpoint_id":null,"url":null,"target":null,"wait":null,"override":o.shown()});
+        let existing = st.instances.iter().filter(|i| i.serves_local).min_by_key(|i| (!i.p.state.answers(), i.p.state != State::Starting));
+        let name = if let Some(i) = existing {
+            if let Some(pause) = &i.p.pause {
+                return Err(ApiError::new(Code::RolePaused, format!("{} is paused. Resume it before connecting", i.p.name))
+                    .with("instance_id", i.p.instance_id.clone())
+                    .with("since", pause.since.clone()));
+            }
+            if i.orphan.is_some() || i.stuck {
+                return Err(ApiError::new(Code::Orphan, "resolve the previous process before using this role"));
+            }
+            if i.p.state.answers() && i.p.url_here.is_some() {
+                // What it serves, which a change of the file since its start does not change: restart_needed says so.
+                answer["override"] = json!(i.p.local_override);
+                answer["url"] = json!(i.p.url_here);
+                answer["instance_id"] = json!(i.p.instance_id);
+                answer["target"] = json!({"model":i.p.resident_model,"context":i.p.context,"slots":i.p.slots,
+                    "load_generation":i.load_generation,"started_at":i.p.started_at,"tool_protocol":i.tool_protocol});
+                return Ok(answer);
+            }
+            i.p.name.clone()
+        } else {
+            let mut name = "local".to_string();
+            let mut suffix = 2u64;
+            while st.instances.named(&name).is_some() || st.endpoints.iter().any(|e| e.name == name) {
+                name = alternate_name("local", suffix);
+                suffix += 1;
+            }
+            name
+        };
+        let op = self.start_local_locked(st, &name, profile, None, by)?;
+        answer["instance_id"] = json!(op.target);
+        answer["wait"] = json!(op.operation_id);
+        Ok(answer)
+    }
+
+    /// Start `name` for Primary from the local override. It keeps the role's profile as `profile`; what it serves
+    /// is read from the file at its launch.
+    fn start_local_locked(
+        self: &Arc<Self>,
+        st: &mut St,
+        name: &str,
+        profile: Option<String>,
+        port: Option<u16>,
+        by: StartedBy,
+    ) -> Result<Operation, ApiError> {
+        let at = st.instances.named(name);
+        if let Some(at) = at {
+            if let Some(pz) = &st.instances[at].p.pause {
+                return Err(paused_error(name, pz, "starting it"));
+            }
+            let i = &st.instances[at];
+            let same = i.serves_local && port.is_none_or(|p| i.fixed_port == Some(p) || i.p.port == Some(p));
+            let running = i.running();
+            if let Some(op) = st.current_op(at) {
+                if op.p.kind == Kind::Start && !op.cancel && same {
+                    return Ok(op.p.clone());
+                }
+                let id = op.p.operation_id.clone();
+                return Err(ApiError::new(Code::Busy, format!("another operation runs on {name}")).retryable().with("operation_id", id));
+            }
+            if st.instances[at].stuck && running {
+                let m = format!("the last process of {name} could not be ended, and is there still. Stop {name} before it starts again");
+                return Err(ApiError::new(Code::Busy, m));
+            }
+            if running && same && st.instances[at].orphan.is_none() {
+                let op = self.begin(st, at, Kind::Start, false, None, |_, _| Ok(None));
+                st.settle(&op.operation_id);
+                return Ok(op);
+            }
+            if running {
+                return Err(ApiError::new(Code::Busy, format!("{name} runs already. Stop it before it starts another way")));
+            }
+        }
+        if let Some(other) = st.instances.iter().find(|i| i.serves_local && i.p.name != name && (i.running() || i.p.operation_id.is_some()))
+        {
+            return Err(ApiError::new(Code::Busy, format!("the local override is served as {} already", other.p.name)));
+        }
+        st.may_own(by)?;
+        let at = at.unwrap_or_else(|| {
+            let id = self.id(st, "i");
+            st.instances.add(Inst::new(id, name, by))
+        });
+        let i = &mut st.instances[at];
+        (i.p.profile, i.serves_local) = (profile, true);
+        i.belongs_to(by);
+        i.fixed_port = port.or(i.fixed_port);
+        Ok(self.begin(st, at, Kind::Start, false, None, move |me, op| me.do_start(at, op).map(|_| None)))
+    }
+
+    /// The resume of one that serves the local override: no profile to bind and no fit to check. The file is read
+    /// again at the launch, and a broken or missing one fails the resume with the reason.
+    fn resume_local(self: &Arc<Self>, who: &str, by: StartedBy) -> Result<Operation, ApiError> {
+        let mut st = self.lock();
+        st.open()?;
+        let at = st.find(who)?;
+        st = self.when_settled(st, at);
+        st.open()?;
+        let at = st.find(who)?;
+        if let Some(op) = st.current_op(at) {
+            if op.p.kind == Kind::Resume && !op.cancel && !op.settled {
+                return Ok(op.p.clone());
+            }
+            if !op.settled {
+                let id = op.p.operation_id.clone();
+                return Err(ApiError::new(Code::Busy, "another operation runs on it").retryable().with("operation_id", id));
+            }
+        }
+        let name = st.instances[at].p.name.clone();
+        if st.instances[at].p.pause.is_none() {
+            if st.instances[at].running() && st.instances[at].orphan.is_none() {
+                let op = self.begin(&mut st, at, Kind::Resume, false, None, |_, _| Ok(None));
+                st.settle(&op.operation_id);
+                return Ok(op);
+            }
+            return Err(ApiError::new(Code::InvalidRequest, format!("{name} is not paused. Use start to start it")));
+        }
+        if st.instances[at].stuck && st.instances[at].running() {
+            let m = format!("the last process of {name} could not be ended, and is there still. Stop {name} before it starts again");
+            return Err(ApiError::new(Code::Busy, m));
+        }
+        if st.instances[at].p.started_by == StartedBy::Desktop {
+            if by == StartedBy::Desktop {
+                st.may_own(StartedBy::Desktop)?;
+                st.instances[at].belongs_to(StartedBy::Desktop);
+            } else if st.desktop.is_none() {
+                st.instances[at].belongs_to(StartedBy::Cli);
+            }
+        }
+        st.instances[at].resume_port = st.instances[at].p.pause.as_ref().and_then(|pz| pz.port);
+        Ok(self.begin(&mut st, at, Kind::Resume, false, None, move |me, op| {
+            let r = me.do_start_checked(at, op, None);
+            let mut st = me.lock();
+            st.instances[at].resume_port = None;
+            if r.is_ok() {
+                if st.instances[at].p.pause.is_some() {
+                    st.instances[at].p.pause = None;
+                    me.save_or_say(&st);
+                }
+                me.sync_conditions(&mut st);
+                me.changed.notify_all();
+            }
+            r.map(|_| None)
+        }))
+    }
+
+    /// A start that says it is for Primary (`role`), or a plain one. For Primary the override is served while it is
+    /// there, and a broken one is refused; without one Primary's profile. A profile beside it is refused: Primary has
+    /// its own.
+    pub fn start_as(
+        self: &Arc<Self>,
+        name: &str,
+        profile: Option<&str>,
+        port: Option<u16>,
+        role: Option<crate::roles::Role>,
+        by: StartedBy,
+    ) -> Result<Operation, ApiError> {
+        use crate::roles::Role;
+        match role {
+            None => return self.start(name, profile, port, by),
+            Some(Role::Helper) => return Err(ApiError::new(Code::InvalidRequest, "role: a start says only that it is for primary")),
+            Some(Role::Primary) if profile.is_some() => {
+                return Err(ApiError::new(Code::InvalidRequest, "a start for primary takes no profile: Primary's own is used"));
+            }
+            Some(Role::Primary) => {}
+        }
+        check_name(name)?;
+        if port == Some(0) {
+            return Err(ApiError::new(Code::InvalidRequest, "port 0 is no port"));
+        }
+        let mut st = self.lock();
+        st.open()?;
+        if st.endpoints.iter().any(|e| e.name == name) {
+            return Err(ApiError::new(Code::InvalidRequest, format!("{name} is the name of an attached server")));
+        }
+        if let Some(at) = st.instances.named(name) {
+            st = self.when_settled(st, at);
+            st.open()?;
+        }
+        let primary = st.roles.get()?.roles.primary.clone();
+        match crate::local::read(&self.paths) {
+            crate::local::Found::Active(_) => {
+                let profile = primary.and_then(|t| t.profile_id);
+                self.start_local_locked(&mut st, name, profile, port, by)
+            }
+            crate::local::Found::Invalid(why) => Err(crate::local::invalid(&self.paths, &why)),
+            crate::local::Found::Absent => match primary {
+                Some(t) if t.endpoint_id.is_some() => {
+                    Err(ApiError::new(Code::InvalidRequest, "Primary is an attached server, which Dojo does not start"))
+                }
+                Some(crate::roles::Target { profile_id: Some(p), .. }) => self.start_locked(&mut st, name, Some(&p), port, by),
+                _ => Err(ApiError::new(Code::RoleNotSet, "Primary is not set")),
+            },
+        }
+    }
+
+    /// `local` becomes `local.saved`, or the other way round, at the owner's request. A running instance is not
+    /// touched: its `restart_needed` says that the file changed.
+    pub fn local_toggle(&self, on: bool) -> Result<Value, ApiError> {
+        self.lock().open()?;
+        let v = crate::local::toggle(&self.paths, on)?;
+        self.events.write("local_override", json!({"turned": if on { "on" } else { "off" }, "path": v["path"]}));
+        self.changed.notify_all();
+        Ok(v)
     }
 
     pub fn role_request(&self, request: crate::roles::Request) -> Result<Value, ApiError> {
@@ -3664,13 +4000,22 @@ impl Supervisor {
         Ok(self.status_of(&st))
     }
 
+    /// The roles, and beside them the state of the local override, which decides what Primary serves: a shell sees
+    /// a toggle or a change of the file on the role, also without profiles or with an attached Primary.
+    fn roles_view(&self, st: &St) -> Value {
+        let mut v = st.roles.status();
+        v["local_override"] = json!({"state": self.local_seen.state(&self.paths)});
+        v
+    }
+
     fn status_of(&self, st: &St) -> Value {
         json!({
             "supervisor": self.info,
-            "roles":st.roles.status(),
+            "roles":self.roles_view(st),
             "instances": self.list(st),
             "endpoints": st.endpoints,
             "operations": st.operations.iter().map(|o| &o.p).collect::<Vec<_>>(),
+            "local_override": self.local_seen.status(&self.paths),
         })
     }
 
@@ -3763,7 +4108,7 @@ impl Supervisor {
         for topic in topics {
             match topic {
                 Topic::Role => {
-                    all.insert((*topic, "roles".to_string()), st.roles.status());
+                    all.insert((*topic, "roles".to_string()), self.roles_view(st));
                 }
                 Topic::Instance => all.extend(self.list(st).into_iter().map(|i| ((*topic, i.instance_id.clone()), json!(i)))),
                 Topic::Operation => all.extend(st.operations.iter().map(|o| ((*topic, o.p.operation_id.clone()), json!(o.p)))),

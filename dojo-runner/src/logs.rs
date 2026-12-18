@@ -65,6 +65,24 @@ impl Output {
         });
     }
 
+    /// Read the pipe to its end and keep none of it: `note` stands in the log and its tail in its place. For a
+    /// program whose output may hold a value that must not be kept.
+    pub fn discard(self: &Arc<Self>, pipe: impl Read + Send + 'static, note: &str) {
+        let mut line = note.as_bytes().to_vec();
+        line.push(b'\n');
+        let mut g = self.inner.lock().unwrap();
+        g.push(&line);
+        g.readers += 1;
+        drop(g);
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let mut pipe = pipe;
+            let _ = io::copy(&mut pipe, &mut io::sink());
+            me.inner.lock().unwrap().readers -= 1;
+            me.closed.notify_all();
+        });
+    }
+
     /// Wait until the pipe has ended, so that the last line is there, or until the time is up: a process
     /// that Runner left behind can hold a pipe open.
     pub fn wait_closed(&self, limit: Duration) {

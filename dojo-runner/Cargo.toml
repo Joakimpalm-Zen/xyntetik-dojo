@@ -17,7 +17,11 @@ ureq = { version = "3.6", default-features = false, features = ["rustls", "platf
 
 # A handle on a process, which a number that is used again cannot replace.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", default-features = false, features = ["std", "process", "event"] }
+rustix = { version = "1", default-features = false, features = ["std", "process", "event", "fs"] }
+
+# An exclusive rename for the local override uses RENAME_EXCL on macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 
 [dev-dependencies]
 tempfile = "3"

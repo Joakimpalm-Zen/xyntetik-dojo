@@ -9,6 +9,7 @@ pub mod fit;
 pub mod http;
 pub mod hub;
 pub mod limits;
+pub mod local;
 pub mod logs;
 mod previous;
 pub mod probe;

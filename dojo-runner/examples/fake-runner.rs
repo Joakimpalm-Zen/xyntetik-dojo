@@ -34,6 +34,8 @@ fn main() {
         if let Ok(ms) = std::fs::read_to_string(std::path::Path::new(&args[0]).with_file_name("version_ms"))
             && let Ok(ms) = ms.trim().parse::<u64>()
         {
+            // Says that it is being asked, for a test that changes something meanwhile.
+            let _ = std::fs::write(std::path::Path::new(&args[0]).with_file_name("version_asked"), "");
             std::thread::sleep(Duration::from_millis(ms));
         }
         println!("runner {}", version.trim());
@@ -64,7 +66,15 @@ fn main() {
     let mut env: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
     // What it inherited, before it blocks anything itself.
     env.push(format!("(SIGTERM blocked: {})", SigSet::thread_get_mask().unwrap().contains(Signal::SIGTERM)));
+    // And the words it was started with.
+    env.push(format!("(args: {})", args[1..].join(" ")));
     std::fs::write(format!("{model}.env"), env.join("\n")).unwrap();
+    // `say_all`: it prints all it was given, on both outputs, as a Runner might when it starts or fails.
+    if how["say_all"] == json!(true) {
+        let all = env.join(" ");
+        println!("given: {all}");
+        eprintln!("given: {all}");
+    }
 
     let ignore_term = how["ignore_term"] == json!(true);
     let ends = SigSet::from_iter([Signal::SIGTERM]);
