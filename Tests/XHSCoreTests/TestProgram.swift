@@ -12,6 +12,14 @@ import Foundation
 /// notices its end on a thread of its own, and can end it and all it started.
 /// `NoFoundationProcessTests` keeps the tests to this.
 enum TestProgram {
+    /// Only the child opens the executable for writing. Concurrent tests can
+    /// start long-lived children without inheriting a writer to this file.
+    static func writeScript(_ script: String, to file: URL) throws {
+        let written = try run("/bin/sh", ["-c", #"umask 077; printf '%s' "$1" > "$2""#, "fixture", script, file.path],
+                              environment: ["PATH": "/usr/bin:/bin"])
+        guard written.status == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+
     struct Ended {
         var status: Int32
         var out: Data
