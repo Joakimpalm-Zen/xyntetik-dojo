@@ -508,6 +508,29 @@ struct Inst {
     /// keeps it has been gone too: no pane, no turn, the app here and not in its grace.
     displaced: Option<Instant>,
     quiet_since: Option<Instant>,
+    /// What the load runs with, for one process and one load.
+    effective: Option<Effective>,
+}
+
+/// What Runner says a load runs with, tied to the process (its number and when it was started) and the load
+/// (`load_generation`): an answer for anything else is not kept.
+#[derive(Debug, Clone)]
+struct Effective {
+    pid: u32,
+    started_at: Option<String>,
+    generation: Option<u64>,
+    /// From `/v1/capabilities`, read by the keeper as it is.
+    caps: Value,
+    /// From `/v1/runner/provenance`, asked once for this load on a thread of its own.
+    prov: Prov,
+    asked: bool,
+}
+
+#[derive(Debug, Clone)]
+enum Prov {
+    Pending,
+    Done(Value),
+    Failed,
 }
 
 /// One instance in `managed.json`. Environment variables by name only: HF_TOKEN is one of them.
@@ -596,6 +619,10 @@ impl Inst {
                 busy_panes: vec![],
                 bound_panes: vec![],
                 displaced_since: None,
+                asked: None,
+                effective: None,
+                differences: vec![],
+                artifact: None,
             },
             fixed_port: None,
             port: None,
@@ -640,6 +667,7 @@ impl Inst {
             local_digest: None,
             displaced: None,
             quiet_since: None,
+            effective: None,
         }
     }
 
@@ -2386,6 +2414,7 @@ impl Supervisor {
             .map_err(|e| ApiError::internal("the log", e))?;
         let i = &mut st.instances[at];
         i.forget_process();
+        i.effective = None;
         i.turns.clear();
         i.events.clear();
         i.recent_turn_summaries.clear();
@@ -2468,7 +2497,7 @@ impl Supervisor {
 
     // ------------------------------------------------------------- one process
 
-    fn keep(&self, at: usize, port: u16, pid: u32) {
+    fn keep(self: &Arc<Self>, at: usize, port: u16, pid: u32) {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         loop {
             let (state, generation) = {
@@ -2551,7 +2580,37 @@ impl Supervisor {
             }
             // It serves when it has said itself that it is this process.
             self.apply(at, asked, health, more.and_then(Result::ok).filter(|c| c.pid == Some(pid)));
+            self.ask_provenance(at);
         }
+    }
+
+    /// The other half of what a load runs with, once for each load, on a thread of its own: the keeper never waits
+    /// for it, nor does anything else. Its answer is kept only for the same instance, process, start and load, and
+    /// only while that one serves; a late one for anything else is dropped.
+    fn ask_provenance(self: &Arc<Self>, at: usize) {
+        let (id, addr, bind) = {
+            let mut st = self.lock();
+            let i = &mut st.instances[at];
+            let (Some(port), true) = (i.p.port, i.p.state.answers()) else { return };
+            let Some(e) = i.effective.as_mut().filter(|e| !e.asked) else { return };
+            e.asked = true;
+            (i.p.instance_id.clone(), SocketAddr::from((Ipv4Addr::LOCALHOST, port)), (e.pid, e.started_at.clone(), e.generation))
+        };
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let answer = probe::provenance(addr, me.limits.health_timeout);
+            let mut st = me.lock();
+            let Ok(at) = st.find(&id) else { return };
+            let i = &mut st.instances[at];
+            let still = i.p.state.answers() && i.p.pid == Some(bind.0) && i.p.started_at == bind.1;
+            let Some(e) = i.effective.as_mut().filter(|e| still && (e.pid, e.started_at.clone(), e.generation) == bind) else { return };
+            e.prov = match answer {
+                Ok(p) if p.loaded && p.generation == e.generation => Prov::Done(p.facts),
+                // Of another load, or of none: not this one's, and this one is not asked again.
+                _ => Prov::Failed,
+            };
+            me.changed.notify_all();
+        });
     }
 
     /// A question without an answer that is its own.
@@ -2598,6 +2657,15 @@ impl Supervisor {
         i.last_health_at = Some(poll_ts.clone());
         i.fresh = Some(asked);
         if let Some(c) = more {
+            // A new process or a new load begins its own; the same one keeps what it had.
+            if let Some(pid) = i.p.pid {
+                let same =
+                    i.effective.as_ref().filter(|e| e.pid == pid && e.started_at == i.p.started_at && e.generation == h.load_generation);
+                let (prov, done) = same.map_or((Prov::Pending, false), |e| (e.prov.clone(), e.asked));
+                let caps = c.running.clone();
+                i.effective =
+                    Some(Effective { pid, started_at: i.p.started_at.clone(), generation: h.load_generation, caps, prov, asked: done });
+            }
             i.load_generation = h.load_generation;
             i.p.runner_version = c.version.or(i.p.runner_version.take());
             i.p.slots = c.slots;
@@ -2614,6 +2682,8 @@ impl Supervisor {
             Resident::Unloaded => {
                 i.p.resident_model = None;
                 i.tool_protocol = None;
+                // Nothing is loaded: what the last load ran with is not what runs.
+                i.effective = None;
             }
             Resident::NotSaid => {}
         }
@@ -2720,6 +2790,7 @@ impl Supervisor {
         if let Some(fail) = &failed_info {
             self.record_instance_failure_event(&mut st, at, fail);
         }
+        st.instances[at].effective = None;
         self.sync_conditions(&mut st);
         // The stop inside a restart is only its first half, and a pause still measures memory after the stop.
         if next == State::Failed || st.current_op(at).is_none_or(|o| o.p.kind != Kind::Restart) {
@@ -2935,6 +3006,12 @@ impl Supervisor {
                     p.bound_panes = st.panes.values().filter(|pane| pane.target == target).map(|pane| pane.pane_name.clone()).collect();
                     p.bound_panes.sort_unstable();
                 }
+                p.asked = Self::asked_of(i);
+                p.effective = Self::effective_of(i);
+                if let (Some(a), Some(e)) = (&p.asked, &p.effective) {
+                    p.differences = Self::differences(a, e, st.machine_tracker.has_gpu());
+                }
+                p.artifact = Self::artifact_of(i);
                 if i.orphan.as_ref().is_some_and(|o| !o.has_handle()) {
                     p.warnings.push("no_process_handle".into());
                 }
@@ -2959,6 +3036,135 @@ impl Supervisor {
                 p
             })
             .collect()
+    }
+
+    /// What an instance was started with, as far as it may be shown: the profile as it was launched, or the
+    /// local override's recognized option values as its redaction shows them. Nothing before its first launch.
+    fn asked_of(i: &Inst) -> Option<Value> {
+        if i.serves_local {
+            let words: Vec<&str> = i.p.local_override.as_ref()?["args"].as_array()?.iter().filter_map(Value::as_str).collect();
+            let mut asked = json!({"source": "override", "context": null, "kv": null, "slots": 1, "gpu": null});
+            let value = |w: &str| w.parse::<u64>().map_or_else(|_| json!(w), |n| json!(n));
+            let mut k = 0;
+            while k < words.len() {
+                let (name, inline) = match words[k].split_once('=') {
+                    Some((n, v)) if n.starts_with('-') => (n, Some(v)),
+                    _ => (words[k], None),
+                };
+                let field = match name {
+                    "-c" | "--context" => Some("context"),
+                    "--kv" => Some("kv"),
+                    "--parallel" => Some("slots"),
+                    "--gpu" => Some("gpu"),
+                    _ => None,
+                };
+                if let Some(field) = field {
+                    let next = words.get(k + 1).filter(|n| !n.starts_with('-'));
+                    if let Some(v) = inline.or_else(|| next.copied()) {
+                        asked[field] = value(v);
+                        k += usize::from(inline.is_none());
+                    }
+                }
+                k += 1;
+            }
+            return Some(asked);
+        }
+        let q = i.profile.as_ref()?.fit_question();
+        Some(json!({"source": "profile", "context": q["context"], "kv": q["kv"], "slots": q["slots"], "gpu": q["gpu"]}))
+    }
+
+    /// What the running process's load runs with: only for the process and the start it was asked of.
+    fn effective_of(i: &Inst) -> Option<Value> {
+        let e = i.effective.as_ref().filter(|e| i.child.is_some() && i.p.pid == Some(e.pid) && i.p.started_at == e.started_at)?;
+        let (prov, word) = match &e.prov {
+            Prov::Done(v) => (Some(v), "done"),
+            Prov::Pending => (None, "pending"),
+            Prov::Failed => (None, "failed"),
+        };
+        let from = |k: &str| prov.map_or(Value::Null, |v| v[k].clone());
+        let (mut draft, mut batching) = (e.caps["draft"].clone(), e.caps["batching"].clone());
+        // Runner's reasons are its own words, and may name what the override keeps private.
+        let private = i.serves_local
+            && i.p.local_override.as_ref().is_some_and(|o| {
+                o["env_names"].as_array().is_some_and(|n| !n.is_empty())
+                    || o["args"].as_array().is_some_and(|a| a.iter().any(|w| w.as_str().is_some_and(|w| w.contains(crate::local::PRIVATE))))
+            });
+        if private {
+            for o in [&mut draft, &mut batching] {
+                if o["reason"].is_string() {
+                    o["reason"] = json!("(not kept: the override holds private values)");
+                }
+            }
+        }
+        Some(json!({
+            "pid": e.pid, "started_at": e.started_at, "load_generation": e.generation,
+            "context": e.caps["context"], "slots": e.caps["slots"], "kv": from("kv"),
+            "device": from("device"), "gpu": from("gpu"), "gpu_layers": from("gpu_layers"),
+            "layers": i.placement_layers.map(|(_, all)| all), "threads": from("threads"),
+            "draft": draft, "batching": batching, "template": e.caps["template"], "tool_protocol": e.caps["tool_protocol"],
+            "sampling": e.caps["sampling"], "lora": from("lora"), "provenance": word,
+        }))
+    }
+
+    /// What is not as asked, of what both sides know. A private value is never compared.
+    fn differences(asked: &Value, eff: &Value, has_gpu: Option<bool>) -> Vec<Value> {
+        let mut out = vec![];
+        let mut say = |field: &str, a: &Value, e: &Value, reason: String, severity: &str| {
+            out.push(json!({"field": field, "asked": a, "effective": e, "reason": reason, "severity": severity}));
+        };
+        let known = |v: &Value| v.as_str() != Some(crate::local::PRIVATE);
+        if let (Some(a), Some(e)) = (asked["context"].as_u64(), eff["context"].as_u64())
+            && a != e
+        {
+            say("context", &asked["context"], &eff["context"], format!("The context is {e} tokens, not the {a} asked for."), "warning");
+        }
+        if let (Some(a), Some(e)) = (asked["slots"].as_u64(), eff["slots"].as_u64())
+            && a != e
+        {
+            say("slots", &asked["slots"], &eff["slots"], format!("{e} slots run, not the {a} asked for."), "warning");
+        }
+        if let (Some(a), Some(e)) = (asked["kv"].as_str().filter(|k| *k != "auto" && known(&asked["kv"])), eff["kv"].as_str())
+            && a != e
+        {
+            say("kv", &asked["kv"], &eff["kv"], format!("The KV cache is {e}, not the {a} asked for."), "warning");
+        }
+        let gpu = &asked["gpu"];
+        let by_itself = gpu.is_null() || gpu == "auto";
+        if by_itself
+            && let (Some(g), Some(l)) = (eff["gpu_layers"].as_u64(), eff["layers"].as_u64())
+            && g > 0
+            && g < l
+        {
+            say("gpu_layers", &json!("auto"), &eff["gpu_layers"], format!("{g} of {l} layers on the GPU. Expect lower speed."), "warning");
+        }
+        if gpu != "off" && known(gpu) && eff["gpu"] == json!(false) && has_gpu == Some(true) {
+            say("device", gpu, &eff["device"], "It runs on the CPU, and this computer has a GPU.".into(), "warning");
+        }
+        let d = &eff["draft"];
+        if d["requested"] == json!(true) && d["active"] == json!(false) {
+            let why = d["reason"].as_str().unwrap_or("Runner did not say why").to_string();
+            say("draft", &json!(true), &json!(false), why, "warning");
+        }
+        let b = &eff["batching"];
+        if eff["slots"].as_u64().is_some_and(|n| n > 1) && b["engaged"] == json!(false) {
+            let why = b["reason"].as_str().unwrap_or("Runner did not say why").to_string();
+            say("batching", &eff["slots"], &json!(false), why, "info");
+        }
+        out
+    }
+
+    /// The running process's model file: path and size as Dojo knew them at the launch, its digest as Runner knows
+    /// it. Nothing is verified here.
+    fn artifact_of(i: &Inst) -> Option<Value> {
+        i.child.as_ref()?;
+        let path = if i.serves_local { i.p.local_override.as_ref()?["file"].clone() } else { json!(i.profile.as_ref()?.model_path()) };
+        let prov = i.effective.as_ref().filter(|e| i.p.pid == Some(e.pid) && i.p.started_at == e.started_at).and_then(|e| match &e.prov {
+            Prov::Done(v) => Some(v.clone()),
+            _ => None,
+        });
+        let state = prov.as_ref().and_then(|v| v["sha256_state"].as_str().map(str::to_owned)).unwrap_or_else(|| "unknown".into());
+        let digest = prov.as_ref().map_or(Value::Null, |v| v["sha256"].clone());
+        Some(json!({"path": path, "size_bytes": i.model_size_bytes, "sha256": digest, "sha256_state": state, "check": "none"}))
     }
 
     /// Resolve once for a launch. Changing the role later has no effect on a connection already given out.
@@ -5427,6 +5633,31 @@ fn parse_url(url: &str) -> Result<SocketAddr, ApiError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn differences_say_what_is_not_as_asked_and_compare_nothing_unknown_or_private() {
+        let asked = json!({"source": "profile", "context": 8192, "kv": "q8", "slots": 2, "gpu": null});
+        let eff = json!({"context": 4096, "slots": 2, "kv": "f16", "gpu": true, "gpu_layers": 22, "layers": 40, "device": "Card",
+            "draft": {"requested": false, "active": false}, "batching": {"engaged": true}});
+        let d = Supervisor::differences(&asked, &eff, Some(true));
+        let fields: Vec<&str> = d.iter().filter_map(|x| x["field"].as_str()).collect();
+        assert_eq!(fields, ["context", "kv", "gpu_layers"], "{d:?}");
+        assert_eq!(d[2]["reason"], json!("22 of 40 layers on the GPU. Expect lower speed."));
+        assert!(d.iter().all(|x| x["severity"] == "warning"));
+
+        // On the CPU with a GPU here: a warning, unless the CPU was asked for or the GPU is not known.
+        let cpu = json!({"context": 8192, "slots": 2, "kv": "q8", "gpu": false, "gpu_layers": 0, "device": "cpu"});
+        assert_eq!(Supervisor::differences(&asked, &cpu, Some(true))[0]["field"], json!("device"));
+        assert!(Supervisor::differences(&asked, &cpu, None).is_empty());
+        assert!(Supervisor::differences(&json!({"gpu": "off", "slots": 2}), &cpu, Some(true)).is_empty());
+
+        // A private value, auto and what one side does not know are never compared.
+        let private = json!({"source": "override", "context": "(private)", "kv": "(private)", "slots": 1, "gpu": "(private)"});
+        let any = json!({"context": 99, "slots": 1, "kv": "f16", "gpu": false, "device": "cpu"});
+        assert!(Supervisor::differences(&private, &any, Some(true)).is_empty());
+        assert!(Supervisor::differences(&json!({"kv": "auto", "slots": 1}), &any, None).is_empty());
+        assert!(Supervisor::differences(&asked, &json!({}), Some(true)).is_empty());
+    }
+
     /// No Hub: nothing here asks the real one by accident.
     fn nobody() -> crate::hub::Hub {
         crate::hub::Hub { base: "http://127.0.0.1:9".into() }
@@ -6013,7 +6244,15 @@ mod tests {
                     b.at,
                     Instant::now(),
                     Ok(h),
-                    Some(Capabilities { pid: None, version: None, resident: None, slots: None, context: None, tool_protocol: None }),
+                    Some(Capabilities {
+                        pid: None,
+                        version: None,
+                        resident: None,
+                        slots: None,
+                        context: None,
+                        tool_protocol: None,
+                        running: Value::Null,
+                    }),
                 );
             }
             assert!(!b.me.lock().op(&second).unwrap().settled, "{ends}");

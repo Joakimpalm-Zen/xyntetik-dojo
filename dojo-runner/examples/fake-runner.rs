@@ -25,6 +25,14 @@ struct Server {
     rss_bytes: Option<u64>,
     phys_footprint_bytes: Option<u64>,
     tool_protocol: Option<String>,
+    /// `caps`: more fields of `/v1/capabilities`, as Runner 1.26.0 has them (draft, batching, sampling, template).
+    caps: Value,
+    /// `provenance`: the body of `/v1/runner/provenance`, its `model.load_generation` set to the load's; asked so many
+    /// times, written beside the model; answered after `provenance_ms`.
+    provenance: Option<Value>,
+    provenance_ms: u64,
+    asked_provenance: AtomicU64,
+    model: String,
 }
 
 fn main() {
@@ -92,6 +100,11 @@ fn main() {
         rss_bytes: how["rss_bytes"].as_u64(),
         phys_footprint_bytes: how["phys_footprint_bytes"].as_u64(),
         tool_protocol: how["tool_protocol"].as_str().map(str::to_string),
+        caps: how["caps"].clone(),
+        provenance: how.get("provenance").cloned(),
+        provenance_ms: how["provenance_ms"].as_u64().unwrap_or(0),
+        asked_provenance: AtomicU64::new(0),
+        model: model.clone(),
     });
     std::thread::spawn(move || {
         loop {
@@ -290,7 +303,30 @@ fn answer(s: &Server, mut stream: TcpStream) {
             if loaded && let Some(tp) = &s.tool_protocol {
                 c["tool_protocol"] = json!({"family": tp, "native": tp != "none"});
             }
+            for (k, v) in s.caps.as_object().into_iter().flatten() {
+                c[k] = v.clone();
+            }
             c
+        }
+        "/v1/runner/provenance" => {
+            let n = s.asked_provenance.fetch_add(1, SeqCst) + 1;
+            let _ = std::fs::write(format!("{}.provenance", s.model), n.to_string());
+            // `provenance_first_only`: only the first answer is slow, so that a later one can come before it.
+            if n == 1 || s.caps["provenance_first_only"] != json!(true) {
+                std::thread::sleep(Duration::from_millis(s.provenance_ms));
+            }
+            let mut v = s.provenance.clone().unwrap_or(json!({"object": "runner.provenance", "model": null, "profile": null}));
+            // `number_answers`: each answer names which it is, in its device.
+            if s.caps["number_answers"] == json!(true) && v["profile"]["device"].is_string() {
+                v["profile"]["device"] = json!(format!("{} #{n}", v["profile"]["device"].as_str().unwrap()));
+            }
+            if loaded && v["model"].is_object() {
+                v["model"]["load_generation"] = json!(s.generation.load(SeqCst));
+            }
+            if !loaded {
+                (v["model"], v["profile"]) = (Value::Null, Value::Null);
+            }
+            v
         }
         "/v1/models" => json!({"object": "list", "data": [{"id": "fake.gguf", "owned_by": "runner"}]}),
         "/unload" => {
