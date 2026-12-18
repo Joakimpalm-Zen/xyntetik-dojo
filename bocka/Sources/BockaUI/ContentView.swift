@@ -1235,7 +1235,6 @@ struct OutlineView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 0)
-            .listRowSpacing(0)
             .padding(.horizontal, 12)
             .backToOverview(model)
             .overlay {
