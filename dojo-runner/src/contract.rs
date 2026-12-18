@@ -32,6 +32,8 @@ pub enum Code {
     Cancelled,
     Internal,
     ProfileInvalid,
+    ProfileConflict,
+    ProfileInUse,
     ModelNotFound,
     // Added while this was built. The design had no word for these.
     InvalidRequest,

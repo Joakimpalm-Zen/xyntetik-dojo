@@ -1585,6 +1585,12 @@ impl Supervisor {
             .collect()
     }
 
+    pub fn profile_request(&self, request: crate::profiles::Request) -> Result<Value, ApiError> {
+        let st = self.lock();
+        st.open()?;
+        crate::profiles::apply(&self.paths.profiles(), request, |id| st.instances.iter().any(|i| i.p.profile.as_deref() == Some(id)))
+    }
+
     pub fn status(&self) -> Result<Value, ApiError> {
         let st = self.lock();
         st.open()?;

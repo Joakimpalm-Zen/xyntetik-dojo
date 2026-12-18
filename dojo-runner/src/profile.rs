@@ -122,6 +122,16 @@ pub fn plain_name(s: &str) -> bool {
 
 impl Profile {
     pub fn load(folder: &Path, id: &str) -> Result<Self, ApiError> {
+        Self::parse(id, &Self::read(folder, id)?)
+    }
+    pub(crate) fn document(folder: &Path, id: &str) -> Result<(Self, Value), ApiError> {
+        let text = Self::read(folder, id)?;
+        // Validate the typed document before converting to a map. A map loses duplicate fields.
+        let profile = Self::parse(id, &text)?;
+        let doc = serde_json::from_str(&text).map_err(|e| invalid("profile", e))?;
+        Ok((profile, doc))
+    }
+    fn read(folder: &Path, id: &str) -> Result<String, ApiError> {
         if !plain_name(id) {
             return Err(ApiError::new(Code::InvalidRequest, "a profile's name has letters, digits, '-', '_' and '.', at most 64"));
         }
@@ -144,7 +154,10 @@ impl Profile {
         if text.len() > crate::limits::LINE_MAX {
             return Err(invalid("profile", "exceeds the request size limit"));
         }
-        let p: Profile = serde_json::from_str(&text).map_err(|e| invalid("profile", e))?;
+        Ok(text)
+    }
+    pub(crate) fn parse(id: &str, text: &str) -> Result<Self, ApiError> {
+        let p: Profile = serde_json::from_str(text).map_err(|e| invalid("profile", e))?;
         if p.profile_id != id {
             return Err(invalid("profile_id", format!("is {} in the file {id}.json", p.profile_id)));
         }
@@ -218,6 +231,11 @@ impl Profile {
     pub fn arguments(&self, port: u16, parent: u32) -> Vec<std::ffi::OsString> {
         let mut a: Vec<std::ffi::OsString> =
             vec!["--serve".into(), "--port".into(), port.to_string().into(), "--parent-pid".into(), parent.to_string().into()];
+        a.extend(self.model_arguments());
+        a
+    }
+    pub(crate) fn model_arguments(&self) -> Vec<std::ffi::OsString> {
+        let mut a = Vec::new();
         a.push("-m".into());
         a.push(self.model_path().into());
         let mut flag = |name: &str, value: Option<String>| {
@@ -261,6 +279,12 @@ mod tests {
         std::fs::remove_file(&profile).unwrap();
         std::fs::write(&profile, format!("{}{}", text, " ".repeat(crate::limits::LINE_MAX))).unwrap();
         assert!(Profile::load(&folder, "p").is_err());
+        std::fs::write(&profile, text.replacen('{', r#"{"profile_id":"other","#, 1)).unwrap();
+        assert!(Profile::load(&folder, "p").is_err());
+        std::fs::remove_file(&profile).unwrap();
+        nix::unistd::mkfifo(&profile, nix::sys::stat::Mode::S_IRUSR).unwrap();
+        assert!(Profile::load(&folder, "p").is_err());
+        std::fs::remove_file(&profile).unwrap();
         std::fs::write(&profile, &text).unwrap();
         assert!(Profile::load(&folder, "p").is_ok());
     }

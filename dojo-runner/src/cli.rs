@@ -23,6 +23,10 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   watch                          everything that changes, until you stop it
   op ID [--wait]                 one operation
   cancel ID                      take an operation back
+  profile list | show P | resolve P
+  profile save FILE              create or update from JSON with the current revision
+  profile set P KEY=VALUE ...    edit named model or server settings
+  profile delete P               remove an unused profile
   version list                   the installed Runners, and the one the next start uses
   version check                  the newest release
   version install V [--no-wait]  fetch a release and put it beside the others
@@ -106,6 +110,34 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
         }
         ["watch"] => a.only(&[]).map(|_| ("watch", json!({}), false)),
         ["cancel", id] => a.only(&[]).map(|_| ("operation.cancel", json!({"operation_id": id}), false)),
+        ["profile", "list"] => a.only(&[]).map(|_| ("profile.list", json!({}), false)),
+        ["profile", verb @ ("show" | "resolve" | "delete"), id] => {
+            a.only(&[])?;
+            let op = match *verb {
+                "show" => "profile.get",
+                "resolve" => "profile.resolve",
+                _ => "profile.delete",
+            };
+            Ok((op, json!({"profile_id":id}), false))
+        }
+        ["profile", "save", file] => {
+            use std::io::Read;
+            a.only(&[])?;
+            let mut data = Vec::new();
+            open_own(std::path::Path::new(file), Open::Look)
+                .and_then(|f| f.take(crate::limits::LINE_MAX as u64 + 1).read_to_end(&mut data))
+                .map_err(|e| e.to_string())?;
+            if data.len() > crate::limits::LINE_MAX / 2 {
+                return Err("profile too large".into());
+            }
+            serde_json::from_slice::<crate::profile::Profile>(&data).map_err(|e| e.to_string())?;
+            let profile: Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+            Ok(("profile.save", json!({"base_revision":profile.get("revision"),"profile":profile}), false))
+        }
+        ["profile", "set", id, changes @ ..] if !changes.is_empty() => {
+            a.only(&[])?;
+            Ok(("profile.set", json!({"profile_id":id,"changes":changes}), false))
+        }
         ["version", "list"] => a.only(&[]).map(|_| ("version.list", json!({}), false)),
         ["version", "check"] => a.only(&[]).map(|_| ("version.check", json!({"max_age_s": 0}), false)),
         ["version", "install", v] => a.only(&["--no-wait"]).map(|_| ("version.install", json!({"version": v}), wait)),
@@ -303,6 +335,7 @@ fn describe(op: &str, v: &Value) -> String {
         Some(all) => format!("checked: {}", all.iter().map(word).collect::<Vec<_>>().join(", ")),
     };
     match op {
+        op if op.starts_with("profile.") => return format!("{}\n", serde_json::to_string_pretty(v).unwrap_or_default()),
         "instance.logs" => return log_lines(v),
         "version.check" => {
             let have = if v["installed"] == json!(true) { "installed" } else { "not installed" };

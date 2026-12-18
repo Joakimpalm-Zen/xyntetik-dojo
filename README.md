@@ -66,7 +66,7 @@ The **Runner** tab shows the local supervisor, its instances and any servers you
 
 The controller is bundled with Dojo. The inference engine and model files are separate. To use a compatible `runner` already on your PATH, run `dojo runner version select path`. Other options are listed by `dojo runner --help`. Commands that manage instances start a per-user supervisor as needed.
 
-To start a model, save a profile as `~/.dojo/runner-control/profiles/local.json` with an absolute path to your own GGUF. The file name and `profile_id` must match.
+To start a model, put this example in `local.json` and replace the path with the absolute path to your GGUF.
 
 ```json
 {
@@ -77,11 +77,15 @@ To start a model, save a profile as `~/.dojo/runner-control/profiles/local.json`
 ```
 
 ```sh
+dojo runner profile save local.json
+dojo runner profile resolve local
 dojo runner start coding --profile local
 dojo runner status
 dojo runner logs coding --lines 20
 dojo runner stop coding
 ```
+
+Use `dojo runner profile list` to see saved profiles. For example, `dojo runner profile set local server.kv=q8` updates the next start. Use `dojo runner profile show local > local.json` before editing the whole file. Keep its revision when saving again. If another client saved first, the controller refuses the older revision. Remove unused profiles with `dojo runner profile delete local`.
 
 A normal stop waits for work in progress. A server you attach with `dojo runner endpoint add` stays under its original owner's control. The local supervisor keeps its files in `~/.dojo/runner-control`. Existing Runner panes, including those on SSH hosts, keep their current setup.
 
