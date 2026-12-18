@@ -184,6 +184,7 @@ final class SelfTest {
         liveLink()
         brokenStores()
         planKeepsItsPlace()
+        pauses()
         walkARealCopy()
     }
 
@@ -1581,6 +1582,115 @@ final class SelfTest {
         }) { [self] in
             model.closeStore()
             model.open(again, remember: false)
+        }
+    }
+
+    // MARK: The main thread's pauses on a large plan
+
+    private var beat: Timer?
+    private var lastBeat: TimeInterval?
+    private var longestPause: TimeInterval = 0
+    private var measured: [(what: String, ms: Int)] = []
+
+    /// Begins a measure of the main thread: a tick every five milliseconds on its loop, and the longest
+    /// time between two. A tick that comes late was kept waiting by whatever the main thread was doing,
+    /// so the longest gap is the longest it was held: what someone at the window would have felt.
+    private func beginMeasure() {
+        if beat == nil {
+            let timer = Timer(timeInterval: 0.005, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                if let last = self.lastBeat { self.longestPause = max(self.longestPause, now - last) }
+                self.lastBeat = now
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            beat = timer
+        }
+        lastBeat = ProcessInfo.processInfo.systemUptime
+        longestPause = 0
+    }
+
+    /// Ends the measure that `beginMeasure` began, under a name for the line at the end.
+    private func endMeasure(_ what: String) {
+        measured.append((what, Int((longestPause * 1000).rounded())))
+    }
+
+    /// A plan of its own with one project of 4,000 items, shown; reading and writing on their threads as
+    /// in a run with a person. What is measured is what is left on the main thread then: putting the
+    /// plan into the window. Each step begins a measure, does one thing and ends the measure when the
+    /// window has settled; the last prints them in one line. Nothing is required of the numbers yet:
+    /// this is the measure, and the bound comes with the repair.
+    private func pauses() {
+        let large = root.appendingPathComponent("large")
+        let count = 4000
+        step("a plan with a project of \(count) items", check(self.model.store.items.count >= count, "the large plan did not open whole")) { [self] in
+            model.message = nil
+            try StoreFolder.create(at: large, name: "Large")
+            model.open(large, remember: false)
+            model.answer(.newProject, with: "K", second: "Bulk")
+            model.answer(.newItem(parent: "K"), with: "Small item 1")
+            let first = large.appendingPathComponent("items/K/K1.md")
+            let text = try String(contentsOf: first, encoding: .utf8)
+            guard text.contains("id: K1\n"), text.contains("title: Small item 1\n") else {
+                throw SelfTestProblem("an item's file does not read as this step expects")
+            }
+            for n in 2...count {
+                let copy = text.replacingOccurrences(of: "id: K1\n", with: "id: K\(n)\n")
+                    .replacingOccurrences(of: "title: Small item 1\n", with: "title: Small item \(n)\n")
+                try Data(copy.utf8).write(to: large.appendingPathComponent("items/K/K\(n).md"))
+            }
+            model.sidebar = .ready
+            model.reloadFromDisk()
+        }
+        step("the large plan is read again off the main thread", { [self] in
+            endMeasure("as the plan was read again")
+            return item("K2")?.title == "Read again" ? nil : "the change from outside was not shown within five seconds"
+        }) { [self] in
+            model.selfTestUsesThreads = true
+            var writer = try Mutator(dir: large, actor: "other")
+            _ = try writer.edit("K2", ItemEdit(title: "Read again"))
+            beginMeasure()
+            model.reloadFromDisk()
+            awaited = { [self] in item("K2")?.title == "Read again" }
+        }
+        step("its project of \(count) items is shown", { [self] in
+            endMeasure("as the project was shown")
+            return model.rows.count >= count ? nil : "the project shows \(model.rows.count) rows"
+        }) { [self] in
+            beginMeasure()
+            model.sidebar = .project("K")
+        }
+        step("a change with the project shown", { [self] in
+            endMeasure("at a change")
+            return item("K1")?.hold == "measured" ? noMessage() : "the change was not made"
+        }) { [self] in
+            beginMeasure()
+            model.perform { try $0.setHold("K1", "measured") }
+            awaited = { [self] in item("K1")?.hold == "measured" }
+        }
+        step("an undo with the project shown", { [self] in
+            endMeasure("at an undo")
+            return item("K1")?.hold == nil ? noMessage() : "the undo did not take the change back"
+        }) { [self] in
+            beginMeasure()
+            model.undo()
+            awaited = { [self] in item("K1")?.hold == nil }
+        }
+        step("the pauses are said", noMessage) { [self] in
+            // Working the rows out, by itself: the window asks for them at every drawing.
+            var rows = Int.max
+            for _ in 0..<3 {
+                let began = ProcessInfo.processInfo.systemUptime
+                _ = model.rows.count
+                rows = min(rows, Int(((ProcessInfo.processInfo.systemUptime - began) * 1000).rounded()))
+            }
+            model.selfTestUsesThreads = false
+            // no read asked for on a thread may land after this
+            model.reader.changed()
+            beat?.invalidate()
+            beat = nil
+            let said = measured.map { "\($0.ms) ms \($0.what)" }.joined(separator: ", ")
+            print("selftest: a project of \(count) items shown: longest observed main loop gaps were \(said). Working out its rows once takes \(rows) ms")
         }
     }
 
