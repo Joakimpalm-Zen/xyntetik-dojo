@@ -444,7 +444,12 @@ public final class RunnerRoles {
             case "restored": rows.append(Group("The previous server was restored."))
             case "failed":
                 rows.append(Group("Dojo could not restore the previous server."))
-                if let reason = recovery?.restore_error?.message { rows.append(Group(show(reason))) }
+                if let cleanup = recovery?.cleanup_error {
+                    rows.append(Group("The new server may still be running. Check its status before restarting."))
+                    if let reason = cleanup.message { rows.append(Group(show(reason))) }
+                } else if let reason = recovery?.restore_error?.message {
+                    rows.append(Group(show(reason)))
+                }
             default: break
             }
             if op.phase == "done" { rows.append(Group("Review reconnect for the open panes below.")) }
@@ -901,7 +906,7 @@ private struct Reply: Decodable {
             struct Recovery: Decodable {
                 struct Reason: Decodable { let message: String? }
                 let rollback: String?
-                let restore_error: Reason?
+                let restore_error, cleanup_error: Reason?
             }
             let `switch`: Recovery?
         }

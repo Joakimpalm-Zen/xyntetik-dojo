@@ -216,6 +216,9 @@ import Testing
             switch_menu([dict(pending,phase='failed',waiting_for=[],error=problem)])
         failed_switch(rollback='restored')
         failed_switch(rollback='failed',restore_error=dict(message='previous port in use'))
+        failed_switch(rollback='failed',cleanup_error=dict(message='stop timed out'))
+        switch_menu([dict(pending, phase='done', waiting_for=[], result=dict(
+            role='primary', to=dict(profile_id='large', instance_id='i-2', profile_revision=7), rollback=None))])
         def menu(paused):
             local = dict(instance_id='i-1', name='coder', state='stopped' if paused else 'serving', started_by='cli',
                          pause=dict(release=dict(message='Memory released')) if paused else None)
@@ -396,6 +399,12 @@ import Testing
         let failedRestore = await roles.manage(nil)
         #expect(failedRestore.contains { $0.title.contains("could not restore") })
         #expect(failedRestore.contains { $0.title.contains("previous port in use") })
+        let cleanup = await roles.manage(nil)
+        #expect(cleanup.contains { $0.title.contains("new server may still be running") })
+        #expect(cleanup.contains { $0.title.contains("stop timed out") })
+        let switched = await roles.manage(nil)
+        #expect(switched.contains { $0.title.contains("Review reconnect") })
+        #expect(!switched.flatMap(\.actions).contains { $0.op == "operation.cancel" })
         let menu = await roles.manage(nil)
         #expect(menu.contains { $0.title == "Restart to use the selected Runner version." })
         #expect(menu.contains { $0.title.contains("Local override active") && $0.title.contains("Primary") })
