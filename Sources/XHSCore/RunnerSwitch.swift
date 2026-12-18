@@ -6,6 +6,7 @@ import Foundation
 struct RunnerSwitch: Sendable, Equatable {
     struct Request: Sendable, Equatable, Encodable {
         let role, profile_id, instance_id: String
+        let previous_started_at: String?
         let base_revision, profile_revision: UInt64
     }
 
@@ -18,7 +19,7 @@ struct RunnerSwitch: Sendable, Equatable {
         let heading = request.role.capitalized + " · " + show(previous) + " to " + show(request.profile_id)
         var rows = [RunnerRoles.Group(heading)]
         if panes.isEmpty {
-            rows.append(.init("No panes reported on the old server."))
+            rows.append(.init("No panes in this window or busy panes reported on the old server."))
         } else {
             rows += panes.map { .init("Using this server · " + show($0)) }
         }

@@ -395,7 +395,8 @@ def managing(dojo, env, display, folder, hands, port):
                 wait_for(ours, lambda s: any("waiting for busy-pane" in row for row in s["runnerGroups"]),
                          "the pending switch did not say which pane was busy")
                 hands.click(place(ours, "runnerManage", "update controls missing"))
-                switch_menu([dict(job, phase="failed", waiting_for=[], result=dict(rollback="restored"))])
+                switch_menu([dict(job, phase="failed", waiting_for=[], error=dict(
+                    message="load failed", details={"switch": dict(rollback="restored")}))])
                 wait_for(ours, lambda s: any("previous server was restored" in row for row in s["runnerGroups"]),
                          "the previous server's recovery was not shown")
                 print("%s: Idle switch required confirmation, named the busy pane and reported recovery" % NAME)

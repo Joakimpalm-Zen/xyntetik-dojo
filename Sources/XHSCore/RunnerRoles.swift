@@ -350,13 +350,15 @@ public final class RunnerRoles {
     private func switchOptions(_ role: String, _ current: Reply.Instance, _ status: Reply.Result,
                                _ profiles: [Reply.Profile]) -> [Group] {
         guard let old = current.profile, let revision = status.roles?.revision else { return [] }
-        let panes = registrations.values.filter { $0.target.instance == current.instance_id }.map(\.name).sorted()
+        let local = registrations.values.filter { $0.target.instance == current.instance_id }.map(\.name)
+        let panes = Set(local).union(current.busy_panes ?? []).sorted()
         let rows = profiles.compactMap { p -> Group? in
             guard p.profile_id != old, let version = p.revision, p.error == nil,
                   status.instances?.contains(where: {
                       $0.profile == p.profile_id && $0.override == nil && ($0.pause != nil || !["stopped", "failed"].contains($0.state))
                   }) != true else { return nil }
             let request = RunnerSwitch.Request(role: role, profile_id: p.profile_id, instance_id: current.instance_id,
+                                               previous_started_at: current.started_at,
                                                base_revision: revision, profile_revision: version)
             let change = RunnerSwitch(request: request, previous: old, panes: panes)
             return Group(RunnerControl.shown(p.profile_id), [Control("Review", "confirmSwitch", change: change)])
@@ -437,9 +439,12 @@ public final class RunnerRoles {
             rows.append(Group(prefix + show(op.phase) + (waiting.isEmpty ? "" : " for " + waiting.joined(separator: ", ")),
                               cancellable ? [cancel] : []))
             if let error = op.error { rows.append(Group(show(error.message))) }
-            switch op.result?.rollback {
+            let recovery = op.error?.details?.`switch`
+            switch recovery?.rollback {
             case "restored": rows.append(Group("The previous server was restored."))
-            case "failed": rows.append(Group("Dojo could not restore the previous server. Check its profile before restarting."))
+            case "failed":
+                rows.append(Group("Dojo could not restore the previous server."))
+                if let reason = recovery?.restore_error?.message { rows.append(Group(show(reason))) }
             default: break
             }
             if op.phase == "done" { rows.append(Group("Review reconnect for the open panes below.")) }
@@ -457,7 +462,7 @@ public final class RunnerRoles {
             let cancel = Control("Cancel", "operation.cancel", ["operation_id": op.operation_id])
             rows.append(Group(line, ["queued", "fetching"].contains(op.phase) ? [cancel] : []))
             if pull, op.phase == "done" {
-                rows.append(op.result?.download.row() ?? Group("Unverified download · no verification result."))
+                rows.append(op.result?.row() ?? Group("Unverified download · no verification result."))
             } else if pull, op.error?.code == "model_changed" {
                 rows.append(Group("Selection changed. Check the current revision before downloading again.",
                                   [Control("Check again", "hubForm", ["model": op.target ?? ""])]))
@@ -888,7 +893,20 @@ private enum Failure: Error {
 }
 
 private struct Reply: Decodable {
-    struct Problem: Decodable { let message: String; let code: String?; let part: Int? }
+    struct Problem: Decodable {
+        let message: String
+        let code: String?
+        let part: Int?
+        struct Details: Decodable {
+            struct Recovery: Decodable {
+                struct Reason: Decodable { let message: String? }
+                let rollback: String?
+                let restore_error: Reason?
+            }
+            let `switch`: Recovery?
+        }
+        let details: Details?
+    }
     struct Profile: Decodable { let profile_id: String; let revision: UInt64?; let error: String? }
     struct Binding: Decodable { let profile_id, endpoint_id: String? }
     struct Bindings: Decodable { let primary, helper: Binding? }
@@ -898,7 +916,8 @@ private struct Reply: Decodable {
     struct Pause: Decodable { let release: Problem? }
     struct Instance: Decodable {
         let name, state, instance_id, started_by: String
-        let profile, origin: String?
+        let profile, origin, started_at: String?
+        let busy_panes: [String]?
         let operation_id: String?
         let pause: Pause?
         let failure: Problem?
@@ -912,16 +931,7 @@ private struct Reply: Decodable {
         struct Progress: Decodable { let done_bytes: UInt64; let total_bytes: UInt64? }
         let progress: Progress?
         var finished: Bool { ["done", "cancelled", "failed"].contains(phase) }
-        struct Outcome: Decodable {
-            let rollback: String?
-            let download: RunnerDownload.Receipt
-            enum Key: String, CodingKey { case rollback }
-            init(from decoder: Decoder) throws {
-                rollback = try decoder.container(keyedBy: Key.self).decodeIfPresent(String.self, forKey: .rollback)
-                download = try RunnerDownload.Receipt(from: decoder)
-            }
-        }
-        let result: Outcome?
+        let result: RunnerDownload.Receipt?
         let error: Problem?
     }
     struct Installed: Decodable { let version: String; let binary_checks: [String] }

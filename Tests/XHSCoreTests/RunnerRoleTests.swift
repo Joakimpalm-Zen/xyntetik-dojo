@@ -197,21 +197,25 @@ import Testing
         ask('role.resolve',params=dict(harness='deshi'),error=dict(message='Helper is paused'))
         def switch_menu(ops, who='desktop'):
             choices = dict(roles=dict(primary=dict(profile_id='saved')), revision=5)
-            old = dict(instance_id='i-1', origin='managed', profile='saved', name='coder', state='serving', started_by=who)
+            old = dict(instance_id='i-1', origin='managed', profile='saved', name='coder', state='serving', started_by=who,
+                       started_at='2026-01-01T10:00:00Z', busy_panes=['other-window'])
             ask('status', dict(roles=choices,instances=[old],operations=ops))
             ask('profile.list', dict(profiles=[dict(profile_id='saved',revision=1), dict(profile_id='large',revision=7)]))
         switch_menu([], 'cli')
         switch_menu([])
         switch_menu([])
         ask('role.switch', dict(operation_id='switch-1',phase='waiting',target='primary'),
-            dict(role='primary',base_revision=5,instance_id='i-1',profile_id='large',profile_revision=7))
+            dict(role='primary',base_revision=5,instance_id='i-1',profile_id='large',profile_revision=7,
+                 previous_started_at='2026-01-01T10:00:00Z'))
         pending = dict(operation_id='switch-1',kind='switch',target='primary',phase='waiting',waiting_for=['desk'])
         switch_menu([pending])
         ask('operation.cancel',dict(operation_id='switch-1'),dict(operation_id='switch-1'))
         switch_menu([dict(pending,phase='cancelled')])
-        ended = dict(pending,phase='failed',error=dict(message='load failed'))
-        switch_menu([dict(ended,result=dict(rollback='restored'))])
-        switch_menu([dict(ended,result=dict(rollback='failed'))])
+        def failed_switch(**outcome):
+            problem = dict(message='load failed',details={'switch':outcome})
+            switch_menu([dict(pending,phase='failed',waiting_for=[],error=problem)])
+        failed_switch(rollback='restored')
+        failed_switch(rollback='failed',restore_error=dict(message='previous port in use'))
         def menu(paused):
             local = dict(instance_id='i-1', name='coder', state='stopped' if paused else 'serving', started_by='cli',
                          pause=dict(release=dict(message='Memory released')) if paused else None)
@@ -380,6 +384,7 @@ import Testing
         let destination = try #require(reviewSwitch.flatMap(\.actions).first { $0.op == "confirmSwitch" })
         let warning = await roles.manage(destination)
         #expect(warning.contains { $0.title.contains("saved") && $0.title.contains("large") })
+        #expect(warning.contains { $0.title.contains("other-window") })
         let confirmSwitch = try #require(warning.flatMap(\.actions).first { $0.op == "role.switch" })
         let pending = await roles.manage(confirmSwitch)
         let waiting = try #require(pending.first { $0.title.contains("waiting") && $0.title.contains("desk") })
@@ -390,6 +395,7 @@ import Testing
         #expect(restored.contains { $0.title.contains("previous server was restored") })
         let failedRestore = await roles.manage(nil)
         #expect(failedRestore.contains { $0.title.contains("could not restore") })
+        #expect(failedRestore.contains { $0.title.contains("previous port in use") })
         let menu = await roles.manage(nil)
         #expect(menu.contains { $0.title == "Restart to use the selected Runner version." })
         #expect(menu.contains { $0.title.contains("Local override active") && $0.title.contains("Primary") })
