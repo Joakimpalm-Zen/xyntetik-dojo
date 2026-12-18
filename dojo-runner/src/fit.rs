@@ -279,7 +279,14 @@ pub(crate) fn run_fit(
 }
 
 /// Ask the selected Runner whether `profile` fits on this computer in its start environment.
-pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profile, running: Vec<String>) -> Result<Value, ApiError> {
+pub fn check_profile(
+    paths: &Paths,
+    env: &Env,
+    limits: &Limits,
+    profile: &Profile,
+    running: Vec<String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Value, ApiError> {
     let question = profile.fit_question();
     let (binary, runner_version) = match fit_runner(paths, env, limits, profile.min_runner.as_deref()) {
         Ok(r) => r,
@@ -303,7 +310,7 @@ pub fn check_profile(paths: &Paths, env: &Env, limits: &Limits, profile: &Profil
         }
     }
 
-    match profile_plan(&binary, &runner_version, env, limits, profile, &|| false) {
+    match profile_plan(&binary, &runner_version, env, limits, profile, cancel) {
         Ok((chosen, raw)) => {
             let mut question = question;
             if let Some(choice) = chosen {
@@ -549,7 +556,14 @@ fn option(available: &str, reason: Option<String>) -> Value {
 
 /// Which options the selected Runner and the model offer for `profile`, from the fit for the chosen context, and what
 /// a start of it would be refused for now. Starts nothing, writes nothing, and asks nothing of the network.
-pub fn options(paths: &Paths, env: &Env, limits: &Limits, profile: &Profile, revision: Option<u64>) -> Result<Value, ApiError> {
+pub fn options(
+    paths: &Paths,
+    env: &Env,
+    limits: &Limits,
+    profile: &Profile,
+    revision: Option<u64>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Value, ApiError> {
     use crate::profile::DraftSource;
     // What would stop a start before any question: no Runner to run, or no model file. Said as the start says it.
     let mut stops: Option<Value> = None;
@@ -567,7 +581,7 @@ pub fn options(paths: &Paths, env: &Env, limits: &Limits, profile: &Profile, rev
                     stops = Some(json!({"field": "model.path", "code": "model_not_found", "reason": why}));
                     (Some(version), None, Some(why))
                 } else {
-                    match profile_plan(&binary, &version, env, limits, profile, &|| false) {
+                    match profile_plan(&binary, &version, env, limits, profile, cancel) {
                         Ok((_, raw)) => (Some(version), Some(raw), None),
                         Err(NoRunner::Missing(m, _)) => (Some(version), None, Some(m.message)),
                         Err(NoRunner::Error(e)) => return Err(e),

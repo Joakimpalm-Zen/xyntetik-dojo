@@ -1617,7 +1617,7 @@ impl Supervisor {
 
         let mut checked_placement: Option<(u64, u64)> = None;
         if !force {
-            match crate::fit::check_profile(&self.paths, self.env(), &self.limits, &checked_profile, running) {
+            match crate::fit::check_profile(&self.paths, self.env(), &self.limits, &checked_profile, running, &|| self.is_over()) {
                 Ok(fit_view) => {
                     checked_placement = fit_view["gpu_layers"].as_u64().zip(fit_view["layers"].as_u64());
                     let answer = fit_view["answer"].as_str().unwrap_or("unknown").to_string();
@@ -4191,6 +4191,10 @@ impl Supervisor {
     /// Which options the selected Runner and the model offer a saved profile or a draft of one, without holding the
     /// supervisor lock while Runner answers. A draft is read as a save reads it, and is not written.
     pub fn profile_options(&self, ask: crate::fit::OptionsAsk) -> Result<Value, ApiError> {
+        self.profile_options_until(ask, &|| false)
+    }
+
+    pub(crate) fn profile_options_until(&self, ask: crate::fit::OptionsAsk, cancel: &dyn Fn() -> bool) -> Result<Value, ApiError> {
         self.lock().open()?;
         let (profile, revision) = match (ask.profile_id, ask.profile) {
             (Some(id), None) => {
@@ -4208,7 +4212,7 @@ impl Supervisor {
             }
             _ => return Err(ApiError::new(Code::InvalidRequest, "give profile_id of a saved profile, or profile, a draft of one")),
         };
-        crate::fit::options(&self.paths, self.env(), &self.limits, &profile, revision)
+        crate::fit::options(&self.paths, self.env(), &self.limits, &profile, revision, &|| cancel() || self.is_over())
     }
 
     /// List cached models via the selected Runner without holding the supervisor lock while waiting.
@@ -4219,13 +4223,17 @@ impl Supervisor {
 
     /// Check whether an existing local-file profile fits on this machine without holding the supervisor lock while waiting.
     pub fn fit_check(&self, profile_id: &str) -> Result<Value, ApiError> {
+        self.fit_check_until(profile_id, &|| false)
+    }
+
+    pub(crate) fn fit_check_until(&self, profile_id: &str, cancel: &dyn Fn() -> bool) -> Result<Value, ApiError> {
         let running = {
             let st = self.lock();
             st.open()?;
             st.instances.iter().filter(|i| i.running()).map(|i| i.p.instance_id.clone()).collect()
         };
         let profile = Profile::load(&self.paths.profiles(), profile_id)?;
-        crate::fit::check_profile(&self.paths, self.env(), &self.limits, &profile, running)
+        crate::fit::check_profile(&self.paths, self.env(), &self.limits, &profile, running, &|| cancel() || self.is_over())
     }
 
     /// Check whether a model on the Hub fits on this computer, from its header, before it is fetched. Ends when

@@ -931,3 +931,35 @@ fn a_shutdown_ends_a_stalled_pull_with_its_runner_and_child() {
         until("the child is gone", Duration::from_secs(5), || !alive(child));
     }
 }
+
+#[test]
+fn closing_the_client_ends_both_kinds_of_automatic_profile_preview() {
+    let h = Home::new();
+    let model = h.profile("slow", json!({"fit_ms": 4000}), json!({"context": {"mode": "auto"}}));
+    guard::clear(h.dir.path());
+    let outside = h.outside();
+    let only = dojo_runner::server::only_one(&h.paths).unwrap().expect("free lock");
+    let s = Supervisor::new(h.paths.clone(), DOJO_RUNNER.into(), h.limits.clone(), outside);
+    let _ends = Ends(s.clone());
+    let (bg, paths) = (s.clone(), h.paths.clone());
+    std::thread::spawn(move || {
+        let _ = dojo_runner::server::serve(bg, &paths, only);
+    });
+    until("socket answers", Duration::from_secs(5), || dojo_runner::client::Client::find(&h.paths).ok().flatten().is_some());
+    let me = std::process::id().to_string();
+    let path = model.display().to_string();
+    let asking = || children(&me).into_iter().any(|(_, c)| c.contains("--info fit") && c.contains(&path));
+    let mut late = vec![];
+    for op in ["fit.check", "profile.options"] {
+        let mut raw = UnixStream::connect(h.paths.socket()).unwrap();
+        request(&mut raw, json!({"id": "p", "op": op, "params": {"profile_id": "slow"}}));
+        until("the fit starts", Duration::from_secs(10), &asking);
+        drop(raw);
+        let began = std::time::Instant::now();
+        until("the fit ends", Duration::from_secs(10), || !asking());
+        if began.elapsed() >= Duration::from_secs(2) {
+            late.push(op);
+        }
+    }
+    assert!(late.is_empty(), "still running after disconnect: {late:?}");
+}
