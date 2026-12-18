@@ -239,6 +239,14 @@ struct EndpointTelemetry {
 }
 
 #[derive(Default)]
+struct HostFlight {
+    next_gen: u64,
+    done_any_gen: u64,
+    done_full_gen: u64,
+    in_flight: Option<(u64, bool)>,
+}
+
+#[derive(Default)]
 struct St {
     roles: crate::roles::Stored,
     // Window connection -> stable instance id -> pane names in running turns.
@@ -249,6 +257,7 @@ struct St {
     panes: BTreeMap<String, PaneRecord>,
     operations: VecDeque<Op>,
     machine_tracker: crate::telemetry::MachineTracker,
+    host_flight: HostFlight,
     telemetry_watchers: usize,
     machine_watchers: usize,
     record_seq: u64,
@@ -839,9 +848,10 @@ impl Supervisor {
         });
         releases::clean(&me.paths);
         me.take_over();
-        let (a, b) = (me.clone(), me.clone());
+        let (a, b, c) = (me.clone(), me.clone(), me.clone());
         std::thread::spawn(move || a.housekeeping());
         std::thread::spawn(move || b.watch_endpoints());
+        std::thread::spawn(move || c.poll_host());
         me
     }
 
@@ -2581,6 +2591,24 @@ impl Supervisor {
                 self.look_for_orphans();
                 looked = Instant::now();
             }
+            let mut st = self.lock();
+            if st.over {
+                return;
+            }
+            self.notice_desktop_loss(&mut st);
+            if st.clients > 0 || st.at_work() || st.closing {
+                st.idle_since = None;
+            } else if st.idle_since.get_or_insert_with(Instant::now).elapsed() >= self.limits.supervisor_idle_exit {
+                (st.closing, st.over) = (true, true);
+                self.changed.notify_all();
+                return;
+            }
+            drop(self.wait(st, Duration::from_millis(200)));
+        }
+    }
+
+    fn poll_host(self: Arc<Self>) {
+        loop {
             let host_poll = {
                 let st = self.lock();
                 if st.over {
@@ -2597,22 +2625,14 @@ impl Supervisor {
             if let Some((full_gpu, max_age)) = host_poll {
                 self.refresh_host_if_needed(full_gpu, max_age);
             }
-            let mut st = self.lock();
+            let st = self.lock();
             if st.over {
-                return;
-            }
-            self.notice_desktop_loss(&mut st);
-            if st.clients > 0 || st.at_work() || st.closing {
-                st.idle_since = None;
-            } else if st.idle_since.get_or_insert_with(Instant::now).elapsed() >= self.limits.supervisor_idle_exit {
-                (st.closing, st.over) = (true, true);
-                self.changed.notify_all();
                 return;
             }
             let wait_for = match (st.machine_watchers > 0, st.telemetry_watchers > 0) {
                 (true, _) => self.limits.machine_poll_watching.min(Duration::from_millis(200)),
                 (false, true) => self.limits.telemetry_memory_poll.min(Duration::from_millis(200)),
-                (false, false) => Duration::from_millis(200),
+                (false, false) => Duration::from_secs(1),
             };
             drop(self.wait(st, wait_for));
         }
@@ -2794,31 +2814,83 @@ impl Supervisor {
     }
 
     fn refresh_host_if_needed(&self, full_gpu: bool, max_age: Duration) {
-        let query = {
-            let st = self.lock();
-            if st.over {
-                return;
+        struct ClearFlight<'a> {
+            sup: &'a Supervisor,
+            flight_gen: u64,
+            armed: bool,
+        }
+        impl Drop for ClearFlight<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    let mut st = self.sup.lock();
+                    if st.host_flight.in_flight.is_some_and(|(g, _)| g == self.flight_gen) {
+                        st.host_flight.in_flight = None;
+                        self.sup.changed.notify_all();
+                    }
+                }
             }
-            let now_inst = Instant::now();
-            let needed = if full_gpu {
-                st.machine_tracker.needs_full_refresh(now_inst, max_age)
-            } else {
-                st.machine_tracker.needs_any_refresh(now_inst, max_age)
-            };
-            if !needed {
-                return;
-            }
-            crate::telemetry::HostQuery {
-                full_gpu,
-                poll_gpu: st.machine_tracker.should_poll_gpu(now_inst),
-                pids: Self::local_pids(&st),
-                driver_timeout: self.limits.driver_timeout,
+        }
+
+        let (flight_gen, query) = {
+            let mut st = self.lock();
+            loop {
+                if st.over {
+                    return;
+                }
+                let now_inst = Instant::now();
+                let needed = if full_gpu {
+                    st.machine_tracker.needs_full_refresh(now_inst, max_age)
+                } else {
+                    st.machine_tracker.needs_any_refresh(now_inst, max_age)
+                };
+                if !needed {
+                    return;
+                }
+                if let Some((active_gen, active_full)) = st.host_flight.in_flight {
+                    while !st.over && st.host_flight.in_flight.is_some_and(|(g, _)| g == active_gen) {
+                        st = self.wait(st, Duration::from_millis(200));
+                    }
+                    if st.over {
+                        return;
+                    }
+                    let satisfied = if full_gpu {
+                        active_full && st.host_flight.done_full_gen >= active_gen
+                    } else {
+                        st.host_flight.done_any_gen >= active_gen
+                    };
+                    if satisfied {
+                        return;
+                    }
+                    continue;
+                }
+                st.host_flight.next_gen += 1;
+                let flight_gen = st.host_flight.next_gen;
+                st.host_flight.in_flight = Some((flight_gen, full_gpu));
+                let q = crate::telemetry::HostQuery {
+                    full_gpu,
+                    poll_gpu: st.machine_tracker.should_poll_gpu(now_inst),
+                    pids: Self::local_pids(&st),
+                    driver_timeout: self.limits.driver_timeout,
+                };
+                break (flight_gen, q);
             }
         };
+
+        let mut guard = ClearFlight { sup: self, flight_gen, armed: true };
         let sample = self.outside.host.read(&query);
         let mut st = self.lock();
-        st.machine_tracker.apply(sample, full_gpu, Instant::now(), self.limits.missed_polls, self.limits.driver_hang_backoff);
-        self.sync_conditions(&mut st);
+        guard.armed = false;
+        if st.host_flight.in_flight.is_some_and(|(g, _)| g == flight_gen) {
+            st.host_flight.in_flight = None;
+        }
+        if flight_gen > st.host_flight.done_any_gen {
+            st.machine_tracker.apply(sample, full_gpu, Instant::now(), self.limits.missed_polls, self.limits.driver_hang_backoff);
+            st.host_flight.done_any_gen = flight_gen;
+            if full_gpu {
+                st.host_flight.done_full_gen = flight_gen;
+            }
+            self.sync_conditions(&mut st);
+        }
         self.changed.notify_all();
     }
 
@@ -5205,5 +5277,119 @@ mod tests {
         watch_handle.join().unwrap();
         b.me.pane_release(11, "pane-1").unwrap();
         b.me.client_left_conn(false, 11);
+    }
+
+    #[test]
+    fn concurrent_host_samples_coalesce_to_one_read_and_blocked_probe_never_delays_desktop_loss() {
+        use crate::telemetry::{FieldReading, GpuDriverSample, HostProbe, HostSample, parse_nvidia_smi_output};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { runner: dir.path().join("runner"), run: dir.path().join("run") };
+        paths.prepare().unwrap();
+
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let calls_c = probe_calls.clone();
+        let rel_c = release.clone();
+        let host = HostProbe::from_fn(move |q| {
+            calls_c.fetch_add(1, SeqCst);
+            let (mu, cv) = &*rel_c;
+            let mut open = mu.lock().unwrap();
+            while !*open {
+                open = cv.wait(open).unwrap();
+            }
+            let gpu_csv = if q.full_gpu {
+                "0, GPU-COAL, Mock Card, 16384, 4096, 33, 12, 90.0, 180.0, 51"
+            } else {
+                "0, GPU-COAL, Mock Card, 16384, 4096"
+            };
+            let cards = parse_nvidia_smi_output(gpu_csv, None, q.full_gpu).unwrap();
+            HostSample {
+                at: "2026-12-18T13:15:00.000Z".into(),
+                gpu: GpuDriverSample::Cards(cards),
+                ram_total_bytes: FieldReading::Measured(64 * 1024 * 1024 * 1024),
+                ram_available_bytes: FieldReading::Measured(48 * 1024 * 1024 * 1024),
+                load_1m: FieldReading::Measured(0.8),
+                cores: FieldReading::Measured(16),
+                processes: BTreeMap::new(),
+            }
+        });
+
+        let limits = Limits {
+            desktop_grace: Duration::from_millis(80),
+            machine_poll_watching: Duration::from_secs(2),
+            telemetry_memory_poll: Duration::from_secs(10),
+            ..Limits::default()
+        };
+        let none_src = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
+        let outside = Outside { runner: none_src, around: Env::new(), memory: MemoryProbe::none(), host };
+        let sup = Supervisor::new(paths.clone(), "/no/program".into(), limits, outside);
+
+        let child = process::spawn(process::bare("sleep").arg("60")).unwrap();
+        let pid = child.id();
+        let at = {
+            let mut st = sup.lock();
+            let mut inst = Inst::new("i-1".into(), "desk", StartedBy::Desktop);
+            (inst.p.state, inst.p.pid, inst.child) = (State::Serving, Some(pid), Some(child));
+            inst.p.active_requests = Some(1);
+            st.instances.add(inst)
+        };
+
+        // Spawn a `machine` watcher + 4 concurrent `telemetry_get` requests while `HostProbe` is blocked!
+        let stop_watch = Arc::new(AtomicBool::new(false));
+        let (sup_w, stop_wc) = (sup.clone(), stop_watch.clone());
+        let watch_t = std::thread::spawn(move || {
+            sup_w.watch(&[Topic::Machine, Topic::Telemetry], &|| !stop_wc.load(SeqCst), &mut |_| true).unwrap();
+        });
+        let mut getters = Vec::new();
+        for _ in 0..4 {
+            let s = sup.clone();
+            getters.push(std::thread::spawn(move || s.telemetry_get(None, None).unwrap()));
+        }
+
+        let wait_until = |what: &str, pred: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !pred() {
+                assert!(Instant::now() < deadline, "timed out: {what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_until("first probe entered", &|| probe_calls.load(SeqCst) >= 1);
+        // Give all concurrent callers and background pollers time to hit `refresh_host_if_needed`.
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(probe_calls.load(SeqCst), 1, "concurrent telemetry.get, watch, and poller must coalesce into 1 host read");
+
+        // While the host probe is STILL blocked, simulate a desktop disconnect and verify `desktop_lost` fires on schedule!
+        sup.client_came();
+        sup.desktop_came();
+        sup.client_left(true);
+        wait_until("desktop_lost fires while host probe is blocked", &|| {
+            sup.lock().desktop.is_none()
+                && std::fs::read_to_string(paths.logs().join("events.jsonl")).unwrap_or_default().contains("desktop_lost")
+        });
+        assert_eq!(probe_calls.load(SeqCst), 1, "still blocked on the single host read while desktop_lost ran");
+
+        // Release the blocked host probe: all 4 `telemetry_get` callers complete and share that 1 read!
+        {
+            let (mu, cv) = &*release;
+            *mu.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        for g in getters {
+            let res = g.join().unwrap();
+            assert_eq!(res["machine"]["gpus"][0]["utilization_pct"]["value"], json!(33.0));
+        }
+        assert_eq!(probe_calls.load(SeqCst), 1, "all coalesced callers shared the single probe");
+
+        stop_watch.store(true, SeqCst);
+        sup.changed.notify_all();
+        watch_t.join().unwrap();
+
+        if let Some(mut c) = sup.lock().instances[at].child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        sup.end();
     }
 }
