@@ -169,10 +169,14 @@ fn the_last_window_quitting_takes_a_waiting_switch_back() {
     s.set_busy_panes(&old.name, vec!["pi-1".into()]).unwrap();
     let op = s.role_switch(ask("big"), StartedBy::Desktop).unwrap();
     until("it waits", Duration::from_secs(5), || phase_of(&s, &op).phase == Phase::Waiting);
-    s.desktop_quit();
+    let stops = s.desktop_quit();
     assert_eq!(done(&s, &op).phase, Phase::Cancelled);
     assert_eq!(primary_profile(&s), json!("small"));
-    until("the app's server stops", Duration::from_secs(10), || !instance(&s, &old.name).state.answers());
+    // Stopping already stops answering. Wait for the process and its last record to settle before dropping the home.
+    assert_eq!(stops.len(), 1);
+    assert_eq!(done(&s, &stops[0]).phase, Phase::Done);
+    let stopped = by_id(&s, &old.instance_id);
+    assert_eq!((stopped.state, stopped.pid, stopped.operation_id), (State::Stopped, None, None));
     assert!(s.instances().unwrap().iter().all(|i| i.profile.as_deref() != Some("big")), "nothing new was started");
 }
 
@@ -183,9 +187,17 @@ fn the_last_window_quitting_past_the_stop_leaves_no_server_of_the_app() {
     app_primary(&s);
     let op = s.role_switch(ask("big"), StartedBy::Desktop).unwrap();
     until("it loads the new one", Duration::from_secs(10), || phase_of(&s, &op).phase == Phase::Loading);
-    s.desktop_quit();
+    let stops = s.desktop_quit();
     done(&s, &op);
-    until("no server of the app runs", Duration::from_secs(15), || s.instances().unwrap().iter().all(|i| !i.state.answers()));
+    for stop in &stops {
+        done(&s, stop);
+    }
+    until("no server of the app runs", Duration::from_secs(15), || {
+        s.instances()
+            .unwrap()
+            .iter()
+            .all(|i| matches!(i.state, State::Stopped | State::Failed) && i.pid.is_none() && i.operation_id.is_none())
+    });
 }
 
 /// What a switch does not stop, and what the asker did not see, are refused before anything happens.
