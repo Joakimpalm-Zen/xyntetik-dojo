@@ -24,6 +24,7 @@ struct Server {
     context: u64,
     rss_bytes: Option<u64>,
     phys_footprint_bytes: Option<u64>,
+    tool_protocol: Option<String>,
 }
 
 fn main() {
@@ -73,6 +74,7 @@ fn main() {
         context: value("-c").map_or(4096, |v| v.parse().unwrap()),
         rss_bytes: how["rss_bytes"].as_u64(),
         phys_footprint_bytes: how["phys_footprint_bytes"].as_u64(),
+        tool_protocol: how["tool_protocol"].as_str().map(str::to_string),
     });
     std::thread::spawn(move || {
         loop {
@@ -144,8 +146,14 @@ fn answer(s: &Server, mut stream: TcpStream) {
             }
             h
         }
-        "/v1/capabilities" => json!({"object": "runner.capabilities", "version": "1.25.1", "pid": s.pid, "resident": resident,
-            "slots": s.slots, "context": if loaded { s.context } else { 0 }, "models": [{"id": "fake.gguf", "resident": loaded}]}),
+        "/v1/capabilities" => {
+            let mut c = json!({"object": "runner.capabilities", "version": "1.25.1", "pid": s.pid, "resident": resident,
+                "slots": s.slots, "context": if loaded { s.context } else { 0 }, "models": [{"id": "fake.gguf", "resident": loaded}]});
+            if loaded && let Some(tp) = &s.tool_protocol {
+                c["tool_protocol"] = json!({"family": tp, "native": tp != "none"});
+            }
+            c
+        }
         "/v1/models" => json!({"object": "list", "data": [{"id": "fake.gguf", "owned_by": "runner"}]}),
         "/unload" => {
             s.loaded.store(false, SeqCst);

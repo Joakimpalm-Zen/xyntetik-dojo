@@ -301,6 +301,33 @@ def managing(dojo, env, display, folder, hands, port):
                 if calls(helper) != [ASKED, "ensure --json"]:
                     failed("the control program was asked more than once for the same connection")
                 print("%s: Manage connected once and assigned a profile at the displayed revision" % NAME)
+                hands.click(place(ours, "runnerLive", "live readings control missing"))
+                observer, _ = server.accept()
+                with observer, observer.makefile("rb") as watch_file:
+                    observer.settimeout(5)
+                    query = json.loads(watch_file.readline())
+                    if query["op"] != "watch" or query["params"] != dict(topics=["telemetry", "machine"]):
+                        failed("expected one read-only watch on a separate socket")
+                    envelope = dict(schema=query["schema"], id=query["id"])
+                    with open(os.path.join(CONTRACT, "telemetry.json")) as fixture:
+                        sample = json.load(fixture)
+                    first = dict(envelope, ok=True, result=dict(supervisor=dict(protocol=1), instances=[]))
+                    event = dict(envelope, event="telemetry", seq=1, data=sample["telemetry"][0])
+                    machine = dict(envelope, event="machine", seq=2, data=sample["machine"])
+                    frames = b"".join((json.dumps(obj) + "\n").encode() for obj in [first, event, machine])
+                    observer.sendall(frames[:101])
+                    observer.sendall(frames[101:])
+                    wait_for(ours, lambda s: any("VRAM" in line for line in s["runnerGroups"])
+                             and any("84%" in line for line in s["runnerGroups"]), "live readings missing")
+                    removed = dict(envelope, event="removed", seq=3,
+                                   data=dict(object="telemetry", id=event["data"]["instance_id"]))
+                    observer.sendall((json.dumps(removed) + "\n").encode())
+                    wait_for(ours, lambda s: "No local servers to monitor." in s["runnerGroups"],
+                             "a missing server stayed on screen")
+                    hands.click(place(ours, "allTab", "All missing"))
+                    if watch_file.read(1) != b"":
+                        failed("leaving the tab did not end the live watch")
+                print("%s: Live readings consumed split messages, removed a server and ended on hide" % NAME)
     finally:
         RUNNING[:] = []
         end(shown)

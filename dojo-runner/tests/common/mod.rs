@@ -117,6 +117,7 @@ impl Home {
             runner: self.source.clone(),
             around: guard::env(self.dir.path(), &self.paths.run),
             memory: dojo_runner::supervisor::MemoryProbe::none(),
+            host: dojo_runner::telemetry::HostProbe::none(),
         }
     }
 

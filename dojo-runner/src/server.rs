@@ -11,7 +11,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -158,6 +158,7 @@ pub fn serve(sup: Arc<Supervisor>, paths: &Paths, _only: OnlyOne) -> io::Result<
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
     let accepting = sup.clone();
     std::thread::spawn(move || {
+        static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
         for stream in listener.incoming() {
             if accepting.is_over() {
                 return;
@@ -165,11 +166,12 @@ pub fn serve(sup: Arc<Supervisor>, paths: &Paths, _only: OnlyOne) -> io::Result<
             match stream {
                 Ok(s) => {
                     let sup = accepting.clone();
+                    let conn_id = NEXT_CONN.fetch_add(1, SeqCst);
                     // Counted here, so that the supervisor cannot find itself idle before the thread runs.
                     sup.client_came();
                     std::thread::spawn(move || {
-                        let desktop = client(&sup, s);
-                        sup.client_left(desktop);
+                        let desktop = client(&sup, s, conn_id);
+                        sup.client_left_conn(desktop, conn_id);
                     });
                 }
                 // Out of descriptors, most likely. Not a reason to spin.
@@ -220,9 +222,7 @@ struct PaneUse {
 }
 
 /// Serve one connection. Returns whether the app was on it and did not say that it quits.
-pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream) -> bool {
-    static NEXT_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let window = NEXT_WINDOW.fetch_add(1, SeqCst);
+pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) -> bool {
     let mut desktop = false;
     if !same_user(&stream) {
         return false;
@@ -239,7 +239,7 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream) -> bool {
             // The end, or a line nobody sends. What follows could not be told from its rest.
             _ => {
                 if desktop {
-                    sup.window_activity(window, Default::default());
+                    sup.window_activity(conn_id, Default::default());
                 }
                 return desktop;
             }
@@ -268,9 +268,9 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream) -> bool {
                 });
                 send(&writer, id.as_deref(), &r);
             }
-            "pane.use" if desktop => {
+            "pane.use" if desktop && request.params.get("busy").is_some_and(Value::is_object) => {
                 let r = params::<PaneUse>(request.params).map(|p| {
-                    sup.window_activity(window, p.busy);
+                    sup.window_activity(conn_id, p.busy);
                     json!({})
                 });
                 send(&writer, id.as_deref(), &r);
@@ -278,7 +278,7 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream) -> bool {
             "desktop.quit" if desktop => {
                 let r = params::<Nothing>(request.params).map(|_| {
                     desktop = false;
-                    sup.window_activity(window, Default::default());
+                    sup.window_activity(conn_id, Default::default());
                     json!({"operations": sup.desktop_quit()})
                 });
                 send(&writer, id.as_deref(), &r);
@@ -305,7 +305,7 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream) -> bool {
             op if can_take_long(op) => {
                 let (sup, writer) = (sup.clone(), writer.clone());
                 std::thread::spawn(move || {
-                    let result = answer_to(&sup, &request.op, request.params, by(desktop));
+                    let result = answer_to(&sup, &request.op, request.params, by(desktop), conn_id);
                     let over = request.op == "supervisor.shutdown" && result.is_ok();
                     if !over {
                         return send(&writer, id.as_deref(), &result);
@@ -320,14 +320,16 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream) -> bool {
                     sup.end();
                 });
             }
-            op => send(&writer, id.as_deref(), &answer_to(sup, op, request.params, by(desktop))),
+            op => send(&writer, id.as_deref(), &answer_to(sup, op, request.params, by(desktop), conn_id)),
         }
     }
 }
 
 fn can_take_long(op: &str) -> bool {
-    matches!(op, "operation.get" | "endpoint.add" | "supervisor.shutdown" | "inventory.list" | "fit.check" | "instance.resume")
-        || op.starts_with("version.")
+    matches!(
+        op,
+        "operation.get" | "endpoint.add" | "supervisor.shutdown" | "inventory.list" | "fit.check" | "instance.resume" | "telemetry.get"
+    ) || op.starts_with("version.")
 }
 
 /// Who asks, by the connection: the app said so on its own.
@@ -541,6 +543,21 @@ struct FitCheck {
     profile_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TelemetryGet {
+    instance_id: Option<String>,
+    endpoint_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurnOrEventList {
+    instance_id: Option<String>,
+    endpoint_id: Option<String>,
+    limit: Option<usize>,
+}
+
 /// A parameter nobody knows is refused. Left out in silence, a newer client's word could change what happens:
 /// a `host` that is not read would start a Runner here that was meant for another machine.
 fn params<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ApiError> {
@@ -549,7 +566,7 @@ fn params<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, ApiError> {
 }
 
 /// `by` is who asks: the app or a command line.
-fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy) -> Result<Value, ApiError> {
+fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy, conn_id: u64) -> Result<Value, ApiError> {
     match op {
         "status" => params::<Nothing>(v).and_then(|_| sup.status()),
         "role.resolve" => sup.resolve_role(params(v)?, by),
@@ -557,6 +574,24 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy) -> Result
         op if op.starts_with("profile.") => sup.profile_request(params(json!({"op":op,"params":v}))?),
         "inventory.list" => sup.inventory_list(params::<InventoryList>(v)?.digests),
         "fit.check" => sup.fit_check(&params::<FitCheck>(v)?.profile_id),
+        "telemetry.get" => {
+            let p: TelemetryGet = params(v)?;
+            sup.telemetry_get(p.instance_id.as_deref(), p.endpoint_id.as_deref())
+        }
+        "pane.use" => sup.pane_use(conn_id, params(v)?).map(|_| json!({})),
+        "pane.release" => {
+            let p: crate::telemetry::PaneReleaseParams = params(v)?;
+            sup.pane_release(conn_id, &p.pane_id).map(|_| json!({}))
+        }
+        "turn.report" => sup.turn_report(params(v)?).map(|_| json!({})),
+        "turn.list" => {
+            let p: TurnOrEventList = params(v)?;
+            sup.turn_list(p.instance_id.as_deref(), p.endpoint_id.as_deref(), p.limit)
+        }
+        "event.list" => {
+            let p: TurnOrEventList = params(v)?;
+            sup.event_list(p.instance_id.as_deref(), p.endpoint_id.as_deref(), p.limit)
+        }
         "instance.list" => {
             params::<Nothing>(v)?;
             Ok(json!({"instances": sup.instances()?}))

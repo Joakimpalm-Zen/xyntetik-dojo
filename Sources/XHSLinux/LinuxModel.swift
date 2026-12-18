@@ -31,7 +31,8 @@ final class LinuxModel {
         let unrestricted: Bool
         let unattended: Bool
         let pane: LinuxPane
-        var runnerInstance: String? = nil
+        let runnerPaneID = UUID().uuidString.lowercased()
+        var runnerTarget: RunnerRoles.Target? = nil
         var issue: IssueLink? = nil
         /// The start folder as given, empty for the home folder.
         let directory: String
@@ -150,6 +151,10 @@ final class LinuxModel {
         callbacks.plan_shown = { ctx in
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxModel.from(ctx).plan?.takeFocus() }
+        }
+        callbacks.runner_hidden = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).runnerTab?.stopMonitoring() }
         }
         callbacks.runner_asked = { ctx in
             guard let ctx else { return }
@@ -303,6 +308,7 @@ final class LinuxModel {
             }
             for (index, group) in tab.groups.enumerated() {
                 dojo_app_runner_line(app, group.title, 0)
+                if let meter = group.meter { dojo_app_runner_meter(app, meter.runner, meter.other) }
                 for field in group.form?.fields ?? [] {
                     dojo_app_runner_field(app, field.key, field.label, field.value)
                 }
@@ -326,13 +332,15 @@ final class LinuxModel {
         lastPanes = SavedPanes.load(state.panesFile)
         // D21.2: one line per bus operation, in the app's own folder (a smoke's is an isolated one).
         bus.record = BusRecord(directory: state.auditFolder)
+        bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
         bus.onChange = { [weak self] in
             guard let self else { return }
             self.refreshHeaders()
             self.syncPowerHold()
-            self.runnerRoles.activity(self.items.reduce(into: [String: [String]]()) { result, item in
-                guard let id = item.runnerInstance, self.bus.info(item.name)?.state == .running else { return }
-                result[id, default: []].append(item.name)
+            self.runnerRoles.activity(self.items.compactMap { item in
+                guard let target = item.runnerTarget, let info = self.bus.info(item.name), info.state != .exited else { return nil }
+                return RunnerRoles.Binding(id: item.runnerPaneID, name: item.name, kind: item.kind, target: target,
+                                           busy: self.bus.hasOpenTurn(item.name))
             })
             // D15: the panes as a file other tools can read (LiveState), at most once a second.
             self.live.changed { [weak self] in self?.bus.all ?? [] }
@@ -388,7 +396,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerEdit", "runnerContext", "runnerSave", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerLive", "runnerEdit", "runnerContext", "runnerSave", "allTab", "pane", "paneClose", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
@@ -954,7 +962,7 @@ final class LinuxModel {
                 return
             case .selected(let target):
                 if let index = items.firstIndex(where: { $0.pane === pane }) {
-                    items[index].runnerInstance = target.instance
+                    items[index].runnerTarget = target
                 }
                 runnerRole = target.role
                 model = target.model

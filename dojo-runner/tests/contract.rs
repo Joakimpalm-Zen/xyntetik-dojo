@@ -20,6 +20,12 @@ fn every_object_is_as_the_file_has_it() {
     same::<Instance>(&status["instances"]);
     same::<Endpoint>(&status["endpoints"]);
     same::<Operation>(&status["operations"]);
+    let telemetry: Value = serde_json::from_str(include_str!("contract/telemetry.json")).unwrap();
+    same::<dojo_runner::telemetry::TelemetryResponse>(&json!([telemetry]));
+    let turns: Value = serde_json::from_str(include_str!("contract/turns.json")).unwrap();
+    same::<dojo_runner::telemetry::TurnListResponse>(&json!([turns]));
+    let events: Value = serde_json::from_str(include_str!("contract/events.json")).unwrap();
+    same::<dojo_runner::telemetry::EventListResponse>(&json!([events]));
 }
 
 #[test]

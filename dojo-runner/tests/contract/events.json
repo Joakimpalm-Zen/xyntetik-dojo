@@ -1,0 +1,64 @@
+{
+  "events": [
+    {
+      "event_id": "ev-19b23a0f100-3",
+      "instance_id": "i-19b23a0f100-1",
+      "endpoint_id": null,
+      "at": "2026-12-18T12:46:12.000Z",
+      "code": "document_closed",
+      "message": "Runner completed a cut answer. Written by Runner, not by the model: /items/3/name. Begun by the model, finished by Runner: /items/3/note.",
+      "severity": "info",
+      "request_id": "dojo-deshi-1-000044",
+      "pane_name": "deshi-1",
+      "role": "primary",
+      "details": {
+        "fields": {
+          "completed": [
+            "/items/3/note"
+          ],
+          "synthesized": [
+            "/items/3/name"
+          ]
+        }
+      },
+      "held_by_harness": null
+    },
+    {
+      "event_id": "ev-19b23a0f100-2",
+      "instance_id": "i-19b23a0f100-1",
+      "endpoint_id": null,
+      "at": "2026-12-18T12:45:40.000Z",
+      "code": "low_confidence",
+      "message": "The model was unsure: 0.78, below your 0.90. Nothing was held back",
+      "severity": "info",
+      "request_id": "dojo-deshi-1-000043",
+      "pane_name": "deshi-1",
+      "role": "primary",
+      "details": {
+        "at_token": 18,
+        "confirm_below": 0.9,
+        "decisions": 42,
+        "min_chosen_prob": 0.78,
+        "min_margin": 0.11
+      },
+      "held_by_harness": null
+    },
+    {
+      "event_id": "ev-19b23a0f100-1",
+      "instance_id": "i-19b23a0f100-1",
+      "endpoint_id": null,
+      "at": "2026-12-18T12:45:10.000Z",
+      "code": "budget_closed",
+      "message": "Reasoning reached its limit of 2,000 tokens and was closed",
+      "severity": "info",
+      "request_id": "dojo-deshi-1-000042",
+      "pane_name": "deshi-1",
+      "role": "primary",
+      "details": {
+        "max_tokens": 2000,
+        "tokens": 2000
+      },
+      "held_by_harness": null
+    }
+  ]
+}

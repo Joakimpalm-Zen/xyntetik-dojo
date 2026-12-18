@@ -627,6 +627,34 @@ void dojo_app_runner_line(DojoApp *app, const char *text, int warns) {
     gtk_box_append(GTK_BOX(app->runner_rows), row);
 }
 
+typedef struct {
+    double runner;
+    double other;
+} RunnerMeter;
+
+static void draw_runner_meter(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    const RunnerMeter *meter = data;
+    double a = w * meter->runner;
+    double b = w * meter->other;
+    cairo_set_source_rgba(cr, 0.50, 0.55, 0.62, 0.22);
+    cairo_paint(cr);
+    cairo_set_source_rgb(cr, 0.16, 0.64, 0.55);
+    cairo_rectangle(cr, 0, 0, a, h);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr, 0.48, 0.52, 0.65);
+    cairo_rectangle(cr, a, 0, b, h);
+    cairo_fill(cr);
+}
+
+void dojo_app_runner_meter(DojoApp *app, double runner, double other) {
+    RunnerMeter *meter = g_new(RunnerMeter, 1);
+    *meter = (RunnerMeter){ runner, other };
+    GtkWidget *drawing = gtk_drawing_area_new();
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(drawing), 8);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(drawing), draw_runner_meter, meter, g_free);
+    gtk_box_append(GTK_BOX(app->runner_rows), drawing);
+}
+
 static void runner_model_chosen(GObject *source, GAsyncResult *result, gpointer entry) {
     GFile *file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
     if (file) {
@@ -695,6 +723,7 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     if (!app->runner_actions) return;
     GtkWidget *button = gtk_button_new_with_label(title);
     gtk_widget_add_css_class(button, group < 0 ? "runner-manage" : "runner-choice");
+    if (g_str_equal(title, "Live readings")) gtk_widget_add_css_class(button, "runner-live");
     if (g_str_equal(title, "Edit")) gtk_widget_add_css_class(button, "runner-edit");
     if (g_str_equal(title, "Save profile")) gtk_widget_add_css_class(button, "runner-save");
     if (group < 0) gtk_widget_set_tooltip_text(button, "Connect to the local supervisor, starting it if needed");
@@ -721,6 +750,7 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "planTab") == 0) widget = app->plan_tab;
     else if (g_strcmp0(what, "runnerTab") == 0) widget = app->runner_tab;
     else if (g_strcmp0(what, "runnerManage") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-manage");
+    else if (g_strcmp0(what, "runnerLive") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-live");
     else if (g_strcmp0(what, "runnerEdit") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-edit");
     else if (g_strcmp0(what, "runnerContext") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-context");
     else if (g_strcmp0(what, "runnerSave") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-save");
@@ -821,6 +851,21 @@ static void on_runner_refresh_clicked(GtkButton *button, gpointer data) {
     if (app->cb.runner_asked) app->cb.runner_asked(app->cb.ctx);
 }
 
+static void runner_hidden(GtkWidget *page, gpointer data) {
+    DojoApp *app = data;
+    if (app->cb.runner_hidden) app->cb.runner_hidden(app->cb.ctx);
+}
+
+static void runner_window_state(GdkToplevel *surface, GParamSpec *pspec, gpointer data) {
+    if (gdk_toplevel_get_state(surface) & GDK_TOPLEVEL_STATE_MINIMIZED) runner_hidden(NULL, data);
+}
+
+static void runner_realized(GtkWidget *page, gpointer data) {
+    GdkSurface *surface = gtk_native_get_surface(gtk_widget_get_native(page));
+    if (GDK_IS_TOPLEVEL(surface))
+        g_signal_connect(surface, "notify::state", G_CALLBACK(runner_window_state), data);
+}
+
 void dojo_app_set_runner(DojoApp *app) {
     if (app->runner_tab) return;
     // The tab, after the plan's when there is one, and before All.
@@ -850,6 +895,8 @@ void dojo_app_set_runner(DojoApp *app) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), app->runner_rows);
     gtk_widget_set_vexpand(scroll, TRUE);
     gtk_box_append(GTK_BOX(page), scroll);
+    g_signal_connect(page, "unmap", G_CALLBACK(runner_hidden), app);
+    g_signal_connect(page, "realize", G_CALLBACK(runner_realized), app);
     gtk_stack_add_named(GTK_STACK(app->stack), page, "runner");
     reflow(app);
 }

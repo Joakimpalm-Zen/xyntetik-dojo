@@ -24,6 +24,12 @@ pub const HOLDER_MAX: u64 = 16 << 10;
 pub const SAID_MAX: u64 = 16 << 10;
 /// Lines of Runner's output kept for a failure.
 pub const TAIL_LINES: usize = 40;
+/// Bounded in-memory telemetry capacities per instance or attached server (`d82.5.6.md` section 3.4).
+pub const TURNS_KEPT: usize = 60;
+pub const EVENTS_KEPT: usize = 200;
+pub const OPEN_REQUESTS_CAP: usize = 64;
+pub const LIST_LIMIT_DEFAULT: usize = 20;
+pub const CLOSURE_FIELDS_SHOWN_MAX: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -32,6 +38,8 @@ pub struct Limits {
     pub health_poll_starting: Duration,
     /// Not in the design's table: it names only the poll during a start.
     pub health_poll_serving: Duration,
+    /// Faster `/health` poll while a request runs or a client watches `machine`.
+    pub health_poll_watching: Duration,
     /// How long one health request may take.
     pub health_timeout: Duration,
     /// Failed polls in a row before a serving instance gets the warning `not_answering`.
@@ -68,6 +76,13 @@ pub struct Limits {
     /// How long memory is read after a pause stops the server, and the time between two readings.
     pub release_measure_limit: Duration,
     pub release_measure_poll: Duration,
+    /// Full computer and GPU poll interval while a client watches `machine`, and freshness window for `telemetry.get`.
+    pub machine_poll_watching: Duration,
+    /// Memory-only poll interval while a client watches `telemetry` without `machine`.
+    pub telemetry_memory_poll: Duration,
+    /// Timeout for a single GPU driver query, and backoff before retrying after a hang.
+    pub driver_timeout: Duration,
+    pub driver_hang_backoff: Duration,
 }
 
 impl Default for Limits {
@@ -77,6 +92,7 @@ impl Default for Limits {
             desktop_grace: Duration::from_secs(30),
             health_poll_starting: Duration::from_millis(250),
             health_poll_serving: Duration::from_secs(2),
+            health_poll_watching: Duration::from_secs(1),
             health_timeout: Duration::from_secs(2),
             missed_polls: 3,
             endpoint_poll: Duration::from_secs(5),
@@ -100,6 +116,10 @@ impl Default for Limits {
             yield_quiet_interval: Duration::from_secs(1),
             release_measure_limit: Duration::from_secs(10),
             release_measure_poll: Duration::from_millis(250),
+            machine_poll_watching: Duration::from_secs(2),
+            telemetry_memory_poll: Duration::from_secs(10),
+            driver_timeout: Duration::from_secs(2),
+            driver_hang_backoff: Duration::from_secs(10),
         }
     }
 }

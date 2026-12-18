@@ -152,6 +152,7 @@ fn incomplete_fit(
         "download_bytes": null,
         "disk_short": null,
         "running": running,
+        "estimated_bars": [],
         "fit": null,
     })
 }
@@ -176,10 +177,12 @@ pub fn interpret_fit_v1(question: Value, runner_version: String, running: Vec<St
     let available_ram_bytes = raw["machine"]["available_ram_bytes"].as_u64();
     let gpu = raw["machine"]["gpu"].as_str();
     let context = raw["context"]["effective"].as_i64();
+    let checked_at = now();
+    let estimated_bars = crate::telemetry::estimated_bars_from_fit(&checked_at, &raw);
 
     json!({
         "question": question,
-        "checked_at": now(),
+        "checked_at": checked_at,
         "runner_version": runner_version,
         "answer": answer,
         "missing": [],
@@ -194,6 +197,7 @@ pub fn interpret_fit_v1(question: Value, runner_version: String, running: Vec<St
         "download_bytes": null,
         "disk_short": null,
         "running": running,
+        "estimated_bars": estimated_bars,
         "fit": raw,
     })
 }

@@ -14,6 +14,27 @@ public final class RunnerRoles {
         public let model: String
         public let role: String
         public let instance: String?
+        public var endpoint: String? = nil
+        public var context: Int? = nil
+        public var tools: String? = nil
+        var generation: UInt64? = nil
+        var started: String? = nil
+    }
+
+    /// The stable local ID is unrelated to the pane name, access token or session.
+    public struct Binding: Equatable, Sendable {
+        public let id, name: String
+        public let kind: HarnessKind
+        public let target: Target
+        public let busy: Bool
+
+        public init(id: String, name: String, kind: HarnessKind, target: Target, busy: Bool) {
+            self.id = id
+            self.name = name
+            self.kind = kind
+            self.target = target
+            self.busy = busy
+        }
     }
     public enum Choice: Equatable, Sendable {
         case legacy
@@ -25,7 +46,7 @@ public final class RunnerRoles {
     private let record: URL?
     private var connection: RunnerConnection?
     private var generation = 0
-    private var lastBusy: [String: [String]] = [:]
+    private var registrations: [String: Binding] = [:]
 
     public init(program: URL? = RunnerControl.ownProgram(), home: String? = ProcessInfo.processInfo.environment["HOME"]) {
         self.program = program
@@ -50,11 +71,13 @@ public final class RunnerRoles {
         public let title: String
         public let actions: [Control]
         public let form: RunnerProfileForm?
+        public let meter: RunnerMeter?
 
-        init(_ title: String, _ actions: [Control] = [], form: RunnerProfileForm? = nil) {
+        init(_ title: String, _ actions: [Control] = [], form: RunnerProfileForm? = nil, meter: RunnerMeter? = nil) {
             self.title = title
             self.actions = actions
             self.form = form
+            self.meter = meter
         }
     }
 
@@ -67,7 +90,7 @@ public final class RunnerRoles {
         guard case .response(let data, 0) = reply,
               let path = try JSONDecoder().decode(Reply.self, from: data).checked().socket else { throw Failure.invalid }
         let new = RunnerConnection(path: path)
-        lastBusy = [:]
+        registrations = [:]
         connection = new
         return new
     }
@@ -189,6 +212,7 @@ public final class RunnerRoles {
         } else {
             rows.append(Group("Cannot read the configured roles."))
         }
+        rows.append(Group("Local activity and memory", [Control("Live readings", "live")]))
         rows.append(Group("Runner cache on this computer", [Control("List cached models", "inventory.list")]))
         for i in status.instances ?? [] {
             let id = ["instance_id": i.instance_id]
@@ -260,7 +284,11 @@ public final class RunnerRoles {
                 guard let role = result.effective_role, ["primary", "helper"].contains(role),
                       let url = result.url.flatMap(Self.localAPI),
                       let model = result.target?.model, !model.isEmpty, !model.utf8.contains(0) else { throw Failure.invalid }
-                return .selected(Target(url: url, model: model, role: role, instance: result.instance_id))
+                guard (result.instance_id != nil) != (result.endpoint_id != nil) else { throw Failure.invalid }
+                return .selected(Target(url: url, model: model, role: role, instance: result.instance_id,
+                                        endpoint: result.endpoint_id, context: result.target?.context,
+                                        tools: result.target?.tool_protocol, generation: result.target?.load_generation,
+                                        started: result.target?.started_at))
             }
             return .blocked(active() ? "Runner took too long to start." : "Launch cancelled.")
         } catch Failure.refused(let message) {
@@ -271,18 +299,29 @@ public final class RunnerRoles {
         }
     }
 
-    /// Only changes to the set of running panes matter. A quiet HTTP interval
-    /// between tool calls does not mean that a pane has finished its turn.
-    public func activity(_ snapshot: @autoclosure () -> [String: [String]]) {
+    /// Reconcile on the same connection as desktop.hello. The server drops all
+    /// its registrations when this window disconnects, including on a crash.
+    public func activity(_ snapshot: @autoclosure () -> [Binding]) {
         guard let channel = connection else { return }
-        let busy = snapshot()
-        guard busy != lastBusy else { return }
-        lastBusy = busy
-        channel.activity(busy)
+        let current = Dictionary(uniqueKeysWithValues: snapshot().map { ($0.id, $0) })
+        guard current != registrations else { return }
+        let changed = current.values.filter { registrations[$0.id] != $0 }
+        let released = registrations.keys.filter { current[$0] == nil }
+        registrations = current
+        channel.activity(changed, released: released)
+    }
+
+    public func report(_ data: Data, from name: String) {
+        guard let pane = registrations.values.first(where: { $0.name == name }) else { return }
+        connection?.report(data, pane: pane.id)
+    }
+
+    func readings() -> AsyncThrowingStream<RunnerReadings, Error>? {
+        connection?.separate().readings()
     }
 
     public func quit() {
-        lastBusy = [:]
+        registrations = [:]
         generation += 1
         connection?.quit()
         connection = nil
@@ -331,6 +370,7 @@ private struct Reply: Decodable {
     struct CacheProblem: Decodable { let error: String? }
     struct Fit: Decodable { let refusal: Problem? }
     struct Result: Decodable, Sendable {
+        let estimated_bars: [RunnerReadings.Estimate]?
         var document: Data?
         let profile_id: String?
         let models: [Cached]?
@@ -384,7 +424,7 @@ private struct Reply: Decodable {
             var lines = [parts.joined(separator: " · ")]
             if let reason = fit?.refusal?.message { lines.append(reason) }
             lines += (missing ?? []).map(\.message)
-            return lines.map { RunnerRoles.Group(RunnerControl.shown($0)) }
+            return lines.map { RunnerRoles.Group(RunnerControl.shown($0)) } + (estimated_bars ?? []).map { $0.row(at: Date()) }
         }
 
         let profiles: [Profile]?
@@ -395,14 +435,21 @@ private struct Reply: Decodable {
         let operation_id: String?
         // An operation's target is an id, while a resolved role's target holds the model.
         struct Target: Decodable {
-            let model: String?
-            private enum Key: CodingKey { case model }
+            var model, tool_protocol, started_at: String?
+            var context: Int?
+            var load_generation: UInt64?
+            private enum Key: CodingKey { case model, context, tool_protocol, load_generation, started_at }
             init(from decoder: Decoder) throws {
-                if (try? decoder.singleValueContainer().decode(String.self)) != nil { model = nil }
-                else { model = try decoder.container(keyedBy: Key.self).decodeIfPresent(String.self, forKey: .model) }
+                if (try? decoder.singleValueContainer().decode(String.self)) != nil { return }
+                let keys = try decoder.container(keyedBy: Key.self)
+                model = try keys.decodeIfPresent(String.self, forKey: .model)
+                context = try keys.decodeIfPresent(Int.self, forKey: .context)
+                load_generation = try keys.decodeIfPresent(UInt64.self, forKey: .load_generation)
+                started_at = try keys.decodeIfPresent(String.self, forKey: .started_at)
+                tool_protocol = try keys.decodeIfPresent(String.self, forKey: .tool_protocol)
             }
         }
-        let socket, url, effective_role, wait, phase, instance_id: String?
+        let socket, url, effective_role, wait, phase, instance_id, endpoint_id: String?
         let target: Target?
         let error: Problem?
     }
@@ -457,11 +504,73 @@ private final class RunnerConnection: @unchecked Sendable {
         }
     }
 
-    func activity(_ busy: [String: [String]]) {
+    // Watching never takes ownership. Closing this one connection stops the
+    // stream without affecting the window's separate pane activity channel.
+    func readings() -> AsyncThrowingStream<RunnerReadings, Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { output in
+            let stop = DispatchSemaphore(value: 0)
+            output.onTermination = { _ in stop.signal() }
+            queue.async {
+                defer { self.end() }
+                do {
+                    try self.open()
+                    let id = try self.write("watch", ["topics": ["telemetry", "machine"]])
+                    var monitor = RunnerMonitor(id: id)
+                    var pending = Data()
+                    var bytes = [UInt8](repeating: 0, count: 8192)
+                    let deadline = DispatchTime.now() + .seconds(10)
+                    while stop.wait(timeout: .now()) == .timedOut {
+                        if monitor.snapshot == nil && DispatchTime.now() > deadline { throw Failure.invalid }
+                        var poller = pollfd(fd: self.fd, events: Int16(POLLIN), revents: 0)
+                        let ready = poll(&poller, 1, 200)
+                        if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+                        guard ready > 0 else { throw Failure.invalid }
+                        let n = recv(self.fd, &bytes, bytes.count, 0)
+                        guard n > 0 else { throw Failure.invalid }
+                        pending.append(contentsOf: bytes.prefix(n))
+                        var changed = false
+                        while let newline = pending.firstIndex(of: 10) {
+                            guard newline - pending.startIndex <= RunnerControl.answerMax else { throw Failure.invalid }
+                            try monitor.receive(Data(pending[..<newline]))
+                            pending.removeSubrange(...newline)
+                            changed = true
+                        }
+                        guard pending.count <= RunnerControl.answerMax else { throw Failure.invalid }
+                        if changed, let snapshot = monitor.snapshot { output.yield(snapshot) }
+                    }
+                    output.finish()
+                } catch { output.finish(throwing: error) }
+            }
+        }
+    }
+
+    private let capacity = DispatchSemaphore(value: 64)
+
+    func report(_ data: Data, pane: String) {
+        guard capacity.wait(timeout: .now()) == .success else { return }
+        queue.async {
+            defer { self.capacity.signal() }
+            guard self.fd >= 0, var fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+            fields["pane_id"] = pane
+            do { _ = try self.call("turn.report", fields) }
+            catch Failure.refused { return }
+            catch { self.end() }
+        }
+    }
+
+    func activity(_ changes: [RunnerRoles.Binding], released: [String]) {
         queue.async {
             guard self.fd >= 0 else { return }
             do {
-                _ = try self.call("pane.use", ["busy": busy])
+                for item in changes {
+                    var fields: [String: Any] = ["pane_id": item.id, "pane_name": item.name, "harness": item.kind.rawValue,
+                                                  "role": item.target.role, "busy": item.busy]
+                    fields["instance_id"] = item.target.instance
+                    fields["endpoint_id"] = item.target.endpoint
+                    do { _ = try self.call("pane.use", fields) }
+                    catch Failure.refused { continue } // A removed target cannot drop another pane's hold.
+                }
+                for id in released { _ = try self.call("pane.release", ["pane_id": id]) }
             } catch {
                 // A stale hold is worse than a disconnect. The supervisor
                 // removes all holds for this socket on EOF.

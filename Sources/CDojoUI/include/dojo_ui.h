@@ -67,6 +67,7 @@ typedef struct {
     void (*plan_shown)(void *ctx);
     // The Runner tab came to show, or its Refresh was pressed: the time to look, and to give the rows with
     // dojo_app_runner_clear and dojo_app_runner_line once the answer is known. Nothing asks without this.
+    void (*runner_hidden)(void *ctx);
     void (*runner_asked)(void *ctx);
     void (*runner_manage)(void *ctx, int group, int action);
     // How many sessions are still running, for the question before the window closes.
@@ -141,6 +142,7 @@ void dojo_app_show_runner(DojoApp *app);
 int dojo_app_shows_runner(DojoApp *app);
 // The tab's rows: none, then one after the other. `warns` is for a row the owner should not miss.
 void dojo_app_runner_clear(DojoApp *app);
+void dojo_app_runner_meter(DojoApp *app, double runner, double other);
 void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, const char *value);
 const char *dojo_app_runner_value(DojoApp *app, const char *key);
 void dojo_app_runner_action(DojoApp *app, const char *title, int group, int action);
