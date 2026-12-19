@@ -728,8 +728,15 @@ public final class RunnerTab {
                 self.local.receipt = [(reuse == nil ? "Saved profile " + id + " and made it Primary" : "Made profile " + id + " Primary")
                                       + " for new panes. Nothing was started."]
                 if case .success(let answer) = await roles.listLocal(), let choices = RunnerLocal.decodeChoices(answer.choices) {
+                    guard !Task.isCancelled else { return }
                     self.local.choices = choices
                     self.local.primary = answer.primary
+                    // A file preview has no saved revision. Check the new profile before offering Start.
+                    if reuse == nil, self.local.model == model.path, self.local.context == context,
+                       self.local.choiceIsPrimary, self.local.reusableProfile() == id {
+                        self.checkChoice()
+                        return
+                    }
                 }
             case .failure(let why):
                 self.local.receipt = ["Not saved: " + why]

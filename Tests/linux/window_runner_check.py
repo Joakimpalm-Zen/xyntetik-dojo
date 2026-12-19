@@ -1049,10 +1049,18 @@ def card(dojo, env, display, folder, hands, port):
             failed("Save as Primary is off for a choice that fits: %s" % checked["runnerCard"])
         after = dict(sup.answers["status"], roles=dict(revision=5, roles=dict(primary=dict(profile_id="big"), helper=None)))
         sup.answers["role.set"] = {}
+        sup.answers["status"] = after
+        models[0]["profiles"] = ["big"]
+        sup.answers["model.choices"]["profiles"].append(
+            dict(profile_id="big", path="/m/big.gguf", context="auto", kv="auto", error=None))
+        sup.answers["profile.list"] = dict(profiles=[dict(profile_id="big", revision=1)])
+        file_fit = sup.previews[json.dumps(dict(path="/m/big.gguf", context="auto"), sort_keys=True)]
+        sup.previews[json.dumps(dict(profile_id="big"), sort_keys=True)] = dict(
+            file_fit, question=dict(profile_id="big", revision=1))
+        sup.answers["role.resolve"] = dict(wait="load-big")
         hands.click(place(ours, "runnerCard:save", "no Save as Primary"))
         saved = wait_for(ours, lambda s: s["runnerCard"]["receipt"][:1] == [
             "Saved profile big and made it Primary for new panes. Nothing was started."], "Save as Primary did not save")
-        sup.answers["status"] = after
         doc = sup.asked("profile.save")[-1]["profile"]
         if (doc["profile_id"], doc["model"], doc["server"]) != ("big", dict(path="/m/big.gguf"), dict(
                 slots=1, kv="auto", gpu=dict(mode="auto"), context=dict(mode="auto"))):
@@ -1063,6 +1071,22 @@ def card(dojo, env, display, folder, hands, port):
             failed("a save started or stopped something: %s" % sup.ops())
         picture("saved")
         print("%s: Save as Primary saved profile big with Auto and set Primary at revision 4; nothing started" % NAME)
+
+        # The file preview predates the saved profile. Start needs a fit for that profile at its own revision.
+        wait_for(ours, lambda s: s["runnerCard"]["studio"]["primary"] == dict(id="start", enabled=True),
+                 "no Start Primary after saving")
+        hands.click(place(ours, "runnerCard:start", "no Start Primary"))
+        started = wait_for(ours, lambda s: any(line.startswith(("Starting Primary", "Not started"))
+                           for line in s["runnerCard"]["receipt"]), "no answer to Start Primary")
+        if sup.asked("role.resolve") != [dict(role="primary", base_revision=5)]:
+            failed("Start after saving: %s, requests %s" % (started["runnerCard"]["receipt"], sup.asked("role.resolve")))
+        sup.answers["profile.list"]["profiles"][0]["revision"] = 2
+        hands.click(place(ours, "runnerCard:start", "no Start Primary after profile edit"))
+        wait_for(ours, lambda s: any("changed since its fit was checked" in line for line in s["runnerCard"]["receipt"]),
+                 "Start did not refuse a profile edited after its fit")
+        if len(sup.asked("role.resolve")) != 1:
+            failed("a profile edited after its fit was started")
+        print("%s: Start used the new Primary and refused a subsequent profile edit" % NAME)
     finally:
         RUNNING[:] = []
         end(shown)
