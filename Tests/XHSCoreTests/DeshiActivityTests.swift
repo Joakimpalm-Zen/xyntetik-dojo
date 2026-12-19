@@ -91,3 +91,22 @@ import Testing
         #expect(w.activity?.changedPaths == [])
     }
 }
+
+extension DeshiActivityTests {
+    @Test func aReconnectedWorkerCanStartItsSequenceAgain() throws {
+        let r = CompactTests().rig(.deshi)
+        r.bus.setSession("worker", "same")
+        r.hook("SessionStart", ["v": 1, "seq": 25, "session_id": "same", "permission_mode": "manual"])
+        #expect(r.bus.info("worker")?.activity?.mode == .manual)
+        try #require(r.bus.beginRunnerChange("worker", session: "same"))
+        let old = r.target
+        r.target = try #require(r.bus.finishRunnerChange("worker"))
+        r.hook("SessionStart", ["v": 1, "seq": 1, "session_id": "same", "permission_mode": "plan"])
+        #expect(r.bus.info("worker")?.activity?.mode == .plan)
+        #expect(r.bus.info("worker")?.state == .idle)
+        let late = try JSONSerialization.data(withJSONObject: ["hook_event_name": "PermissionRequest", "seq": 26])
+        #expect(r.bus.handle(path: "/hook", token: old, body: late).status == 401)
+        #expect(r.bus.info("worker")?.state == .idle)
+        #expect(r.bus.sessionId("worker") == "same")
+    }
+}

@@ -984,15 +984,14 @@ final class LinuxModel {
             guard let self, let terminal, let index = self.items.firstIndex(where: { $0.pane === terminal }) else { return }
             terminal.onExit = previous
             let current = self.items[index]
-            guard let token = self.tokens[current.name] else {
-                self.bus.finishRunnerChange(current.name)
+            guard let token = self.bus.finishRunnerChange(current.name) else {
                 self.bus.setState(current.name, .exited)
                 return
             }
+            self.tokens[current.name] = token
             self.items[index].runnerTarget = target
             self.syncRunnerStatusScope()
             self.bus.setModel(current.name, target.role.capitalized + " · " + target.model)
-            self.bus.finishRunnerChange(current.name)
             let plan = Launcher.plan(kind: current.kind, paneName: current.name, host: nil, port: self.port,
                                      token: token, runnerModel: target.model, loginShell: self.loginShell,
                                      directory: current.directory, unrestricted: current.unrestricted, unattended: current.unattended,

@@ -223,7 +223,7 @@ public final class Bus {
         var name: String
         let kind: HarnessKind
         let host: String
-        let token: String
+        var token: String
         var model: String
         var state: PaneState
         /// D15: when `state` last changed, by the bus's clock.
@@ -539,8 +539,15 @@ public final class Bus {
         return true
     }
 
-    public func finishRunnerChange(_ name: String) {
-        guard let p = pane(named: name), p.switchingRunner else { return }
+    /// Called after the old program exits. Only the replacement can report the new sequence.
+    @discardableResult
+    public func finishRunnerChange(_ name: String) -> String? {
+        guard let p = pane(named: name), p.switchingRunner else { return nil }
+        if p.kind == .deshi {
+            p.token = Bus.newToken()
+            p.progressSeq = nil
+            p.activity = nil
+        }
         p.switchingRunner = false
         p.quietSince = nil
         p.harnessBuffer = nil
@@ -548,6 +555,7 @@ public final class Bus {
         p.usageHold = UsageHold()
         p.stateSince = now()
         onChange?()
+        return p.token
     }
 
     /// A quiet screen between tools is not proof of a completed turn.
