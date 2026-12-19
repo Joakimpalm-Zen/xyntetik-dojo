@@ -136,7 +136,7 @@ def resize_grid(dojo, env, display, plan, folder, hands):
         hands.click(place(ours, "pane", "no first terminal"))
         hands.type("before")
         wait_for(ours, lambda s: "before" in s["paneText"], "the first pane did not take the draft")
-        for width, height in [(1280, 720), (960, 540), (800, 600), (1500, 950)]:
+        for width, height in [(1280, 720), (960, 540), (800, 600), (640, 480), (1500, 950)]:
             resize(hands, width, height)
             wait_for(ours, lambda s: width - 60 < s["where"]["close"][0] < width and s["live"] == 6
                      and width / 2 > s["where"]["focusPane"][0], "grid did not fit %dx%d" % (width, height), seconds=4)

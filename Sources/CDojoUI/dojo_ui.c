@@ -3396,9 +3396,9 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_widget_set_halign(mark, GTK_ALIGN_CENTER);
     gtk_widget_set_margin_bottom(mark, 17);
     gtk_box_append(GTK_BOX(app->rail), mark);
-    GtkWidget *grid = gtk_image_new_from_icon_name("view-grid-symbolic");
-    gtk_image_set_pixel_size(GTK_IMAGE(grid), 23);
-    app->panes_tab = rail_button("Panes", grid, "All panes (Alt+1)", G_CALLBACK(on_all_tab_clicked), app);
+    GtkWidget *grid_icon = gtk_image_new_from_icon_name("view-grid-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(grid_icon), 23);
+    app->panes_tab = rail_button("Panes", grid_icon, "All panes (Alt+1)", G_CALLBACK(on_all_tab_clicked), app);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->panes_tab), TRUE);
     gtk_box_append(GTK_BOX(app->rail), app->panes_tab);
     GtkWidget *space = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -3483,7 +3483,12 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     app->stack = gtk_stack_new();
     gtk_widget_set_vexpand(app->stack, TRUE);
     gtk_stack_add_named(GTK_STACK(app->stack), empty_new(), "empty");
-    gtk_stack_add_named(GTK_STACK(app->stack), app->rows, "grid");
+    // Restoring a grid wider than a focused terminal must not enlarge the whole
+    // window or cut off the last column. Only the grid scrolls in that case.
+    GtkWidget *grid = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(grid), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(grid), app->rows);
+    gtk_stack_add_named(GTK_STACK(app->stack), grid, "grid");
 
     // One strip for each Runner pane, along the bottom, with the local Runner status line below them.
     app->strips = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
