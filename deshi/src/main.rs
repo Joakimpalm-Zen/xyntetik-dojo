@@ -20,6 +20,23 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // Read only: the named session's own file. Nothing else is loaded, asked or written.
+    if !cli.print_mode && cli.prompt.len() == 1 && cli.prompt[0] == "changes" {
+        let cwd = match &cli.cwd {
+            Some(p) => p.canonicalize().unwrap_or_else(|_| p.clone()),
+            None => std::env::current_dir()?,
+        };
+        let ask = xyntetik_deshi::changes::Ask {
+            cwd: &cwd,
+            session_dir: cli.session_dir.as_deref(),
+            session_id: cli.session_id.as_deref(),
+            diff: cli.diff,
+        };
+        let (text, to_stderr, code) = xyntetik_deshi::changes::run(&ask, cli.json);
+        if to_stderr { eprint!("{text}") } else { print!("{text}") }
+        std::process::exit(code);
+    }
+
     if !cli.print_mode && cli.prompt.len() == 1 && cli.prompt[0] == "doctor" {
         let report = run_doctor_cli(&cli).await;
         if cli.mode != OutputMode::Text {

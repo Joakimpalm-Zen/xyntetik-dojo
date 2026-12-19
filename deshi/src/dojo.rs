@@ -121,7 +121,7 @@ fn lexical(path: &Path) -> Option<PathBuf> {
 
 /// `path` named relative to `cwd`, when it lies inside it: plain names only, valid UTF-8 without control characters,
 /// at most [`MAX_HOOK_PATH_BYTES`] bytes.
-fn relative_to(cwd: &Path, path: &Path) -> Option<String> {
+pub(crate) fn relative_to(cwd: &Path, path: &Path) -> Option<String> {
     let (cwd, path) = (lexical(cwd)?, lexical(&cwd.join(path))?);
     let inside = path.strip_prefix(&cwd).ok()?;
     if inside.as_os_str().is_empty() || !inside.components().all(|c| matches!(c, Component::Normal(_))) {

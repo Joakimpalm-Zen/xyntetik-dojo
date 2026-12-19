@@ -1,6 +1,7 @@
 pub mod agent;
 mod approval_review;
 mod arena;
+pub mod changes;
 pub mod checkpoints;
 mod commit;
 pub mod composer;

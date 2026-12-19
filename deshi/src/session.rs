@@ -1597,6 +1597,68 @@ fn session_header_matches_cwd(path: &Path, expected_cwd: &str) -> bool {
     }
 }
 
+/// Opens `path` to be read only when it is a regular file under that very name: a link is not followed, a pipe put
+/// there holds nobody up, and what was opened is checked, not the name.
+pub fn open_regular_no_follow(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other(format!("{} is not a regular file", path.display())));
+    }
+    Ok(file)
+}
+
+/// The `cwd` that the first header of the session file names, read through [`open_regular_no_follow`].
+fn header_cwd_no_follow(path: &Path) -> std::io::Result<Option<String>> {
+    let mut reader = BufReader::new(open_regular_no_follow(path)?);
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        if reader.read_until(b'\n', &mut raw)? == 0 || raw.last() != Some(&b'\n') {
+            return Ok(None);
+        }
+        let entry = std::str::from_utf8(&raw).ok().and_then(|line| serde_json::from_str::<SessionEntry>(line).ok());
+        if let Some(SessionEntry::Header { cwd, .. }) = entry {
+            return Ok(Some(cwd));
+        }
+    }
+}
+
+/// The file of session `id` for the workspace `cwd`, found as `--session-id` finds one, without making anything:
+/// `<dir>/<id>.jsonl` in `session_dir` or the workspace's own folder, else, with no folder given, the same name in a
+/// legacy folder whose header names `cwd`. A link, anything but a regular file, or a name that cannot be looked at
+/// is an error, and then no legacy folder is tried. Ok(None) when there is no such file.
+pub fn existing_session_file(cwd: &Path, session_dir: Option<&Path>, id: &str) -> Result<Option<PathBuf>> {
+    let look = |path: &Path| -> Result<bool> {
+        match path.symlink_metadata() {
+            Ok(m) if m.is_file() => Ok(true),
+            Ok(_) => Err(anyhow!("{} is not a regular file", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(anyhow!("{}: {e}", path.display())),
+        }
+    };
+    let path = resolve_session_dir(cwd, session_dir)?.join(format!("{id}.jsonl"));
+    if look(&path)? {
+        return Ok(Some(path));
+    }
+    if session_dir.is_none() {
+        let cwd_str = cwd.display().to_string();
+        for legacy_dir in legacy_sessions_dirs(cwd)? {
+            let legacy_path = legacy_dir.join(format!("{id}.jsonl"));
+            if look(&legacy_path)? && header_cwd_no_follow(&legacy_path)?.as_deref() == Some(cwd_str.as_str()) {
+                return Ok(Some(legacy_path));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn resolve_session_dir(cwd: &Path, override_dir: Option<&Path>) -> Result<PathBuf> {
     match override_dir {
         Some(dir) => Ok(dir.to_path_buf()),

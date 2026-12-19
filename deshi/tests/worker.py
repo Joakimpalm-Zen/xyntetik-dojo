@@ -180,6 +180,37 @@ class Worker(unittest.TestCase):
         self.assertFalse([h for h in hooks if h['hook_event_name'] == 'RunnerTurn'])
         self.assertFalse([h for h in hooks if 'assignment_id' in h])
 
+    def changes(self, *args):
+        return subprocess.run([os.environ['DESHI_BIN'], 'changes', '--session-dir', str(self.root / 'sessions'), *args],
+                              cwd=self.root, env=self.env, text=True, capture_output=True, timeout=10)
+
+    def test_changes_lists_what_a_session_wrote_and_reads_nothing_else(self):
+        self.play(reply(calls=[call('write', path='notes/a.txt', content='first line\n')]), reply('Done'))
+        self.assertEqual(self.prompt('Write the note').returncode, 0)
+        # Project files that would stop a normal start: none of them is read.
+        (self.root / '.dojo').mkdir(exist_ok=True)
+        for name in ('deshi.json', 'mcp.json'):
+            (self.root / '.dojo' / name).write_text('{ not json')
+        made = sorted(p.name for p in (self.root / 'sessions').iterdir())
+        done = self.changes('--session-id', 'worker', '--json', '--diff')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        answer = json.loads(done.stdout)
+        self.assertEqual((answer['schema'], answer['session_id']), ('deshi.changes.v1', 'worker'))
+        self.assertEqual(answer['omitted'], {'unsafe_paths': 0, 'changes_over_limit': 0, 'diffs': 0})
+        [change] = answer['changes']
+        self.assertEqual((change['path'], change['kind'], change['tool'], change['undone'], change['after_bytes']),
+                         ('notes/a.txt', 'created', 'write', False, 11))
+        self.assertIn('+first line', change['diff'])
+        self.assertEqual(change['tool_call_id'], 'call0')
+        self.assertEqual(sorted(p.name for p in (self.root / 'sessions').iterdir()), made)
+        # Another session, none named, or another workspace: an error, never an empty list.
+        for args, code in ((('--session-id', 'other', '--json'), 'session_not_found'), (('--json',), 'usage'),
+                           (('--session-id', 'worker', '--json', '-C', str(self.root / 'notes')), 'workspace_mismatch')):
+            failed = self.changes(*args)
+            self.assertEqual((failed.returncode, json.loads(failed.stdout)['error']['code']), (1, code), args)
+        text = self.changes('--session-id', 'worker')
+        self.assertEqual((text.returncode, text.stdout), (0, 'created notes/a.txt\n'))
+
     def test_persistent_declarations(self):
         import shutil
         (self.root / 'sh').symlink_to(shutil.which('bash'))
