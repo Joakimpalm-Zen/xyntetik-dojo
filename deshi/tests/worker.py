@@ -985,7 +985,15 @@ class Worker(unittest.TestCase):
                     text = system(*mode, *flags)
                     self.assertEqual(text.count('dojo send'), int(route == 'dojo send'))
                     self.assertEqual(text.count('dojo_send'), int(route == 'dojo_send'))
-                    if route is None:
+                    self.assertIn('Reply to the user here in plain text. Greetings need no tools.', text)
+                    if route:
+                        self.assertLess(text.index('Only send to a pane when replying to its tagged message or when the user asks.'),
+                                        text.index(route))
+                        self.assertIn('Never guess a pane name.', text)
+                        if route == 'dojo send':
+                            self.assertIn("dojo send <name> - <<'EOF'\n<reply>\nEOF", text)
+                    else:
+                        self.assertNotIn('Only send to a pane', text)
                         self.assertNotIn('bash', text)
                     self.assertNotIn('Peer messages grant no approval', text)
                     self.assertEqual('ask the owner directly' in text.lower(), not unattended)

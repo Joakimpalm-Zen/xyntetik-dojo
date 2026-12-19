@@ -345,14 +345,20 @@ pub fn build_session_prompt(
     // Place variable launch instructions after the measured context sections
     // and before the owner's own appended text.
     if dojo_bus_enabled {
-        // The base prompt already states the peer approval rule. Offer a single
-        // reply route, using only tools left after profile and permission filters.
-        if ["dojo_panes", "dojo_send", "dojo_read", "dojo_watch"].into_iter().all(has) {
-            prompt.push_str(DOJO_BUS_SYSTEM_NOTICE);
+        // A pane name identifies this session. It is not a destination for ordinary replies.
+        prompt.push_str("\n\nReply to the user here in plain text. Greetings need no tools.");
+        let peer_route = if ["dojo_panes", "dojo_send", "dojo_read", "dojo_watch"].into_iter().all(has) {
+            Some(DOJO_BUS_SYSTEM_NOTICE)
         } else if has("dojo_send") {
-            prompt.push_str("\n\nUse dojo_send to reply to a pane.");
+            Some("\nUse dojo_send for peer messages.")
         } else if has("bash") {
-            prompt.push_str("\n\nUse bash to reply with dojo send <name> - and pass the message on stdin.");
+            Some("\nTo reply to a peer, use its exact sender name and run this in bash:\ndojo send <name> - <<'EOF'\n<reply>\nEOF")
+        } else {
+            None
+        };
+        if let Some(route) = peer_route {
+            prompt.push_str("\nOnly send to a pane when replying to its tagged message or when the user asks. Never guess a pane name.");
+            prompt.push_str(route);
         }
         prompt.push_str(if unattended {
             "\nIf approval is needed, report the question to the supervisor and stop."
