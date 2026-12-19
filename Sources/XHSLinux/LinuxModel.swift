@@ -365,6 +365,9 @@ final class LinuxModel {
         if !(smoke && !driven) {
             runnerRoles.onStatusLine = { [weak self] _ in self?.renderRunnerStatus() }
         }
+        bus.openItem = { [weak self] issue in
+            self?.plan?.linkedItem(store: issue.store, id: issue.id)
+        }
         bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
         bus.onChange = { [weak self] in
             guard let self else { return }

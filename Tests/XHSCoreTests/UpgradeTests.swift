@@ -56,6 +56,15 @@ import Testing
         #expect(asked.out.contains("![One dot]("), "\(asked.all)")
         #expect(try await run(new, "waiting").out.contains("T2"))
 
+        // A linked desktop can review this earlier plan even while another plan is open.
+        let bus = Bus()
+        let link = IssueLink(id: "T2", store: plan).assigned()
+        _ = bus.add(name: "worker", kind: .deshi, assignment: link.assignment)
+        let review = try #require(bus.deshiReview("worker", issue: link, target: nil))
+        let question = await bus.activityDetails(for: review, directory: root.path, diff: false)
+        #expect(question.contains("Which way?") && question.contains("This way") && question.contains("it is shorter"))
+        #expect(!question.contains("One dot") && !question.contains(plan))
+
         // It changes an item.
         let changed = try await run(new, "set", "T1", "body+=A line the newer build wrote.", "--as", "worker")
         #expect(changed.code == 0, "\(changed.all)")
@@ -67,6 +76,12 @@ import Testing
         #expect(seen.out.contains("A line the newer build wrote.") && seen.out.contains("claimed_by: worker"), "\(seen.all)")
         let released = try await run(old, "release", "T1", "--as", "worker")
         #expect(released.code == 0, "\(released.all)")
+        let answer = try await run(old, "set", "T2", "owner_decision=", "owner_options=", "--as", "worker")
+        #expect(answer.code == 0, "\(answer.all)")
+        let done = try await run(new, "set", "T2", "status=done", "evidence=test:example", "--as", "worker")
+        #expect(done.code == 0, "\(done.all)")
+        let completion = await bus.activityDetails(for: review, directory: root.path, diff: false)
+        #expect(completion.contains("done") && completion.contains("test:example") && !completion.contains("Which way?"))
         #expect(try await run(new, "check").code == 0)
     }
 

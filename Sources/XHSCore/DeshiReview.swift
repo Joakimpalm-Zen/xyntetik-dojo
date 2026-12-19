@@ -3,6 +3,7 @@ import Foundation
 /// A snapshot for the owner. Never included in a screen read, hook response or live file.
 public struct DeshiReview: Sendable {
     let pane: ObjectIdentifier
+    let issue: IssueLink?
     let name: String
     let session: String?
     public var hasSession: Bool { session != nil }
@@ -10,6 +11,7 @@ public struct DeshiReview: Sendable {
 
     init(pane: ObjectIdentifier, info: Bus.Info, issue: IssueLink?, target: RunnerRoles.Target?, tokens: [String]) {
         self.pane = pane
+        self.issue = issue?.valid == true ? issue : nil
         name = info.name
         session = info.deshiSession
         var rows = [info.name + "  ·  " + info.state.rawValue]

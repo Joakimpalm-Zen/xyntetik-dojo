@@ -22,10 +22,16 @@ var products: [Product] = []
 var targets: [Target] = [
     .target(
         name: "XHSCore",
-        dependencies: [.product(name: "SwiftTerm", package: "SwiftTerm"),
+        dependencies: [.product(name: "BockaCore", package: "bocka"),
+                       .product(name: "SwiftTerm", package: "SwiftTerm"),
                        .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux]))]
     ),
-    .testTarget(name: "XHSCoreTests", dependencies: ["XHSCore", .product(name: "SwiftTerm", package: "SwiftTerm")], swiftSettings: testSettings),
+    .testTarget(
+        name: "XHSCoreTests",
+        dependencies: ["XHSCore", .product(name: "BockaCore", package: "bocka"),
+                       .product(name: "SwiftTerm", package: "SwiftTerm")],
+        swiftSettings: testSettings
+    ),
 ]
 #if os(macOS)
 products.append(.executable(name: "XyntetikDojo", targets: ["XHSApp"]))

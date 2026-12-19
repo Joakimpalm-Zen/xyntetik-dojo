@@ -216,6 +216,10 @@ final class AppModel: NSObject, ObservableObject {
                 self.runnerStatusBusy = self.runnerRoles.statusActionBusy
             }
         }
+        bus.openItem = { [weak self] issue in
+            guard let plan = self?.plan else { return nil }
+            return BockaHost.linkedItem(plan, store: issue.store, id: issue.id)
+        }
         bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
         bus.onChange = { [weak self] in
             guard let self else { return }

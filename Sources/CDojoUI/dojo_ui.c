@@ -122,7 +122,7 @@ struct DojoPane {
     GtkWidget *note;
     GtkWidget *mark;
     GtkWidget *state_word;
-    GtkWidget *activity, *summary, *changes, *diffs;
+    GtkWidget *activity, *summary, *changes, *diffs, *review_title;
     GtkWidget *term;
     GtkWidget *tab;
     GtkWidget *tab_group;
@@ -1604,7 +1604,7 @@ static GtkWidget *activity_button(DojoPane *pane) {
     gtk_label_set_xalign(GTK_LABEL(pane->summary), 0);
     gtk_box_append(GTK_BOX(column), pane->summary);
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-    GtkWidget *title = gtk_label_new("Saved file changes");
+    GtkWidget *title = pane->review_title = gtk_label_new("Saved file changes");
     gtk_widget_add_css_class(title, "heading");
     gtk_widget_set_hexpand(title, TRUE);
     gtk_label_set_xalign(GTK_LABEL(title), 0);
@@ -1770,6 +1770,7 @@ static void on_issue_clicked(GtkButton *button, gpointer data) {
 }
 
 void dojo_pane_link(DojoPane *pane, const char *id) {
+    if (pane->review_title) gtk_label_set_text(GTK_LABEL(pane->review_title), "Task and changes");
     GtkWidget *button = gtk_button_new_with_label(id);
     gtk_widget_add_css_class(button, "dojo-issue");
     gtk_widget_set_tooltip_text(button, "Open this item in Bocka");

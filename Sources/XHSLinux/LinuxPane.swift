@@ -150,15 +150,12 @@ final class LinuxPane: PaneIO {
             dojo_pane_activity(ui, "", "Activity unavailable.", 0)
             return
         }
-        guard review.hasSession else {
-            dojo_pane_activity(ui, review.summary, "No saved session yet.", 0)
-            return
-        }
-        dojo_pane_activity(ui, review.summary, "Reading saved changes…", 1)
+        let available: Int32 = review.hasSession ? 1 : 0
+        dojo_pane_activity(ui, review.summary, "Reading activity…", available)
         reading = Task { [weak self] in
-            let result = await bus.changes(for: review, directory: directory, diff: diffs == 1)
+            let text = await bus.activityDetails(for: review, directory: directory, diff: diffs == 1)
             guard !Task.isCancelled, let ui = self?.ui else { return }
-            dojo_pane_activity(ui, review.summary, result.text, 1)
+            dojo_pane_activity(ui, review.summary, text, available)
         }
     }
 

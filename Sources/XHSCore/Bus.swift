@@ -1,3 +1,4 @@
+import BockaCore
 import Foundation
 #if canImport(Security)
 import Security
@@ -1428,15 +1429,45 @@ public final class Bus {
         return DeshiReview(pane: ObjectIdentifier(pane), info: info(pane), issue: issue, target: target, tokens: secretTokens)
     }
 
+    /// Match the exact plan and item in the desktop's open plan, or return nil.
+    public var openItem: ((IssueLink) -> LinkedItemLookup?)?
+
+    private func stillCurrent(_ review: DeshiReview) -> Bool {
+        guard !Task.isCancelled, let current = pane(named: review.name) else { return false }
+        return ObjectIdentifier(current) == review.pane && current.sessionId == review.session
+            && current.assignment == review.issue?.assignment
+    }
+
     public func changes(for review: DeshiReview, directory: String, diff: Bool) async -> DeshiChanges.Result {
-        func stillCurrent() -> Bool {
-            guard let current = pane(named: review.name) else { return false }
-            return ObjectIdentifier(current) == review.pane && current.sessionId == review.session
-        }
-        guard let session = review.session, stillCurrent() else { return .unavailable }
+        guard let session = review.session, stillCurrent(review) else { return .unavailable }
         let workspace = directory.isEmpty ? NSHomeDirectory() : directory
         let result = await DeshiChanges.lookup(workspace: workspace, session: session, diff: diff, tokens: secretTokens)
-        return stillCurrent() && !Task.isCancelled ? result : .unavailable
+        return stillCurrent(review) ? result : .unavailable
+    }
+
+    /// The plan and the history are independent. In particular a worker can have
+    /// a question or a claim before its first session is available.
+    public func activityDetails(for review: DeshiReview, directory: String, diff: Bool,
+                                read: @escaping @Sendable (IssueLink) async -> LinkedItemLookup = {
+                                    LinkedItemLookup.read(store: $0.store, id: $0.id)
+                                }) async -> String {
+        let stale = "Activity unavailable."
+        guard stillCurrent(review) else { return stale }
+        let history = review.hasSession ? await changes(for: review, directory: directory, diff: diff).text
+                                        : "No saved session yet."
+        guard stillCurrent(review) else { return stale }
+        guard let issue = review.issue else { return history }
+        let answer: LinkedItemLookup
+        if let current = openItem?(issue) {
+            answer = current
+        } else {
+            let fromFolder = await Task.detached(priority: .utility) { await read(issue) }.value
+            guard stillCurrent(review) else { return stale }
+            answer = openItem?(issue) ?? fromFolder
+        }
+        let tokens = secretTokens
+        let task = await Task.detached { issue.reviewText(answer, tokens: tokens) }.value
+        return stillCurrent(review) ? task + "\n\nSaved file changes\n" + history : stale
     }
 
     /// Every token of the bus's that a screen or a message may show: the panes', and the outside route's

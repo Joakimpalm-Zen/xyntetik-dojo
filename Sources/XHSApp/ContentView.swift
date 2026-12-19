@@ -762,7 +762,7 @@ private struct DeshiActivityButton: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(verbatim: form.summary).lineLimit(9)
                     HStack {
-                        Text("Saved file changes").bold()
+                        Text(item.issue == nil ? "Saved file changes" : "Task and changes").bold()
                         Spacer()
                         Toggle("Show diffs", isOn: $form.diffs).disabled(!form.hasSession)
                         Button("Refresh") { form.refresh += 1 }
@@ -787,10 +787,9 @@ private struct DeshiActivityButton: View {
                     }
                     form.summary = review.summary
                     form.hasSession = review.hasSession
-                    guard review.hasSession else { form.changes = "No saved session yet."; return }
-                    form.changes = "Reading saved changes…"
-                    let result = await bus.changes(for: review, directory: item.directory, diff: form.diffs)
-                    if !Task.isCancelled { form.changes = result.text }
+                    form.changes = "Reading activity…"
+                    let text = await bus.activityDetails(for: review, directory: item.directory, diff: form.diffs)
+                    if !Task.isCancelled { form.changes = text }
                 }
                 .onDisappear {
                     form.diffs = false
