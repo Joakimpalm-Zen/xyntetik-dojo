@@ -219,11 +219,13 @@ import Testing
         defer { server.stop() }
         let port = try #require(server.port)
 
-        let turn = try await SuitePrograms.run(deshi, ["--url", "http://127.0.0.1:\(modelPort)/v1", "--model", "test", "--no-session",
+        let session = UUID().uuidString.lowercased()
+        let work = root.appendingPathComponent("work")
+        let turn = try await SuitePrograms.run(deshi, ["--url", "http://127.0.0.1:\(modelPort)/v1", "--model", "test", "--session-id", session,
                                   "--permission-mode", "accept-edits", "-p", "Write the result."],
                                  ["PATH": path, "HOME": root.path, "DOJO_TOKEN": token, "DOJO_PORT": String(port), "DOJO_PANE": "agent",
                                   "DOJO_ASSIGNMENT": assignment.uuidString.lowercased(), "DOJO_RUNNER_ROLE": "primary"],
-                                 in: root.appendingPathComponent("work"))
+                                 in: work)
         #expect(turn.code == 0, "\(turn.all)")
         #expect(turn.out.contains("Done."), "\(turn.all)")
 
@@ -253,8 +255,34 @@ import Testing
         #expect(activity.status == .changed)
         #expect(activity.changedPaths == ["result.txt"])
         #expect(activity.stop == .turnEnded)
-        // The session started and the turn ended: the pane is idle, and no longer starting.
         #expect(bus.info("agent")?.state == .idle)
+        let saved = try #require(bus.sessionId("agent"))
+        #expect(saved == session)
+        #expect(turns.allSatisfy { $0.session_id == saved })
+
+        // Another edit on disk must not change the review of the worker's saved turn.
+        let result = work.appendingPathComponent("result.txt")
+        try Data("later".utf8).write(to: result)
+        let before = try Data(contentsOf: model.requests)
+        for diff in [false, true] {
+            let answer = await DeshiChanges.load(program: URL(fileURLWithPath: deshi), workspace: work.path,
+                                                 session: saved, diff: diff, tokens: [token], environment: ["HOME": root.path])
+            guard case .history(let history) = answer else {
+                Issue.record("The recorded change could not be read")
+                return
+            }
+            #expect(history.files.map(\.path) == activity.changedPaths)
+            let file = try #require(history.files.first)
+            #expect(file.kind == .created && file.afterBytes == 5 && !file.undone)
+            if diff {
+                let text = try #require(file.diff)
+                #expect(text.contains("+ready") && !text.contains("later"))
+            } else {
+                #expect(file.diff == nil)
+            }
+        }
+        #expect(try Data(contentsOf: model.requests) == before)
+        #expect(try String(contentsOf: result, encoding: .utf8) == "later")
     }
 
     /// 5. The hook script, called as each harness calls it. A harness hands the tool script one event
