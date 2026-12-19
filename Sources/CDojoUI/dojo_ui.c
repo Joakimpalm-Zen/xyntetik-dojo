@@ -254,6 +254,8 @@ static const char *STYLE =
     ".dojo-pane.prompt { border-color: @dojo_alert; outline: 2px solid @dojo_alert; outline-offset: -2px; }"
     ".dojo-header { padding: 7px 12px; background: @dojo_panel; border-bottom: 1px solid @dojo_line; }"
     ".dojo-header button { min-height: 0; min-width: 0; padding: 1px 3px; color: @dojo_muted; }"
+    ".dojo-header button.dojo-quiet { padding: 0 6px; border: none; box-shadow: inset 0 0 0 1px @dojo_line; }"
+    ".dojo-header button.dojo-quiet:hover { background: @dojo_tint; }"
     ".dojo-name { font-weight: bold; color: @dojo_ink; }"
     ".dojo-name-entry { font-family: monospace; min-height: 0; padding: 0 6px; }"
     ".dojo-words { color: @dojo_muted; }"

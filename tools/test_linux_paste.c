@@ -39,8 +39,15 @@ static void check_reopen(DojoApp *app) {
     g_assert_true(gtk_widget_get_parent(pane->reopen) == pane->header);
     g_assert_false(gtk_widget_get_visible(pane->reopen));
     g_strlcpy(pane->state, "exited", sizeof pane->state);
+    dojo_pane_set_header(pane, "remote", "", "", "exited", "exited", 0, 0);
+    int hiddenHeight, shownHeight;
+    gtk_widget_measure(pane->header, GTK_ORIENTATION_VERTICAL, -1, NULL, &hiddenHeight, NULL, NULL);
     dojo_pane_set_header(pane, "remote", "", "", "exited", "exited", 0, 1);
     g_assert_true(gtk_widget_get_visible(pane->reopen));
+    // A taller header takes space from the last terminal row on disconnect.
+    gtk_widget_measure(pane->header, GTK_ORIENTATION_VERTICAL, -1, NULL, &shownHeight, NULL, NULL);
+    g_test_message("Reopen header height %d hidden, %d shown", hiddenHeight, shownHeight);
+    g_assert_cmpint(shownHeight, ==, hiddenHeight);
     g_signal_emit_by_name(pane->reopen, "clicked");
     g_assert_cmpint(clicks, ==, 1);
     dojo_pane_set_header(pane, "remote", "", "", "exited", "exited", 0, 0);
@@ -54,7 +61,15 @@ int main(int argc, char **argv) {
     g_assert_cmpstr(g_getenv("DOJO_TEST_DISPLAY"), ==, "private");
     gtk_init();
     DojoApp app = { .font_points = 12, .panes = g_ptr_array_new() };
-    check_reopen(&app);
+    app.style = gtk_css_provider_new();
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(app.style),
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    for (app.preference = 1; app.preference <= 2; ++app.preference) {
+        apply_appearance(&app);
+        check_reopen(&app);
+    }
+    gtk_style_context_remove_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(app.style));
+    g_object_unref(app.style);
     GString *seen = g_string_new(NULL);
     DojoPane pane = { .app = &app, .live = TRUE, .cb = { .ctx = seen, .input = collect } };
     GtkWidget *window = gtk_window_new();
