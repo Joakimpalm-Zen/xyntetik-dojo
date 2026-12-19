@@ -176,6 +176,32 @@ static const struct { const char *role, *light, *dark; } colors[] = {
     { "blue", "#325BC0", "#93B9FF" },
 };
 
+// GTK resolves these names in the embedded plan as the host appearance changes.
+static const char *PLAN_PALETTE =
+    "@define-color bocka_canvas @dojo_panel;"
+    "@define-color bocka_panel @dojo_panel;"
+    "@define-color bocka_inset @dojo_inset;"
+    "@define-color bocka_ink @dojo_ink;"
+    "@define-color bocka_muted @dojo_muted;"
+    "@define-color bocka_rule @dojo_rule;"
+    "@define-color bocka_edge @dojo_line;"
+    "@define-color bocka_line @dojo_line;"
+    "@define-color bocka_accent @dojo_accent;"
+    "@define-color bocka_brand @dojo_accent;"
+    "@define-color bocka_mark @dojo_accent;"
+    "@define-color bocka_hover @dojo_hover;"
+    "@define-color bocka_blue @dojo_blue;"
+    "@define-color bocka_warning @dojo_warning;"
+    "@define-color bocka_claimed @dojo_tint;"
+    "@define-color bocka_owner alpha(@dojo_blue,0.12);"
+    "@define-color bocka_held alpha(@dojo_alert,0.23);"
+    "@define-color bocka_blocked alpha(@dojo_warning,0.14);"
+    "@define-color bocka_field @dojo_inset;"
+    "@define-color bocka_entry @dojo_inset;"
+    "@define-color bocka_solid @dojo_solid;"
+    "@define-color bocka_sidebar @dojo_inset;"
+    "@define-color bocka_highlight @dojo_bg;";
+
 static const char *STYLE =
     "window.dojo { background: @dojo_bg; color: @dojo_ink; }"
     "window.dojo headerbar { background: @dojo_bg; color: @dojo_ink; border: none; box-shadow: none; min-height: 36px; }"
@@ -2890,6 +2916,7 @@ static void apply_appearance(DojoApp *app) {
         g_string_append_printf(css, "@define-color dojo_%s %s;\n", colors[i].role,
                                app->dark ? colors[i].dark : colors[i].light);
     }
+    g_string_append(css, PLAN_PALETTE);
     g_string_append(css, STYLE);
     gtk_css_provider_load_from_string(app->style, css->str);
     g_string_free(css, TRUE);
