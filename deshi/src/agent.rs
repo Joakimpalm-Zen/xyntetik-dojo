@@ -419,7 +419,8 @@ impl Agent {
         // Dojo names the Bocka assignment it started this pane for in the environment only.
         let dojo = DojoBus::new(cli.dojo_token.clone(), cli.dojo_port)
             .with_assignment(std::env::var("DOJO_ASSIGNMENT").ok().as_deref())
-            .with_runner_role(std::env::var("DOJO_RUNNER_ROLE").ok().as_deref());
+            .with_runner_role(std::env::var("DOJO_RUNNER_ROLE").ok().as_deref())
+            .as_tool_child(std::env::var_os(crate::jobs::CHILD_MARK).is_some_and(|v| v == "1"));
         let hooks = HooksConfig::load_with_trust(&cwd, cli.hooks_config.as_deref(), project_trusted);
         for w in &hooks.warnings {
             eprintln!("{} {w}", theme.yellow("warn:"));

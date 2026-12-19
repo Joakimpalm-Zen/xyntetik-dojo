@@ -166,6 +166,8 @@ pub struct DojoBus {
     ids: Arc<dyn Fn() -> String + Send + Sync>,
     /// Dojo bound this pane to a local Runner role, so its requests are reported (`RunnerTurn`).
     turn_reports: bool,
+    /// This Deshi was started by a tool of another one: it posts no hooks, and the bus operations stay.
+    child: bool,
 }
 
 impl std::fmt::Debug for DojoBus {
@@ -203,7 +205,15 @@ impl DojoBus {
             run: Arc::new(Mutex::new(None)),
             ids: Arc::new(|| uuid::Uuid::new_v4().to_string()),
             turn_reports: false,
+            child: false,
         }
+    }
+
+    /// A Deshi that a tool of another one started (`DOJO_DESHI_CHILD=1`) shares that pane's token. Its own session,
+    /// runs and turns are not the pane's, so it posts no hooks at all. `dojo_send` and the other bus tools still work.
+    pub fn as_tool_child(mut self, child: bool) -> Self {
+        self.child = child;
+        self
     }
 
     /// Report each model request (`RunnerTurn`) when `DOJO_RUNNER_ROLE` binds this pane to a local Runner role, as
@@ -215,7 +225,7 @@ impl DojoBus {
 
     /// A model request is sent: its first report, and what its end needs. None when nothing is reported.
     pub fn turn_started(&self, request_id: &str, session_id: &str) -> Option<OpenTurn> {
-        if !self.turn_reports || self.token.is_none() {
+        if !self.turn_reports || self.token.is_none() || self.child {
             return None;
         }
         let open = OpenTurn::new(request_id, self.current_run(), session_id)?;
@@ -277,7 +287,7 @@ impl DojoBus {
     }
 
     fn enqueue_hook(&self, event: &str, extra: Value, ack: Option<oneshot::Sender<bool>>) -> bool {
-        let Some(token) = self.token.clone() else {
+        let Some(token) = self.token.clone().filter(|_| !self.child) else {
             return false;
         };
         let mut guard = self.hook_tx.lock().unwrap_or_else(|e| e.into_inner());
@@ -896,5 +906,20 @@ mod tests {
         }
         // Nor one without a bus to tell.
         assert!(DojoBus::new(None, 1).with_runner_role(Some("primary")).turn_started("dojo-1", SESSION).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_deshi_started_by_a_tool_posts_no_hooks_and_keeps_the_bus_tools() {
+        let (port, server) = taken(1).await;
+        let bus = DojoBus::new(Some("tok".into()), port).with_runner_role(Some("primary")).as_tool_child(true);
+        bus.session_start("example-model", SESSION, PermissionMode::Auto, false);
+        bus.agent_running(SESSION, "p", PermissionMode::Auto);
+        assert!(bus.turn_started("dojo-1", SESSION).is_none());
+        assert!(!bus.report_sync("Stop", json!({})).await);
+        // The one request the server takes is the bus operation.
+        let _ = bus.list_panes().await;
+        let sent = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].get("hook_event_name").is_none(), "{:?}", sent[0]);
     }
 }

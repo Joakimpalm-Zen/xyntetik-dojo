@@ -171,6 +171,32 @@ class Worker(unittest.TestCase):
         self.assertNotIn('secret text', json.dumps(hooks))
         self.assertNotIn('free text', json.dumps(hooks))
 
+    def test_a_tool_child_keeps_the_pane_token_and_a_nested_deshi_posts_no_hooks(self):
+        token, assignment = 'pane-token', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        port, hooks = self.bus(token)
+        self.env.update(DOJO_TOKEN=token, DOJO_PORT=str(port), DOJO_PANE='deshi-1', DOJO_ASSIGNMENT=assignment,
+                        DOJO_RUNNER_ROLE='primary', BOCKA_ITEM='T1')
+        url = f'http://127.0.0.1:{self.server.server_port}/v1'
+        nested = (f'"{os.environ["DESHI_BIN"]}" --url {url} --no-pin-context --no-memory --no-skills --no-mcp '
+                  "--no-session --mode json -p 'Say done.' >/dev/null; ")
+        show = 'printf "child=%s token=%s item=%s assignment=%s role=%s" "$DOJO_DESHI_CHILD" "${DOJO_TOKEN:+set}" ' \
+               '"$BOCKA_ITEM" "${DOJO_ASSIGNMENT-unset}" "${DOJO_RUNNER_ROLE-unset}"'
+        self.play(reply(calls=[call('bash', command=nested + show)]), reply('Nested done'), reply('Done'))
+        result = self.prompt('Run it')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The command saw the pane's token and plan item, the mark, and neither the assignment nor the role.
+        output = next(m['content'] for m in self.requests[-1]['messages'] if m['role'] == 'tool')
+        self.assertIn('child=1 token=set item=T1 assignment=unset role=unset', output)
+        # Only the pane's own Deshi posted: one session, one ordered stream, its own two requests.
+        self.assertEqual([h['hook_event_name'] for h in hooks].count('SessionStart'), 1)
+        self.assertEqual([h['seq'] for h in hooks], list(range(1, len(hooks) + 1)))
+        self.assertTrue(all(h.get('assignment_id') == assignment for h in hooks))
+        # The nested Deshi did run: it made the second of the three model requests, which no hook names.
+        sent = [i for i in self.server.request_ids if i and i.startswith('dojo-')]
+        self.assertEqual(len(sent), 3, sent)
+        turns = [h['turn']['request_id'] for h in hooks if h['hook_event_name'] == 'RunnerTurn']
+        self.assertEqual(sorted(set(turns)), sorted([sent[0], sent[2]]), turns)
+
     def test_an_ordinary_pane_sends_no_turn_reports_or_assignment(self):
         port, hooks = self.bus('pane-token')
         self.env.update(DOJO_TOKEN='pane-token', DOJO_PORT=str(port), DOJO_ASSIGNMENT='not-a-uuid')

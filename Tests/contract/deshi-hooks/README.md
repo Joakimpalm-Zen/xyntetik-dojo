@@ -53,6 +53,11 @@ and is there only when it is above 0.
 No hook carries a command, tool arguments, file content or a secret. `prompt` in `UserPromptSubmit` and `question` in
 `Notification` are as before.
 
+**Commands that Deshi's tools run** (`bash`, the persistent shell, background jobs, goal checks and hooks) keep the
+pane's `DOJO_TOKEN`, `DOJO_PORT`, `DOJO_PANE` and `BOCKA_*`, so the `dojo` command and Bocka work there. They get
+`DOJO_DESHI_CHILD=1` and lose `DOJO_ASSIGNMENT` and `DOJO_RUNNER_ROLE`. A Deshi started there posts no hooks at all,
+so the pane's hooks come from its own Deshi only. Its bus tools, such as `dojo_send`, still work.
+
 ## RunnerTurn
 
 One model request, for Dojo's Runner controller, in the form the Pi extension sends (`tools/dojo-pi.ts`). Deshi sends

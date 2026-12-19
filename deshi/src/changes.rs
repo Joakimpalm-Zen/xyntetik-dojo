@@ -14,8 +14,10 @@ use std::path::Path;
 pub const SCHEMA: &str = "deshi.changes.v1";
 /// Most of one diff, as JSON text with its escaping.
 pub const MAX_DIFF_BYTES: usize = 16 * 1024;
-/// Most of the whole answer, as JSON text with its escaping.
+/// Most of the whole answer as it is printed: the JSON text with its escaping and the newline after it.
 pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
+/// What the JSON itself may take of it.
+const JSON_BUDGET: usize = MAX_OUTPUT_BYTES - 1;
 /// Largest side of a change, in bytes and in lines, that a diff is made of. A larger one is not diffed at all.
 pub const MAX_DIFF_INPUT_BYTES: usize = 128 * 1024;
 pub const MAX_DIFF_INPUT_LINES: usize = 4000;
@@ -244,14 +246,14 @@ pub fn report(ask: &Ask) -> Result<Value, Failure> {
             continue;
         };
         let mut entry = change(cp, path, &found, ask.diff, &mut diffs);
-        if used + size(&entry) + 1 > MAX_OUTPUT_BYTES
+        if used + size(&entry) + 1 > JSON_BUDGET
             && let Some(map) = entry.as_object_mut()
             && map.remove("diff").is_some()
         {
             map.insert("diff_omitted".into(), json!("output_limit"));
             diffs += 1;
         }
-        if used + size(&entry) + 1 > MAX_OUTPUT_BYTES {
+        if used + size(&entry) + 1 > JSON_BUDGET {
             let left = found.checkpoints[at..].iter();
             over_limit = left.filter(|c| crate::dojo::relative_to(ask.cwd, &ask.cwd.join(&c.path)).is_some()).count();
             unsafe_paths += found.checkpoints.len() - at - over_limit;
@@ -446,6 +448,8 @@ mod tests {
         }
         let v = report(&s.ask(true)).unwrap();
         assert!(v.to_string().len() <= MAX_OUTPUT_BYTES, "{}", v.to_string().len());
+        let (printed, _, _) = run(&s.ask(true), true);
+        assert!(printed.len() <= MAX_OUTPUT_BYTES, "{}", printed.len());
         let c = v["changes"].as_array().unwrap();
         assert_eq!(c[0]["diff_omitted"], json!("too_large"));
         assert!(c.iter().filter_map(|c| c["diff"].as_str()).all(|d| serde_json::to_string(d).unwrap().len() <= MAX_DIFF_BYTES));
@@ -465,6 +469,9 @@ mod tests {
         let v = report(&s.ask(false)).unwrap();
         let text = v.to_string();
         assert!(text.len() <= MAX_OUTPUT_BYTES, "{}", text.len());
+        // As printed, with its newline, within what Dojo reads.
+        let (printed, _, code) = run(&s.ask(false), true);
+        assert!(code == 0 && printed.len() <= MAX_OUTPUT_BYTES, "{}", printed.len());
         let shown = v["changes"].as_array().unwrap().len() as u64;
         let over = v["omitted"]["changes_over_limit"].as_u64().unwrap();
         assert!(over > 0 && shown + over == 1400, "{shown} + {over}");
