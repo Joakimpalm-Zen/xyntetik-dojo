@@ -811,9 +811,8 @@ pub fn print_banner(theme: Theme, info: &BannerInfo<'_>) {
 // Keep it in the session and model input, and show it only once on screen.
 fn expanded_body<'a>(name: &str, summary: &str, output: &'a str) -> &'a str {
     if name == "bash" && summary.starts_with("exit ") {
-        if let Some((line, rest)) = output.split_once('\n') {
-            if line == summary { return rest; }
-        }
+        let (line, rest) = output.split_once('\n').unwrap_or((output, ""));
+        if line == summary { return rest; }
     }
     output
 }
@@ -1652,6 +1651,7 @@ mod tests {
         assert_eq!(expanded_body("bash", "exit 0", captured), "exit 0\nhello");
         assert_eq!(expanded_body("bash", "exit 1", captured), captured);
         assert_eq!(expanded_body("read", "exit 0", captured), captured);
+        assert_eq!(expanded_body("bash", "exit 0", "exit 0"), "");
         assert_eq!(expanded_body("bash", "exit 0", "hello"), "hello");
     }
 
