@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import XHSApp
+@testable import XHSCore
 
 /// D39, an outside read: the app ran "dojo install" on its main thread before it started the bus, and the
 /// install runs `agy plugin install`, which it waits up to 60 seconds for. With an agy that did not answer,
