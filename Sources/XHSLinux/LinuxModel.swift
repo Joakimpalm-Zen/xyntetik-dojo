@@ -652,6 +652,7 @@ final class LinuxModel {
             } ?? NSNull(),
             "panes": items.count,
             "live": livePanes,
+            "started": items.filter { $0.pane.processID > 0 }.count,
             "problem": problem,
             "windows": Int(dojo_app_test_windows()),
             "unsavedInThePlan": plan?.unsavedEdits ?? "",
@@ -1069,7 +1070,7 @@ final class LinuxModel {
         showSaved()
         refreshHeaders()
         // After the window has laid the pane out, so the program starts on a terminal of the pane's own size.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak pane] in
+        pane.whenSized { [weak self, weak pane] in
             guard let self, let pane else { return }
             Task { await self.launch(pane, token: token, reopened: reopened) }
         }

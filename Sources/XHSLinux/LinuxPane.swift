@@ -255,11 +255,27 @@ final class LinuxPane: PaneIO {
         return winsize(ws_row: UInt16(size.rows), ws_col: UInt16(size.columns), ws_xpixel: 0, ws_ypixel: 0)
     }
 
+    private var pendingLaunch: (() -> Void)?
+
+    /// VTE reports its first allocation before the next owner keystroke in
+    /// most windows. A hidden tab may never be allocated, so keep a fallback.
+    func whenSized(_ launch: @escaping () -> Void) {
+        pendingLaunch = launch
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.launchOnce() }
+    }
+
+    private func launchOnce() {
+        let launch = pendingLaunch
+        pendingLaunch = nil
+        launch?()
+    }
+
     private func resized(columns: Int, rows: Int) {
         guard columns > 0, rows > 0 else { return }
         screen.resize(columns: columns, rows: rows)
         var size = windowSize()
         _ = process.updateWindowSize(&size)
+        launchOnce()
     }
 
     /// The owner's keys, and the terminal's own answers to the program's queries.
