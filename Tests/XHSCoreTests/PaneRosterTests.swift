@@ -137,7 +137,8 @@ extension PaneRosterTests {
                 bus.setState("worker", .exited)
                 #expect(!roster.canReconnect("worker"))
                 bus.setSession("worker", "resume-me")
-                #expect(roster.canReconnect("worker") == (kind.isAgent && !host.isEmpty))
+                let resumable = [HarnessKind.claude, .codex, .deshi, .agy].contains(kind)
+                #expect(roster.canReconnect("worker") == (resumable && !host.isEmpty), "\(kind)")
                 bus.setState("worker", .starting)
                 #expect(!roster.canReconnect("worker"))
             }

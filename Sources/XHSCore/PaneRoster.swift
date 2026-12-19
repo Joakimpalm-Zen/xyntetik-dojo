@@ -183,7 +183,9 @@ extension PaneRoster {
 
     public func canReconnect(_ name: String) -> Bool {
         guard let info = bus.info(name) else { return false }
-        return info.state == .exited && info.kind.isAgent && !info.host.isEmpty && bus.sessionId(name) != nil
+        // Remote pi starts fresh even if an extension reported a session ID.
+        guard info.kind.isAgent, info.kind != .pi else { return false }
+        return info.state == .exited && !info.host.isEmpty && bus.sessionId(name) != nil
     }
 
     public func reconnect(_ item: some RestorablePane, replace: (SavedPane) -> String?) -> String? {

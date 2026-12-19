@@ -96,7 +96,7 @@ A Windows host with OpenSSH Server and MSYS2 at `C:\msys64` works the same way. 
 
 Claude Code and Codex both run on a Windows host and reach the bus through the tunnel. agy does not, yet: it runs its hooks and status line with cmd.exe, so `dojo install` installs no plugin there. Codex's config hooks call `python3 "$HOME/.dojo/dojo-mcp.py" hook`, which finds the working `python3` in `~/.dojo/bin`.
 
-Each remote pane has its own forward to the bus, on a free port of its host, so closing one leaves the others connected. A keepalive shows a dropped connection within 90 seconds: the pane exits, and if its harness had a session its header has a Reopen button.
+Each remote pane has its own forward to the bus, on a free port of its host, so closing one leaves the others connected. A keepalive detects a dropped connection within 90 seconds. When the pane exits, choose **Reopen** in its header to reconnect and resume the conversation. The button appears only for remote agents with a resumable session. Remote pi starts fresh, so use **New pane** for it.
 
 <a id="how-harnesses-talk"></a>
 ## How harnesses talk
