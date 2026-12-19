@@ -228,14 +228,29 @@ class Worker(unittest.TestCase):
     def pane(self, token='pane-token'):
         """A Deshi pane in a terminal with the bus stand-in. Gives the bus hooks, a function that reads the terminal
         until a marker shows up `count` times, and one that types a key until the prompt echoes its answer."""
+        port, hooks = self.bus(token)
+        self.env.update(DOJO_TOKEN=token, DOJO_PORT=str(port), DOJO_PANE='deshi-1')
+        master, _, until = self.open_terminal(['--permission-mode', 'manual', 'start'])
+
+        def press(key, echo, count=1):
+            # A prompt drops keys typed before it reads them, so the key is typed again until it is answered.
+            for _ in range(40):
+                os.write(master, key)
+                try:
+                    return until(echo, count, timeout=.25)
+                except AssertionError:
+                    pass
+            until(echo, count)
+
+        return hooks, until, press
+
+    def open_terminal(self, args):
         import pty
         import select
         import time
 
-        port, hooks = self.bus(token)
-        self.env.update(DOJO_TOKEN=token, DOJO_PORT=str(port), DOJO_PANE='deshi-1')
         master, slave = pty.openpty()
-        proc = subprocess.Popen(self.cmd + ['--permission-mode', 'manual', 'start'], cwd=self.root, env=self.env,
+        proc = subprocess.Popen(self.cmd + args, cwd=self.root, env=self.env,
                                 stdin=slave, stdout=slave, stderr=slave)
         os.close(slave)
         data = bytearray()
@@ -258,17 +273,46 @@ class Worker(unittest.TestCase):
             self.assertGreaterEqual(data.count(marker), count, bytes(data[-800:]))
             return data
 
-        def press(key, echo, count=1):
-            # A prompt drops keys typed before it reads them, so the key is typed again until it is answered.
-            for _ in range(40):
-                os.write(master, key)
-                try:
-                    return until(echo, count, timeout=.25)
-                except AssertionError:
-                    pass
-            until(echo, count)
+        return master, proc, until
 
-        return hooks, until, press
+    def test_composer_survives_resize_and_keeps_a_live_draft(self):
+        import fcntl
+        import signal
+        import struct
+        import termios
+
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80')
+        self.env.update(DOJO_TOKEN='local-test', DOJO_PORT=str(self.server.server_port), DOJO_PANE='worker')
+        ready = threading.Event()
+        release = threading.Event()
+
+        def respond(body):
+            ready.set()
+            release.wait(5)
+            return reply('RESULT')
+
+        self.server.respond = respond
+        master, proc, until = self.open_terminal(['start'])
+        self.addCleanup(release.set)
+        self.assertTrue(ready.wait(5))
+        os.write(master, b'draft')
+
+        def resize(rows, cols):
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+            proc.send_signal(signal.SIGWINCH)
+            data = until(f'\x1b[1;{rows - 4}r'.encode(), timeout=3)
+            self.assertIn(b'\x1b[J', data)
+            self.assertIn(f'\x1b[{rows - 2};1H'.encode(), until(b'draft'))
+
+        until(b'draft').clear()
+        resize(34, 110)
+        release.set()
+        until(b'RESULT')
+        until(b'\x1b[?2004h').clear()
+        resize(20, 72)
+        os.write(master, b'\x03')
+        until(b'\x1b[?2004l')
 
     def wait_for(self, check, timeout=5):
         import time

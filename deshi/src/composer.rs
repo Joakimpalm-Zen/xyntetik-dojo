@@ -559,19 +559,123 @@ fn open_in_editor_in(editor_cmd: &str, initial_text: &str, temp_dir: &Path) -> R
     Ok(edited.trim_end_matches(&['\r', '\n'][..]).to_string())
 }
 
-/// Manages a pinned 4-row Claude-style composer + statusline dock at the bottom of the
-/// terminal while all chat output scrolls above it via DECSTBM (`\x1b[1;<H-4>r`).
-/// Native terminal scrollback and `dojo read` stay intact (no alternate screen).
-pub struct PinnedComposer {
+/// The same layout paints the idle prompt and the live draft during a turn.
+#[derive(Clone)]
+struct Dock {
     theme: Theme,
-    enabled: bool,
     rows: usize,
     cols: usize,
     statusline: String,
     task_lines: Vec<String>,
+}
+
+/// Keep native scrollback above the input field without using an alternate screen.
+pub struct PinnedComposer {
+    enabled: bool,
+    dock: Dock,
     buffer: LineBuffer,
     keybindings: Keybindings,
     cwd: PathBuf,
+}
+
+impl Dock {
+    fn dock_top_row(&self) -> usize {
+        self.rows.saturating_sub(3)
+    }
+
+    fn input_row(&self) -> usize {
+        self.rows.saturating_sub(2)
+    }
+
+    fn dock_bottom_row(&self) -> usize {
+        self.rows.saturating_sub(1)
+    }
+
+    fn status_row(&self) -> usize {
+        self.rows
+    }
+
+    fn task_panel_rows(&self) -> usize {
+        if self.rows < 12 {
+            0
+        } else {
+            self.task_lines.len().min(4)
+        }
+    }
+
+    fn scroll_bottom(&self) -> usize {
+        self.rows
+            .saturating_sub(4 + self.task_panel_rows())
+            .max(1)
+    }
+
+    /// Reflow can move the old dock anywhere below the chat cursor. Clear from
+    /// that cursor, then scroll just enough to reserve the new rows. IND keeps
+    /// the column intact even in the middle of a streamed line.
+    fn reserve(&self) {
+        print!("\x1b7\x1b[r\x1b8\x1b[J");
+        if self.rows >= 8 {
+            let room = 4 + self.task_panel_rows();
+            print!("{}\x1b[{room}A\x1b7\x1b[1;{}r\x1b8", "\x1bD".repeat(room), self.scroll_bottom());
+        }
+        let _ = io::stdout().flush();
+    }
+
+    /// Draws the 4-row bottom dock (top rule, input row, bottom rule, statusline) while
+    /// preserving the chat viewport cursor position via DECSC/DECRC (`\x1b7` / `\x1b8`).
+    fn draw(&self, buffer: &LineBuffer, busy: bool) {
+        if self.rows < 8 {
+            return;
+        }
+        let w = self.cols.saturating_sub(1);
+        let rule = self.theme.dim_blue(&"─".repeat(w));
+        let fitted_status = truncate_ansi(&self.statusline, w);
+        let input_preview = if busy && buffer.is_empty() {
+            format!(
+                "{} {}",
+                self.theme.magenta("●"),
+                self.theme.dim("working… (Ctrl+C to cancel)")
+            )
+        } else {
+            let (vis, _) = buffer.visible_slice(w.saturating_sub(3));
+            format!("{} {vis}", self.theme.blue("❯"))
+        };
+        let panel_rows = self.task_panel_rows();
+        let panel_start = self.dock_top_row().saturating_sub(panel_rows);
+        print!("\x1b7");
+        for (i, line) in self.task_lines.iter().take(panel_rows).enumerate() {
+            let row = panel_start + i;
+            let fitted = truncate_ansi(line, w);
+            print!("\x1b[{row};1H\x1b[2K{fitted}");
+        }
+        print!(
+            "\x1b[{};1H\x1b[2K{}\
+             \x1b[{};1H\x1b[2K{}\
+             \x1b[{};1H\x1b[2K{}\
+             \x1b[{};1H\x1b[2K{}\
+             \x1b8",
+            self.dock_top_row(),
+            rule,
+            self.input_row(),
+            truncate_ansi(&input_preview, w),
+            self.dock_bottom_row(),
+            rule,
+            self.status_row(),
+            fitted_status,
+        );
+        let _ = io::stdout().flush();
+    }
+
+    fn resized(&mut self) -> bool {
+        #[cfg(unix)]
+        let resized = RESIZED.swap(false, Ordering::SeqCst);
+        #[cfg(not(unix))]
+        let resized = false;
+        let size = terminal_size();
+        let changed = resized || size != (self.rows, self.cols);
+        (self.rows, self.cols) = size;
+        changed
+    }
 }
 
 impl PinnedComposer {
@@ -583,12 +687,8 @@ impl PinnedComposer {
         let enabled = stdin_is_tty() && stdout_is_tty() && theme.color;
         let (rows, cols) = terminal_size();
         let mut this = Self {
-            theme,
             enabled: enabled && rows >= 8,
-            rows,
-            cols,
-            statusline: String::new(),
-            task_lines: Vec::new(),
+            dock: Dock { theme, rows, cols, statusline: String::new(), task_lines: Vec::new() },
             buffer: LineBuffer::new(),
             keybindings,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -618,7 +718,7 @@ impl PinnedComposer {
     /// Temporarily releases the pinned scroll region while an external full-screen `$EDITOR` runs.
     pub fn suspend_for_external(&self) {
         if self.enabled {
-            print!("\x1b[r\x1b[{};1H\n", self.rows);
+            print!("\x1b[r\x1b[{};1H\n", self.dock.rows);
             let _ = io::stdout().flush();
         }
     }
@@ -626,9 +726,6 @@ impl PinnedComposer {
     /// Re-initializes the pinned scroll region after an external `$EDITOR` exits.
     pub fn resume_after_external(&mut self) {
         if self.enabled {
-            let (r, c) = terminal_size();
-            self.rows = r;
-            self.cols = c;
             self.init_viewport();
         }
     }
@@ -652,7 +749,7 @@ impl PinnedComposer {
             }
             self.buffer.clear();
         }
-        let theme = self.theme;
+        let mut dock = self.dock.clone();
         let keybindings = self.keybindings.clone();
         let stop_bg = stop.clone();
         let pause_bg = pause.clone();
@@ -687,17 +784,20 @@ impl PinnedComposer {
             enter_raw(&orig);
             let raw_active = std::cell::Cell::new(true);
 
-            let paint_live_input = |buf: &LineBuffer| {
-                let (rows, cols) = terminal_size();
-                if rows < 8 {
-                    return;
+            let paint_live_input = move |buf: &LineBuffer| {
+                // Keep cursor saves and restores together with respect to streaming output.
+                let _out = io::stdout().lock();
+                if dock.resized() {
+                    dock.reserve();
+                    dock.draw(buf, true);
+                } else if dock.rows >= 8 {
+                    let (vis, _) = buf.visible_slice(dock.cols.saturating_sub(4));
+                    let prompt = dock.theme.blue("❯ ");
+                    // Anchor from the bottom. A queued keystroke can reach the
+                    // terminal after it has already changed height.
+                    print!("\x1b7\x1b[9999;1H\x1b[2A\x1b[2K{prompt}{vis}\x1b8");
+                    let _ = io::stdout().flush();
                 }
-                let input_row = rows.saturating_sub(1);
-                let max_text = cols.saturating_sub(3);
-                let (vis, _) = buf.visible_slice(max_text);
-                let prompt = theme.bold_blue("> ");
-                print!("\x1b7\x1b[{input_row};1H\x1b[2K{prompt}{vis}\x1b8");
-                let _ = io::stdout().flush();
             };
 
             run_live_reader_loop(
@@ -748,181 +848,52 @@ impl PinnedComposer {
         self.enabled
     }
 
-    fn dock_top_row(&self) -> usize {
-        self.rows.saturating_sub(3)
-    }
-
-    fn input_row(&self) -> usize {
-        self.rows.saturating_sub(2)
-    }
-
-    fn dock_bottom_row(&self) -> usize {
-        self.rows.saturating_sub(1)
-    }
-
-    fn status_row(&self) -> usize {
-        self.rows
-    }
-
-    fn task_panel_rows(&self) -> usize {
-        if self.rows < 12 {
-            0
-        } else {
-            self.task_lines.len().min(4)
-        }
-    }
-
-    fn scroll_bottom(&self) -> usize {
-        self.rows
-            .saturating_sub(4 + self.task_panel_rows())
-            .max(1)
-    }
-
-    /// Updates the compact task checklist rendered immediately above the composer box.
     pub fn update_tasks(&mut self, lines: Vec<String>) {
-        let old_rows = self.task_panel_rows();
-        self.task_lines = lines;
-        if !self.enabled {
-            return;
-        }
-        let new_rows = self.task_panel_rows();
-        if new_rows != old_rows && self.rows >= 8 {
-            if new_rows > old_rows {
-                let extra = new_rows - old_rows;
-                let newlines = "\n".repeat(extra);
-                print!("{newlines}\x1b[{extra}A\r\x1b7\x1b[1;{}r\x1b8", self.scroll_bottom());
-            } else {
-                // Clear vacated task rows before expanding the scroll region back down.
-                let start_clear = self.dock_top_row().saturating_sub(old_rows);
-                let end_clear = self.dock_top_row().saturating_sub(new_rows);
-                print!("\x1b7");
-                for row in start_clear..end_clear {
-                    print!("\x1b[{row};1H\x1b[2K");
-                }
-                print!("\x1b[1;{}r\x1b8", self.scroll_bottom());
+        let old_rows = self.dock.task_panel_rows();
+        self.dock.task_lines = lines;
+        if self.enabled {
+            if self.dock.resized() || old_rows != self.dock.task_panel_rows() {
+                self.dock.reserve();
             }
-            let _ = io::stdout().flush();
+            self.dock.draw(&self.buffer, false);
         }
-        self.render_dock_idle(false);
     }
 
     fn init_viewport(&mut self) {
-        let (r, c) = terminal_size();
-        self.rows = r;
-        self.cols = c;
-        if self.rows < 8 {
-            self.enabled = false;
-            return;
-        }
-        // Make room for the 4-row dock so existing terminal lines scroll up cleanly instead of being overwritten.
-        print!("\n\n\n\n\x1b[4A\r\x1b7");
-        // Set scroll region to rows 1..H-4; DECSTBM homes cursor, so restore saved chat cursor after.
-        print!("\x1b[1;{}r\x1b8", self.scroll_bottom());
-        let _ = io::stdout().flush();
-        self.render_dock_idle(true);
+        (self.dock.rows, self.dock.cols) = terminal_size();
+        self.dock.reserve();
+        self.dock.draw(&self.buffer, true);
     }
 
-    /// Re-applies scroll region and redraws the dock if the terminal was resized.
     pub fn sync_resize(&mut self, at_prompt: bool) {
-        if !self.enabled {
-            return;
+        if self.enabled && self.dock.resized() {
+            self.dock.reserve();
+            self.dock.draw(&self.buffer, !at_prompt);
         }
-        #[cfg(unix)]
-        let resized = RESIZED.swap(false, Ordering::SeqCst);
-        #[cfg(not(unix))]
-        let resized = false;
-
-        let (r, c) = terminal_size();
-        if !resized && r == self.rows && c == self.cols {
-            return;
-        }
-        let old_rows = self.rows;
-        self.rows = r;
-        self.cols = c;
-        if self.rows < 8 {
-            print!("\x1b[r");
-            let _ = io::stdout().flush();
-            return;
-        }
-        // Preserve chat cursor, update DECSTBM scroll region, clamp inside viewport if shrunk, redraw dock.
-        if self.rows < old_rows {
-            print!("\x1b[1;{}r\x1b[{};1H", self.scroll_bottom(), self.scroll_bottom());
-        } else {
-            print!("\x1b7\x1b[1;{}r\x1b8", self.scroll_bottom());
-        }
-        let _ = io::stdout().flush();
-        self.render_dock_idle(!at_prompt);
     }
 
-    /// Updates the pinned statusline row in place without disturbing the scrolling chat above.
     pub fn update_status(&mut self, statusline: String, busy: bool) {
-        self.statusline = statusline;
-        if !self.enabled {
-            return;
+        self.dock.statusline = statusline;
+        if self.enabled {
+            if self.dock.resized() {
+                self.dock.reserve();
+            }
+            self.dock.draw(&self.buffer, busy);
         }
-        self.sync_resize(!busy);
-        self.render_dock_idle(busy);
-    }
-
-    /// Draws the 4-row bottom dock (top rule, input row, bottom rule, statusline) while
-    /// preserving the chat viewport cursor position via DECSC/DECRC (`\x1b7` / `\x1b8`).
-    fn render_dock_idle(&self, busy: bool) {
-        if !self.enabled || self.rows < 8 {
-            return;
-        }
-        let w = self.cols.saturating_sub(1).max(20);
-        let rule = self.theme.dim_blue(&"─".repeat(w));
-        let fitted_status = truncate_ansi(&self.statusline, w);
-        let input_preview = if busy {
-            format!(
-                "{} {}",
-                self.theme.magenta("●"),
-                self.theme.dim("working… (Ctrl+C to cancel)")
-            )
-        } else {
-            let (vis, _) = self.buffer.visible_slice(w.saturating_sub(3));
-            format!("{} {vis}", self.theme.blue("❯"))
-        };
-        let panel_rows = self.task_panel_rows();
-        let panel_start = self.dock_top_row().saturating_sub(panel_rows);
-        print!("\x1b7");
-        for (i, line) in self.task_lines.iter().take(panel_rows).enumerate() {
-            let row = panel_start + i;
-            let fitted = truncate_ansi(line, w);
-            print!("\x1b[{row};1H\x1b[2K{fitted}");
-        }
-        print!(
-            "\x1b[{};1H\x1b[2K{}\
-             \x1b[{};1H\x1b[2K{}\
-             \x1b[{};1H\x1b[2K{}\
-             \x1b[{};1H\x1b[2K{}\
-             \x1b8",
-            self.dock_top_row(),
-            rule,
-            self.input_row(),
-            input_preview,
-            self.dock_bottom_row(),
-            rule,
-            self.status_row(),
-            fitted_status,
-        );
-        let _ = io::stdout().flush();
     }
 
     /// Redraws only the input line inside the pinned dock and places the cursor at the edit position.
     fn focus_input_row(&self, continuation: bool) {
-        let w = self.cols.saturating_sub(1).max(20);
-        let (vis, col) = self.buffer.visible_slice(w.saturating_sub(3));
-        let prefix = self.theme.blue(if continuation { "…" } else { "❯" });
-        let cursor_col = 3 + col;
-        print!(
-            "\x1b[{};1H\x1b[2K{} {}\x1b[{};{}H",
-            self.input_row(),
-            prefix,
-            vis,
-            self.input_row(),
-            cursor_col
-        );
+        print!("\x1b[{};1H", self.dock.input_row());
+        self.paint_input(continuation);
+    }
+
+    // Between keystrokes the terminal can reflow before SIGWINCH reaches us.
+    // Follow the cursor so the draft never gets painted over an earlier reply.
+    fn paint_input(&self, continuation: bool) {
+        let (vis, col) = self.buffer.visible_slice(self.dock.cols.saturating_sub(4));
+        let prefix = self.dock.theme.blue(if continuation { "…" } else { "❯" });
+        print!("\r\x1b[2K{prefix} {vis}\x1b[{}G", 3 + col);
         let _ = io::stdout().flush();
     }
 
@@ -948,7 +919,7 @@ impl PinnedComposer {
 
         self.sync_resize(true);
         // Save the chat cursor position, paint the full dock, then move cursor into the input row.
-        self.render_dock_idle(false);
+        self.dock.draw(&self.buffer, false);
         print!("\x1b7\x1b[?2004h");
         self.focus_input_row(continuation);
 
@@ -972,22 +943,9 @@ impl PinnedComposer {
         let mut utf8_buf: Vec<u8> = Vec::with_capacity(4);
 
         let result = loop {
-            if RESIZED.swap(false, Ordering::SeqCst) {
-                // Temporarily restore chat cursor to preserve it across resize, then re-focus input row.
+            if RESIZED.load(Ordering::SeqCst) {
                 print!("\x1b8");
-                let _ = io::stdout().flush();
-                let old_rows = self.rows;
-                let (r, c) = terminal_size();
-                self.rows = r;
-                self.cols = c;
-                if self.rows >= 8 {
-                    if self.rows < old_rows {
-                        print!("\x1b[1;{}r\x1b[{};1H", self.scroll_bottom(), self.scroll_bottom());
-                    } else {
-                        print!("\x1b7\x1b[1;{}r\x1b8", self.scroll_bottom());
-                    }
-                    self.render_dock_idle(false);
-                }
+                self.sync_resize(true);
                 print!("\x1b7");
                 self.focus_input_row(continuation);
             }
@@ -998,7 +956,7 @@ impl PinnedComposer {
                 revents: 0,
             };
             let ready = unsafe { libc::poll(&mut pfd, 1, 100) };
-            if ready <= 0 {
+            if ready <= 0 || RESIZED.load(Ordering::SeqCst) {
                 continue;
             }
             let mut b: u8 = 0;
@@ -1015,7 +973,7 @@ impl PinnedComposer {
                     let seq = read_escape_tail();
                     if seq == b"[201~" {
                         in_paste = false;
-                        self.focus_input_row(continuation);
+                        self.paint_input(continuation);
                     }
                     continue;
                 }
@@ -1024,7 +982,7 @@ impl PinnedComposer {
                 } else {
                     push_utf8_byte(&mut utf8_buf, b, &mut self.buffer);
                 }
-                self.focus_input_row(continuation);
+                self.paint_input(continuation);
                 continue;
             }
 
@@ -1054,9 +1012,9 @@ impl PinnedComposer {
                         print!("\x1b8");
                         println!(
                             "{}",
-                            self.theme.dim(&format!("  matches: {}", candidates.join("  ")))
+                            self.dock.theme.dim(&format!("  matches: {}", candidates.join("  ")))
                         );
-                        print!("\x1b7");
+                        print!("\x1b7\x1b[{};1H", self.dock.input_row());
                     }
                 }
                 0x7f | 0x08 => {
@@ -1113,14 +1071,14 @@ impl PinnedComposer {
                 }
                 _ => {}
             }
-            self.focus_input_row(continuation);
+            self.paint_input(continuation);
         };
 
         drop(_guard);
         // Restore chat cursor into the scrolling viewport above the dock.
         print!("\x1b8");
         let _ = io::stdout().flush();
-        self.render_dock_idle(false);
+        self.dock.draw(&self.buffer, false);
         result
     }
 
@@ -1134,7 +1092,7 @@ impl Drop for PinnedComposer {
     fn drop(&mut self) {
         if self.enabled {
             // Reset scroll region and move cursor cleanly to the bottom row so the shell resumes normally.
-            print!("\x1b[r\x1b[{};1H\n", self.rows);
+            print!("\x1b[r\x1b[{};1H\n", self.dock.rows);
             let _ = io::stdout().flush();
         }
     }
@@ -1332,6 +1290,11 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
         if pause_bg.is_pause_requested() {
             pause_bg.park_while_paused(&mut on_pause, &mut on_resume);
             continue;
+        }
+
+        if RESIZED.load(Ordering::SeqCst) {
+            let Ok(buf) = draft_bg.lock() else { break };
+            on_paint(&buf);
         }
 
         let mut pfds = [
