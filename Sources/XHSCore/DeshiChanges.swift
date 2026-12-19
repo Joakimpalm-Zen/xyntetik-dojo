@@ -61,7 +61,7 @@ public struct DeshiChanges: Sendable, Equatable {
         var files: [File] = []
         var skipped = omitted.unsafe_paths + omitted.changes_over_limit
         var omittedDiffs = omitted.diffs
-        let controls = CharacterSet.controlCharacters.subtracting(CharacterSet(charactersIn: "\n\r\t"))
+        let controls = DeshiActivity.unsafeText.subtracting(CharacterSet(charactersIn: "\n\r\t"))
         for row in rows {
             guard DeshiActivity.safePath(row.path, tokens: tokens) else { skipped += 1; continue }
             var body: String?

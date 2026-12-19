@@ -53,6 +53,15 @@ import Testing
         #expect(!String(describing: review).contains(secret))
     }
 
+    @Test func ordinaryUnicodeTextSurvivesReview() throws {
+        let path = "👩‍💻.md"
+        let text = "+\u{feff}Review 👩‍💻\n"
+        let review = read(try answer([change(path, text)]), diff: true)
+        guard case .history(let record) = review else { Issue.record("Expected a text edit"); return }
+        #expect(record.files.first?.path == path)
+        #expect(record.files.first?.diff == text)
+    }
+
     @Test func unsafeOrOversizedTextIsNeverRendered() throws {
         let result = read(try answer([change("a", "foo\u{1B}[31m"), change("b", String(repeating: "x", count: 16385)),
                                     change("c", "a\u{202e}b")]), diff: true)

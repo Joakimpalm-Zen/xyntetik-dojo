@@ -108,11 +108,15 @@ public struct DeshiActivity: Equatable, Sendable {
         }
     }
 
+    // Keep joiners used in ordinary writing and emoji. Direction overrides and
+    // terminal escapes must not change the apparent name or order of an edit.
+    static let unsafeText = CharacterSet.controlCharacters.subtracting(CharacterSet(charactersIn: "\u{200c}\u{200d}\u{feff}"))
+
     static func safePath(_ path: String, tokens: [String]) -> Bool {
         (1...240).contains(path.utf8.count) &&
             !path.contains("\\") && !path.contains(":") &&
             path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) &&
-            path.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil &&
+            path.rangeOfCharacter(from: unsafeText.union(.newlines)) == nil &&
             Redact.apply(path, tokens: tokens).count == 0
     }
 
