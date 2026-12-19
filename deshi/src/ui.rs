@@ -1221,6 +1221,23 @@ pub fn prompt_permission_with(
     desk: Option<(&crate::decide::Desk, crate::decide::Offer)>,
 ) -> (Approval, crate::decide::AnsweredBy) {
     use crate::decide::AnsweredBy;
+    // Bracketed paste on while the terminal prompt is up, so a paste reaches it marked as one.
+    // The paused composer has turned it off. It goes on before the prompt is printed, so the
+    // prompt and its answer stay one run of text, and off again however the prompt ends.
+    #[cfg(unix)]
+    struct PasteMarks;
+    #[cfg(unix)]
+    impl Drop for PasteMarks {
+        fn drop(&mut self) {
+            print!("\x1b[?2004l");
+            let _ = io::stdout().flush();
+        }
+    }
+    #[cfg(unix)]
+    let _paste_marks = stdin_is_tty().then(|| {
+        print!("\x1b[?2004h");
+        PasteMarks
+    });
     if closure_warning {
         println!(
             "  {}",
@@ -1364,69 +1381,251 @@ fn read_permission_key_tty(
     }
 }
 
-/// Reads one key once stdin has one. The answer it gives, or None for a key that answers nothing.
-#[cfg(unix)]
-fn read_permission_key(theme: Theme, allow_scope: bool) -> Option<Approval> {
-    unsafe {
-        let mut b: u8 = 0;
-        let n = libc::read(libc::STDIN_FILENO, &mut b as *mut u8 as *mut libc::c_void, 1);
-        if n <= 0 {
-            println!("{}", theme.red("no"));
-            return Some(Approval::Deny);
-        }
-        match b {
-            b'y' | b'Y' => {
-                println!("{}", theme.bold_green("yes"));
-                Some(Approval::AllowOnce)
+/// What the next read of the keyboard found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyRead {
+    Byte(u8),
+    /// Nothing arrived within the wait.
+    Quiet,
+    /// The terminal is gone.
+    Closed,
+}
+
+/// How long the keyboard must stay quiet after an answer key for the key to count. A person
+/// presses one key; text typed or pasted into the prompt arrives as a burst.
+const ANSWER_QUIET_MS: i32 = 40;
+
+/// Decides an approval from the keys at the prompt. `next(ms)` reads one byte, waiting at most
+/// `ms` milliseconds (`0` when a byte is known to be there). Returns the answer and the word
+/// shown after the prompt, or None for a key that answers nothing (an arrow key, Backspace).
+///
+/// Only a lone answer key approves. A printable key that is not an answer, a paste, or an
+/// answer key followed at once by more input is text meant for somewhere else, and denies.
+fn decide_permission_key(
+    next: &mut dyn FnMut(i32) -> KeyRead,
+    allow_scope: bool,
+) -> Option<(Approval, &'static str)> {
+    const TYPED: &str = "no (typed text is not an answer)";
+    const PASTED: &str = "no (pasted text is not an answer)";
+    let b = match next(0) {
+        KeyRead::Byte(b) => b,
+        KeyRead::Quiet => return None,
+        KeyRead::Closed => return Some((Approval::Deny, "no")),
+    };
+    let answer = match b {
+        b'y' | b'Y' => (Approval::AllowOnce, "yes"),
+        b's' | b'S' if allow_scope => (Approval::AllowScope, "scope"),
+        b'a' | b'A' => (Approval::AllowSession, "always"),
+        b'n' | b'N' | b'\r' | b'\n' | 0x03 | 0x04 => return Some((Approval::Deny, "no")),
+        0x1b => {
+            let first = match next(30) {
+                KeyRead::Byte(c) => c,
+                // A lone Escape denies.
+                KeyRead::Quiet | KeyRead::Closed => return Some((Approval::Deny, "no")),
+            };
+            if first != b'[' && first != b'O' {
+                // Alt with a key: typed, not answered.
+                return Some((Approval::Deny, TYPED));
             }
-            b's' | b'S' if allow_scope => {
-                println!("{}", theme.bold_green("scope"));
-                Some(Approval::AllowScope)
-            }
-            b'a' | b'A' => {
-                println!("{}", theme.bold_green("always"));
-                Some(Approval::AllowSession)
-            }
-            b'n' | b'N' | b'\r' | b'\n' | 0x03 | 0x04 => {
-                println!("{}", theme.bold_red("no"));
-                Some(Approval::Deny)
-            }
-            0x1b => {
-                // Check if an ANSI escape sequence (e.g. arrow key `\x1b[A`) follows within 30ms.
-                let mut pfd = libc::pollfd {
-                    fd: libc::STDIN_FILENO,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                if libc::poll(&mut pfd, 1, 30) > 0 && (pfd.revents & libc::POLLIN) != 0 {
-                    // Drain remaining bytes of the escape sequence silently.
-                    let mut junk = [0u8; 16];
-                    while libc::poll(&mut pfd, 1, 10) > 0 && (pfd.revents & libc::POLLIN) != 0 {
-                        let r = libc::read(
-                            libc::STDIN_FILENO,
-                            junk.as_mut_ptr() as *mut libc::c_void,
-                            junk.len(),
-                        );
-                        if r <= 0 {
+            let mut seq = vec![first];
+            loop {
+                match next(30) {
+                    KeyRead::Byte(c) => {
+                        seq.push(c);
+                        if (0x40..=0x7e).contains(&c) && (first == b'O' || seq.len() > 1) {
+                            break;
+                        }
+                        if seq.len() > 16 {
                             break;
                         }
                     }
-                    None
-                } else {
-                    // Standalone Escape key cancels/denies.
-                    println!("{}", theme.red("no"));
-                    Some(Approval::Deny)
+                    KeyRead::Quiet | KeyRead::Closed => break,
                 }
             }
-            // Ignore Backspace (`0x08`/`0x7f`) and unrelated keys cleanly.
-            _ => None,
+            if seq == b"[200~" {
+                // Read the paste through to its end so none of it is left as keys. Only the
+                // last six bytes are kept, to see the end mark.
+                let mut tail = [0u8; 6];
+                while &tail != b"\x1b[201~" {
+                    match next(200) {
+                        KeyRead::Byte(c) => {
+                            tail.rotate_left(1);
+                            tail[5] = c;
+                        }
+                        KeyRead::Quiet | KeyRead::Closed => break,
+                    }
+                }
+                return Some((Approval::Deny, PASTED));
+            }
+            // Arrow keys and other sequences answer nothing.
+            return None;
         }
+        // Backspace and other control keys answer nothing.
+        b if b < 0x20 || b == 0x7f => return None,
+        _ => return Some((Approval::Deny, TYPED)),
+    };
+    match next(ANSWER_QUIET_MS) {
+        KeyRead::Byte(_) => Some((Approval::Deny, TYPED)),
+        KeyRead::Quiet | KeyRead::Closed => Some(answer),
     }
+}
+
+/// Reads one key once stdin has one. The answer it gives, or None for a key that answers nothing.
+/// After an answer, whatever else is waiting on the keyboard is dropped, so it is neither read
+/// as a later answer nor sent on to the model.
+#[cfg(unix)]
+fn read_permission_key(theme: Theme, allow_scope: bool) -> Option<Approval> {
+    let mut next = |ms: i32| -> KeyRead {
+        unsafe {
+            let mut pfd = libc::pollfd {
+                fd: libc::STDIN_FILENO,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            if ms > 0 && !(libc::poll(&mut pfd, 1, ms) > 0 && pfd.revents != 0) {
+                return KeyRead::Quiet;
+            }
+            let mut b: u8 = 0;
+            match libc::read(
+                libc::STDIN_FILENO,
+                &mut b as *mut u8 as *mut libc::c_void,
+                1,
+            ) {
+                1 => KeyRead::Byte(b),
+                _ => KeyRead::Closed,
+            }
+        }
+    };
+    let (choice, word) = decide_permission_key(&mut next, allow_scope)?;
+    unsafe {
+        let _ = libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+    if choice == Approval::Deny {
+        println!("{}", theme.bold_red(word));
+    } else {
+        println!("{}", theme.bold_green(word));
+    }
+    Some(choice)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs the decider over scripted reads; past the script the keyboard is quiet.
+    /// Returns the decision and how many reads it made.
+    fn decide(script: &[KeyRead], allow_scope: bool) -> (Option<(Approval, &'static str)>, usize) {
+        let mut reads = 0;
+        let decision = {
+            let mut next = |_ms: i32| {
+                let read = script.get(reads).copied().unwrap_or(KeyRead::Quiet);
+                reads += 1;
+                read
+            };
+            decide_permission_key(&mut next, allow_scope)
+        };
+        (decision, reads)
+    }
+
+    fn typed(text: &[u8]) -> Vec<KeyRead> {
+        text.iter().map(|&b| KeyRead::Byte(b)).collect()
+    }
+
+    #[test]
+    fn a_lone_answer_key_decides_the_permission_prompt() {
+        let lone = |b: u8, scope: bool| decide(&[KeyRead::Byte(b)], scope).0;
+        assert_eq!(lone(b'y', false), Some((Approval::AllowOnce, "yes")));
+        assert_eq!(lone(b'Y', false), Some((Approval::AllowOnce, "yes")));
+        assert_eq!(lone(b'a', false), Some((Approval::AllowSession, "always")));
+        assert_eq!(lone(b's', true), Some((Approval::AllowScope, "scope")));
+        for deny in [b'n', b'N', b'\r', b'\n', 0x03, 0x04] {
+            assert_eq!(lone(deny, true), Some((Approval::Deny, "no")), "{deny:#x}");
+        }
+        assert_eq!(
+            decide(&[KeyRead::Closed], true).0,
+            Some((Approval::Deny, "no"))
+        );
+        assert_eq!(decide(&[KeyRead::Quiet], true).0, None);
+    }
+
+    #[test]
+    fn typed_text_at_the_permission_prompt_denies_instead_of_approving() {
+        let typed_no = Some((Approval::Deny, "no (typed text is not an answer)"));
+        // The first key of a sentence decides, so its later 'a' never reaches the prompt.
+        assert_eq!(
+            decide(&typed(b"please run the listing\r"), true),
+            (typed_no, 1)
+        );
+        // An answer key with more text right behind it is typeahead, not an answer.
+        assert_eq!(decide(&typed(b"also check"), true).0, typed_no);
+        assert_eq!(decide(&typed(b"yes"), true).0, typed_no);
+        assert_eq!(decide(&typed(b"scope"), true).0, typed_no);
+        // Scope is no answer where the prompt offers none.
+        assert_eq!(decide(&typed(b"s"), false).0, typed_no);
+        // Typed letters outside ASCII and Alt with a key are typing too.
+        assert_eq!(decide(&typed("\u{e5}".as_bytes()), true).0, typed_no);
+        assert_eq!(decide(&typed(b"\x1ba"), true).0, typed_no);
+    }
+
+    #[test]
+    fn a_paste_at_the_permission_prompt_denies_and_is_read_to_its_end() {
+        let paste = typed(b"\x1b[200~y\nalways\x1b[201~");
+        let (decision, reads) = decide(&paste, true);
+        assert_eq!(
+            decision,
+            Some((Approval::Deny, "no (pasted text is not an answer)"))
+        );
+        assert_eq!(
+            reads,
+            paste.len(),
+            "the paste is consumed, none of it left as keys"
+        );
+        for start in [&b"a"[..], b"y", b"s"] {
+            let mut paste = typed(b"\x1b[200~");
+            paste.extend(typed(start));
+            paste.extend(typed(b"\x1b[201~"));
+            assert_eq!(
+                decide(&paste, true).0,
+                Some((Approval::Deny, "no (pasted text is not an answer)")),
+                "a paste of {:?} alone",
+                String::from_utf8_lossy(start)
+            );
+        }
+        // Without paste marks a paste is a burst, and a burst never approves.
+        for burst in [&b"always"[..], b"a\n", b"y\r", b"sy"] {
+            assert_eq!(
+                decide(&typed(burst), true).0,
+                Some((Approval::Deny, "no (typed text is not an answer)")),
+                "{:?}",
+                String::from_utf8_lossy(burst)
+            );
+        }
+        // A long paste is read to its end mark.
+        let mut long = typed(b"\x1b[200~");
+        long.extend(std::iter::repeat_n(KeyRead::Byte(b'a'), 100_000));
+        long.extend(typed(b"\x1b[201~"));
+        long.push(KeyRead::Byte(b'y'));
+        let (decision, reads) = decide(&long, true);
+        assert_eq!(
+            decision,
+            Some((Approval::Deny, "no (pasted text is not an answer)"))
+        );
+        assert_eq!(reads, long.len() - 1, "stops at the end mark");
+    }
+
+    #[test]
+    fn keys_that_answer_nothing_leave_the_permission_prompt_open() {
+        assert_eq!(decide(&typed(b"\x1b[A"), true).0, None);
+        assert_eq!(decide(&typed(b"\x1bOB"), true).0, None);
+        assert_eq!(decide(&typed(b"\x1b[1;5D"), true).0, None);
+        assert_eq!(decide(&[KeyRead::Byte(0x7f)], true).0, None);
+        assert_eq!(decide(&[KeyRead::Byte(0x08)], true).0, None);
+        // A lone Escape denies.
+        assert_eq!(
+            decide(&[KeyRead::Byte(0x1b)], true).0,
+            Some((Approval::Deny, "no"))
+        );
+    }
 
     #[test]
     fn truncate_ansi_preserves_escapes_and_limits_visible_width() {
