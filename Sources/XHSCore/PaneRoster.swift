@@ -80,7 +80,7 @@ import Foundation
 
 /// Only these fields come from the desktop. Session IDs, roles and grants
 /// come from the bus, where they can change during the pane's lifetime.
-@MainActor public protocol RestorablePane {
+public protocol RestorablePane {
     var name: String { get }
     var kind: HarnessKind { get }
     var directory: String { get }
