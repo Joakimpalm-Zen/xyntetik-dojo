@@ -104,6 +104,7 @@ cat "{}""#,
     assert_eq!(v["runner_version"], json!("1.25.2"), "{v}");
     assert_eq!(v["cache_root"], json!(cache));
     assert!(v["free_disk_bytes"].as_u64().is_some(), "{v}");
+    assert!(v["total_disk_bytes"].as_u64().is_some_and(|t| t >= v["free_disk_bytes"].as_u64().unwrap()), "{v}");
     let models = v["models"].as_array().unwrap();
     assert_eq!(models.len(), 4, "the cached model, the split model, the promising one and the gone one: {v}");
     let c = listed(&v, &cached).unwrap();
@@ -137,7 +138,7 @@ cat "{}""#,
     assert_eq!(v["models"].as_array().unwrap().len(), 4, "{v}");
     assert_eq!(listed(&v, &cached).unwrap()["in_cache"], json!(false), "known from a profile now: {v}");
     assert!(v["errors"][0].as_str().unwrap().starts_with("Runner's download cache could not be read"), "{v}");
-    assert_eq!(v["free_disk_bytes"], Value::Null);
+    assert_eq!((&v["free_disk_bytes"], &v["total_disk_bytes"]), (&Value::Null, &Value::Null));
 }
 
 #[test]

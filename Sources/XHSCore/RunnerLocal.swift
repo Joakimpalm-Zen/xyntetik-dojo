@@ -62,6 +62,7 @@ public struct RunnerLocal: Sendable {
         let checked_at: String?
         let runner_version: String?
         let free_disk_bytes: UInt64?
+        var total_disk_bytes: UInt64? = nil
         let models: [Model]
         let profiles: [Profile]
         let errors: [String]
@@ -314,7 +315,8 @@ public struct RunnerLocal: Sendable {
             preview: previewLines(),
             actions: controls ? actions() : [],
             note: note(),
-            receipt: receipt.map(RunnerControl.shown)
+            receipt: receipt.map(RunnerControl.shown),
+            studio: studio(at: now, controls: controls)
         )
     }
 
@@ -624,6 +626,246 @@ public struct RunnerLocal: Sendable {
         return lines
     }
 
+    // MARK: the Studio grouping
+
+    typealias Studio = RunnerLocalView.Studio
+
+    /// GiB with one decimal, the figure of a meter or a tile.
+    static func gib(_ bytes: Double) -> String { String(format: "%.1f", bytes / 1_073_741_824) }
+
+    /// A pool's size in whole GiB, or with one decimal below ten.
+    static func whole(_ bytes: Double) -> String {
+        let g = bytes / 1_073_741_824
+        return (g >= 10 ? String(format: "%.0f", g) : String(format: "%.1f", g)) + " GiB"
+    }
+
+    private static func name(_ m: Choices.Model) -> String {
+        let file = RunnerControl.shown(m.name ?? URL(fileURLWithPath: m.path).lastPathComponent)
+        return file.hasSuffix(".gguf") ? String(file.dropLast(5)) : file
+    }
+
+    /// The server running Primary's profile, as the readings have it.
+    private func primaryServer() -> RunnerReadings.Server? {
+        guard let name = primary?.serving, case .live(let r) = readings else { return nil }
+        return r.telemetry.first { $0.name == name }
+    }
+
+    func studioHeader() -> Studio.Header {
+        if let primary {
+            if let elsewhere = primary.elsewhere {
+                return .init(title: "Primary", state: nil, mood: .plain, detail: "Primary is " + RunnerControl.shown(elsewhere))
+            }
+            guard let profile = primary.profile else {
+                return .init(title: "Primary is not set", state: nil, mood: .muted,
+                             detail: "Choose a model below and save it as Primary.")
+            }
+            let path = choices?.profiles.first { $0.profile_id == profile }?.path
+            let title = path.flatMap { p in choices?.models.first { $0.path == p } }.map(Self.name) ?? RunnerControl.shown(profile)
+            guard let serving = primary.serving else {
+                return .init(title: title, state: "Not running", mood: .muted, detail: "Profile " + RunnerControl.shown(profile) + " · saved as Primary")
+            }
+            var detail = ["Profile " + RunnerControl.shown(profile), "serving as " + RunnerControl.shown(serving)]
+            var state = "Running", mood = Studio.Mood.good
+            if let server = primaryServer() {
+                switch server.condition.code {
+                case "paused": state = "Paused"; mood = .muted
+                case "loading": state = "Loading"; mood = .plain
+                case "failed", "not_answering": state = RunnerControl.shown(server.condition.message); mood = .warn
+                default: break
+                }
+                if let busy = server.slots.busy.value, server.slots.busy.state == "measured" {
+                    detail.append(String(format: "%.0f", busy) + (busy == 1 ? " active request" : " active requests"))
+                }
+            }
+            return .init(title: title, state: state, mood: mood, detail: detail.joined(separator: " · "))
+        }
+        let servers: [String]
+        if case .live(let r) = readings {
+            servers = r.telemetry.map { s in
+                RunnerControl.shown(s.name) + (Self.holdsNothing(s) ? " " + (s.condition.code ?? "") : " " + RunnerControl.shown(s.condition.message).lowercased())
+            }
+        } else { servers = [] }
+        switch controllerRunning {
+        case true?:
+            return .init(title: "Runner on this computer", state: "Controller running", mood: .good,
+                         detail: servers.isEmpty ? "List models to see Primary and the models here." : "Servers · " + servers.joined(separator: " · "))
+        case false?:
+            return .init(title: "Runner on this computer", state: "Controller not running", mood: .muted,
+                         detail: "Nothing is managed. List models starts the local controller only.")
+        case nil:
+            return .init(title: "Runner on this computer", state: nil, mood: .muted, detail: "Not checked yet.")
+        }
+    }
+
+    func studioMeters(at now: Date) -> [Studio.Meter] {
+        var meters = bars(at: now).map { bar -> Studio.Meter in
+            // The figures come from the lines' own reading: recomputed here from the same machine values.
+            studioMeter(bar, at: now)
+        }
+        meters.append(diskMeter())
+        return meters
+    }
+
+    private func studioMeter(_ bar: RunnerLocalView.Bar, at now: Date) -> Studio.Meter {
+        guard bar.drawn, let numbers = poolNumbers(bar.title, at: now) else {
+            return .init(title: bar.title, total: nil, figure: nil, unit: "GiB free", segments: [], estimate: nil, estimateFits: true,
+                         legend: [], notes: bar.lines)
+        }
+        var segments: [Studio.Meter.Segment] = []
+        var legend: [Studio.Meter.Legend] = []
+        var notes: [RunnerLocalView.Line] = []
+        if let runner = bar.runner {
+            segments.append(.init(part: .runner, fraction: runner))
+            segments.append(.init(part: .other, fraction: bar.other))
+            legend.append(.init(part: .runner, text: "Runner " + Self.gib(runner * numbers.total)))
+            legend.append(.init(part: .other, text: "Other " + Self.gib(bar.other * numbers.total)))
+        } else {
+            segments.append(.init(part: .used, fraction: bar.other))
+            legend.append(.init(part: .used, text: "In use " + Self.gib(bar.other * numbers.total)))
+            if let why = bar.lines.first(where: { $0.text.hasPrefix("Runner's share") }) { notes.append(why) }
+        }
+        if numbers.stale { notes.append(.init("Reading stale" + numbers.age, tone: .warn)) }
+        if let estimate = bar.lines.first(where: { $0.text.hasPrefix("Selected model") }) { notes.append(estimate) }
+        return .init(title: bar.title, total: Self.whole(numbers.total), figure: Self.gib(numbers.free), unit: "GiB free",
+                     segments: segments, estimate: bar.estimate, estimateFits: bar.estimateFits, legend: legend, notes: notes)
+    }
+
+    /// The total and free bytes behind one drawn bar, read again from the machine reading it came from.
+    private func poolNumbers(_ title: String, at now: Date) -> (total: Double, free: Double, stale: Bool, age: String)? {
+        let machine: RunnerReadings.Machine
+        switch readings {
+        case .once(let m): machine = m
+        case .live(let r): guard let m = r.machine else { return nil }; machine = m
+        default: return nil
+        }
+        func age(_ m: RunnerReadings.Measure) -> String {
+            let text = m.text(at: now)
+            guard let open = text.range(of: "(stale") else { return "" }
+            return String(text[open.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " )"))
+        }
+        if title == "RAM" || title == "Unified memory" {
+            guard let total = Self.reading(machine.ram_total_bytes), let free = Self.reading(machine.ram_available_bytes) else { return nil }
+            return (total, min(free, total), machine.ram_total_bytes.state == "stale", age(machine.ram_total_bytes))
+        }
+        for gpu in machine.gpus where "VRAM" + (gpu.name.map { " · " + RunnerControl.shown($0) } ?? "") == title {
+            guard let t = gpu.vram_total_bytes, let total = Self.reading(t), let u = gpu.vram_used_bytes, let used = Self.reading(u) else { return nil }
+            return (total, max(0, total - min(used, total)), t.state == "stale", age(t))
+        }
+        return nil
+    }
+
+    func diskMeter() -> Studio.Meter {
+        let title = "Disk"
+        guard let choices, let free = choices.free_disk_bytes.map({ Double($0) }) else {
+            let why = choices == nil ? "Read with the models: press List models." : "Runner's download cache could not be read."
+            return .init(title: title, total: nil, figure: nil, unit: "GiB free", segments: [], estimate: nil, estimateFits: true,
+                         legend: [], notes: [.init(why, tone: .muted)])
+        }
+        var notes: [RunnerLocalView.Line] = [.init("The disk that holds Runner's download cache", tone: .muted)]
+        if let m = selectedModel, m.complete { notes.append(.init("Selected model already on disk · nothing to download", tone: .muted)) }
+        guard let total = choices.total_disk_bytes.map({ Double($0) }), total > 0 else {
+            return .init(title: title, total: nil, figure: Self.gib(free), unit: "GiB free", segments: [], estimate: nil, estimateFits: true,
+                         legend: [], notes: notes)
+        }
+        let used = max(0, total - min(free, total))
+        return .init(title: title, total: Self.whole(total), figure: Self.gib(free), unit: "GiB free",
+                     segments: [.init(part: .used, fraction: used / total)], estimate: nil, estimateFits: true,
+                     legend: [.init(part: .used, text: "Used " + Self.gib(used))], notes: notes)
+    }
+
+    func studioSetup(controls: Bool) -> Studio.Setup {
+        let m = selectedModel
+        let p = answer
+        var modelHint = "List models to choose", modelMood = Studio.Mood.muted
+        if let m {
+            if !m.complete { modelHint = "Files missing"; modelMood = .warn }
+            else if let verdict = atAuto(m.path), verdict.answer != "incomplete" {
+                if verdict.chosen?.may_page == false, ["fits", "fits_with_kv"].contains(verdict.answer) {
+                    modelHint = "Fits this machine"; modelMood = .good
+                } else { modelHint = "No preset size fits now"; modelMood = .warn }
+            } else { modelHint = "Fit not checked" }
+        }
+        let auto = context == .auto
+        let explanation = auto
+            ? "Auto takes the largest preset size that fits the memory free now, up to the model's trained context, and is chosen again at each start."
+            : "A fixed size is started as asked, whatever the fit says."
+        let ram = p.flatMap { needIn(p: $0, unified ? "unified" : "host_ram") }
+        let vram = p.flatMap { needIn(p: $0, "vram") }
+        var tiles = [Studio.Tile(title: unified ? "Unified" : "RAM", figure: ram.map(Self.gib) ?? "–")]
+        if !unified { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? "–")) }
+        tiles.append(.init(title: "Disk", figure: m.flatMap { $0.bytes }.map { Self.gib(Double($0)) } ?? "–"))
+        var tilesNote = "GiB · memory figures are Runner's estimate"
+        if let p, let at = Self.clock(p.checked_at) { tilesNote += " at " + at + ", against the memory free then" }
+        else { tilesNote += " once its fit is checked" }
+        tilesNote += "; disk is the model's size."
+        let (status, mood) = studioStatus(p)
+        let all = controls ? actions() : []
+        let save = all.first { $0.id == "save" }
+        let start = all.first { $0.id == "start" }
+        var primaryAction: RunnerLocalView.Action? = start ?? save
+        // The choice is what Primary serves now: nothing to save or start.
+        if primary?.serving != nil, primary?.profile != nil, reusableProfile() == primary?.profile, primary?.elsewhere == nil {
+            primaryAction = controls ? .init(id: "loaded", title: "Loaded", enabled: false) : nil
+        }
+        return .init(modelHint: modelHint, modelMood: modelMood, contextHint: auto ? "Largest fit" : "Fixed size",
+                     explanation: explanation, tiles: tiles, tilesNote: tilesNote, status: status, statusMood: mood,
+                     primary: choices == nil ? nil : primaryAction,
+                     more: all.filter { !["save", "start"].contains($0.id) })
+    }
+
+    private func needIn(p: Preview, _ memory: String) -> Double? {
+        guard p.answer != "incomplete" else { return nil }
+        let matching = p.estimated_bars.filter { $0.memory == memory && !$0.parts.isEmpty }
+        return matching.isEmpty ? nil : matching.reduce(0) { $0 + $1.bytes }
+    }
+
+    private func studioStatus(_ p: Preview?) -> (String, Studio.Mood) {
+        guard choices != nil, let m = selectedModel else { return ("Models are listed on a press", .muted) }
+        if primary?.serving != nil, primary?.profile != nil, reusableProfile() == primary?.profile { return ("Already loaded", .good) }
+        if !m.complete { return ("Files missing on disk", .warn) }
+        switch check {
+        case .checking(let a) where a == Asked(path: m.path, context: context): return ("Asking Runner's fit…", .muted)
+        case .failed(let a, _) where a == Asked(path: m.path, context: context): return ("Runner's fit could not be asked", .warn)
+        default: break
+        }
+        guard let p else { return ("Fit not checked", .muted) }
+        if p.chosen?.may_page == true { return ("No preset size fits in memory now; a start would page", .warn) }
+        let size = p.context.map { " at " + String($0) + " tokens" } ?? ""
+        switch p.answer {
+        case "fits", "fits_with_kv": return ("Fits" + size, .good)
+        case "partial_gpu": return ("Some layers on the CPU" + size + ", slower", .warn)
+        case "pages": return ("Would page from disk" + size, .warn)
+        case "incomplete": return ("Incomplete estimate", .warn)
+        default: return (Self.verdict(p.answer) + size, .warn)
+        }
+    }
+
+    func studioModels() -> [Studio.Model] {
+        guard let choices else { return [] }
+        let order = modelOptions().map(\.id)
+        return order.compactMap { id in choices.models.first { $0.path == id } }.map { m in
+            var detail: [String] = []
+            if let repo = m.repo { detail.append(RunnerControl.shown(repo)) }
+            let verdict = atAuto(m.path)
+            if let trained = verdict?.trained_context { detail.append(String(trained / 1024) + "k max") }
+            detail.append(modelWords(m))
+            let mood: Studio.Mood
+            switch rank(m) {
+            case 0: mood = .good
+            case 1: mood = .muted
+            default: mood = .warn
+            }
+            return .init(id: m.path, title: Self.name(m), detail: detail.joined(separator: " · "),
+                         size: m.bytes.map { Self.gib(Double($0)) + " GiB" } ?? "size not known", selected: m.path == model, mood: mood)
+        }
+    }
+
+    func studio(at now: Date, controls: Bool) -> Studio {
+        let count = choices.map { c in String(c.models.count) + (c.models.count == 1 ? " model" : " models") + " on this computer" } ?? ""
+        return .init(header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
+                     models: studioModels(), modelsCount: count)
+    }
+
     // MARK: buttons
 
     /// The profile a save would use as it is: one of the model's own whose context is the one chosen.
@@ -766,4 +1008,84 @@ public struct RunnerLocalView: Equatable, Sendable {
     public let actions: [Action]
     public let note: String?
     public let receipt: [String]
+    /// The same, grouped as the Studio layout draws it.
+    public let studio: Studio
+}
+
+extension RunnerLocalView {
+    /// The Runner tab as the Studio layout groups it: a header for Primary, one meter card for each pool and the
+    /// disk, the model setup with Runner's estimated load, and the list of local models. Made from the same state,
+    /// with the same words, as the rest of `RunnerLocalView`.
+    public struct Studio: Equatable, Sendable {
+        public enum Mood: Equatable, Sendable { case good, plain, muted, warn }
+
+        public struct Header: Equatable, Sendable {
+            public let title: String
+            public let state: String?
+            public let mood: Mood
+            public let detail: String
+        }
+
+        public struct Meter: Equatable, Sendable {
+            public enum Part: Equatable, Sendable { case runner, other, used }
+            public struct Segment: Equatable, Sendable {
+                public let part: Part
+                public let fraction: Double
+            }
+            public struct Legend: Equatable, Sendable {
+                public let part: Part
+                public let text: String
+            }
+            public let title: String
+            /// The pool's size, as words: "64 GiB". Nil when not known.
+            public let total: String?
+            /// What is free, the large figure: "41.4". Nil when not known.
+            public let figure: String?
+            public let unit: String
+            /// Measured use from the left, as fractions of the total. Empty for a pool with no numbers.
+            public let segments: [Segment]
+            /// Runner's estimate for the choice, drawn from where the use ends.
+            public let estimate: Double?
+            public let estimateFits: Bool
+            public let legend: [Legend]
+            /// What the numbers do not say by themselves: why there are none, their age, an estimate's source.
+            public let notes: [Line]
+        }
+
+        public struct Tile: Equatable, Sendable {
+            public let title: String
+            /// "6.2", or "–" when nothing is known.
+            public let figure: String
+        }
+
+        public struct Setup: Equatable, Sendable {
+            public let modelHint: String
+            public let modelMood: Mood
+            public let contextHint: String
+            public let explanation: String
+            public let tiles: [Tile]
+            public let tilesNote: String
+            public let status: String
+            public let statusMood: Mood
+            /// The main button: Save as Primary, Start Primary, or Loaded (off) when the choice is what runs.
+            public let primary: Action?
+            /// The others: List, Check fit, Check fits or Stop checking.
+            public let more: [Action]
+        }
+
+        public struct Model: Equatable, Sendable {
+            public let id: String
+            public let title: String
+            public let detail: String
+            public let size: String
+            public let selected: Bool
+            public let mood: Mood
+        }
+
+        public let header: Header
+        public let meters: [Meter]
+        public let setup: Setup
+        public let models: [Model]
+        public let modelsCount: String
+    }
 }

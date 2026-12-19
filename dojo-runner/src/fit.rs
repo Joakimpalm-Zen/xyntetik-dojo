@@ -26,11 +26,18 @@ fn normalized_path(p: &Path) -> PathBuf {
 }
 
 fn free_disk_bytes(cache_root: Option<&str>) -> Option<u64> {
+    disk_bytes(cache_root).map(|(free, _)| free)
+}
+
+/// The free bytes and the size of the disk that holds `cache_root` (or its nearest folder that is there).
+fn disk_bytes(cache_root: Option<&str>) -> Option<(u64, u64)> {
     let root = Path::new(cache_root?);
     let target = root.ancestors().find(|p| !p.as_os_str().is_empty() && p.exists())?;
     let vfs = nix::sys::statvfs::statvfs(target).ok()?;
     #[allow(clippy::unnecessary_cast)]
-    Some((vfs.blocks_available() as u64).saturating_mul(vfs.fragment_size() as u64))
+    let unit = vfs.fragment_size() as u64;
+    #[allow(clippy::unnecessary_cast)]
+    Some(((vfs.blocks_available() as u64).saturating_mul(unit), (vfs.blocks() as u64).saturating_mul(unit)))
 }
 
 fn profile_model_usage(profiles_dir: &Path) -> BTreeMap<PathBuf, Vec<String>> {
@@ -1345,6 +1352,7 @@ pub fn choices(paths: &Paths, env: &Env, limits: &Limits) -> Value {
         "runner_version": cached.as_ref().map_or(Value::Null, |c| c["runner_version"].clone()),
         "cache_root": cached.as_ref().map_or(Value::Null, |c| c["cache_root"].clone()),
         "free_disk_bytes": cached.as_ref().map_or(Value::Null, |c| c["free_disk_bytes"].clone()),
+        "total_disk_bytes": cached.as_ref().and_then(|c| disk_bytes(c["cache_root"].as_str())).map(|(_, total)| total),
         "models": models,
         "profiles": profiles,
         "errors": errors,

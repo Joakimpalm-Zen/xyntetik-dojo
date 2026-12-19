@@ -334,4 +334,98 @@ import Testing
         #expect(try look(String(repeating: "/x", count: 60)) == nil)
         #expect(try look(5) == nil)
     }
+
+    // MARK: the Studio grouping
+
+    @Test func studioMetersShowFreeFiguresTotalsAndLegendsAndTheDiskOnceListed() throws {
+        var card = RunnerLocal(unified: false)
+        let running = try Self.server("coder", code: "ok", ram: Self.measure(2 * Self.gib), vram: Self.measure(20 * Self.gib))
+        card.readings = .live(RunnerReadings(telemetry: [running], machine: try Self.machine()))
+        var meters = card.view().studio.meters
+        #expect(meters.map(\.title) == ["RAM", "VRAM · Test GPU", "Disk"])
+        #expect((meters[0].figure, meters[0].total, meters[0].unit) == ("40.0", "64 GiB", "GiB free"))
+        #expect(meters[0].legend.map(\.text) == ["Runner 2.0", "Other 22.0"])
+        #expect(meters[0].segments.map(\.part) == [.runner, .other])
+        #expect((meters[1].figure, meters[1].total) == ("6.0", "32 GiB"))
+        #expect(meters[1].legend.map(\.text) == ["Runner 20.0", "Other 6.0"])
+        #expect(meters[2].figure == nil && meters[2].segments.isEmpty && meters[2].notes.map(\.text) == ["Read with the models: press List models."])
+        // Listed: the disk of Runner's cache, and the estimate on the pools it touches.
+        card.choices = try Self.decode(RunnerLocal.Choices.self, Self.choicesJSON.merging(["total_disk_bytes": 1000 * Self.gib]) { $1 })
+        card.primary = .init(profile: "coder", elsewhere: nil, revision: 4, serving: nil)
+        card.model = "/m/coder.gguf"
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto),
+                             try Self.preview(answer: "fits", context: 65536, chosen: ["tokens": 65536, "kv": NSNull(), "may_page": false], steps: []))
+        meters = card.view().studio.meters
+        #expect((meters[2].figure, meters[2].total) == ("400.0", "1000 GiB"), "\(meters[2])")
+        #expect(meters[2].legend.map(\.text) == ["Used 600.0"])
+        #expect(abs((meters[1].estimate ?? 0) - 29.0 / 32) < 1e-9)
+        #expect(meters[1].notes.contains { $0.text.hasPrefix("Selected model ≈ 29.00 GiB") })
+        // Without a supervisor no share is drawn, and why is said.
+        card.readings = .once(try Self.machine())
+        meters = card.view().studio.meters
+        #expect(meters[0].segments.map(\.part) == [.used] && meters[0].legend.map(\.text) == ["In use 24.0"])
+        #expect(meters[0].notes.first?.text.hasPrefix("Runner's share not known") == true)
+    }
+
+    @Test func studioSetupTilesStatusAndTheMainButton() throws {
+        var card = try Self.listed()
+        var setup = card.view().studio.setup
+        #expect(setup.modelHint == "Fit not checked" && setup.contextHint == "Largest fit")
+        #expect(setup.tiles.map(\.title) == ["RAM", "VRAM", "Disk"] && setup.tiles.map(\.figure) == ["–", "–", "18.0"])
+        // The choice is Primary's own profile: Start Primary, off until its fit is checked.
+        #expect(setup.status == "Fit not checked" && setup.primary?.id == "start" && setup.primary?.enabled == false)
+        #expect(setup.more.map(\.id) == ["list", "check", "checkAll"])
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto),
+                             try Self.preview(answer: "fits_with_kv", context: 65536, chosen: ["tokens": 65536, "kv": "q8", "may_page": false], steps: []))
+        setup = card.view().studio.setup
+        #expect(setup.modelHint == "Fits this machine" && setup.modelMood == .good)
+        #expect(setup.tiles.map(\.figure) == ["3.0", "29.0", "18.0"])
+        #expect(setup.status == "Fits at 65536 tokens" && setup.statusMood == .good)
+        #expect(setup.primary?.id == "start" && setup.primary?.enabled == true, "the choice is Primary's own profile, not running")
+        #expect(setup.tilesNote.contains("Runner's estimate at"))
+        // Nothing fits: no normal quick start.
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto),
+                             try Self.preview(answer: "pages", context: 16384, chosen: ["tokens": 16384, "kv": "q8", "may_page": true], steps: []))
+        setup = card.view().studio.setup
+        #expect(setup.modelHint == "No preset size fits now" && setup.statusMood == .warn && setup.primary?.enabled == false)
+        // What Primary serves now is loaded already.
+        card.primary = .init(profile: "coder", elsewhere: nil, revision: 4, serving: "primary")
+        setup = card.view().studio.setup
+        #expect(setup.status == "Already loaded" && setup.primary == .init(id: "loaded", title: "Loaded", enabled: false))
+        // A manual size says what a fixed size does.
+        card.context = .tokens(8192)
+        #expect(card.view().studio.setup.contextHint == "Fixed size")
+        #expect(card.view().studio.setup.explanation.hasPrefix("A fixed size is started as asked"))
+    }
+
+    @Test func studioHeaderAndModelsList() throws {
+        var card = RunnerLocal(unified: false)
+        card.controllerRunning = false
+        #expect(card.view().studio.header == .init(title: "Runner on this computer", state: "Controller not running", mood: .muted,
+                                                   detail: "Nothing is managed. List models starts the local controller only."))
+        card = try Self.listed(.init(profile: "coder", elsewhere: nil, revision: 4, serving: "primary"))
+        let running = try Self.server("primary", code: "ok", ram: Self.measure(2 * Self.gib), vram: nil)
+        card.readings = .live(RunnerReadings(telemetry: [running], machine: try Self.machine()))
+        #expect(card.view().studio.header == .init(title: "coder", state: "Running", mood: .good,
+                                                   detail: "Profile coder · serving as primary · 0 active requests"))
+        let paused = try Self.server("primary", code: "paused", ram: Self.measure(nil, "unavailable", reason: "Runner is not running"), vram: nil)
+        card.readings = .live(RunnerReadings(telemetry: [paused], machine: try Self.machine()))
+        #expect(card.view().studio.header.state == "Paused" && card.view().studio.header.mood == .muted)
+        card.verdicts["/m/big.gguf"] = try Self.preview(answer: "fits", context: 32768, chosen: ["tokens": 32768, "kv": NSNull(), "may_page": false],
+                                                        steps: [], trained: 131_072)
+        let models = card.view().studio.models
+        #expect(models.map(\.title) == ["big", "coder", "gone"])
+        #expect(models[0].detail == "org/big · 128k max · fits, Auto 32768" && models[0].mood == .good && models[0].size == "60.0 GiB")
+        #expect(models[1].selected && models[1].mood == .muted && models[1].detail == "org/coder · fit not checked")
+        #expect(models[2].mood == .warn && models[2].size == "size not known")
+        #expect(card.view().studio.modelsCount == "3 models on this computer")
+    }
+
+    @Test func unifiedMemoryIsOneTileAndOneMeter() throws {
+        var card = try Self.listed()
+        card.unified = true
+        card.readings = .once(try Self.machine())
+        #expect(card.view().studio.meters.map(\.title) == ["Unified memory", "Disk"])
+        #expect(card.view().studio.setup.tiles.map(\.title) == ["Unified", "Disk"])
+    }
 }
