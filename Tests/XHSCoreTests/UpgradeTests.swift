@@ -88,6 +88,21 @@ import Testing
             ((try? String(contentsOf: model.requests, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
         }
 
+        // A desktop looking for history must never start a turn or create a session.
+        let id = UUID().uuidString.lowercased()
+        let sessions = root.appendingPathComponent("unused")
+        var probe = environment
+        probe["DESHI_SESSION_DIR"] = sessions.path
+        for diff in [false, true] {
+            let words = DeshiChanges.words(session: id, workspace: work.path, diff: diff)
+            #expect(words.contains("--json"))
+            let reply = try await SuitePrograms.run(old, words, probe, in: work)
+            let result = DeshiChanges.read(Data(reply.out.utf8), exit: reply.code, session: id, diff: diff, tokens: [])
+            #expect(reply.code != 0 && (result == .unavailable || result == .missing))
+            #expect(requests().isEmpty)
+            #expect(!fm.fileExists(atPath: sessions.appendingPathComponent(id + ".jsonl").path))
+        }
+
         let first = try await SuitePrograms.run(old, ["--model", "test", "-p", "Remember the word amber-629."], environment, in: work)
         #expect(first.code == 0, "the older deshi: \(first.all)")
         #expect(first.out.contains("Done."), "\(first.all)")

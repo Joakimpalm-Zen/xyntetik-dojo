@@ -78,13 +78,20 @@ public struct DeshiChanges: Sendable, Equatable {
         return .history(Self(files: files, skipped: skipped, diffsOmitted: omittedDiffs))
     }
 
+    /// Keep --json even for the summary. Older versions reject it before they can
+    /// take the word "changes" as a prompt and start work.
+    static func words(session: String, workspace: String, diff: Bool) -> [String] {
+        var words = ["changes", "--session-id", session, "-C", workspace, "--json"]
+        if diff { words.append("--diff") }
+        return words
+    }
+
     /// The caller supplies the suite executable and the local pane's workspace and session.
     static func load(program: URL, workspace: String, session: String, diff: Bool, tokens: [String],
                      environment: [String: String] = ProcessInfo.processInfo.environment) async -> Result {
         guard SessionId.isValid(session), workspace.hasPrefix("/"), !workspace.utf8.contains(0),
               !Task.isCancelled else { return .unavailable }
-        var words = ["changes", "--session-id", session, "-C", workspace, "--json"]
-        if diff { words.append("--diff") }
+        let words = words(session: session, workspace: workspace, diff: diff)
         let env = environment.filter { ["HOME", "DESHI_SESSION_DIR", "XDG_DATA_HOME", "LANG"].contains($0.key) }
         let result = await Launcher.invoke(helper: program, words: words, timeout: 5, answerMax: maxBytes, environment: env)
         guard !Task.isCancelled, case .response(let bytes, let exit) = result else { return .unavailable }
