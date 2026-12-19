@@ -246,6 +246,29 @@ fn write_new_file(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
+/// Offline HTML export. Only the two paths supplied by the caller are used
+/// for file I/O. Treat all paths and identifiers in the session as display text.
+pub fn export_file(source: &Path, output: &Path) -> Result<()> {
+    let mut header = None;
+    let mut metrics = SessionMetrics::default();
+    let (session, messages) = crate::session::SessionStore::load_observing(
+        source.to_owned(),
+        |entry| match entry {
+            SessionEntry::Header { model, cwd, .. } => header = Some((model.clone(), cwd.clone())),
+            SessionEntry::Telemetry { turn, .. } => {
+                metrics.turns += 1;
+                metrics.prompt_tokens = metrics.prompt_tokens.saturating_add(turn.prompt_tokens);
+                metrics.completion_tokens = metrics.completion_tokens.saturating_add(turn.completion_tokens);
+            }
+            _ => {}
+        },
+    )?;
+    let (model, cwd) = header.context("Missing Deshi session header")?;
+    metrics.prompt_tokens.checked_add(metrics.completion_tokens).context("Invalid session token count")?;
+    let html = render_session_html(&session.id, &model, Path::new(&cwd), &messages, &metrics);
+    write_new_file(output, &html)
+}
+
 /// Writes an exported HTML or JSONL session transcript to disk (refuses to overwrite existing files).
 #[allow(clippy::too_many_arguments)]
 pub fn write_session_export(

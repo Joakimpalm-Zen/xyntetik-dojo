@@ -365,6 +365,34 @@ class Worker(unittest.TestCase):
         self.assertFalse(self.requests)
         self.assertFalse((self.root / 'sessions').exists())
 
+    def test_cli_export_uses_only_the_named_session_and_never_overwrites(self):
+        self.play(reply('<em>result</em>'))
+        self.assertEqual(self.prompt().returncode, 0)
+        source = self.root / 'sessions' / 'worker.jsonl'
+        before = source.read_bytes()
+        self.server.lookups = []
+        self.server.catalog = ({},)
+        self.requests.clear()
+        target = self.root / 'report.html'
+        def export(*args):
+            return subprocess.run(self.cmd + ['--export', *args], env=self.env, cwd=self.root,
+                                  text=True, capture_output=True, timeout=5)
+
+        first = export(source, target)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        html = target.read_text()
+        self.assertIn('&lt;em&gt;result&lt;/em&gt;', html)
+        self.assertIn(MODEL, html)
+        self.assertNotIn('<em>result</em>', html)
+        self.assertNotEqual(export(source, target).returncode, 0)
+        self.assertEqual(target.read_text(), html)
+        self.assertEqual(export(source).returncode, 0)
+        self.assertEqual(source.with_suffix('.html').read_text(), html)
+        self.assertNotEqual(export(target).returncode, 0)
+        self.assertEqual(before, source.read_bytes())
+        self.assertFalse(self.server.lookups)
+        self.assertFalse(self.requests)
+
     def test_composer_survives_resize_and_keeps_a_live_draft(self):
         import fcntl
         import signal

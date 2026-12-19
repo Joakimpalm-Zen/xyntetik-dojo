@@ -12,6 +12,15 @@ use xyntetik_deshi::ui::Theme;
 async fn main() -> Result<()> {
     let mut cli = Cli::parse();
 
+    if let Some(source) = cli.export.first() {
+        let cwd = cli.cwd.unwrap_or(std::env::current_dir()?);
+        let source = cwd.join(source);
+        let output = cli.export.get(1).map(|p| cwd.join(p)).unwrap_or_else(|| source.with_extension("html"));
+        xyntetik_deshi::export::export_file(&source, &output)?;
+        println!("{}", output.display());
+        return Ok(());
+    }
+
     if let Some(search) = &cli.list_models {
         let client = xyntetik_deshi::runner::RunnerClient::new(cli.base_url, cli.api_key);
         for id in client.list_models(search).await? {

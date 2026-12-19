@@ -666,6 +666,15 @@ impl SessionStore {
     }
 
     pub fn load_from_path(path: PathBuf) -> Result<(Self, Vec<ChatMessage>)> {
+        Self::load_observing(path, |_| {})
+    }
+
+    /// Let an offline reader collect metadata in the same pass that rebuilds
+    /// the active branch. The usual resume path needs no extra state.
+    pub(crate) fn load_observing(
+        path: PathBuf,
+        mut observe: impl FnMut(&SessionEntry),
+    ) -> Result<(Self, Vec<ChatMessage>)> {
         if !path.is_file() {
             return Err(anyhow!(
                 "Session path is not a regular file: {}",
@@ -710,6 +719,7 @@ impl SessionStore {
                         continue;
                     }
                     if let Ok(entry) = serde_json::from_str::<SessionEntry>(line) {
+                        observe(&entry);
                         match entry {
                             SessionEntry::Header { id: hid, .. } => id = hid,
                             SessionEntry::Compaction { through, view } => {

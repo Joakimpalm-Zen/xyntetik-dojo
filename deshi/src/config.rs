@@ -36,6 +36,10 @@ pub struct Cli {
     #[arg(long = "api-key", env = "DESHI_API_KEY", default_value = "runner")]
     pub api_key: String,
 
+    /// Export the active branch of a Deshi session to HTML without contacting a model.
+    #[arg(long, value_names = ["SESSION", "OUTPUT"], num_args = 1..=2, conflicts_with_all = ["prompt", "list_models"])]
+    pub export: Vec<PathBuf>,
+
     /// Print served model IDs, optionally filtered by a fuzzy search, and exit.
     #[arg(long, value_name = "SEARCH", num_args = 0..=1, default_missing_value = "", conflicts_with = "prompt")]
     pub list_models: Option<String>,
