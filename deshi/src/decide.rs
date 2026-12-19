@@ -713,10 +713,13 @@ mod tests {
                 drive(&mut pending, Duration::from_millis(100));
                 let mut got = vec![0u8; an_offer().line().len()];
                 desktop.read_exact(&mut got).unwrap();
-                let _ = desktop.write_all(answer.as_bytes());
-                drop(desktop);
-                assert_eq!(drive(&mut pending, Duration::from_secs(2)), None, "{:.60}", answer);
+                // The reply can exceed the socket buffer. Drain it while the desktop writes.
+                let bytes = answer.len();
+                let writer = std::thread::spawn(move || desktop.write_all(answer.as_bytes()));
+                assert_eq!(drive(&mut pending, Duration::from_secs(2)), None, "{bytes} byte reply");
                 assert!(!pending.is_open());
+                writer.join().unwrap().unwrap();
+                assert_eq!(pending.answer.len(), bytes);
             }
         }
 
