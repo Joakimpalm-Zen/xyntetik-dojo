@@ -43,6 +43,7 @@ import time
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "bocka", "Tests", "gtk"))
+from window_size import resize  # noqa: E402
 from window_click_check import Hands, end, state  # noqa: E402
 
 NAME = "window runner check"
@@ -972,6 +973,15 @@ def card(dojo, env, display, folder, hands, port):
         if {"profile.save", "role.set", "role.resolve", "instance.start"} & set(sup.ops()):
             failed("a choice changed something: %s" % sup.ops())
         picture("model-auto")
+
+        # A check must not force a wider window, even while the model list and estimates are populated.
+        resize(hands, 800, 600)
+        wait_for(ours, lambda s: s["where"]["close"][0] < 800 and s["where"]["runnerCard:save"][0] < 730
+                 and s["where"]["runnerCard:row0"][1] > s["where"]["runnerCard:save"][1],
+                 "Runner did not fit the narrow window")
+        resize(hands, 1500, 950)
+        wait_for(ours, lambda s: s["where"]["close"][0] > 1400 and s["runnerCard"]["model"] == "/m/big.gguf",
+                 "resizing lost the checked model")
         print("%s: choosing a model asked Runner's fit about it at Auto and changed nothing" % NAME)
 
         # A choice that fits is said in one line, with nothing to warn of and Runner's answer in full folded; the

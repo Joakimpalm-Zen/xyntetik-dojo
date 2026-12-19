@@ -51,6 +51,7 @@ struct DojoApp {
     // The card above the rows: its two parts, the part being drawn, the row of buttons being filled, and the
     // part that holds the rows, which opens and closes.
     GtkWidget *runner_card[2];
+    GtkAdjustment *runner_width;
     GtkWidget *runner_card_target;
     GtkWidget *runner_card_actions;
     // The containers the part is being drawn into, the run of legend items or tiles being filled, and how
@@ -956,8 +957,42 @@ void dojo_app_runner_card_disclosure(DojoApp *app, const char *title) {
     app->runner_card_target = box;
 }
 
+// Stack the cards when equal columns cannot fit. Use the viewport's width, since a
+// wide child (for example an advanced control) can make the content wider than it.
+static gboolean fit_runner_cards(gpointer data) {
+    GtkBox *box = GTK_BOX(data);
+    int available = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(box), "available-width"));
+    g_object_set_data(G_OBJECT(box), "available-width", NULL);
+    // Word wrapping alone would allow individual digits of a memory figure to wrap.
+    int count = 0, widest = 210;
+    for (GtkWidget *card = gtk_widget_get_first_child(GTK_WIDGET(box)); card; card = gtk_widget_get_next_sibling(card)) {
+        int minimum;
+        gtk_widget_measure(card, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, NULL, NULL, NULL);
+        widest = MAX(widest, minimum);
+        count++;
+    }
+    gboolean across = widest * count + gtk_box_get_spacing(box) * (count - 1) <= available;
+    gtk_orientable_set_orientation(GTK_ORIENTABLE(box), across ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL);
+    gtk_box_set_homogeneous(box, across);
+    return G_SOURCE_REMOVE;
+}
+
+static void runner_width_changed(GtkAdjustment *width, GParamSpec *spec, GtkBox *box) {
+    int available = gtk_adjustment_get_page_size(width);
+    if (!available) return;
+    // The viewport reports its size during allocation. Change layout after that pass.
+    if (!g_object_get_data(G_OBJECT(box), "available-width"))
+        g_idle_add_full(G_PRIORITY_HIGH_IDLE, fit_runner_cards, g_object_ref(box), g_object_unref);
+    g_object_set_data(G_OBJECT(box), "available-width", GINT_TO_POINTER(available));
+}
+
 void dojo_app_runner_card_pop(DojoApp *app) {
     if (app->runner_card_depth <= 0) return;
+    GtkBox *box = GTK_BOX(app->runner_card_target);
+    if (gtk_box_get_homogeneous(box)) {
+        g_signal_connect_object(app->runner_width, "notify::page-size", G_CALLBACK(runner_width_changed), box, 0);
+        runner_width_changed(app->runner_width, NULL, box);
+    }
     app->runner_card_target = app->runner_card_stack[--app->runner_card_depth];
     app->runner_card_actions = NULL;
     app->runner_card_run = NULL;
@@ -1605,7 +1640,8 @@ void dojo_app_set_runner(DojoApp *app) {
     gtk_expander_set_child(GTK_EXPANDER(app->runner_advanced), app->runner_rows);
     gtk_box_append(GTK_BOX(content), app->runner_advanced);
     GtkWidget *scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    app->runner_width = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(scroll));
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), content);
     gtk_widget_set_vexpand(scroll, TRUE);
     gtk_box_append(GTK_BOX(page), scroll);
