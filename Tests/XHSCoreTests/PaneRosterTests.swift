@@ -104,12 +104,35 @@ extension PaneRosterTests {
         }
     }
 
+    @Test func replacingAnExitedRunnerUpdatesReadersOnBothSidesOfItInTheSavedList() {
+        let bus = Bus(), roster = PaneRoster(bus: bus)
+        _ = bus.add(name: "old", kind: .runner, host: "box")
+        bus.setState("old", .exited)
+        let runner = SavedPane(kind: .runner, host: "box", directory: "", name: "new", unrestricted: false, session: nil)
+        let before = saved("before", reads: ["old"])
+        let after = saved("after", reads: ["old", "before"])
+        roster.waiting = [before, runner, after]
+        let message = roster.reopen { pane in
+            if pane.kind == .runner {
+                roster.closed("old")
+                bus.remove("old")
+            }
+            return register(pane, on: bus)
+        }
+        #expect(message.isEmpty)
+        #expect(roster.waiting.isEmpty)
+        #expect(bus.info("before")?.reads == [])
+        #expect(bus.info("after")?.reads == ["before"])
+        #expect(roster.snapshot([before, runner, after]).map(\.name) == ["before", "new", "after"])
+    }
+
     @Test func aReconnectRestoresTheSessionAndBothGrants() {
         let bus = Bus(), roster = PaneRoster(bus: bus)
         let pane = SavedPane(kind: .codex, host: "box", directory: "/work", name: "remote",
                              unrestricted: false, session: "test123", coordinator: true, mayRead: ["local"])
-        roster.waiting = [saved("local", reads: ["remote"]), pane]
-        _ = roster.reopen { register($0, on: bus) }
+        roster.waiting = [saved("local", reads: ["remote"]), pane, saved("waiting")]
+        _ = roster.reopen { $0.name == "waiting" ? "missing folder" : register($0, on: bus) }
+        #expect(roster.setRead("remote", of: "waiting", allowed: true) == nil)
         #expect(!roster.canReconnect("remote"))
         bus.setState("remote", .exited)
         #expect(roster.canReconnect("remote"))
@@ -120,6 +143,8 @@ extension PaneRosterTests {
         }
         #expect(problem == nil)
         #expect(bus.info("remote")?.reads == ["local"] && bus.info("local")?.reads == ["remote"])
+        #expect(roster.reopen { register($0, on: bus) }.isEmpty)
+        #expect(bus.info("remote")?.reads == ["local", "waiting"])
         #expect(bus.coordinatorName == "remote")
     }
 }

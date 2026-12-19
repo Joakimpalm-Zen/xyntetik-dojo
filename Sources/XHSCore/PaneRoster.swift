@@ -168,15 +168,18 @@ extension PaneRoster {
         preservingList {
             var errors = waiting.filter(\.isLocalRunner).map { LocalRunner.notReopened($0.name) }
             waiting.removeAll(where: \.isLocalRunner)
-            var restored: [SavedPane] = []
+            // Replacing an exited Runner can revoke a grant on any saved pane,
+            // even one we already opened. Take the final grants after all opens.
+            var opened = Set<String>()
             for pane in waiting {
                 if let trouble = open(pane) {
                     errors.append("\(pane.name): \(trouble)")
                 } else {
-                    restored.append(pane)
-                    if let index = waiting.firstIndex(of: pane) { waiting.remove(at: index) }
+                    opened.insert(pane.name)
                 }
             }
+            let restored = waiting.filter { opened.contains($0.name) }
+            waiting.removeAll { opened.contains($0.name) }
             for pane in restored {
                 errors += restoreRoles(pane).map { "\(pane.name): \($0)" }
             }
