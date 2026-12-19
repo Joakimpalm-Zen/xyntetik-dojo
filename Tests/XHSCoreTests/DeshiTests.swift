@@ -32,6 +32,21 @@ import Testing
         #expect(Composer.shown(kind: .deshi, lines: busy, cursorLine: nil) == false)
     }
 
+    @Test func deshiRequiresTheWholeWrappedPasteInsideTheEditor() {
+        let rule = "──────────────────"
+        let lines = [rule, "❯ first", "  second", "  third", rule, "mode:auto · ctx 1k/8k"]
+        let paste = "first\nsecond third"
+        #expect(!Composer.shownEmpty(kind: .deshi, screen: lines.joined(separator: "\n")))
+        #expect(Composer.shown(kind: .deshi, lines: lines, cursorLine: 3, afterPaste: true, pasted: paste) == true)
+        #expect(Composer.shown(kind: .deshi, lines: lines, cursorLine: 4, afterPaste: true, pasted: paste) == false)
+        #expect(Composer.shown(kind: .deshi, lines: lines, cursorLine: nil, afterPaste: true, pasted: "first") == false)
+        var draft = lines
+        draft[1] = "❯ "
+        #expect(!Composer.shownEmpty(kind: .deshi, screen: draft.joined(separator: "\n")))
+        draft[1] = "… first"
+        #expect(Composer.shown(kind: .deshi, lines: draft, cursorLine: nil, afterPaste: true, pasted: paste) == false)
+    }
+
     @Test func deshiOfflineMessageNamesDeshi() {
         let message = Launcher.runnerOfflinePlan(kind: .deshi).args.last ?? ""
         #expect(message.contains("add Deshi again"))

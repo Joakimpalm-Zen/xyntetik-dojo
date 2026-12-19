@@ -1,3 +1,5 @@
+mod layout;
+use layout::{Layout, Window};
 use crate::context::{format_at_mention, fuzzy_search_files};
 use crate::settings::{ComposerAction, Keybindings};
 use crate::ui::{Theme, stdin_is_tty, stdout_is_tty, terminal_columns, truncate_ansi};
@@ -250,13 +252,9 @@ impl LineBuffer {
     }
 
     fn vertical(&mut self, up: bool) {
-        let start = self.line_start(self.cursor);
-        let end = self.line_end(self.cursor);
-        let offset = self.cursor - start;
-        if up && start > 0 {
-            self.cursor = (self.line_start(start - 1) + offset).min(start - 1);
-        } else if !up && end < self.chars.len() {
-            self.cursor = (end + 1 + offset).min(self.line_end(end + 1));
+        let layout = Layout::new(self, terminal_size().1.saturating_sub(4));
+        if let Some(position) = layout.adjacent(self, up) {
+            self.cursor = position;
         } else if up {
             self.history_prev();
         } else {
@@ -371,27 +369,6 @@ impl LineBuffer {
                 .collect();
         }
         self.cursor = self.chars.len();
-    }
-
-    /// Returns `(visible_text, cursor_column_offset)` fitting inside `max_width` columns
-    /// with horizontal scrolling when input exceeds one row. Newlines display as `↵`.
-    pub fn visible_slice(&self, max_width: usize) -> (String, usize) {
-        let max_w = max_width.max(4);
-        let display: Vec<char> = self
-            .chars
-            .iter()
-            .map(|&c| if c == '\n' || c == '\r' { '↵' } else { c })
-            .collect();
-        let len = display.len();
-        let start = if self.cursor >= max_w {
-            self.cursor + 1 - max_w
-        } else {
-            0
-        };
-        let end = (start + max_w).min(len);
-        let text: String = display[start..end].iter().collect();
-        let col = self.cursor.saturating_sub(start);
-        (text, col)
     }
 
     /// Completes the token ending at `self.cursor`:
@@ -659,6 +636,7 @@ struct Dock {
     cols: usize,
     statusline: String,
     task_lines: Vec<String>,
+    extra_rows: usize,
 }
 
 /// Keep native scrollback above the input field without using an alternate screen.
@@ -673,11 +651,11 @@ pub struct PinnedComposer {
 
 impl Dock {
     fn dock_top_row(&self) -> usize {
-        self.rows.saturating_sub(3)
+        self.rows.saturating_sub(3 + self.extra_rows)
     }
 
     fn input_row(&self) -> usize {
-        self.rows.saturating_sub(2)
+        self.dock_top_row() + 1
     }
 
     fn dock_bottom_row(&self) -> usize {
@@ -698,7 +676,7 @@ impl Dock {
 
     fn scroll_bottom(&self) -> usize {
         self.rows
-            .saturating_sub(4 + self.task_panel_rows())
+            .saturating_sub(4 + self.extra_rows + self.task_panel_rows())
             .max(1)
     }
 
@@ -708,13 +686,26 @@ impl Dock {
     fn reserve(&self) {
         print!("\x1b7\x1b[r\x1b8\x1b[J");
         if self.rows >= 8 {
-            let room = 4 + self.task_panel_rows();
+            let room = 4 + self.extra_rows + self.task_panel_rows();
             print!("{}\x1b[{room}A\x1b7\x1b[1;{}r\x1b8", "\x1bD".repeat(room), self.scroll_bottom());
         }
         let _ = io::stdout().flush();
     }
 
-    /// Draws the 4-row bottom dock (top rule, input row, bottom rule, statusline) while
+    fn window(&self, buffer: &LineBuffer) -> Window {
+        let limit = (self.rows / 3).clamp(1, 10);
+        Layout::new(buffer, self.cols.saturating_sub(4)).window(buffer, limit)
+    }
+
+    fn draw_lines(&self, window: &Window, continuation: bool) {
+        let prefix = self.theme.blue(if continuation || window.clipped { "…" } else { "❯" });
+        for (i, text) in window.lines.iter().enumerate() {
+            let mark = if i == 0 { prefix.as_str() } else { " " };
+            print!("\x1b[{};1H\x1b[2K{mark} {text}", self.input_row() + i);
+        }
+    }
+
+    /// Draws the bottom dock (top rule, input, bottom rule, statusline) while
     /// preserving the chat viewport cursor position via DECSC/DECRC (`\x1b7` / `\x1b8`).
     fn draw(&self, buffer: &LineBuffer, busy: bool) {
         if self.rows < 8 {
@@ -730,7 +721,7 @@ impl Dock {
                 self.theme.dim("working… (Ctrl+C to cancel)")
             )
         } else {
-            let (vis, _) = buffer.visible_slice(w.saturating_sub(3));
+            let vis = self.window(buffer).lines.remove(0);
             format!("{} {vis}", self.theme.blue("❯"))
         };
         let panel_rows = self.task_panel_rows();
@@ -781,7 +772,7 @@ impl PinnedComposer {
         let (rows, cols) = terminal_size();
         let mut this = Self {
             enabled: enabled && rows >= 8,
-            dock: Dock { theme, rows, cols, statusline: String::new(), task_lines: Vec::new() },
+            dock: Dock { theme, rows, cols, statusline: String::new(), task_lines: Vec::new(), extra_rows: 0 },
             buffer: LineBuffer::new(),
             keybindings,
             commands: Vec::new(),
@@ -882,18 +873,20 @@ impl PinnedComposer {
             enter_raw(&orig);
             let raw_active = std::cell::Cell::new(true);
 
-            let paint_live_input = move |buf: &LineBuffer| {
+            let paint_live_input = |buf: &LineBuffer| {
                 // Keep cursor saves and restores together with respect to streaming output.
                 let _out = io::stdout().lock();
-                if dock.resized() {
+                let resized = dock.resized();
+                let window = dock.window(buf);
+                if resized || dock.extra_rows != window.lines.len() - 1 {
+                    dock.extra_rows = window.lines.len() - 1;
                     dock.reserve();
                     dock.draw(buf, true);
-                } else if dock.rows >= 8 {
-                    let (vis, _) = buf.visible_slice(dock.cols.saturating_sub(4));
-                    let prompt = dock.theme.blue("❯ ");
-                    // Anchor from the bottom. A queued keystroke can reach the
-                    // terminal after it has already changed height.
-                    print!("\x1b7\x1b[9999;1H\x1b[2A\x1b[2K{prompt}{vis}\x1b8");
+                }
+                if dock.rows >= 8 {
+                    print!("\x1b7");
+                    dock.draw_lines(&window, false);
+                    print!("\x1b8");
                     let _ = io::stdout().flush();
                 }
             };
@@ -921,6 +914,10 @@ impl PinnedComposer {
                 paint_live_input,
             );
 
+            if dock.extra_rows > 0 {
+                dock.extra_rows = 0;
+                dock.reserve();
+            }
             if raw_active.get() {
                 restore_cooked(&orig);
             }
@@ -980,18 +977,22 @@ impl PinnedComposer {
         }
     }
 
-    /// Redraws only the input line inside the pinned dock and places the cursor at the edit position.
-    fn focus_input_row(&self, continuation: bool) {
-        print!("\x1b[{};1H", self.dock.input_row());
-        self.paint_input(continuation);
-    }
-
-    // Between keystrokes the terminal can reflow before SIGWINCH reaches us.
-    // Follow the cursor so the draft never gets painted over an earlier reply.
-    fn paint_input(&self, continuation: bool) {
-        let (vis, col) = self.buffer.visible_slice(self.dock.cols.saturating_sub(4));
-        let prefix = self.dock.theme.blue(if continuation { "…" } else { "❯" });
-        print!("\r\x1b[2K{prefix} {vis}\x1b[{}G", 3 + col);
+    fn paint_input(&mut self, continuation: bool) {
+        let resized = self.dock.resized();
+        let window = self.dock.window(&self.buffer);
+        let extra = window.lines.len() - 1;
+        if resized || self.dock.extra_rows != extra {
+            // Recover the saved chat cursor before changing the scrolling region.
+            print!("\x1b8");
+            self.dock.extra_rows = extra;
+            self.dock.reserve();
+            self.dock.draw(&self.buffer, false);
+            print!("\x1b7");
+        }
+        if self.dock.rows >= 8 {
+            self.dock.draw_lines(&window, continuation);
+            print!("\x1b[{};{}H", self.dock.input_row() + window.row, 3 + window.column);
+        }
         let _ = io::stdout().flush();
     }
 
@@ -1019,7 +1020,7 @@ impl PinnedComposer {
         // Save the chat cursor position, paint the full dock, then move cursor into the input row.
         self.dock.draw(&self.buffer, false);
         print!("\x1b7\x1b[?2004h");
-        self.focus_input_row(continuation);
+        self.paint_input(continuation);
 
         let mut orig: libc::termios = unsafe { std::mem::zeroed() };
         if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut orig) } != 0 {
@@ -1045,7 +1046,7 @@ impl PinnedComposer {
                 print!("\x1b8");
                 self.sync_resize(true);
                 print!("\x1b7");
-                self.focus_input_row(continuation);
+                self.paint_input(continuation);
             }
 
             let mut pfd = libc::pollfd {
@@ -1080,7 +1081,6 @@ impl PinnedComposer {
                 } else {
                     push_utf8_byte(&mut utf8_buf, b, &mut self.buffer);
                 }
-                self.paint_input(continuation);
                 continue;
             }
 
@@ -1165,6 +1165,10 @@ impl PinnedComposer {
         drop(_guard);
         // Restore chat cursor into the scrolling viewport above the dock.
         print!("\x1b8");
+        if self.dock.extra_rows > 0 {
+            self.dock.extra_rows = 0;
+            self.dock.reserve();
+        }
         let _ = io::stdout().flush();
         self.dock.draw(&self.buffer, false);
         result
@@ -1448,7 +1452,6 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
             } else {
                 push_utf8_byte(&mut utf8_buf, b, &mut lb);
             }
-            on_paint(&lb);
             continue;
         }
 
@@ -1672,17 +1675,6 @@ mod tests {
         lb.move_home();
         lb.kill_to_start();
         assert_eq!(lb.text(), "one twofour");
-    }
-
-    #[test]
-    fn visible_slice_scrolls_horizontally_with_cursor() {
-        let mut lb = LineBuffer::new();
-        for ch in "abcdefghij".chars() {
-            lb.insert(ch);
-        }
-        let (vis, col) = lb.visible_slice(5);
-        assert_eq!(vis, "ghij");
-        assert_eq!(col, 4);
     }
 
     #[test]
