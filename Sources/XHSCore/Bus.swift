@@ -1410,6 +1410,24 @@ public final class Bus {
         if let attention { onAttention?(pane.name, attention) }
     }
 
+    /// Desktop only. A review is bound to the pane that supplied the session.
+    public func deshiReview(_ name: String, issue: IssueLink?, target: RunnerRoles.Target?) -> DeshiReview? {
+        guard let pane = pane(named: name), pane.kind == .deshi, pane.host.isEmpty,
+              pane.assignment == issue?.assignment else { return nil }
+        return DeshiReview(pane: ObjectIdentifier(pane), info: info(pane), issue: issue, target: target, tokens: secretTokens)
+    }
+
+    public func changes(for review: DeshiReview, directory: String, diff: Bool) async -> DeshiChanges.Result {
+        func stillCurrent() -> Bool {
+            guard let current = pane(named: review.name) else { return false }
+            return ObjectIdentifier(current) == review.pane && current.sessionId == review.session
+        }
+        guard let session = review.session, stillCurrent() else { return .unavailable }
+        let workspace = directory.isEmpty ? NSHomeDirectory() : directory
+        let result = await DeshiChanges.lookup(workspace: workspace, session: session, diff: diff, tokens: secretTokens)
+        return stillCurrent() && !Task.isCancelled ? result : .unavailable
+    }
+
     /// Every token of the bus's that a screen or a message may show: the panes', and the outside route's
     /// while it is on (D39, an outside read: it left the bus as it was).
     private var secretTokens: [String] { panes.map(\.token) + (outsideToken.map { [$0] } ?? []) }

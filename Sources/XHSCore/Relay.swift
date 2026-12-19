@@ -50,6 +50,12 @@ public enum Relay {
             return .failure("the relay config cannot be read")
         }
         let path = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return checkedProgram(path, privateGroup: privateGroup)
+    }
+
+    /// Also used when the desktop locates a suite command. Check every parent and link.
+    static func checkedProgram(_ path: String, privateGroup: (gid_t) -> Bool = ownsGroup) -> Checked<String> {
+        var info = stat()
         guard path.hasPrefix("/"), !path.utf8.contains(0) else { return .failure("the relay program must be an absolute path") }
         guard stat(path, &info) == 0 else { return .failure("no relay program at \(path)") }
         if info.st_uid == 0 && getuid() != 0 {
