@@ -194,10 +194,14 @@ fn repair_history(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
 
 impl SessionStore {
     pub fn ephemeral() -> Self {
+        Self::empty(short_id(), None)
+    }
+
+    fn empty(id: String, path: Option<PathBuf>) -> Self {
         Self {
-            id: short_id(),
+            id,
             name: None,
-            path: None,
+            path,
             nodes: BTreeMap::new(),
             order: Vec::new(),
             leaf_id: None,
@@ -225,21 +229,11 @@ impl SessionStore {
         let dir = resolve_session_dir(cwd, session_dir)?;
         fs::create_dir_all(&dir)?;
         let path = dir.join(format!("{id}.jsonl"));
-        let store = Self {
-            id: id.clone(),
-            name: None,
-            path: Some(path),
-            nodes: BTreeMap::new(),
-            order: Vec::new(),
-            leaf_id: None,
-            approved_plan: None,
-            goal: None,
-            checkpoints: Vec::new(),
-            undone_checkpoints: HashSet::new(),
-            tasks: Vec::new(),
-            last_write_error: None,
-            compactions: HashMap::new(),
-        };
+        Self::create_at(path, id, cwd, model, base_url)
+    }
+
+    fn create_at(path: PathBuf, id: String, cwd: &Path, model: &str, base_url: &str) -> Result<Self> {
+        let store = Self::empty(id.clone(), Some(path));
         store.append_raw(&SessionEntry::Header {
             id,
             created_at: Utc::now(),
@@ -299,28 +293,7 @@ impl SessionStore {
                 }
             }
         }
-        let store = Self {
-            id: id.clone(),
-            name: None,
-            path: Some(path),
-            nodes: BTreeMap::new(),
-            order: Vec::new(),
-            leaf_id: None,
-            approved_plan: None,
-            goal: None,
-            checkpoints: Vec::new(),
-            undone_checkpoints: HashSet::new(),
-            tasks: Vec::new(),
-            last_write_error: None,
-            compactions: HashMap::new(),
-        };
-        store.append_raw(&SessionEntry::Header {
-            id,
-            created_at: Utc::now(),
-            cwd: cwd.display().to_string(),
-            model: model.to_string(),
-            base_url: base_url.to_string(),
-        })?;
+        let store = Self::create_at(path, id, cwd, model, base_url)?;
         Ok((store, Vec::new(), false))
     }
 
@@ -1678,6 +1651,27 @@ fn sessions_dir_for(cwd: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn new_sessions_write_one_header_and_resume_keeps_it() {
+        let temp = tempdir().unwrap();
+        let cwd = temp.path();
+        let create = |id: &str| SessionStore::load_or_create_exact_in(cwd, Some(cwd), id, "model", "url").unwrap();
+        let (named, messages, resumed) = create("named");
+        assert!(!resumed && messages.is_empty());
+        assert_eq!(named.id, "named");
+        for store in [named, SessionStore::create_in(cwd, Some(cwd), "model", "url").unwrap()] {
+            let path = store.path.unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(matches!(serde_json::from_str::<SessionEntry>(&text).unwrap(),
+                SessionEntry::Header { id, cwd: dir, model, base_url, .. }
+                    if id == store.id && Path::new(&dir) == cwd && model == "model" && base_url == "url"));
+            let (_, messages, resumed) = create(&store.id);
+            assert!(resumed && messages.is_empty());
+            assert_eq!(fs::read_to_string(path).unwrap(), text);
+        }
+        assert!(SessionStore::ephemeral().path.is_none());
+    }
 
     #[test]
     fn copied_output_survives_deleting_the_original_session() {
