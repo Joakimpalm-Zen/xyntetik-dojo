@@ -348,6 +348,16 @@ static GdkRGBA rgb(guint32 value) {
     return c;
 }
 
+// A colour of the palette, as the window shows it now.
+static void palette_ink(cairo_t *cr, DojoApp *app, const char *role, double alpha) {
+    for (size_t i = 0; i < G_N_ELEMENTS(colors); i++) {
+        if (!g_str_equal(colors[i].role, role)) continue;
+        GdkRGBA c;
+        if (gdk_rgba_parse(&c, app->dark ? colors[i].dark : colors[i].light)) cairo_set_source_rgba(cr, c.red, c.green, c.blue, alpha);
+        return;
+    }
+}
+
 static double channel(guint32 value) {
     double v = (value & 0xFF) / 255.0;
     return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
@@ -522,13 +532,11 @@ static void draw_state(GtkDrawingArea *area, cairo_t *cr, int width, int height,
     double cx = width / 2.0, cy = height / 2.0;
     GdkRGBA c;
     if (g_strcmp0(state, "idle") == 0) {
-        c = rgb(0x0E7C6E);
-        cairo_set_source_rgb(cr, c.red, c.green, c.blue);
+        palette_ink(cr, data, "accent", 1);
         cairo_arc(cr, cx, cy, 4.5, 0, 2 * G_PI);
         cairo_fill(cr);
     } else if (g_strcmp0(state, "running") == 0) {
-        c = rgb(0x4F6BD8);
-        cairo_set_source_rgb(cr, c.red, c.green, c.blue);
+        palette_ink(cr, data, "blue", 1);
         cairo_move_to(cr, cx - 4.5, cy - 5);
         cairo_line_to(cr, cx + 4.5, cy);
         cairo_line_to(cr, cx - 4.5, cy + 5);
@@ -548,8 +556,7 @@ static void draw_state(GtkDrawingArea *area, cairo_t *cr, int width, int height,
         cairo_fill(cr);
     } else {
         gboolean exited = g_strcmp0(state, "exited") == 0;
-        c = rgb(exited ? 0xC8532F : 0x514D45);
-        cairo_set_source_rgb(cr, c.red, c.green, c.blue);
+        palette_ink(cr, data, exited ? "warning" : "muted", 1);
         cairo_set_line_width(cr, 1.5);
         if (!exited) {
             const double dash[] = { 2, 2 };
@@ -560,11 +567,11 @@ static void draw_state(GtkDrawingArea *area, cairo_t *cr, int width, int height,
     }
 }
 
-static GtkWidget *shape_new(void) {
+static GtkWidget *shape_new(DojoApp *app) {
     GtkWidget *area = gtk_drawing_area_new();
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 12);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), 12);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw_state, NULL, NULL);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw_state, app, NULL);
     gtk_widget_set_valign(area, GTK_ALIGN_CENTER);
     g_object_set_data_full(G_OBJECT(area), "dojo-state", g_strdup("starting"), g_free);
     return area;
@@ -578,17 +585,16 @@ static void shape_set(GtkWidget *area, const char *state) {
 
 // A small filled dot: finished, not yet seen (UnseenMark on the Mac).
 static void draw_unseen(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data) {
-    GdkRGBA c = rgb(0x0B5E54);
-    cairo_set_source_rgb(cr, c.red, c.green, c.blue);
+    palette_ink(cr, data, "accent", 1);
     cairo_arc(cr, width / 2.0, height / 2.0, 3, 0, 2 * G_PI);
     cairo_fill(cr);
 }
 
-static GtkWidget *unseen_new(void) {
+static GtkWidget *unseen_new(DojoApp *app) {
     GtkWidget *area = gtk_drawing_area_new();
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 6);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), 6);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw_unseen, NULL, NULL);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw_unseen, app, NULL);
     gtk_widget_set_valign(area, GTK_ALIGN_CENTER);
     gtk_widget_set_tooltip_text(area, "Finished, not yet seen");
     gtk_widget_set_visible(area, FALSE);
@@ -1011,16 +1017,6 @@ typedef struct {
     int fits, drawn;
 } RunnerCardMeter;
 
-// A colour of the palette, as the window shows it now.
-static void runner_card_ink(cairo_t *cr, DojoApp *app, const char *role, double alpha) {
-    for (size_t i = 0; i < G_N_ELEMENTS(colors); i++) {
-        if (!g_str_equal(colors[i].role, role)) continue;
-        GdkRGBA c;
-        if (gdk_rgba_parse(&c, app->dark ? colors[i].dark : colors[i].light)) cairo_set_source_rgba(cr, c.red, c.green, c.blue, alpha);
-        return;
-    }
-}
-
 // Measured use from the left: Runner's share in the accent, the rest in the rule colour, on a track of the line
 // colour. Runner's estimate for the choice is a dashed outline from where the use ends, in the warning colour when
 // Runner's fit says it does not fit, with a mark at the end when it runs past it. No numbers: a dashed empty track.
@@ -1033,13 +1029,13 @@ static void draw_runner_card_meter(GtkDrawingArea *area, cairo_t *cr, int w, int
     cairo_close_path(cr);
     if (!m->drawn) {
         static const double dash[] = {3, 3};
-        runner_card_ink(cr, m->app, "rule", 1);
+        palette_ink(cr, m->app, "rule", 1);
         cairo_set_dash(cr, dash, 2, 0);
         cairo_set_line_width(cr, 1);
         cairo_stroke(cr);
         return;
     }
-    runner_card_ink(cr, m->app, "line", 1);
+    palette_ink(cr, m->app, "line", 1);
     cairo_fill_preserve(cr);
     cairo_clip(cr);
     double x = 0;
@@ -1047,7 +1043,7 @@ static void draw_runner_card_meter(GtkDrawingArea *area, cairo_t *cr, int w, int
         double f = m->fractions[i] < 0 ? 0 : m->fractions[i];
         double width = w * f;
         if (x + width > w) width = w - x;
-        runner_card_ink(cr, m->app, m->parts[i] == 0 ? "accent" : "rule", 1);
+        palette_ink(cr, m->app, m->parts[i] == 0 ? "accent" : "rule", 1);
         cairo_rectangle(cr, x, 0, width, h);
         cairo_fill(cr);
         x += width;
@@ -1055,14 +1051,14 @@ static void draw_runner_card_meter(GtkDrawingArea *area, cairo_t *cr, int w, int
     if (m->estimate >= 0) {
         static const double dash[] = {4, 2};
         double width = w * m->estimate, end = x + width > w ? w : x + width;
-        runner_card_ink(cr, m->app, m->fits ? "accent" : "warning", 1);
+        palette_ink(cr, m->app, m->fits ? "accent" : "warning", 1);
         cairo_set_dash(cr, dash, 2, 0);
         cairo_set_line_width(cr, 1.5);
         cairo_rectangle(cr, x + 0.75, 0.75, end - x - 1.5 > 1 ? end - x - 1.5 : 1, h - 1.5);
         cairo_stroke(cr);
         if (x + width > w) {
             cairo_set_dash(cr, NULL, 0, 0);
-            runner_card_ink(cr, m->app, "warning", 1);
+            palette_ink(cr, m->app, "warning", 1);
             cairo_rectangle(cr, w - 3, 0, 3, h);
             cairo_fill(cr);
         }
@@ -1425,6 +1421,9 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "pane") == 0) {
         GPtrArray *list = app->panes;
         if (list && list->len > 0) widget = ((DojoPane *)g_ptr_array_index(list, 0))->term;
+    } else if (g_strcmp0(what, "focusPane") == 0 || g_strcmp0(what, "restoreGrid") == 0) {
+        if (app->panes->len && (solo(app) != NULL) == g_str_equal(what, "restoreGrid"))
+            widget = ((DojoPane *)g_ptr_array_index(app->panes, 0))->expand;
     } else if (g_strcmp0(what, "paneClose") == 0) {
         GPtrArray *list = app->panes;
         if (list && list->len > 0) {
@@ -2251,7 +2250,6 @@ static void build_cell(DojoPane *pane, gboolean review) {
     DojoApp *app = pane->app;
     pane->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(pane->box, "dojo-pane");
-    gtk_widget_set_overflow(pane->box, GTK_OVERFLOW_HIDDEN);
     // the header and the terminal keep inside the card's rounded corners
     gtk_widget_set_overflow(pane->box, GTK_OVERFLOW_HIDDEN);
     gtk_widget_set_hexpand(pane->box, TRUE);
@@ -2261,7 +2259,7 @@ static void build_cell(DojoPane *pane, gboolean review) {
 
     pane->header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_add_css_class(pane->header, "dojo-header");
-    pane->dot = shape_new();
+    pane->dot = shape_new(app);
 
     pane->name = gtk_label_new("");
     gtk_widget_add_css_class(pane->name, "dojo-name");
@@ -2294,7 +2292,7 @@ static void build_cell(DojoPane *pane, gboolean review) {
     gtk_label_set_ellipsize(GTK_LABEL(pane->label), PANGO_ELLIPSIZE_END);
     gtk_widget_set_valign(pane->label, GTK_ALIGN_CENTER);
     gtk_widget_set_visible(pane->label, FALSE);
-    pane->mark = unseen_new();
+    pane->mark = unseen_new(app);
     pane->words = gtk_label_new("");
     gtk_widget_add_css_class(pane->words, "dojo-words");
     gtk_label_set_ellipsize(GTK_LABEL(pane->words), PANGO_ELLIPSIZE_END);
@@ -2341,14 +2339,14 @@ static void build_cell(DojoPane *pane, gboolean review) {
     gtk_widget_set_focusable(pane->tab, FALSE);
     gtk_widget_set_focus_on_click(pane->tab, FALSE);
     GtkWidget *tab_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-    pane->tab_dot = shape_new();
+    pane->tab_dot = shape_new(app);
     pane->tab_name = gtk_label_new("");
     gtk_widget_add_css_class(pane->tab_name, "dojo-tab-name");
     pane->tab_label = gtk_label_new("");
     gtk_widget_add_css_class(pane->tab_label, "dojo-label");
     gtk_widget_set_valign(pane->tab_label, GTK_ALIGN_CENTER);
     gtk_widget_set_visible(pane->tab_label, FALSE);
-    pane->tab_mark = unseen_new();
+    pane->tab_mark = unseen_new(app);
     gtk_box_append(GTK_BOX(tab_row), pane->tab_dot);
     gtk_box_append(GTK_BOX(tab_row), pane->tab_name);
     gtk_box_append(GTK_BOX(tab_row), pane->tab_label);
@@ -3592,19 +3590,16 @@ static void draw_status_memory(GtkDrawingArea *area, cairo_t *cr, int w, int h, 
     if (app->status_mem_runner < 0 || w <= 0 || h <= 0) return;
     double runner = CLAMP(app->status_mem_runner, 0.0, 1.0);
     double other = CLAMP(app->status_mem_other, 0.0, 1.0 - runner);
-    GdkRGBA trough = rgb(0xC5BEA5);
-    cairo_set_source_rgba(cr, trough.red, trough.green, trough.blue, 0.65);
+    palette_ink(cr, app, "line", 1);
     cairo_rectangle(cr, 0, 0, w, h);
     cairo_fill(cr);
     if (runner > 0) {
-        GdkRGBA teal = rgb(0x14A08F);
-        cairo_set_source_rgb(cr, teal.red, teal.green, teal.blue);
+        palette_ink(cr, app, "accent", 1);
         cairo_rectangle(cr, 0, 0, w * runner, h);
         cairo_fill(cr);
     }
     if (other > 0) {
-        GdkRGBA muted = rgb(0x514D45);
-        cairo_set_source_rgba(cr, muted.red, muted.green, muted.blue, 0.65);
+        palette_ink(cr, app, "rule", 1);
         cairo_rectangle(cr, w * runner, 0, w * other, h);
         cairo_fill(cr);
     }
@@ -3621,19 +3616,17 @@ static void draw_status_sparkline(GtkDrawingArea *area, cairo_t *cr, int w, int 
     if (count <= 0 || w <= 2 || h <= 2) return;
     double pad_y = 2.0;
     double plot_h = MAX(1.0, h - pad_y * 2.0);
-    GdkRGBA rule = rgb(0x8F8770);
+    palette_ink(cr, app, "rule", 1);
     cairo_set_line_width(cr, 1.0);
     for (int i = 1; i < count; i++) {
         if (!app->status_spark_loads[i]) continue;
         double split_x = (status_spark_x(i - 1, count, w) + status_spark_x(i, count, w)) / 2.0;
-        cairo_set_source_rgb(cr, rule.red, rule.green, rule.blue);
         cairo_move_to(cr, split_x, 0);
         cairo_line_to(cr, split_x, h);
         cairo_stroke(cr);
     }
 
-    GdkRGBA ink = rgb(0x0B5E54);
-    cairo_set_source_rgb(cr, ink.red, ink.green, ink.blue);
+    palette_ink(cr, app, "accent", 1);
     cairo_set_line_width(cr, 1.4);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);

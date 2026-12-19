@@ -575,7 +575,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["panesTab", "appearance", "themeSystem", "themeLight", "themeDark", "planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue", "runnerAdvanced",
+        for what in ["panesTab", "appearance", "themeSystem", "themeLight", "themeDark", "planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "pane", "focusPane", "restoreGrid", "paneClose", "close", "issue", "runnerAdvanced",
                      "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
                      "runnerCard:start", "runnerCard:model", "runnerCard:context", "runnerCard:row0", "runnerCard:row1",
                      "runnerCard:row2", "runnerCard:row3", "runnerCard:details"] {
@@ -1362,7 +1362,7 @@ final class LinuxModel {
         // once the window has laid it all out and the new panes' shells are up
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [self] in
             // A line with a white background, as a harness paints behind a user's message, and the colours
-            // that read worst on paper: the pane's shell says them back, for the picture.
+            // with the least contrast: the pane's shell says them back, for the picture.
             items.first { $0.name == "friend" }?.pane.write(Array("\u{1b}[48;2;255;255;255m a white band \u{1b}[0m and \u{1b}[32mgreen\u{1b}[0m \u{1b}[33myellow\u{1b}[0m \u{1b}[36mcyan\u{1b}[0m\n".utf8))
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [self] in

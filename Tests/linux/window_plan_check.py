@@ -139,12 +139,16 @@ def on_this_machine(dojo, cli, env, display, plan, folder, hands):
             failed("the rail has no appearance menu or Panes button")
         if not (where["panesTab"][1] < where["planTab"][1] < where["appearance"][1]):
             failed("the appearance menu belongs below Panes and Bocka")
+        hands.click(place(ours, "focusPane", "the pane has no expand button"))
+        place(ours, "restoreGrid", "the expanded pane has no restore button")
         system = state(ours)["dark"]
         for name, dark in (("themeDark", True), ("themeLight", False), ("themeSystem", system)):
             hands.click(place(ours, "appearance", "the theme menu is missing"))
             hands.click(place(ours, name, "no " + name + " choice"))
             wait_for(ours, lambda s: name not in s["where"] and s["dark"] == dark and s["live"] == 1,
                      "the theme did not change with the terminal still running: " + name)
+        hands.click(place(ours, "restoreGrid", "the theme change lost the focused pane"))
+        place(ours, "focusPane", "the header did not restore the grid")
         hands.click(place(ours, "planTab", "the plan is missing"))
         wait_for(ours, lambda s: s["shown"] == "plan", "the Bocka rail button did not open the plan")
         hands.click(place(ours, "panesTab", "the Panes button is missing"))
