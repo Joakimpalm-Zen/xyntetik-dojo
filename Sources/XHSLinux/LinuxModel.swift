@@ -139,6 +139,19 @@ final class LinuxModel {
                 tab.manage(group: Int(group), action: Int(action), values: values)
             }
         }
+        callbacks.runner_choice = { ctx, key, id in
+            guard let ctx, let key, let id else { return }
+            let (k, v) = (String(cString: key), String(cString: id))
+            MainActor.assumeIsolated {
+                guard let tab = LinuxModel.from(ctx).runnerTab else { return }
+                if k == "model" { tab.chooseModel(v) } else if k == "context" { tab.chooseContext(v) }
+            }
+        }
+        callbacks.runner_card_action = { ctx, id in
+            guard let ctx, let id else { return }
+            let v = String(cString: id)
+            MainActor.assumeIsolated { LinuxModel.from(ctx).runnerTab?.localAction(v) }
+        }
         callbacks.runner_status_open = { ctx in
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxModel.from(ctx).openRunnerFromStatusLine() }
@@ -287,8 +300,17 @@ final class LinuxModel {
         runnerTab = tab
         // GTK can map the window before the activation callback creates the tab.
         syncRunnerStatusVisibility()
+        drawCard(app, tab.localView)
+        tab.onLocalChange = { [weak self, weak tab] in
+            guard let self, let app = self.app, let tab else { return }
+            self.drawCard(app, tab.localView)
+        }
         tab.onChange = { [weak self, weak tab] in
-            guard let app = self?.app, let tab else { return }
+            guard let self, let app = self.app, let tab else { return }
+            self.drawCard(app, tab.localView)
+            // What a press below brought back is shown: the advanced controls open for it.
+            if !tab.groups.isEmpty && self.drawnGroupCount == 0 { dojo_app_runner_advanced(app, 1) }
+            self.drawnGroupCount = tab.groups.count
             dojo_app_runner_clear(app)
             if tab.canManage && !tab.looking {
                 dojo_app_runner_action(app, tab.groups.isEmpty ? "Manage" : "Update controls", -1, -1)
@@ -312,6 +334,81 @@ final class LinuxModel {
             for row in tab.rows { dojo_app_runner_line(app, row.text, row.warns ? 1 : 0) }
         }
         dojo_app_set_runner(app)
+    }
+
+    // MARK: the Runner tab's card
+
+    /// The card's two parts as last drawn: each is drawn again only when it changed, so that a reading leaves an
+    /// open list as it is.
+    private struct CardMemory: Equatable {
+        let status: RunnerLocalView.Line
+        let bars: [RunnerLocalView.Bar]
+        let note, disk: RunnerLocalView.Line?
+    }
+    private struct CardControls: Equatable {
+        let modelsNote: RunnerLocalView.Line?
+        let models, contexts: [RunnerLocalView.Option]
+        let model: String?
+        let context: String
+        let preview: [RunnerLocalView.Line]
+        let actions: [RunnerLocalView.Action]
+        let note: String?
+        let receipt: [String]
+    }
+    private var drawnMemory: CardMemory?
+    private var drawnControls: CardControls?
+    private var drawnGroupCount = 0
+
+    private static func tone(_ tone: RunnerLocalView.Line.Tone) -> Int32 {
+        switch tone {
+        case .plain: return 0
+        case .muted: return 1
+        case .warn: return 2
+        }
+    }
+
+    private func drawCard(_ app: OpaquePointer, _ view: RunnerLocalView) {
+        let memory = CardMemory(status: view.status, bars: view.bars, note: view.readingsNote, disk: view.disk)
+        if memory != drawnMemory {
+            drawnMemory = memory
+            dojo_app_runner_card_begin(app, 0)
+            dojo_app_runner_card_line(app, "Runner on this computer", 3)
+            dojo_app_runner_card_line(app, view.status.text, Self.tone(view.status.tone))
+            for bar in view.bars {
+                dojo_app_runner_card_line(app, bar.title, 3)
+                dojo_app_runner_card_bar(app, bar.runner ?? -1, bar.other, bar.estimate ?? -1, bar.estimateFits ? 1 : 0, bar.drawn ? 1 : 0)
+                for line in bar.lines { dojo_app_runner_card_line(app, line.text, Self.tone(line.tone)) }
+            }
+            if let note = view.readingsNote { dojo_app_runner_card_line(app, note.text, Self.tone(note.tone)) }
+            if let disk = view.disk { dojo_app_runner_card_line(app, disk.text, Self.tone(disk.tone)) }
+        }
+        let controls = CardControls(modelsNote: view.modelsNote, models: view.models, contexts: view.contexts, model: view.model,
+                                    context: view.context, preview: view.preview, actions: view.actions, note: view.note, receipt: view.receipt)
+        guard controls != drawnControls else { return }
+        drawnControls = controls
+        dojo_app_runner_card_begin(app, 1)
+        func choice(_ key: String, _ label: String, _ options: [RunnerLocalView.Option], _ selected: String?) {
+            guard !options.isEmpty else { return }
+            var ids = options.map { strdup($0.id) }, titles = options.map { strdup($0.title) }
+            defer { (ids + titles).forEach { free($0) } }
+            let at = Int32(options.firstIndex { $0.id == selected } ?? -1)
+            ids.withUnsafeMutableBufferPointer { idp in
+                titles.withUnsafeMutableBufferPointer { tp in
+                    idp.baseAddress!.withMemoryRebound(to: UnsafePointer<CChar>?.self, capacity: options.count) { i in
+                        tp.baseAddress!.withMemoryRebound(to: UnsafePointer<CChar>?.self, capacity: options.count) { t in
+                            dojo_app_runner_card_choice(app, key, label, i, t, Int32(options.count), at)
+                        }
+                    }
+                }
+            }
+        }
+        choice("model", "Model", view.models, view.model)
+        choice("context", "Context", view.contexts, view.context)
+        if let note = view.modelsNote { dojo_app_runner_card_line(app, note.text, Self.tone(note.tone)) }
+        for line in view.preview { dojo_app_runner_card_line(app, line.text, Self.tone(line.tone)) }
+        for action in view.actions { dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0) }
+        if let note = view.note { dojo_app_runner_card_line(app, note, 1) }
+        for line in view.receipt { dojo_app_runner_card_line(app, line, 0) }
     }
 
     /// The window is up: the tools, the lists, the bus and its server, as `AppModel.init` on the Mac.
@@ -400,7 +497,9 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue", "runnerAdvanced",
+                     "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
+                     "runnerCard:start", "runnerCard:model", "runnerCard:context"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
@@ -429,6 +528,28 @@ final class LinuxModel {
             "runnerLooking": runnerTab?.looking ?? false,
             "runnerStatusLine": statusLineObject,
             "runnerBadge": String(cString: dojo_app_test_runner_badge(app)),
+            "runnerAdvancedOpen": dojo_app_runner_advanced_open(app) != 0,
+            "runnerCard": runnerTab.map { tab -> [String: Any] in
+                let card = tab.localView
+                return [
+                    "status": card.status.text,
+                    "bars": card.bars.map { bar -> [String: Any] in
+                        ["title": bar.title, "runner": bar.runner ?? -1, "other": bar.other, "estimate": bar.estimate ?? -1,
+                         "fits": bar.estimateFits, "drawn": bar.drawn, "lines": bar.lines.map(\.text)]
+                    },
+                    "readings": card.readingsNote?.text ?? "",
+                    "disk": card.disk?.text ?? "",
+                    "modelsNote": card.modelsNote?.text ?? "",
+                    "models": card.models.map(\.title),
+                    "model": card.model ?? "",
+                    "contexts": card.contexts.map(\.title),
+                    "context": card.context,
+                    "preview": card.preview.map(\.text),
+                    "actions": card.actions.map { ["id": $0.id, "title": $0.title, "enabled": $0.enabled] },
+                    "note": card.note ?? "",
+                    "receipt": card.receipt,
+                ]
+            } ?? NSNull(),
             "panes": items.count,
             "live": livePanes,
             "problem": problem,

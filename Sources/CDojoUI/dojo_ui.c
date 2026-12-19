@@ -42,6 +42,12 @@ struct DojoApp {
     // The Runner tab, its rows and its Refresh, NULL while the window has no control program to ask.
     GtkWidget *runner_tab, *runner_badge;
     GtkWidget *runner_rows;
+    // The card above the rows: its two parts, the part being drawn, the row of buttons being filled, and the
+    // part that holds the rows, which opens and closes.
+    GtkWidget *runner_card[2];
+    GtkWidget *runner_card_target;
+    GtkWidget *runner_card_actions;
+    GtkWidget *runner_advanced;
     GtkWidget *runner_refresh;
     GtkWidget *runner_actions;
     GtkWidget *all_count;
@@ -224,6 +230,7 @@ static const char *STYLE =
     ".dojo-wordmark { font-weight: 600; font-size: 1.9em; letter-spacing: -1px; }"
     ".dojo-sub { font-weight: 500; font-size: 1.1em; color: #514D45; }"
     ".dojo-muted { color: #514D45; }"
+    ".runner-card-heading { font-weight: bold; }"
     ".dojo-error { color: #8C3A21; }"
     ".dojo-runner-status { padding: 4px 10px; background: #E1DBC5; font-size: 0.88em; }"
     ".dojo-status-scope { font-weight: 600; color: #16232A; }"
@@ -823,6 +830,179 @@ const char *dojo_app_runner_value(DojoApp *app, const char *key) {
     return NULL;
 }
 
+// ---- the card
+
+void dojo_app_runner_card_begin(DojoApp *app, int part) {
+    if (part < 0 || part > 1 || !app->runner_card[part]) return;
+    GtkWidget *box = app->runner_card[part];
+    GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(app->window));
+    if (focus && gtk_widget_is_ancestor(focus, box)) gtk_widget_grab_focus(app->runner_refresh);
+    for (GtkWidget *row = gtk_widget_get_first_child(box); row; row = gtk_widget_get_first_child(box))
+        gtk_box_remove(GTK_BOX(box), row);
+    app->runner_card_target = box;
+    app->runner_card_actions = NULL;
+}
+
+void dojo_app_runner_card_line(DojoApp *app, const char *text, int tone) {
+    if (!app->runner_card_target) return;
+    GtkWidget *row = gtk_label_new(text ? text : "");
+    gtk_label_set_use_markup(GTK_LABEL(row), FALSE);
+    gtk_label_set_xalign(GTK_LABEL(row), 0);
+    gtk_label_set_wrap(GTK_LABEL(row), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(row), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_selectable(GTK_LABEL(row), TRUE);
+    if (tone == 1) gtk_widget_add_css_class(row, "dojo-muted");
+    if (tone == 2) gtk_widget_add_css_class(row, "dojo-note");
+    if (tone == 3) gtk_widget_add_css_class(row, "runner-card-heading");
+    gtk_box_append(GTK_BOX(app->runner_card_target), row);
+    app->runner_card_actions = NULL;
+}
+
+typedef struct {
+    double runner, other, estimate;
+    int fits, drawn;
+} RunnerCardBar;
+
+// Measured use is filled: Runner's share teal, the rest grey. Runner's estimate for the choice is an outline from
+// where the use ends, coral when Runner's fit says it does not fit, with a mark at the end when it runs past it. A
+// pool with no numbers is an empty, dashed track.
+static void draw_runner_card_bar(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    const RunnerCardBar *bar = data;
+    cairo_set_source_rgba(cr, 0.50, 0.55, 0.62, 0.18);
+    cairo_rectangle(cr, 0, 0, w, h);
+    cairo_fill(cr);
+    if (!bar->drawn) {
+        static const double dash[] = {3, 3};
+        cairo_set_source_rgba(cr, 0.32, 0.30, 0.27, 0.6);
+        cairo_set_dash(cr, dash, 2, 0);
+        cairo_set_line_width(cr, 1);
+        cairo_rectangle(cr, 0.5, 0.5, w - 1, h - 1);
+        cairo_stroke(cr);
+        return;
+    }
+    double clamp_runner = bar->runner < 0 ? 0 : bar->runner > 1 ? 1 : bar->runner;
+    double clamp_other = bar->other < 0 ? 0 : bar->other > 1 - clamp_runner ? 1 - clamp_runner : bar->other;
+    double a = w * clamp_runner, b = w * clamp_other;
+    cairo_set_source_rgb(cr, 0.08, 0.63, 0.56);
+    cairo_rectangle(cr, 0, 0, a, h);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr, 0.48, 0.52, 0.60);
+    cairo_rectangle(cr, a, 0, b, h);
+    cairo_fill(cr);
+    if (bar->estimate >= 0) {
+        static const double dash[] = {4, 2};
+        double x = a + b, width = w * bar->estimate, end = x + width;
+        if (end > w) end = w;
+        if (bar->fits) cairo_set_source_rgb(cr, 0.04, 0.37, 0.33);
+        else cairo_set_source_rgb(cr, 1.0, 0.48, 0.36);
+        cairo_set_dash(cr, dash, 2, 0);
+        cairo_set_line_width(cr, 1.5);
+        cairo_rectangle(cr, x + 0.75, 0.75, (end - x) - 1.5 > 1 ? (end - x) - 1.5 : 1, h - 1.5);
+        cairo_stroke(cr);
+        if (x + width > w) {
+            cairo_set_dash(cr, NULL, 0, 0);
+            cairo_set_source_rgb(cr, 1.0, 0.48, 0.36);
+            cairo_rectangle(cr, w - 3, 0, 3, h);
+            cairo_fill(cr);
+        }
+    }
+}
+
+void dojo_app_runner_card_bar(DojoApp *app, double runner, double other, double estimate, int estimate_fits, int drawn) {
+    if (!app->runner_card_target) return;
+    RunnerCardBar *bar = g_new(RunnerCardBar, 1);
+    *bar = (RunnerCardBar){ runner, other, estimate, estimate_fits, drawn };
+    GtkWidget *drawing = gtk_drawing_area_new();
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(drawing), 12);
+    gtk_widget_add_css_class(drawing, "runner-card-bar");
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(drawing), draw_runner_card_bar, bar, g_free);
+    gtk_box_append(GTK_BOX(app->runner_card_target), drawing);
+    app->runner_card_actions = NULL;
+}
+
+typedef struct {
+    DojoApp *app;
+    char *key;
+    char *id;
+} RunnerCardChoice;
+
+static gboolean runner_choice_later(gpointer data) {
+    RunnerCardChoice *choice = data;
+    if (choice->app->cb.runner_choice) choice->app->cb.runner_choice(choice->app->cb.ctx, choice->key, choice->id);
+    g_free(choice->key);
+    g_free(choice->id);
+    g_free(choice);
+    return G_SOURCE_REMOVE;
+}
+
+// Told after the list has closed, from the main loop: the answer redraws the part this list is in.
+static void runner_choice_changed(GObject *object, GParamSpec *spec, gpointer data) {
+    DojoApp *app = data;
+    char **ids = g_object_get_data(object, "ids");
+    guint at = gtk_drop_down_get_selected(GTK_DROP_DOWN(object));
+    if (!ids || at == GTK_INVALID_LIST_POSITION || at >= g_strv_length(ids)) return;
+    RunnerCardChoice *choice = g_new(RunnerCardChoice, 1);
+    *choice = (RunnerCardChoice){ app, g_strdup(g_object_get_data(object, "key")), g_strdup(ids[at]) };
+    g_idle_add(runner_choice_later, choice);
+}
+
+void dojo_app_runner_card_choice(DojoApp *app, const char *key, const char *label, const char *const *ids,
+                                 const char *const *titles, int count, int selected) {
+    if (!app->runner_card_target || count <= 0) return;
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *name = gtk_label_new(label);
+    gtk_widget_set_size_request(name, 80, -1);
+    gtk_label_set_xalign(GTK_LABEL(name), 0);
+    GtkStringList *list = gtk_string_list_new(NULL);
+    char **kept = g_new0(char *, count + 1);
+    for (int i = 0; i < count; i++) {
+        gtk_string_list_append(list, titles[i] ? titles[i] : "");
+        kept[i] = g_strdup(ids[i] ? ids[i] : "");
+    }
+    GtkWidget *drop = gtk_drop_down_new(G_LIST_MODEL(list), NULL);
+    gtk_widget_set_hexpand(drop, TRUE);
+    gtk_widget_add_css_class(drop, g_str_equal(key, "model") ? "runner-model-choice" : "runner-context-choice");
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(drop), selected >= 0 && selected < count ? (guint)selected : GTK_INVALID_LIST_POSITION);
+    g_object_set_data_full(G_OBJECT(drop), "ids", kept, (GDestroyNotify)g_strfreev);
+    g_object_set_data_full(G_OBJECT(drop), "key", g_strdup(key), g_free);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(name), drop);
+    g_signal_connect(drop, "notify::selected", G_CALLBACK(runner_choice_changed), app);
+    gtk_box_append(GTK_BOX(row), name);
+    gtk_box_append(GTK_BOX(row), drop);
+    gtk_box_append(GTK_BOX(app->runner_card_target), row);
+    app->runner_card_actions = NULL;
+}
+
+static void runner_card_clicked(GtkButton *button, gpointer data) {
+    DojoApp *app = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "id");
+    if (id && app->cb.runner_card_action) app->cb.runner_card_action(app->cb.ctx, id);
+}
+
+void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title, int enabled) {
+    if (!app->runner_card_target) return;
+    if (!app->runner_card_actions) {
+        app->runner_card_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        gtk_box_append(GTK_BOX(app->runner_card_target), app->runner_card_actions);
+    }
+    GtkWidget *button = gtk_button_new_with_label(title);
+    char *css = g_strconcat("runner-card-", id, NULL);
+    gtk_widget_add_css_class(button, css);
+    g_free(css);
+    g_object_set_data_full(G_OBJECT(button), "id", g_strdup(id), g_free);
+    gtk_widget_set_sensitive(button, enabled);
+    g_signal_connect(button, "clicked", G_CALLBACK(runner_card_clicked), app);
+    gtk_box_append(GTK_BOX(app->runner_card_actions), button);
+}
+
+void dojo_app_runner_advanced(DojoApp *app, int open) {
+    if (app->runner_advanced) gtk_expander_set_expanded(GTK_EXPANDER(app->runner_advanced), open);
+}
+
+int dojo_app_runner_advanced_open(DojoApp *app) {
+    return app->runner_advanced && gtk_expander_get_expanded(GTK_EXPANDER(app->runner_advanced));
+}
+
 static void runner_action_clicked(GtkButton *button, gpointer data) {
     DojoApp *app = data;
     int group = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "group"));
@@ -867,7 +1047,7 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
 
 static GtkWidget *test_find_class(GtkWidget *widget, const char *css_class) {
     if (!gtk_widget_get_mapped(widget)) return NULL;
-    if ((GTK_IS_BUTTON(widget) || GTK_IS_ENTRY(widget)) && gtk_widget_has_css_class(widget, css_class)) return widget;
+    if ((GTK_IS_BUTTON(widget) || GTK_IS_ENTRY(widget) || GTK_IS_DROP_DOWN(widget)) && gtk_widget_has_css_class(widget, css_class)) return widget;
     for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
         GtkWidget *found = test_find_class(child, css_class);
         if (found) return found;
@@ -904,6 +1084,15 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "runnerSave") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-save");
     else if (g_strcmp0(what, "runnerChoice") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-choice");
     else if (g_strcmp0(what, "runnerRefresh") == 0) widget = app->runner_refresh;
+    else if (g_strcmp0(what, "runnerAdvanced") == 0 && app->runner_advanced) widget = gtk_expander_get_label_widget(GTK_EXPANDER(app->runner_advanced));
+    else if (g_str_has_prefix(what, "runnerCard:") && app->runner_card[0]) {
+        // "runnerCard:<id>": a button of the card, or its "model" or "context" list.
+        const char *id = what + strlen("runnerCard:");
+        char *css = g_str_equal(id, "model") || g_str_equal(id, "context") ? g_strconcat("runner-", id, "-choice", NULL)
+                                                                           : g_strconcat("runner-card-", id, NULL);
+        widget = test_find_class(gtk_widget_get_parent(app->runner_card[0]), css);
+        g_free(css);
+    }
     else if (g_strcmp0(what, "runnerStartPrimary") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-start-primary");
     else if (g_strcmp0(what, "runnerStatus") == 0 && app->status_bar && gtk_widget_get_visible(app->status_bar)) widget = app->status_scope;
     else if (g_strcmp0(what, "runnerStatusAction") == 0 && app->status_bar && gtk_widget_get_visible(app->status_bar)) widget = app->status_action;
@@ -1075,10 +1264,23 @@ void dojo_app_set_runner(DojoApp *app) {
     gtk_widget_set_tooltip_text(app->runner_refresh, "Look again. It starts nothing");
     g_signal_connect(app->runner_refresh, "clicked", G_CALLBACK(on_runner_refresh_clicked), app);
     gtk_box_append(GTK_BOX(page), app->runner_refresh);
+    // Below it the card (memory, then models and buttons) and the advanced controls, which open and close.
+    GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    for (int part = 0; part < 2; part++) {
+        app->runner_card[part] = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        gtk_box_append(GTK_BOX(content), app->runner_card[part]);
+    }
     app->runner_rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_margin_top(app->runner_rows, 6);
+    GtkWidget *advanced_label = gtk_label_new("Advanced controls");
+    gtk_widget_add_css_class(advanced_label, "runner-card-heading");
+    app->runner_advanced = gtk_expander_new(NULL);
+    gtk_expander_set_label_widget(GTK_EXPANDER(app->runner_advanced), advanced_label);
+    gtk_expander_set_child(GTK_EXPANDER(app->runner_advanced), app->runner_rows);
+    gtk_box_append(GTK_BOX(content), app->runner_advanced);
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), app->runner_rows);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), content);
     gtk_widget_set_vexpand(scroll, TRUE);
     gtk_box_append(GTK_BOX(page), scroll);
     g_signal_connect(page, "unmap", G_CALLBACK(runner_hidden), app);

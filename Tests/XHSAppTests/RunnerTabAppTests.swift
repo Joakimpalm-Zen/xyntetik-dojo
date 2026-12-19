@@ -80,11 +80,15 @@ import Testing
         while model.runnerLooking || model.runnerRows.count != 2, Date() < until { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(model.runnerRows.map(\.text) == ["No Runner supervisor runs, so nothing is managed here.",
                                                  "This status check started and changed nothing."])
-        #expect(calls() == ["status --if-running --json"])
+        // With no supervisor, the memory is read once by the program itself, which starts nothing either.
+        while calls().count < 2, Date() < until { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(calls() == ["status --if-running --json", "machine --json"])
+        // The card is there with this computer's memory, and no buttons in a window that manages no controller.
+        #expect(model.runnerLocal?.status.text == "Local controller not running" && model.runnerLocal?.actions.isEmpty == true)
 
         // Away from the tab nothing asks.
         model.show(.all)
         try await Task.sleep(nanoseconds: 500_000_000)
-        #expect(model.shown == .all && calls().count == 1)
+        #expect(model.shown == .all && calls().count == 2)
     }
 }

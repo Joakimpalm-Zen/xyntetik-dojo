@@ -47,6 +47,7 @@ from window_click_check import Hands, end, state  # noqa: E402
 NAME = "window runner check"
 CONTRACT = os.path.join(HERE, "..", "..", "dojo-runner", "tests", "contract")
 ASKED = "status --if-running --json"
+MACHINE = "machine --json"
 NOTHING = "This status check started and changed nothing."
 # Every call is a line in the file beside it. It answers from another, or says nothing for as long as a
 # third is there, with a program of its own running meanwhile.
@@ -125,6 +126,13 @@ def runs(pid):
         return False
 
 
+def settled(ours, helper):
+    """The look and the memory reading after it are done, so that nothing above the rows moves any more."""
+    return wait_for(ours, lambda s: s["shown"] == "runner" and not s["runnerLooking"] and len(calls(helper)) >= 2
+                    and s["runnerCard"]["readings"] not in ("", "Reading this computer's memory…"),
+                    "the look and the memory reading after it did not finish")
+
+
 def a_copy(dojo, folder, name):
     """The window's program in a folder of this script's own, where a stand-in can be put beside it."""
     home = os.path.join(folder, name)
@@ -169,9 +177,11 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
         hands.click(tab)
         none = wait_for(ours, lambda s: s["shown"] == "runner" and not s["runnerLooking"] and len(s["runnerRows"]) == 2,
                         "a click on the Runner tab did not show what a look found")
-        if none["runnerRows"] != ["No Runner supervisor runs, so nothing is managed here.", NOTHING] or calls(helper) != [ASKED]:
+        wait_for(ours, lambda s: len(calls(helper)) >= 2 and s["runnerCard"]["readings"].startswith("Memory not available"),
+                 "with no supervisor, the memory was not read once by the program")
+        if none["runnerRows"] != ["No Runner supervisor runs, so nothing is managed here.", NOTHING] or calls(helper) != [ASKED, MACHINE]:
             failed("the first look: rows %s, calls %s" % (none["runnerRows"], calls(helper)))
-        print("%s: the tab asked once, with %r, and says that no supervisor runs" % (NAME, ASKED))
+        print("%s: the tab asked once, with %r, says that no supervisor runs, and read the memory with %r" % (NAME, ASKED, MACHINE))
 
         # A status, with an address that carries a name and a password.
         with open(os.path.join(CONTRACT, "status.json")) as f:
@@ -187,7 +197,7 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
                   "helper failed: error: small.gguf is not a GGUF file",
                   "by-hand: http://[redacted: credentials]@127.0.0.1:8080/v1?api_key=[redacted: secret], answers, runner 1.25.1.", NOTHING]
         missing = [row for row in wanted if row not in rows]
-        if missing or calls(helper) != [ASKED, ASKED] or any(secret in "\n".join(rows) for secret in ("hunter2secret", "owner:", "querysecret")):
+        if missing or calls(helper) != [ASKED, MACHINE, ASKED] or any(secret in "\n".join(rows) for secret in ("hunter2secret", "owner:", "querysecret")):
             failed("the status: rows %s, missing %s, calls %s" % (rows, missing, calls(helper)))
         print("%s: Refresh asked once more and shows the status, the address without its name and password" % NAME)
 
@@ -202,7 +212,7 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
         took = time.time() - began
         if silent["runnerRows"] != ["The Runner control program did not answer in 3 seconds, and was ended.", NOTHING] or took > 10:
             failed("a silent program: rows %s after %.1f s" % (silent["runnerRows"], took))
-        if calls(helper) != [ASKED] * 3:
+        if calls(helper) != [ASKED, MACHINE, ASKED, ASKED]:
             failed("a press while the look was under way asked again: %s" % calls(helper))
         with open(helper + ".pids") as f:
             pids = [int(word) for word in f.read().split()]
@@ -220,7 +230,7 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
         hands.click(place(ours, "allTab", "the window has no All tab"))
         wait_for(ours, lambda s: s["shown"] == "panes", "a click on All did not show the panes")
         time.sleep(1.5)
-        if calls(helper) != [ASKED] * 3:
+        if calls(helper) != [ASKED, MACHINE, ASKED, ASKED]:
             failed("the control program was asked while its tab did not show: %s" % calls(helper))
         print("%s: with the tab not showing, nothing asked" % NAME)
 
@@ -234,7 +244,7 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
                            "a program that became a link while the window was up was not refused")
         hands.click(place(ours, "runnerRefresh", "the Runner tab has no Refresh"))
         time.sleep(1)
-        if calls(helper) != [ASKED] * 3 or calls(elsewhere) or state(ours)["runnerRows"] != swapped["runnerRows"]:
+        if calls(helper) != [ASKED, MACHINE, ASKED, ASKED] or calls(elsewhere) or state(ours)["runnerRows"] != swapped["runnerRows"]:
             failed("a program that became a link was run: %s %s, rows %s" % (calls(helper), calls(elsewhere), state(ours)["runnerRows"]))
         print("%s: a program replaced by a link while the window was up is not run" % NAME)
     finally:
@@ -254,6 +264,8 @@ def starting(dojo, env, display, folder, hands, port):
     try:
         up(ours)
         hands.click(place(ours, "runnerTab", "Runner missing"))
+        settled(ours, helper)
+        hands.click(place(ours, "runnerAdvanced", "no advanced controls"))
         with socket.socket(socket.AF_UNIX) as server:
             path = os.path.join(folder, "start.sock")
             server.bind(path)
@@ -313,9 +325,13 @@ def managing(dojo, env, display, folder, hands, port):
     try:
         up(ours)
         hands.click(place(ours, "runnerTab", "Runner missing"))
+        settled(ours, helper)
+        if state(ours)["runnerAdvancedOpen"]:
+            failed("the advanced controls were open before anyone opened them")
+        hands.click(place(ours, "runnerAdvanced", "no advanced controls"))
         manage = place(ours, "runnerManage", "Manage missing")
-        if calls(helper) != [ASKED]:
-            failed("the tab started something before Manage")
+        if calls(helper) != [ASKED, MACHINE]:
+            failed("the tab started something before Manage: %s" % calls(helper))
         with socket.socket(socket.AF_UNIX) as server:
             path = os.path.join(folder, "control.sock")
             server.bind(path)
@@ -510,8 +526,8 @@ def managing(dojo, env, display, folder, hands, port):
                 wait_for(ours, lambda s: any(row.startswith("Saved example.") for row in s["runnerGroups"]),
                          "the profile was not saved")
                 print("%s: Edit preserved the model, version and cache format and saved the new context" % NAME)
-                if calls(helper) != [ASKED, "ensure --json", ASKED]:
-                    failed("the control program was asked more than once for the same connection")
+                if calls(helper) != [ASKED, MACHINE, "ensure --json", ASKED]:
+                    failed("the control program was asked more than once for the same connection: %s" % calls(helper))
                 print("%s: Manage connected once and assigned a profile at the displayed revision" % NAME)
                 hands.click(place(ours, "runnerHub", "no Hub fit editor"))
                 hands.click(place(ours, "runnerModel", "no model field"))
@@ -683,7 +699,8 @@ def main():
     try:
         env = {"PATH": "/usr/bin:/bin", "HOME": folder, "TMPDIR": folder}
         read_end, write_end = os.pipe()
-        server = subprocess.Popen([xvfb, "-displayfd", str(write_end), "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
+        # A screen the whole window fits on (it opens at 1500 by 950), so that no control is off the screen.
+        server = subprocess.Popen([xvfb, "-displayfd", str(write_end), "-screen", "0", "1600x1000x24", "-nolisten", "tcp"],
                                   pass_fds=[write_end], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.close(write_end)
         number = b""

@@ -71,6 +71,8 @@ final class AppModel: NSObject, ObservableObject {
     @Published var runnerValues: [String: String] = [:]
     @Published private(set) var runnerGroups: [RunnerRoles.Group] = []
     @Published private(set) var runnerLooking = false
+    /// The card at the top of the Runner tab, as the core made it.
+    @Published private(set) var runnerLocal: RunnerLocalView?
     @Published private(set) var runnerStatusLine: RunnerStatusLine?
     @Published private(set) var runnerBadge: RunnerStatusLine.Badge?
     @Published private(set) var runnerStatusBusy = false
@@ -167,10 +169,20 @@ final class AppModel: NSObject, ObservableObject {
         runnerTab?.onChange = { [weak self] in
             guard let self, let tab = self.runnerTab else { return }
             self.runnerRows = tab.rows
-            self.runnerValues = [:]
-            self.runnerGroups = tab.groups
+            // What is typed in a form is kept until the rows themselves change.
+            if self.runnerGroups != tab.groups {
+                self.runnerValues = [:]
+                self.runnerGroups = tab.groups
+            }
             self.runnerLooking = tab.looking
+            self.runnerLocal = tab.localView
         }
+        // The card changes with each reading: it alone is published then.
+        runnerTab?.onLocalChange = { [weak self] in
+            guard let self, let card = self.runnerTab?.localView, card != self.runnerLocal else { return }
+            self.runnerLocal = card
+        }
+        runnerLocal = runnerTab?.localView
         if let wanted, wanted != port { problem = "DOJO_PORT is \(wanted); a port is 1 to 65535. Using \(port)." }
         // The tools (and the move from ~/.xhs) come first, so the recent lists are read from the right folder.
         if policy == .app, !smoke, let trouble = tools.copy() {

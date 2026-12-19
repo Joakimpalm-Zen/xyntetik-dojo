@@ -919,6 +919,109 @@ public final class RunnerRoles {
         connection?.separate().watch(RunnerMonitor.self)
     }
 
+    // MARK: the Runner tab's card
+
+    /// The readings of the supervisor that the passive look found, on the socket it named. A connection there
+    /// watches and nothing more: with no supervisor there, nobody answers, and nothing is started.
+    func passiveReadings(socket: String) -> AsyncThrowingStream<RunnerReadings, Error> {
+        RunnerConnection(path: socket).watch(RunnerMonitor.self)
+    }
+
+    /// The card's List models, one explicit press: connects to the local controller (starting it when none runs, as
+    /// Manage does), then reads its status and the models this computer can run without a download.
+    func listLocal() async -> Checked<RunnerLocal.Listed> {
+        guard let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
+            return .failure("The local controller is unavailable.")
+        }
+        do {
+            let client = try await channel(using: helper)
+            let status = try await client.ask("status", [:])
+            let probe = client.separate()
+            defer { probe.quit() }
+            guard let raw = try await probe.ask("model.choices", [:]).raw else { throw Failure.invalid }
+            return .success(.init(choices: raw, primary: Self.primary(status)))
+        } catch Failure.refused(let why) {
+            return .failure(RunnerControl.shown(why))
+        } catch {
+            return .failure("Cannot list the models: the local controller did not answer as expected.")
+        }
+    }
+
+    /// Primary again, after a press changed it: on the connection that List models made, never a new one.
+    func localPrimary() async -> RunnerLocal.Primary? {
+        guard let connection, let status = try? await connection.ask("status", [:]) else { return nil }
+        return Self.primary(status)
+    }
+
+    /// What a start of one choice would take now: `fit.preview` on a connection of its own, which is closed when the
+    /// question is given up, and that ends Runner's fit. Only on the connection List models made.
+    func previewLocal(_ question: [String: Any]) async -> Checked<Data> {
+        guard let connection else { return .failure("The connection to the local controller ended. List models again.") }
+        let probe = connection.separate()
+        defer { probe.quit() }
+        let cancelled = DispatchSemaphore(value: 0)
+        do {
+            let payload = try JSONSerialization.data(withJSONObject: question)
+            let answer = try await withTaskCancellationHandler {
+                try await probe.ask("fit.preview", [:], payload: payload, cancelled: cancelled)
+            } onCancel: { cancelled.signal() }
+            guard let raw = answer.raw else { throw Failure.invalid }
+            return .success(raw)
+        } catch Failure.refused(let why) {
+            return .failure(RunnerControl.shown(why))
+        } catch is CancellationError {
+            return .failure("The question was given up.")
+        } catch {
+            return .failure("the local controller did not answer as expected")
+        }
+    }
+
+    /// Save as Primary, one explicit press: a new profile for the model file when no saved one is reused, then Primary
+    /// set to it against the roles' revision. Nothing is started.
+    func saveLocal(reuse: String?, newName: String?, path: String, context: RunnerLocal.Context, revision: UInt64) async -> Checked<String> {
+        guard let connection else { return .failure("The connection to the local controller ended. List models again.") }
+        do {
+            var id = reuse
+            if id == nil, let newName {
+                guard path.hasPrefix("/"), !path.contains("="), path.rangeOfCharacter(from: .controlCharacters) == nil else {
+                    return .failure("This model's path cannot be saved in a profile from here. Use Advanced controls.")
+                }
+                var server: [String: Any] = ["slots": 1, "kv": "auto", "gpu": ["mode": "auto"]]
+                switch context {
+                case .auto: server["context"] = ["mode": "auto"]
+                case .tokens(let n): server["context"] = ["mode": "fixed", "tokens": n] as [String: Any]
+                }
+                let doc: [String: Any] = ["schema": "dojo.runner.profile.v1", "profile_id": newName, "model": ["path": path], "server": server]
+                let saved = try await connection.ask("profile.save", [:], payload: JSONSerialization.data(withJSONObject: ["profile": doc]))
+                id = saved.profile_id ?? newName
+            }
+            guard let id else { return .failure("No profile to make Primary.") }
+            _ = try await connection.ask("role.set", ["role": "primary", "profile_id": id], revision: revision)
+            return .success(id)
+        } catch Failure.refused(let why) {
+            return .failure(RunnerControl.shown(why))
+        } catch {
+            return .failure("Cannot confirm the save. List models again to see what was saved.")
+        }
+    }
+
+    private static func primary(_ status: Reply.Result) -> RunnerLocal.Primary {
+        let binding = status.roles?.roles?.primary
+        var elsewhere: String?
+        if status.local_override?.takesPrimary == true {
+            elsewhere = "the local override"
+        } else if let endpoint = binding?.endpoint_id {
+            let name = status.endpoints?.first { $0.endpoint_id == endpoint }?.name ?? endpoint
+            elsewhere = "the attached server " + name
+        }
+        let profile = elsewhere == nil ? binding?.profile_id : nil
+        let serving = profile.flatMap { p in
+            status.instances?.first { $0.profile == p && $0.override == nil && $0.pause == nil
+                && ["serving", "unloaded", "loading"].contains($0.state) }?.name
+        }
+        return .init(profile: profile, elsewhere: elsewhere, revision: status.roles?.revision, serving: serving)
+    }
+
     public func setStatusLineVisible(_ visible: Bool) {
         guard statusVisible != visible else { return }
         statusVisible = visible
@@ -1121,6 +1224,8 @@ private struct Reply: Decodable {
         let problems: [OptionProblem]?
         let fit_answer: String?
         var document: Data?
+        /// The whole result of `model.choices` and `fit.preview`, which `RunnerLocal` reads.
+        var raw: Data?
         let profile_id: String?
         let models: [Cached]?
         let errors: [CacheProblem]?
@@ -1509,7 +1614,8 @@ private final class RunnerConnection: @unchecked Sendable {
         var line = Data()
         var bytes = [UInt8](repeating: 0, count: 8192)
         // The controller bounds a cold shell, version query and fit at 10 + 10 + 30 seconds.
-        let slow = name.hasPrefix("version.") || ["profile.import", "profile.options", "inventory.list", "fit.check", "instance.resume"].contains(name)
+        let slow = name.hasPrefix("version.") || ["profile.import", "profile.options", "inventory.list", "fit.check", "instance.resume",
+                                                    "model.choices", "fit.preview"].contains(name)
         let seconds: UInt64 = cancelled != nil ? 600 : (slow ? 55 : 3)
         let until = DispatchTime.now().uptimeNanoseconds + seconds * 1_000_000_000
         while line.count < RunnerControl.answerMax {
@@ -1532,6 +1638,10 @@ private final class RunnerConnection: @unchecked Sendable {
                 if name == "profile.get", let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
                    let profile = object["result"] as? [String: Any] {
                     result.document = try JSONSerialization.data(withJSONObject: profile)
+                }
+                if ["model.choices", "fit.preview"].contains(name), let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
+                   let answer = object["result"] as? [String: Any] {
+                    result.raw = try JSONSerialization.data(withJSONObject: answer)
                 }
                 return result
             }

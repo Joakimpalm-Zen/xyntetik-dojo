@@ -54,6 +54,10 @@ typedef struct {
     void (*runner_hidden)(void *ctx);
     void (*runner_asked)(void *ctx);
     void (*runner_manage)(void *ctx, int group, int action);
+    // The card at the top of the Runner tab: a choice in one of its lists (`key` "model" or "context", the
+    // option's id), or a press on one of its buttons (by its id). Called once the list has closed.
+    void (*runner_choice)(void *ctx, const char *key, const char *id);
+    void (*runner_card_action)(void *ctx, const char *id);
     void (*runner_status_open)(void *ctx);
     void (*runner_status_action)(void *ctx);
     void (*shown_changed)(void *ctx);
@@ -143,6 +147,21 @@ const char *dojo_app_runner_value(DojoApp *app, const char *key);
 void dojo_app_runner_action(DojoApp *app, const char *title, int group, int action);
 void dojo_app_runner_comparison(DojoApp *app, const char *label, const char *requested, const char *loaded, int heading);
 void dojo_app_runner_line(DojoApp *app, const char *text, int warns);
+// The card above the rows, in two parts that are drawn again apart, so that a reading does not close a list
+// that is open: 0 the memory, 1 the models, the context, Runner's fit and the buttons. Begin empties the part
+// and has the calls after it add to it. All text is plain: no markup is read.
+void dojo_app_runner_card_begin(DojoApp *app, int part);
+// tone: 0 plain, 1 muted, 2 a warning, 3 a heading.
+void dojo_app_runner_card_line(DojoApp *app, const char *text, int tone);
+// One memory pool: fractions of its total. runner < 0 is a share not known; estimate < 0 is none; drawn 0 is a
+// pool with no numbers, an empty track.
+void dojo_app_runner_card_bar(DojoApp *app, double runner, double other, double estimate, int estimate_fits, int drawn);
+void dojo_app_runner_card_choice(DojoApp *app, const char *key, const char *label, const char *const *ids,
+                                 const char *const *titles, int count, int selected);
+void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title, int enabled);
+// The rows below the card are the advanced controls, in a part that opens and closes.
+void dojo_app_runner_advanced(DojoApp *app, int open);
+int dojo_app_runner_advanced_open(DojoApp *app);
 // For a check that drives the real window with clicks and keys (DOJO_SMOKE_DRIVEN). The middle of one
 // of the window's own things, in the coordinates of the window's surface, which are the screen's in
 // an X server with no window manager: "planTab", "runnerTab", "runnerRefresh", "allTab", "pane" (the first pane's terminal) or
