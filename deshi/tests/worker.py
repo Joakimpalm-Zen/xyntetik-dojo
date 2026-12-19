@@ -279,6 +279,33 @@ class Worker(unittest.TestCase):
 
         return master, proc, until
 
+    def test_picker_cancel_returns_the_next_command_to_the_composer(self):
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='110')
+        self.play(reply('Finished'))
+        master, _, until = self.open_terminal(['start'])
+        until(b'Finished')
+        until(b'\x1b[22;3H').clear()
+        for command, prompt, key in [(b'/resume', b'Picker [', b'\x1b'),
+                                     (b'/fork', b'Fork from message', b'\x03')]:
+            os.write(master, command + b'\r')
+            until(prompt).clear()
+            os.write(master, key)
+            until(b'\x1b[22;3H', timeout=2).clear()
+            os.write(master, b'/session\r')
+            until(b'Session:')
+            until(b'\x1b[22;3H').clear()
+        os.write(master, b'/session pick\r')
+        for prompt, answer in [(b'Picker [', b'branches\r'),
+                               (b'Message [', b'1\r'),
+                               (b'Action [', b'\x1b')]:
+            until(prompt).clear()
+            os.write(master, answer)
+        until(b'\x1b[22;3H', timeout=2).clear()
+        os.write(master, b'/tree\r')
+        self.assertIn(b'user: start', until(b'Tip: /tree'))
+        self.assertEqual(len(self.requests), 1)
+
     def test_dojo_pane_layout_keeps_stats_on_demand(self):
         self.cmd.remove('--no-color')
         self.env.update(LINES='24', COLUMNS='72', DOJO_TOKEN='local-test',

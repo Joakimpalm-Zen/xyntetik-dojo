@@ -7750,7 +7750,10 @@ Suggest a short session title.")),
                     let restore_files = match opts.restore_files {
                         Some(v) => v,
                         None if file_plan_count > 0 && !self.print_mode && stdin_is_tty() => {
-                            prompt_tree_restore_files_offer(self.theme, file_plan_count)
+                            let Some(restore) = prompt_tree_restore_files_offer(self.theme, file_plan_count) else {
+                                return SlashAction::Handled;
+                            };
+                            restore
                         }
                         None => false,
                     };
@@ -7911,7 +7914,7 @@ Suggest a short session title.")),
                     }
                     if !self.print_mode && stdin_is_tty() {
                         if let Some(choice) =
-                            prompt_inline_choice(self.theme, "Fork from message # or node id (empty to cancel): ")
+                            prompt_picker_choice(self.theme, "Fork from message # or node id (empty to cancel): ")
                         {
                             match self.fork_from_user_message(&choice).await {
                                 Ok((new_id, prompt_text)) => {
@@ -8417,7 +8420,7 @@ Suggest a short session title.")),
             } else {
                 "diff [w=worktree, s=staged, r=review, c=checkpoints, u=undo, q=close]: ".to_string()
             };
-            let Some(choice) = prompt_inline_choice(self.theme, &prompt) else {
+            let Some(choice) = prompt_picker_choice(self.theme, &prompt) else {
                 break;
             };
             let lower = choice.trim().to_ascii_lowercase();
@@ -9766,7 +9769,7 @@ Suggest a short session title.")),
                 );
                 return SlashAction::Handled;
             }
-            let Some(action) = prompt_inline_choice(
+            let Some(action) = prompt_picker_choice(
                 self.theme,
                 "Picker [<#|id|name>, /search, rename <#|id|active> <name>, clone [session], branches [session], delete <#|id>, q]: ",
             ) else {
@@ -9901,7 +9904,7 @@ Suggest a short session title.")),
                 .unwrap_or("").chars().take(64).collect();
             println!("  {}. {id}  {preview:?}", index + 1);
         }
-        let Some(selector) = prompt_inline_choice(self.theme, "Message [number or node ID, empty to cancel]: ") else {
+        let Some(selector) = prompt_picker_choice(self.theme, "Message [number or node ID, empty to cancel]: ") else {
             return SlashAction::Handled;
         };
         let node = match session.resolve_user_node(&selector) {
@@ -9911,7 +9914,7 @@ Suggest a short session title.")),
                 return SlashAction::Handled;
             }
         };
-        let Some(action) = prompt_inline_choice(
+        let Some(action) = prompt_picker_choice(
             self.theme, "Action [s=switch and keep files, r=switch and restore files, f=fork, empty to cancel]: ",
         ) else {
             return SlashAction::Handled;
@@ -10022,6 +10025,22 @@ fn resolve_picker_item<'a>(
         return Some(name_matches[0]);
     }
     None
+}
+
+/// Keep picker input separate from the chat history. A short escape timeout
+/// distinguishes a single Esc from the beginning of a cursor key.
+fn read_picker_line(theme: Theme, prompt: &str) -> Option<String> {
+    use rustyline::{Cmd, Config, KeyCode, KeyEvent, Modifiers};
+    let config = Config::builder().keyseq_timeout(Some(40)).build();
+    let mut editor = DefaultEditor::with_config(config).ok()?;
+    editor.bind_sequence(KeyEvent(KeyCode::Esc, Modifiers::NONE), Cmd::Interrupt);
+    editor.readline(&theme.cyan(prompt)).ok()
+}
+
+fn prompt_picker_choice(theme: Theme, prompt: &str) -> Option<String> {
+    let line = read_picker_line(theme, prompt)?;
+    let choice = line.trim();
+    (!choice.is_empty()).then(|| choice.to_string())
 }
 
 fn prompt_inline_choice(theme: Theme, prompt: &str) -> Option<String> {
@@ -10139,39 +10158,23 @@ pub fn parse_tree_args(rest: &str) -> (&str, bool, Option<String>) {
     (prefix, false, None)
 }
 
-fn prompt_tree_restore_files_offer(theme: Theme, file_count: usize) -> bool {
-    use std::io::Write;
+fn prompt_tree_restore_files_offer(theme: Theme, file_count: usize) -> Option<bool> {
     let noun = if file_count == 1 { "file" } else { "files" };
-    print!(
-        "{}",
-        theme.cyan(&format!(
-            "Restore {file_count} {noun} from recorded checkpoints for this branch transition? [y/N]: "
-        ))
+    let prompt = format!(
+        "Restore {file_count} {noun} from recorded checkpoints for this branch transition? [y/N]: "
     );
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).is_err() {
-        return false;
-    }
-    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    let line = read_picker_line(theme, &prompt)?;
+    Some(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
 }
 
 /// Interactive prompt offering to summarize an abandoned `/tree` branch.
 /// Returns `None` to skip, `Some(None)` to summarize with default instructions, or
 /// `Some(Some(instructions))` when the user types custom focus instructions.
 fn prompt_branch_summary_offer(theme: Theme, abandoned_count: usize) -> Option<Option<String>> {
-    use std::io::Write;
-    print!(
-        "{}",
-        theme.cyan(&format!(
-            "Summarize abandoned branch ({abandoned_count} msg(s)) onto this branch? [y/N or focus instructions]: "
-        ))
+    let prompt = format!(
+        "Summarize abandoned branch ({abandoned_count} msg(s)) onto this branch? [y/N or focus instructions]: "
     );
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).is_err() {
-        return None;
-    }
+    let line = read_picker_line(theme, &prompt)?;
     let trimmed = line.trim();
     if trimmed.is_empty() || matches!(trimmed.to_ascii_lowercase().as_str(), "n" | "no") {
         None

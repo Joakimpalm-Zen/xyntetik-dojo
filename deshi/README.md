@@ -72,7 +72,7 @@ deshi --eval evals/smoke-suite.json --eval-out eval-report.json
 
 ### Sessions and workspace changes
 
-* `/session` shows the active session. `/session pick` and `/resume` open the picker. Use `/resume <id|number|name>` to switch directly.
+* `/session` shows the active session. `/session pick` and `/resume` open the picker. Press `Esc` or `Ctrl+C` to leave a picker without selecting anything. Use `/resume <id|number|name>` to switch directly.
 * `/new [name]` starts a session. `/name <name>` renames it, and `/name --suggest` proposes a title. `/clone` copies the active branch and `/fork [number|node-prefix]` branches into a new session from a user message. `/import <path>` opens an existing JSONL session. `--no-session` keeps session data in memory.
 * `/tree [node-prefix]` browses or switches branches. Use `--restore-files` to restore recorded files and `--summarize [instructions]` to ask for a branch summary. `/clear` resets the active conversation to its root.
 * `/diff worktree`, `/diff staged`, and `/diff turns` inspect working, staged, and per-turn changes. `/diff review [worktree|branch REF|turn N|staged] [-- focus]` starts a read-only review. `/diff review staged --commit` adds commit drafting after review. `/review [base] [focus]` and `/commit [instructions]` remain direct shortcuts.
