@@ -3,6 +3,18 @@ import Testing
 @testable import XHSCore
 
 @Suite @MainActor struct DeshiReviewTests {
+    @Test func aLinkedWorkerKeepsTheNameUsedForClaimsAndNotices() {
+        let bus = Bus()
+        let issue = IssueLink(id: "M2", store: "/original").assigned()
+        _ = bus.add(name: "worker", kind: .deshi, assignment: issue.assignment)
+        #expect(bus.rename("worker", to: "worker") == nil)
+        #expect(bus.rename("worker", to: "changed")?.contains("Bocka") == true)
+        #expect(bus.deshiReview("worker", issue: issue, target: nil) != nil)
+        #expect(bus.info("changed") == nil)
+        _ = bus.add(name: "free", kind: .deshi)
+        #expect(bus.rename("free", to: "changed") == nil)
+    }
+
     @Test func onlyLocalDeshiCanReadAReview() async {
         let bus = Bus()
         _ = bus.add(name: "pi", kind: .pi)

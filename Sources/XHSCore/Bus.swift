@@ -432,6 +432,11 @@ public final class Bus {
         guard let p = pane(named: name) else { return "no pane named '\(name)'" }
         guard PaneNames.isValid(new) else { return PaneNames.rule }
         if new == name { return nil }
+        // BOCKA_ACTOR in a running worker cannot be renamed. Giving the old name
+        // to another pane would also send that pane the worker's change notices.
+        guard p.assignment == nil else {
+            return "This pane keeps its name for Bocka claims and change notices."
+        }
         guard pane(named: new) == nil else { return "\(new) is already open." }
         p.name = new
         claimsMayHaveChanged(p)
