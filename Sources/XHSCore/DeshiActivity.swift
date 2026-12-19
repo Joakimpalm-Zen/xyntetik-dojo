@@ -44,10 +44,11 @@ public struct DeshiActivity: Equatable, Sendable {
         }
     }
 
-    static func isVersionOne(_ value: Any?) -> Bool {
-        guard let number = value as? NSNumber else { return false }
-        // JSON true also bridges to the integer 1.
-        return String(cString: number.objCType) != "c" && number.stringValue == "1"
+    static func positiveInteger(_ value: Any?) -> Int64? {
+        // JSON true bridges to 1 and int64Value truncates fractional numbers.
+        guard let number = value as? NSNumber, String(cString: number.objCType) != "c",
+              let exact = Int64(number.stringValue), exact > 0 else { return nil }
+        return exact
     }
 
     static func uuid(_ value: Any?) -> UUID? {

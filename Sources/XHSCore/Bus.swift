@@ -967,19 +967,28 @@ public final class Bus {
         if op == "hook" {
             if sender.switchingRunner { return (200, Data()) }
             // The token chooses the pane. A hook cannot attach it to a different plan item.
-            let deshiV1 = sender.kind == .deshi && sender.host.isEmpty && DeshiActivity.isVersionOne(args["v"])
+            let deshiV1 = sender.kind == .deshi && sender.host.isEmpty && DeshiActivity.positiveInteger(args["v"]) == 1
+            // Deshi posts turn measurements and state on one ordered channel.
+            // Legacy senders can still post hooks without a sequence.
+            let seq: Int64?
             if deshiV1 {
+                guard let number = DeshiActivity.positiveInteger(args["seq"]),
+                      number > (sender.progressSeq ?? 0) else { return (200, Data()) }
+                seq = number
                 if let assignment = sender.assignment {
                     guard DeshiActivity.uuid(args["assignment_id"]) == assignment else { return (200, Data()) }
                 } else if args["assignment_id"] != nil {
                     return (200, Data())
                 }
+            } else {
+                seq = Bus.jsonInt64(args["seq"]).flatMap { $0 >= 0 ? $0 : nil }
             }
             if args["hook_event_name"] as? String == "RunnerTurn" {
                 guard sender.host.isEmpty, sender.kind.usesRunner, sender.state != .exited else {
                     return error(403, "Turn reports require a local Runner pane")
                 }
                 guard let report = RunnerTurn.filtered(args["turn"], excluding: panes.map(\.token)) else { return error(400, "Invalid turn measurements") }
+                if deshiV1 { sender.progressSeq = seq }
                 onRunnerTurn?(sender.name, report)
                 return (200, Data())
             }
@@ -989,7 +998,7 @@ public final class Bus {
                 return recorded(["op": op, "from": sender.name, "why": "an agy event from a \(sender.kind.rawValue) pane"],
                                 error(403, "agy's hooks report for an agy pane only"))
             }
-            applyHook(sender, args, deshiV1: deshiV1)
+            applyHook(sender, args, deshiV1: deshiV1, incomingSeq: seq)
             return (200, Data())
         }
         var line: [String: Any] = ["op": op, "from": sender.name]
@@ -1245,10 +1254,9 @@ public final class Bus {
         return ok(["pane": target.name, "state": target.state.rawValue, "text": clean.text, "redacted": clean.count])
     }
 
-    private func applyHook(_ pane: Pane, _ event: [String: Any], deshiV1: Bool) {
+    private func applyHook(_ pane: Pane, _ event: [String: Any], deshiV1: Bool, incomingSeq: Int64?) {
         let hookName = event["hook_event_name"] as? String
         let incomingSessionId: String? = (event["session_id"] as? String).flatMap { SessionId.isValid($0) ? $0 : nil }
-        let incomingSeq: Int64? = Bus.jsonInt64(event["seq"]).flatMap { $0 >= 0 ? $0 : nil }
         // DH8.1.1: reject any stale sequenced hook before mutating model, resume sessionId,
         // task progress, or pane lifecycle state.
         if let seq = incomingSeq, let prev = pane.progressSeq, seq <= prev {

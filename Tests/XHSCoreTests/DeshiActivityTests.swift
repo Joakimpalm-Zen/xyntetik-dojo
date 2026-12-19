@@ -70,6 +70,27 @@ import Testing
         #expect(w.activity == nil)
     }
 
+    @Test func measurementsAndStateShareOneSequence() throws {
+        let w = Worker()
+        var reports = 0
+        w.bus.onRunnerTurn = { _, _ in reports += 1 }
+        for invalid: Any in [true, 0, -1, 1.5, "1", NSNull()] as [Any] {
+            try w.send("UserPromptSubmit", 1, ["seq": invalid])
+        }
+        #expect(w.bus.info("worker")?.state == .starting)
+        #expect(w.activity == nil)
+        try w.send("UserPromptSubmit", 1)
+        let fields = ["turn": ["request_id": "sample"]]
+        try w.send("RunnerTurn", 1, fields)
+        try w.send("RunnerTurn", 3, fields)
+        try w.send("RunnerTurn", 3, fields)
+        #expect(reports == 1)
+        try w.send("Stop", 2, ["stop_kind": "cancelled"])
+        #expect(w.bus.info("worker")?.state == .running)
+        try w.send("Stop", 4, ["stop_kind": "turn_ended"])
+        #expect(w.activity?.stop == .turnEnded)
+    }
+
     @Test func shutdownPreservesTheTurnOutcome() {
         for outcome in [DeshiActivity.Stop.cancelled, .error, .incomplete, .blocked, .turnEnded] {
             var activity = DeshiActivity()
