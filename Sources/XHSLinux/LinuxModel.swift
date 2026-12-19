@@ -517,6 +517,7 @@ final class LinuxModel {
         if item.startedFresh { parts.append(LinuxModel.toned("started fresh", LinuxModel.coralInk)) }
         if !item.directory.isEmpty { parts.append(LinuxModel.escaped((item.directory as NSString).lastPathComponent)) }
         if let model = info?.model, !model.isEmpty { parts.append(LinuxModel.escaped(model)) }
+        if let notice = info?.activity?.notice { parts.append(LinuxModel.toned(notice, LinuxModel.coralInk)) }
         if let progress = info?.progress {
             parts.append(LinuxModel.toned(progress.summary(maxActive: 40), LinuxModel.tealInk))
         }
@@ -952,11 +953,12 @@ final class LinuxModel {
         // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
         pane.onOwnerInput = { [weak self, weak pane] key in if let pane { self?.bus.noteOwnerInput(pane.paneName, key) } }
         pane.onSendNow = { [weak self, weak pane] in if let pane { self?.bus.sendNow(pane.paneName) } }
-        let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, io: pane)
+        let linked = kind == .deshi && host.isEmpty && issue?.valid == true ? issue?.assigned() : nil
+        let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, assignment: linked?.assignment, io: pane)
         tokens[name] = token
         if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { _ = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, pane: pane, issue: issue?.assigned(), directory: directory))
+        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, pane: pane, issue: linked, directory: directory))
         if let session { bus.setSession(name, session) }
         if let saved, let index = lastPanes.firstIndex(where: { $0.name == saved }) { lastPanes.remove(at: index) }
         savePanes()

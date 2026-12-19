@@ -161,6 +161,8 @@ public final class Bus {
         /// DH8.1.1: active Deshi checklist progress tied to this pane's current session, or nil when empty.
         public let progress: TaskProgress?
         public let stop: WorkerStop?
+        /// Private window data. Deliberately absent from json and live.json.
+        public fileprivate(set) var activity: DeshiActivity?
         public let deshiSession: String?
 
         public init(name: String, kind: HarnessKind, host: String, state: PaneState, queued: Int, model: String,
@@ -235,6 +237,8 @@ public final class Bus {
         // Only a ticket minted for this pane can switch its session. Text
         // typed or quoted in a terminal cannot manufacture a new assignment.
         var tasks: [String: String] = [:]
+        var assignment: UUID?
+        var activity: DeshiActivity?
         var stop: WorkerStop?
         var taskProgress: TaskProgress?
         var progressSessionId: String?
@@ -403,12 +407,13 @@ public final class Bus {
     /// `unrestricted` is the pane's D21.1 setting, for the record.
     @discardableResult
     public func add(name: String, kind: HarnessKind, host: String = "", model: String = "", unrestricted: Bool = false,
-                    io: PaneIO? = nil) -> String {
+                    assignment: UUID? = nil, io: PaneIO? = nil) -> String {
         precondition(pane(named: name) == nil, "duplicate pane name \(name)")
         let token = Bus.newToken()
         let initial: PaneState = kind == .shell ? .idle : .starting
         let p = Pane(name: name, kind: kind, host: host, token: token, model: model, state: initial, unrestricted: unrestricted,
                      io: io)
+        if kind == .deshi && host.isEmpty { p.assignment = assignment }
         p.stateSince = now()
         panes.append(p)
         claimsMayHaveChanged(p)
@@ -462,6 +467,7 @@ public final class Bus {
         if state == .prompt { p.promptSince = now() }
         if state == .exited {
             p.state = .exited
+            p.activity = nil
             p.usage = nil
             endQueue(p, why: "pane exited")
             p.tasks.removeAll()
@@ -508,7 +514,7 @@ public final class Bus {
     /// For a pane whose session the app chose or already knows.
     public func setSession(_ name: String, _ id: String?) {
         guard let p = pane(named: name) else { return }
-        if p.sessionId != id { p.tasks.removeAll() }
+        if p.sessionId != id { p.tasks.removeAll(); p.activity = nil }
         p.sessionId = id
         if p.progressSessionId != id {
             p.progressSessionId = id
@@ -952,6 +958,15 @@ public final class Bus {
         // A hook is the pane reporting on itself; the state change it causes is what the record keeps.
         if op == "hook" {
             if sender.switchingRunner { return (200, Data()) }
+            // The token chooses the pane. A hook cannot attach it to a different plan item.
+            let deshiV1 = sender.kind == .deshi && sender.host.isEmpty && DeshiActivity.isVersionOne(args["v"])
+            if deshiV1 {
+                if let assignment = sender.assignment {
+                    guard DeshiActivity.uuid(args["assignment_id"]) == assignment else { return (200, Data()) }
+                } else if args["assignment_id"] != nil {
+                    return (200, Data())
+                }
+            }
             if args["hook_event_name"] as? String == "RunnerTurn" {
                 guard sender.host.isEmpty, sender.kind.usesRunner, sender.state != .exited else {
                     return error(403, "Turn reports require a local Runner pane")
@@ -966,7 +981,7 @@ public final class Bus {
                 return recorded(["op": op, "from": sender.name, "why": "an agy event from a \(sender.kind.rawValue) pane"],
                                 error(403, "agy's hooks report for an agy pane only"))
             }
-            applyHook(sender, args)
+            applyHook(sender, args, deshiV1: deshiV1)
             return (200, Data())
         }
         var line: [String: Any] = ["op": op, "from": sender.name]
@@ -1222,13 +1237,32 @@ public final class Bus {
         return ok(["pane": target.name, "state": target.state.rawValue, "text": clean.text, "redacted": clean.count])
     }
 
-    private func applyHook(_ pane: Pane, _ event: [String: Any]) {
+    private func applyHook(_ pane: Pane, _ event: [String: Any], deshiV1: Bool) {
         let hookName = event["hook_event_name"] as? String
         let incomingSessionId: String? = (event["session_id"] as? String).flatMap { SessionId.isValid($0) ? $0 : nil }
         let incomingSeq: Int64? = Bus.jsonInt64(event["seq"]).flatMap { $0 >= 0 ? $0 : nil }
         // DH8.1.1: reject any stale sequenced hook before mutating model, resume sessionId,
         // task progress, or pane lifecycle state.
         if let seq = incomingSeq, let prev = pane.progressSeq, seq <= prev {
+            return
+        }
+        let previousState = pane.state
+        let previousActivity = pane.activity
+        defer {
+            // A state transition already redrew the window.
+            if deshiV1, pane.state == previousState, pane.activity != previousActivity { onChange?() }
+        }
+        if deshiV1, pane.state != .exited, incomingSeq != nil, let hookName,
+           ["SessionStart", "UserPromptSubmit", "PermissionRequest", "PermissionResolved", "PostToolUse", "Stop"].contains(hookName) {
+            var activity = pane.activity ?? DeshiActivity()
+            if hookName != "UserPromptSubmit" && hookName != "SessionStart", let run = activity.run,
+               let sent = event["run_id"], DeshiActivity.uuid(sent) != run { return }
+            activity.observe(hookName, event, tokens: secretTokens)
+            pane.activity = activity
+        }
+        // A report of a decision cannot resume a pane or answer a prompt.
+        if hookName == "PermissionResolved" {
+            if deshiV1, let incomingSeq { pane.progressSeq = incomingSeq }
             return
         }
         if hookName == "TaskProgress" {
@@ -1897,10 +1931,12 @@ public final class Bus {
     }
 
     private func info(_ p: Pane) -> Info {
-        Info(name: p.name, kind: p.kind, host: p.host, state: p.state, queued: p.waiting.count, model: p.model, draft: p.hasDraft,
+        var result = Info(name: p.name, kind: p.kind, host: p.host, state: p.state, queued: p.waiting.count, model: p.model, draft: p.hasDraft,
              noComposer: p.noComposer, needsOwnerEnter: p.needsOwnerEnter, role: role(of: p)?.rawValue ?? "",
              reads: panes.filter { p.mayRead.contains(ObjectIdentifier($0)) }.map(\.name),
              label: displayedLabel(p), since: p.stateSince, idleFlag: idleFlag(of: p), progress: p.taskProgress, stop: p.stop, deshiSession: p.kind == .deshi ? p.sessionId : nil, enterHold: p.enterHold, usage: p.usage)
+        result.activity = p.activity
+        return result
     }
 
     private static func jsonInt(_ raw: Any?) -> Int? {

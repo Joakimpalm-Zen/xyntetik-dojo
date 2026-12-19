@@ -831,6 +831,9 @@ struct PaneCell: View {
                 if let m = info?.model, !m.isEmpty {
                     Text(m).foregroundStyle(Color(Theme.muted)).lineLimit(1).truncationMode(.middle)
                 }
+                if let notice = info?.activity?.notice {
+                    Text(verbatim: notice).foregroundStyle(Color(Theme.coralInk)).lineLimit(1).help(notice)
+                }
                 if let progress = info?.progress {
                     Text(progress.summary(maxActive: 40))
                         .font(.system(.caption, design: .monospaced))

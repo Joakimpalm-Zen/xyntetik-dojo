@@ -601,11 +601,12 @@ final class AppModel: NSObject, ObservableObject {
         // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
         view.onOwnerInput = { [weak self, weak view] key in if let view { self?.bus.noteOwnerInput(view.paneName, key) } }
         view.imagePaste = ImagePaste.of(kind, host: host)
-        let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, io: view)
+        let linked = kind == .deshi && host.isEmpty && issue?.valid == true ? issue?.assigned() : nil
+        let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, assignment: linked?.assignment, io: view)
         tokens[name] = token
         if !host.isEmpty { recentHosts = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { recentFolders = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, view: view, issue: issue?.assigned(), directory: directory))
+        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, view: view, issue: linked, directory: directory))
         syncPowerHold()
         if let session { bus.setSession(name, session) }
         if let saved, let index = lastPanes.firstIndex(where: { $0.name == saved }) { lastPanes.remove(at: index) }
