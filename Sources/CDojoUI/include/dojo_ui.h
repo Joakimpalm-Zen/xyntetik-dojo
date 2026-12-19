@@ -105,6 +105,8 @@ typedef struct {
     void (*issue)(void *ctx);
     // Deshi activity. A negative value closes the review, zero requests a list, one adds diffs.
     void (*activity)(void *ctx, int diffs);
+    // A click for the displayed request only. 1 once, 0 deny, -1 use terminal.
+    void (*decide)(void *ctx, const char *key, int button);
 } DojoPaneCallbacks;
 
 // Runs the application until its window closes. Returns its exit status. A unique application is one a
@@ -219,6 +221,7 @@ void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
 // markup; the state's raw name, which picks the dot's colour; the word shown for the state; and whether
 // the pane has something the owner has not seen, which marks its tab.
 void dojo_pane_link(DojoPane *pane, const char *id);
+void dojo_pane_request(DojoPane *pane, const char *key, const char *workspace, const char *preview);
 void dojo_pane_activity(DojoPane *pane, const char *summary, const char *changes, int available);
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
                           const char *state, const char *state_word, int unseen);

@@ -749,6 +749,46 @@ private final class ActivityForm: ObservableObject {
     @Published var refresh = 0
 }
 
+private struct DeshiCommandButton: View {
+    @EnvironmentObject private var model: AppModel
+    let item: AppModel.Item
+    let card: DeshiApproval
+    @State private var open = false
+
+    private func choose(_ choice: DeshiApproval.Choice?) {
+        open = false
+        if model.bus.decide(item.name, card: card.id, choice: choice), choice == nil {
+            model.show(.pane(item.id))
+        }
+    }
+
+    var body: some View {
+        Button("Review command") { open = true }
+            .fixedSize()
+            .popover(isPresented: $open) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Allow this shell command?").font(.headline)
+                    Text(verbatim: item.directory.isEmpty ? NSHomeDirectory() : item.directory)
+                    ScrollView {
+                        Text(verbatim: card.preview)
+                            .font(.system(.callout, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: 160)
+                    HStack {
+                        Spacer()
+                        Button("Use terminal") { choose(nil) }
+                        Button("Deny") { choose(.deny) }
+                        Button("Allow once") { choose(.once) }
+                    }
+                }
+                .lineLimit(nil)
+                .padding()
+                .frame(width: 500)
+            }
+    }
+}
+
 private struct DeshiActivityButton: View {
     @StateObject private var form = ActivityForm()
     let bus: Bus
@@ -892,7 +932,7 @@ struct PaneCell: View {
                 if let m = info?.model, !m.isEmpty {
                     Text(m).foregroundStyle(Color(Theme.muted)).lineLimit(1).truncationMode(.middle)
                 }
-                if let notice = info?.activity?.notice {
+                if let notice = info?.activity?.notice, model.bus.approval(item.name) == nil {
                     Text(verbatim: notice).foregroundStyle(Color(Theme.coralInk)).lineLimit(1).help(notice)
                 }
                 if let progress = info?.progress {
@@ -909,6 +949,9 @@ struct PaneCell: View {
                 }
                 if model.finishedUnseen(item) { UnseenMark() }
                 if item.kind == .deshi, info?.host.isEmpty == true {
+                    if let card = model.bus.approval(item.name) {
+                        DeshiCommandButton(item: item, card: card).id(card.id)
+                    }
                     DeshiActivityButton(bus: model.bus, item: item)
                 }
                 Text(model.finishedUnseen(item) ? "finished" : info?.state.rawValue ?? "").font(.caption).foregroundStyle(Color(PaneCell.tone(info?.state)))

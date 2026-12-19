@@ -731,7 +731,9 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func start(_ view: TerminalPane, _ plan: LaunchPlan) {
-        let env = Launcher.paneEnvironment(from: ProcessInfo.processInfo.environment, adding: plan.environment)
+        let env = bus.launchEnvironment(plan, from: ProcessInfo.processInfo.environment) { [weak view] in
+            view?.processID ?? 0
+        }
         view.startProcess(executable: plan.executable, args: plan.args,
                           environment: env.map { "\($0.key)=\($0.value)" }.sorted(),
                           execName: nil, currentDirectory: plan.directory ?? NSHomeDirectory())

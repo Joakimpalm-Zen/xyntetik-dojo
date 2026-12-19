@@ -35,6 +35,8 @@ final class LinuxPane: PaneIO {
     var onSetRead: ((String, Bool) -> Void)?
     /// A local Deshi pane and the workspace it was opened in.
     var review: (() -> (Bus, DeshiReview, String)?)?
+    var onDecision: ((UUID, DeshiApproval.Choice?) -> Void)?
+    private var shownRequest: UUID?
     private var reading: Task<Void, Never>?
     private var onIssue: (() -> Void)?
     /// A Runner strip's Reopen.
@@ -46,6 +48,7 @@ final class LinuxPane: PaneIO {
     private var ui: OpaquePointer?
     private let screen: Screen
     private var process: LocalProcess!
+    var processID: Int32 { process.shellPid }
 
     init(app: OpaquePointer, name: String, kind: HarnessKind, local: Bool) {
         paneName = name
@@ -112,6 +115,18 @@ final class LinuxPane: PaneIO {
             let name = String(cString: other)
             MainActor.assumeIsolated { LinuxPane.from(ctx).onSetRead?(name, allowed != 0) }
         }
+        callbacks.decide = { ctx, key, button in
+            guard let ctx, let key, let id = UUID(uuidString: String(cString: key)) else { return }
+            MainActor.assumeIsolated {
+                let pane = LinuxPane.from(ctx)
+                guard pane.shownRequest == id else { return }
+                switch button {
+                case 1: pane.onDecision?(id, .once)
+                case 0: pane.onDecision?(id, .deny)
+                default: pane.onDecision?(id, nil)
+                }
+            }
+        }
         callbacks.activity = { ctx, diffs in
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxPane.from(ctx).activity(diffs) }
@@ -140,6 +155,16 @@ final class LinuxPane: PaneIO {
         process.terminate()
         if let ui { dojo_pane_remove(ui) }
         ui = nil
+    }
+
+    func showRequest(_ card: DeshiApproval?, workspace: String) {
+        guard let ui, shownRequest != card?.id else { return }
+        shownRequest = card?.id
+        if let card {
+            dojo_pane_request(ui, card.id.uuidString, workspace.isEmpty ? NSHomeDirectory() : workspace, card.preview)
+        } else {
+            dojo_pane_request(ui, nil, nil, nil)
+        }
     }
 
     private func activity(_ diffs: Int32) {

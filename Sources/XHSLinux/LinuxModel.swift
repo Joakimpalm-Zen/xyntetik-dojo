@@ -520,7 +520,9 @@ final class LinuxModel {
         if item.startedFresh { parts.append(LinuxModel.toned("started fresh", LinuxModel.coralInk)) }
         if !item.directory.isEmpty { parts.append(LinuxModel.escaped((item.directory as NSString).lastPathComponent)) }
         if let model = info?.model, !model.isEmpty { parts.append(LinuxModel.escaped(model)) }
-        if let notice = info?.activity?.notice { parts.append(LinuxModel.toned(notice, LinuxModel.coralInk)) }
+        if let notice = info?.activity?.notice, bus.approval(item.name) == nil {
+            parts.append(LinuxModel.toned(notice, LinuxModel.coralInk))
+        }
         if let progress = info?.progress {
             parts.append(LinuxModel.toned(progress.summary(maxActive: 40), LinuxModel.tealInk))
         }
@@ -625,6 +627,9 @@ final class LinuxModel {
                 item.pane.setHeader(name: item.name, words: words(item, info), note: note(info), state: state,
                                     stateWord: finishedUnseen(item) ? "finished" : state.rawValue,
                                     unseen: finishedUnseen(item))
+                if item.kind == .deshi {
+                    item.pane.showRequest(bus.approval(item.name), workspace: item.directory)
+                }
                 showLabel(item, info)
             }
         }
@@ -944,6 +949,10 @@ final class LinuxModel {
             guard let self, let pane else { return }
             self.setRead(pane.paneName, of: other, allowed: allowed)
         }
+        pane.onDecision = { [weak self, weak pane] id, choice in
+            guard let self, let pane else { return }
+            if self.bus.decide(pane.paneName, card: id, choice: choice), choice == nil { pane.focus() }
+        }
         pane.review = { [weak self, weak pane] in
             guard let self, let pane, let item = self.items.first(where: { $0.pane === pane }),
                   let review = self.bus.deshiReview(item.name, issue: item.issue, target: item.runnerTarget) else { return nil }
@@ -1092,7 +1101,9 @@ final class LinuxModel {
     }
 
     private func start(_ pane: LinuxPane, _ plan: LaunchPlan) {
-        let env = Launcher.paneEnvironment(from: ProcessInfo.processInfo.environment, adding: plan.environment)
+        let env = bus.launchEnvironment(plan, from: ProcessInfo.processInfo.environment) { [weak pane] in
+            pane?.processID ?? 0
+        }
         pane.startProcess(executable: plan.executable, args: plan.args,
                           environment: env.map { "\($0.key)=\($0.value)" }.sorted(),
                           currentDirectory: plan.directory ?? NSHomeDirectory())
