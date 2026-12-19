@@ -986,6 +986,7 @@ final class LinuxModel {
     /// What the picker shows for the agent chosen and the host typed (`PickerSheet` on the Mac).
     private func fill(_ info: inout DojoPickerInfo, kind: HarnessKind, host rawHost: String, opening: Bool) {
         let host = rawHost.trimmingCharacters(in: .whitespaces)
+        info.name_hint = strdup(roster.suggestedName(for: kind))
         info.note = strdup(Permissions.note(kind))
         info.can_ask = Permissions.canAsk(kind) ? 1 : 0
         info.ticked = Permissions.remembered(state.unrestrictedFile).contains(kind) ? 1 : 0
@@ -994,7 +995,7 @@ final class LinuxModel {
         info.runner_line = strdup(LocalRunner.pickerLine(kind: kind, host: host, controller: runnerTab != nil))
     }
 
-    // MARK: Runner on SSH hosts
+    // MARK: Runner tab
 
     /// The Runner tab's own controls, told apart from the Manage rows by their group.
     static let startPrimaryGroup: Int32 = -2

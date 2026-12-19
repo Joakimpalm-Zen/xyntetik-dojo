@@ -11,7 +11,10 @@ import Testing
     @Test func aSavedNameCanOnlyBeTakenByItsOwnRetry() throws {
         let bus = Bus(), roster = PaneRoster(bus: bus)
         _ = bus.add(name: "codex-1", kind: .codex)
+        #expect(roster.suggestedName(for: .codex) == "codex-2")
         roster.waiting = [saved("codex-2")]
+        #expect(roster.suggestedName(for: .codex) == "codex-3")
+        #expect(roster.suggestedName(for: .deshi) == "deshi-1")
         #expect(try roster.opening(.codex, host: "", name: "", directory: "").name == "codex-3")
         #expect(roster.nameProblem("codex-2", excluding: "codex-1") != nil)
         #expect(throws: PaneRoster.Refusal.self) {

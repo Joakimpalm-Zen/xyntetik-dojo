@@ -2778,9 +2778,8 @@ static void picker_sync(Picker *picker, gboolean opening, gboolean tick) {
     }
     gboolean remote = picker_remote(picker);
 
-    char *hint = g_strconcat(picker_kind(picker), "-1", NULL);
-    gtk_entry_set_placeholder_text(GTK_ENTRY(picker->name), hint);
-    g_free(hint);
+    gtk_entry_set_placeholder_text(GTK_ENTRY(picker->name), info.name_hint);
+    free(info.name_hint);
     // The folder panel and the recent folders are this machine's; on a host, the path is typed as it is there.
     gtk_entry_set_placeholder_text(GTK_ENTRY(picker->folder), remote ? "Its home folder on that host" : "Your home folder");
     gtk_widget_set_sensitive(picker->choose, !remote);
@@ -3182,7 +3181,7 @@ static GtkWidget *empty_new(void) {
     gtk_widget_add_css_class(wordmark, "dojo-wordmark");
     GtkWidget *sub = gtk_label_new("Dojo");
     gtk_widget_add_css_class(sub, "dojo-sub");
-    GtkWidget *hint = gtk_label_new("Press + to add Claude, Codex, pi or Antigravity, here or on another machine.");
+    GtkWidget *hint = gtk_label_new("Choose New pane to open a terminal here or on another machine.");
     gtk_widget_add_css_class(hint, "dojo-muted");
     gtk_widget_set_margin_top(hint, 10);
     gtk_box_append(GTK_BOX(column), mark);

@@ -24,6 +24,10 @@ import Foundation
         public let issue: IssueLink?
     }
 
+    public func suggestedName(for kind: HarnessKind) -> String {
+        PaneNames.next(for: kind, taken: Set(bus.names).union(waiting.map(\.name)))
+    }
+
     public func opening(_ kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String,
                         claiming saved: String? = nil, issue: IssueLink? = nil) throws(Refusal) -> Opening {
         let host = rawHost.trimmingCharacters(in: .whitespaces)

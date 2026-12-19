@@ -22,6 +22,7 @@ typedef struct {
     char *recent_folders;
     // For Pi and Deshi: one line on which Runner the pane will use. Empty for the other agents.
     char *runner_line;
+    char *name_hint;
 } DojoPickerInfo;
 
 typedef struct {
