@@ -558,11 +558,15 @@ final class LinuxModel {
         if driven { runDriven() } else if smoke { runSmoke() }
     }
 
-    /// One shell pane, and the window's state written ten times a second for the check that drives it.
+    /// One shell, or two rows of three for the resizing check. The driver reads the window ten times a second.
     private func runDriven() {
-        if let trouble = addPane(kind: .shell, host: "", name: "driven") {
-            print("DOJO_SMOKE failed: \(trouble)")
-            exit(1)
+        let grid = ProcessInfo.processInfo.environment["DOJO_TEST_GRID"] == "1"
+        for index in 1...(grid ? 6 : 1) {
+            let name = grid ? "shell-\(index)" : "driven"
+            if let trouble = addPane(kind: .shell, host: "", name: name) {
+                print("DOJO_SMOKE failed: \(trouble)")
+                exit(1)
+            }
         }
         guard drivenState != nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)

@@ -2,11 +2,12 @@
 """Dojo's Ubuntu window with the plan's tab does what real clicks and keys ask of it.
 
 Runs the real window in a private X server in its driven mode (DOJO_SMOKE=1 DOJO_SMOKE_DRIVEN=1: a
-state folder of its own, one shell pane that waits for a line, no routine), with a small plan in its
+state folder of its own, shell panes that wait for a line, no routine), with a small plan in its
 tab, sends pointer and key events through the server's test extension, and reads what came of them
 from two state files: the window's own (DOJO_TEST_STATE) and the plan's (BOCKA_TEST_STATE). No
 picture is compared.
 
+  Six shells keep their keys through resize, zoom, focus, theme and view changes. Then with one shell:
   Alt+B shows the plan; a click on a row of it opens the item (the plan has the keys).
   Edit and two letters leave an edit unsaved. Alt+1 turns to the panes.
   The window's close button, with that edit unsaved AND a session running: the window stays, turns
@@ -124,6 +125,52 @@ def close_unasked(hands, shown, ours):
         failed("the window did not close with nothing unsaved and no session running; its state: %s" % state(ours))
     if status != 0:
         failed("the app ended with status %d when its window was closed" % status)
+
+
+def resize_grid(dojo, env, display, plan, folder, hands):
+    """Keep an unfinished line through resizing, zoom, focus, a theme change and a trip into Bocka."""
+    ours, plans = os.path.join(folder, "grid.json"), os.path.join(folder, "grid-plan.json")
+    shown = start(dojo, env, display, plan, ours, plans, dict(DOJO_TEST_GRID="1", G_DEBUG="fatal-criticals"))
+    try:
+        wait_for(ours, lambda s: s["live"] == 6 and "pane" in s["where"], "the six shells did not open")
+        hands.click(place(ours, "pane", "no first terminal"))
+        hands.type("before")
+        wait_for(ours, lambda s: "before" in s["paneText"], "the first pane did not take the draft")
+        for width, height in [(1280, 720), (960, 540), (800, 600), (1500, 950)]:
+            resize(hands, width, height)
+            wait_for(ours, lambda s: width - 60 < s["where"]["close"][0] < width and s["live"] == 6
+                     and width / 2 > s["where"]["focusPane"][0], "grid did not fit %dx%d" % (width, height), seconds=4)
+        hands.click(place(ours, "focusPane", "cannot focus the first shell"))
+        place(ours, "restoreGrid", "the terminal did not expand")
+        hands.press("equal", held="Control_L")
+        for width in range(1500, 619, -40):
+            resize(hands, width, 520)
+            time.sleep(0.02)
+        wait_for(ours, lambda s: 520 < s["where"]["restoreGrid"][0] < 630, "the focused pane did not shrink")
+        hands.click(place(ours, "appearance", "no theme menu"))
+        hands.click(place(ours, "themeDark", "no dark theme"))
+        wait_for(ours, lambda s: s["dark"] and "themeDark" not in s["where"], "the dark theme did not take")
+        hands.click(place(ours, "restoreGrid", "lost the restore button"))
+        resize(hands, 1280, 720)
+        wait_for(ours, lambda s: s["where"]["close"][0] > 1200 and "focusPane" in s["where"], "no restored grid")
+        hands.press("0", held="Control_L")
+        hands.click(place(ours, "planTab", "no plan tab"))
+        wait_for(ours, lambda s: s["shown"] == "plan", "the plan did not open")
+        hands.press("2", held="Alt_L")
+        wait_for(ours, lambda s: "restoreGrid" in s["where"] and s["live"] == 6, "lost a shell on the way back")
+        hands.type("after")
+        hands.press("Return")
+        wait_for(ours, lambda s: "ok beforeafter" in s["paneText"] and s["live"] == 5,
+                 "resizing lost input or changed the target terminal")
+        for i in range(3, 8):
+            hands.press(str(i), held="Alt_L")
+            hands.press("Return")
+            wait_for(ours, lambda s: s["live"] == 7 - i, "the next terminal did not receive Return")
+        close_unasked(hands, shown, ours)
+        print("%s: six shells kept their keys through resizing, zoom, focus, theme and view changes" % NAME)
+    finally:
+        RUNNING[:] = []
+        end(shown)
 
 
 def on_this_machine(dojo, cli, env, display, plan, folder, hands):
@@ -369,6 +416,7 @@ def main():
             hands = Hands(display)
         except OSError as error:
             skipped("real clicks and keys cannot be sent here: %s" % error, required)
+        resize_grid(dojo, env, display, plan, folder, hands)
         on_this_machine(dojo, cli, env, display, plan, folder, hands)
         on_a_silent_host(dojo, cli, env, display, folder, hands)
         print("%s: ok" % NAME)
