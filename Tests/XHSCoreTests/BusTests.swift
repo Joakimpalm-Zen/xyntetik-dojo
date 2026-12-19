@@ -227,6 +227,27 @@ import Testing
         #expect(call("send", ["pane": "codex-1", "text": "x"]).0 == 409)
     }
 
+    @Test func unicodeTagsAreRemovedBeforeSendingRecordingOrReading() {
+        let hidden = String(String.UnicodeScalarView((0xE0000...0xE007F).compactMap(Unicode.Scalar.init)))
+        let visible = "test 👩‍💻 ✈️ café سلام"
+        let rig = PromptHookLostTests.Rig()
+        rig.send("test" + hidden + " 👩‍💻 ✈️ café سلام")
+        #expect(rig.io.typed == "[from: fable] " + visible + "\r")
+        #expect(rig.recorded("send").last?["text"] as? String == visible)
+        #expect(call("send", ["pane": "codex-1", "text": hidden]).0 == 400)
+
+        let original = "one" + hidden + "\n  " + visible
+        targetIO.screen = original
+        #expect(call("read", ["pane": "codex-1"]).1["text"] as? String == "one\n  " + visible)
+        #expect(targetIO.screen == original)
+    }
+
+    @Test func unicodeTagsCannotTurnAnOrdinaryMessageIntoACommand() {
+        hook(targetToken, "SessionStart")
+        #expect(call("send", ["pane": "codex-1", "text": "/com\u{E0041}pact"]).0 == 200)
+        #expect(targetIO.typed == "[from: claude-1] /compact\r")
+    }
+
     @Test func readReturnsTheLastLines() {
         targetIO.screen = "one\ntwo  \nthree\n\n   \n"
         let (status, result) = call("read", ["pane": "codex-1", "lines": 2])

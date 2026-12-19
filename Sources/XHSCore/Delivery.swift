@@ -6,13 +6,21 @@ public enum Delivery {
     static let pasteStart: [UInt8] = Array("\u{1b}[200~".utf8)
     static let pasteEnd: [UInt8] = Array("\u{1b}[201~".utf8)
 
+    /// Unicode tags can carry a second, invisible string. Filter the tag block
+    /// on both sends and screen reads before any text is delivered or recorded.
+    static func withoutUnicodeTags(_ text: String) -> String {
+        // All tag scalars start with F3 in UTF-8. Avoid copying ordinary screen reads.
+        guard text.utf8.contains(0xF3) else { return text }
+        return String(String.UnicodeScalarView(text.unicodeScalars.filter { !(0xE0000...0xE007F).contains($0.value) }))
+    }
+
     /// Removes everything that could act as a terminal control: ESC, other C0 and C1 controls and DEL.
     /// Keeps line breaks (normalised to \n); tabs become spaces. Trims surrounding whitespace.
     /// The characters that turn the reading direction around (embeddings, overrides and isolates) go too:
     /// with one, text can show in another order than it was sent in (D35.3).
     public static func sanitize(_ text: String) -> String {
         var out = String.UnicodeScalarView()
-        let normalised = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let normalised = withoutUnicodeTags(text).replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         for s in normalised.unicodeScalars {
             switch s.value {
             case 0x0A, 0x85, 0x2028, 0x2029: out.append("\n")   // line feed, next line, line and paragraph separators
