@@ -506,12 +506,26 @@ final class AppModel: NSObject, ObservableObject {
             : "Reopen or dismiss the saved pane named \(name) first."
     }
 
-    /// Adds a pane and starts its harness. Returns a message for the picker when the input is not usable.
+    /// Also checked when the folder chooser returns, in case another pane opened meanwhile.
+    private func showExistingWorker(_ link: IssueLink) -> Bool {
+        switch link.worker(open: items.map({ ($0.name, $0.issue) }), saved: lastPanes) {
+        case .new: return false
+        case .focus(let name):
+            problem = ""
+            if let item = items.first(where: { $0.name == name }) { show(.pane(item.id)) }
+        case .saved(let name):
+            problem = "The saved pane \(name) is linked to \(link.id). Choose Reopen to continue it."
+        }
+        return true
+    }
+
     func startWorker() {
         guard let plan, let item = BockaHost.selectedItem(plan) else {
             problem = "Select a Bocka item first."
             return
         }
+        let link = IssueLink(id: item.id, store: item.store)
+        guard !showExistingWorker(link) else { return }
         let picker = NSOpenPanel()
         picker.canChooseFiles = false
         picker.canChooseDirectories = true
@@ -522,7 +536,7 @@ final class AppModel: NSObject, ObservableObject {
         }
         guard picker.runModal() == .OK, let url = picker.url else { return }
         guard BockaHost.selectedItem(plan) == item else { problem = "The selected plan item changed."; return }
-        let link = IssueLink(id: item.id, store: item.store)
+        guard !showExistingWorker(link) else { return }
         if let error = addPane(kind: .deshi, host: "", name: "", directory: url.path, issue: link) {
             problem = error
         } else if let last = items.last {
@@ -591,7 +605,7 @@ final class AppModel: NSObject, ObservableObject {
         tokens[name] = token
         if !host.isEmpty { recentHosts = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { recentFolders = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, view: view, issue: issue, directory: directory))
+        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, view: view, issue: issue?.assigned(), directory: directory))
         syncPowerHold()
         if let session { bus.setSession(name, session) }
         if let saved, let index = lastPanes.firstIndex(where: { $0.name == saved }) { lastPanes.remove(at: index) }

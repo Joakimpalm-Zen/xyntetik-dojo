@@ -252,18 +252,33 @@ final class LinuxModel {
     /// edit is saved or cancelled: the line has no button of its own, and it is no longer true.
     private static let unsavedPlanEdit = "An edit in the plan is not saved. Save it or cancel it, then close the window."
 
+    /// Also checked when the folder chooser returns, in case another pane opened meanwhile.
+    private func showExistingWorker(_ link: IssueLink) -> Bool {
+        switch link.worker(open: items.map({ ($0.name, $0.issue) }), saved: lastPanes) {
+        case .new: return false
+        case .focus(let name):
+            problem = ""
+            open(name)
+        case .saved(let name):
+            problem = "The saved pane \(name) is linked to \(link.id). Choose Reopen to continue it."
+        }
+        return true
+    }
+
     private func startWorker() {
         guard let plan, let item = plan.selectedItem() else {
             problem = "Select a Bocka item first."
             return
         }
+        let link = IssueLink(id: item.id, store: item.store)
+        guard !showExistingWorker(link) else { return }
         let recent = RecentHosts.load(state.foldersFile, valid: RecentHosts.isFolder)
         let path = IssueLink.suggest(repos: item.repos, recent: recent)
         plan.chooseCheckout(title: "Choose the checkout for \(item.id)", initial: path) { [weak self] path in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 guard self.plan?.selectedItem() == item else { self.problem = "The selected plan item changed."; return }
-                let link = IssueLink(id: item.id, store: item.store)
+                guard !self.showExistingWorker(link) else { return }
                 if let error = self.addPane(kind: .deshi, host: "", name: "", directory: path, issue: link) {
                     self.problem = error
                 } else {
@@ -941,7 +956,7 @@ final class LinuxModel {
         tokens[name] = token
         if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { _ = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, pane: pane, issue: issue, directory: directory))
+        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, pane: pane, issue: issue?.assigned(), directory: directory))
         if let session { bus.setSession(name, session) }
         if let saved, let index = lastPanes.firstIndex(where: { $0.name == saved }) { lastPanes.remove(at: index) }
         savePanes()

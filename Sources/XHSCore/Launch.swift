@@ -369,6 +369,7 @@ public enum Launcher {
             env["BOCKA_STORE"] = link.store
             env["BOCKA_ITEM"] = link.id
             env["BOCKA_ACTOR"] = paneName
+            env["DOJO_ASSIGNMENT"] = link.assignment?.uuidString.lowercased()
         }
         let harness = harnessWords(kind: kind, paneName: paneName, port: busPort, runnerModel: runnerModel, unrestricted: unrestricted, unattended: unattended, session: session, issue: link)
         let path: ShellWord = .raw(#"PATH="$HOME/.dojo/bin:$PATH""#)
@@ -945,6 +946,11 @@ public enum Launcher {
     /// The login shell the pane runs re-sets what the owner's profile exports.
     public static func paneEnvironment(from base: [String: String], adding extra: [String: String]) -> [String: String] {
         var env = base.filter { !$0.key.hasPrefix("CLAUDE") && $0.key != "DOJO_RUNNER_ROLE" }
+        // An app launched inside a worker must not give siblings that worker's identity.
+        if env.removeValue(forKey: "DOJO_ASSIGNMENT") != nil {
+            env.removeValue(forKey: "BOCKA_ITEM")
+            env.removeValue(forKey: "BOCKA_ACTOR")
+        }
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
         if env["LANG"] == nil { env["LANG"] = "en_US.UTF-8" }
