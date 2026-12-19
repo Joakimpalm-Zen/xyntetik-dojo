@@ -52,6 +52,16 @@ import Testing
         #expect(clean["BOCKA_STORE"] == "/plan")
     }
 
+    @Test func aDesktopOpenedByAToolStartsIndependentPanes() {
+        let base = ["DOJO_DESHI_CHILD": "1", "BOCKA_ACTOR": "old", "BOCKA_ITEM": "S1", "BOCKA_STORE": "/plan"]
+        let clean = Launcher.paneEnvironment(from: base, adding: [:])
+        #expect(clean["DOJO_DESHI_CHILD"] == nil)
+        #expect(clean["BOCKA_ACTOR"] == nil && clean["BOCKA_ITEM"] == nil)
+        #expect(clean["BOCKA_STORE"] == "/plan")
+        let linked = Launcher.paneEnvironment(from: base, adding: ["BOCKA_ITEM": "M2", "DOJO_ASSIGNMENT": "new"])
+        #expect(linked["BOCKA_ITEM"] == "M2" && linked["DOJO_ASSIGNMENT"] == "new")
+    }
+
     @Test func anEarlierLinkGetsOneAssignmentWhenOpened() throws {
         for json in [#"{"store":"/plan","id":"S1"}"#, #"{"store":"/plan","id":"S1","assignment":"bad"}"#] {
             let link = try JSONDecoder().decode(IssueLink.self, from: Data(json.utf8))

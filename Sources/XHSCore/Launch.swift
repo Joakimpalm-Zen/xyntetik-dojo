@@ -947,7 +947,8 @@ public enum Launcher {
     public static func paneEnvironment(from base: [String: String], adding extra: [String: String]) -> [String: String] {
         var env = base.filter { !$0.key.hasPrefix("CLAUDE") && $0.key != "DOJO_RUNNER_ROLE" }
         // An app launched inside a worker must not give siblings that worker's identity.
-        if env.removeValue(forKey: "DOJO_ASSIGNMENT") != nil {
+        let toolChild = env.removeValue(forKey: "DOJO_DESHI_CHILD") == "1"
+        if env.removeValue(forKey: "DOJO_ASSIGNMENT") != nil || toolChild {
             env.removeValue(forKey: "BOCKA_ITEM")
             env.removeValue(forKey: "BOCKA_ACTOR")
         }
