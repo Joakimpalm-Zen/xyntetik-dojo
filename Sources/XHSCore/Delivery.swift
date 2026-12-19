@@ -37,6 +37,7 @@ public enum Delivery {
     }
 
     static let tagStart = "[from:"
+    private static let rtl = try! NSRegularExpression(pattern: #"[\p{bc=R}\p{bc=AL}]"#)
 
     /// A later line as the bus types it: one that could show as beginning with a tag is set in by one space
     /// (D35.3). What a terminal does with a character that is not plain ASCII at the start of a line, or
@@ -51,7 +52,7 @@ public enum Delivery {
     /// direction marks. Leave ordinary right-to-left text alone.
     static func setIn(_ line: Substring) -> String {
         if line.utf8.contains(0x5B), line.utf8.contains(where: { $0 >= 128 }),
-           line.range(of: #"[\p{bc=R}\p{bc=AL}]"#, options: .regularExpression) != nil {
+           rtl.firstMatch(in: String(line), range: NSRange(location: 0, length: line.utf16.count)) != nil {
             let ascii = line.unicodeScalars.filter { (0x20...0x7E).contains($0.value) }
             if String(ascii).contains(tagStart) { return "text: " + line }
         }
