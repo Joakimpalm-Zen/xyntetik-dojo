@@ -979,6 +979,9 @@ def card(dojo, env, display, folder, hands, port):
             failed("the preview at Auto: %s" % now["runnerCard"]["preview"])
         if {"profile.save", "role.set", "role.resolve", "instance.start"} & set(sup.ops()):
             failed("a choice changed something: %s" % sup.ops())
+        wait_for(ours, lambda s: s["where"]["runnerCard:context"][0] > s["where"]["runnerCard:model"][0] + 150
+                 and abs(s["where"]["runnerCard:context"][1] - s["where"]["runnerCard:model"][1]) < 8,
+                 "wide setup did not put the two fields side by side", seconds=3)
         picture("model-auto")
 
         # A check must not force a wider window, even while the model list and estimates are populated.
@@ -986,6 +989,8 @@ def card(dojo, env, display, folder, hands, port):
         wait_for(ours, lambda s: s["where"]["close"][0] < 800 and s["where"]["runnerCard:save"][0] < 730
                  and s["where"]["runnerCard:row0"][1] > s["where"]["runnerCard:save"][1],
                  "Runner did not fit the narrow window")
+        wait_for(ours, lambda s: s["where"]["runnerCard:context"][1] > s["where"]["runnerCard:model"][1] + 20,
+                 "narrow setup did not stack its fields")
         resize(hands, 1500, 950)
         wait_for(ours, lambda s: s["where"]["close"][0] > 1400 and s["runnerCard"]["model"] == "/m/big.gguf",
                  "resizing lost the checked model")

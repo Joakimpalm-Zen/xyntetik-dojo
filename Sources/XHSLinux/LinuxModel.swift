@@ -399,11 +399,8 @@ final class LinuxModel {
         if memory != drawnMemory {
             drawnMemory = memory
             dojo_app_runner_card_begin(app, 0)
-            dojo_app_runner_card_push(app, 0)
             let mood: Int32 = studio.header.mood == .muted ? 1 : studio.header.mood == .warn ? 2 : 0
-            dojo_app_runner_card_title(app, studio.header.title, studio.header.state ?? "", mood)
-            dojo_app_runner_card_line(app, studio.header.detail, 1)
-            dojo_app_runner_card_pop(app)
+            dojo_app_runner_card_title(app, studio.header.title, studio.header.state ?? "", mood, studio.header.detail)
             dojo_app_runner_card_push(app, 1)
             for meter in studio.meters {
                 dojo_app_runner_card_push(app, 0)
@@ -454,15 +451,19 @@ final class LinuxModel {
         dojo_app_runner_card_push(app, 0)
         dojo_app_runner_card_heading(app, "MODEL SETUP", "", 5, 1)
         if !view.models.isEmpty {
+            dojo_app_runner_card_push(app, 4)
+            dojo_app_runner_card_push(app, 2)
             dojo_app_runner_card_heading(app, "Model", setup.modelHint, 3, Self.tone(setup.modelMood))
             choice("model", view.models, view.model)
+            dojo_app_runner_card_pop(app)
+            dojo_app_runner_card_push(app, 2)
             dojo_app_runner_card_heading(app, "Context", setup.contextHint, 3, 1)
             choice("context", view.contexts, view.context)
+            dojo_app_runner_card_pop(app)
+            dojo_app_runner_card_pop(app)
             dojo_app_runner_card_line(app, setup.explanation, 1)
             dojo_app_runner_card_heading(app, "Estimated load", setup.tilesNote, 3, 1)
             for tile in setup.tiles { dojo_app_runner_card_tile(app, tile.title, tile.figure) }
-        } else if let note = view.modelsNote {
-            dojo_app_runner_card_line(app, note.text, Self.tone(note.tone))
         }
         // What must not be missed stays in sight; Runner's answer in full is folded.
         for warning in setup.warnings { dojo_app_runner_card_line(app, warning.text, Self.tone(warning.tone)) }
@@ -484,7 +485,9 @@ final class LinuxModel {
         for model in studio.models {
             dojo_app_runner_card_model(app, model.id, model.title, model.detail, model.size, model.selected ? 1 : 0, model.mood == .warn ? 2 : 0)
         }
-        if studio.models.isEmpty { dojo_app_runner_card_line(app, "Listed when you press List models.", 1) }
+        if studio.models.isEmpty, let note = view.modelsNote {
+            dojo_app_runner_card_line(app, note.text, Self.tone(note.tone))
+        }
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_pop(app)
     }
