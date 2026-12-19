@@ -158,6 +158,7 @@ public struct LaunchPlan: Equatable, Sendable {
     public var args: [String]
     public var environment: [String: String]
     public var directory: String? = nil
+    var offersDecisions = false
 }
 
 /// Builds the command for each harness, local or over ssh.
@@ -375,7 +376,8 @@ public enum Launcher {
         let path: ShellWord = .raw(#"PATH="$HOME/.dojo/bin:$PATH""#)
         guard let host, !local else {
             let line = "exec " + Shell.line([.literal("env"), path] + harness)
-            return LaunchPlan(executable: loginShell, args: ["-l", "-i", "-c", line], environment: env, directory: directory)
+            return LaunchPlan(executable: loginShell, args: ["-l", "-i", "-c", line], environment: env, directory: directory,
+                              offersDecisions: kind == .deshi && !unattended && !unrestricted)
         }
         let assignments: [ShellWord] = ["DOJO_PANE", "DOJO_PORT", "DOJO_TOKEN", "DOJO_RUNNER_URL",
                                         "DOJO_RUNNER_PORT", "DOJO_RUNNER_TRAY"].compactMap { key in
@@ -947,6 +949,7 @@ public enum Launcher {
     public static func paneEnvironment(from base: [String: String], adding extra: [String: String]) -> [String: String] {
         var env = base.filter { !$0.key.hasPrefix("CLAUDE") && $0.key != "DOJO_RUNNER_ROLE" }
         // An app launched inside a worker must not give siblings that worker's identity.
+        env.removeValue(forKey: "DOJO_DECIDE_SOCKET")
         let toolChild = env.removeValue(forKey: "DOJO_DESHI_CHILD") == "1"
         if env.removeValue(forKey: "DOJO_ASSIGNMENT") != nil || toolChild {
             env.removeValue(forKey: "BOCKA_ITEM")

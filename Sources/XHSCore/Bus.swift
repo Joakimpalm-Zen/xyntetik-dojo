@@ -240,6 +240,8 @@ public final class Bus {
         var tasks: [String: String] = [:]
         var assignment: UUID?
         var activity: DeshiActivity?
+        var decisions: ApprovalSocket?
+        var answered: (request: UUID, run: UUID, choice: DeshiApproval.Choice)?
         var stop: WorkerStop?
         var taskProgress: TaskProgress?
         var progressSessionId: String?
@@ -449,6 +451,7 @@ public final class Bus {
     public func remove(_ name: String) {
         let gone = pane(named: name)
         if let gone {
+            gone.decisions?.stop()
             gone.state = .exited
             endQueue(gone, why: "pane closed")
             note(["op": "close", "pane": name])
@@ -470,8 +473,13 @@ public final class Bus {
             // prompt, so no delivery can have.
             line["owner_keys"] = p.lastOwnerInput.map { $0 >= (p.promptSince ?? .distantPast) } ?? false
         }
+        if p.state == .prompt {
+            p.decisions?.withdraw()
+            p.answered = nil
+        }
         if state == .prompt { p.promptSince = now() }
         if state == .exited {
+            p.decisions?.stop()
             p.state = .exited
             p.activity = nil
             p.usage = nil
@@ -520,7 +528,12 @@ public final class Bus {
     /// For a pane whose session the app chose or already knows.
     public func setSession(_ name: String, _ id: String?) {
         guard let p = pane(named: name) else { return }
-        if p.sessionId != id { p.tasks.removeAll(); p.activity = nil }
+        if p.sessionId != id {
+            p.decisions?.withdraw()
+            p.answered = nil
+            p.tasks.removeAll()
+            p.activity = nil
+        }
         p.sessionId = id
         if p.progressSessionId != id {
             p.progressSessionId = id
@@ -540,6 +553,7 @@ public final class Bus {
               p.queue.isEmpty || runnerHold?(p.name) != nil,
               let io = p.io, readyForPaste(p, io),
               p.kind == .pi || Composer.shownEmpty(kind: p.kind, screen: io.liveScreen(), columns: io.columns) else { return false }
+        p.decisions?.stop()
         p.switchingRunner = true
         setState(name, .starting)
         return true
@@ -1279,10 +1293,21 @@ public final class Bus {
             var activity = pane.activity ?? DeshiActivity()
             if hookName != "UserPromptSubmit" && hookName != "SessionStart", let run = activity.run,
                let sent = event["run_id"], DeshiActivity.uuid(sent) != run { return }
-            activity.observe(hookName, event, tokens: secretTokens)
+            // A desktop acknowledgment is only an observation of the exact
+            // choice this window already sent on the private connection.
+            let desktop = pane.answered.map {
+                hookName == "PermissionResolved" && event["by"] as? String == "desktop" &&
+                $0.run == DeshiActivity.uuid(event["run_id"]) && $0.request == DeshiActivity.uuid(event["approval_id"]) &&
+                $0.choice.rawValue == event["decision"] as? String
+            } ?? false
+            activity.observe(hookName, event, tokens: secretTokens, desktop: desktop)
+            if let previous = pane.activity?.pending, activity.pending != previous {
+                pane.decisions?.withdraw()
+                pane.answered = nil
+            }
             pane.activity = activity
         }
-        // The terminal already took the answer. Only a matching decision clears
+        // Deshi already took the answer. Only a matching decision clears
         // this request. Delivery still waits for a visible composer.
         if hookName == "PermissionResolved" {
             guard deshiV1, let incomingSeq else { return }
@@ -1420,6 +1445,50 @@ public final class Bus {
         if attention == .finished { tellWatchers(of: pane, "\(pane.name) finished its turn.") }
         setState(pane.name, next)
         if let attention { onAttention?(pane.name, attention) }
+    }
+
+    /// One listener for the life of a local interactive Deshi. The shell uses
+    /// exec, so its original process number must match the connecting program.
+    public func launchEnvironment(_ plan: LaunchPlan, from base: [String: String], pid: @escaping () -> Int32) -> [String: String] {
+        var env = Launcher.paneEnvironment(from: base, adding: plan.environment)
+        guard plan.offersDecisions, let name = plan.environment["DOJO_PANE"], let p = pane(named: name),
+              p.host.isEmpty, p.kind == .deshi, !p.unrestricted, p.token == plan.environment["DOJO_TOKEN"] else { return env }
+        p.decisions?.stop()
+        p.answered = nil
+        p.decisions = ApprovalSocket(pid: pid) { [weak self, weak p] bytes in
+            guard let self, let p else { return nil }
+            // Refresh after the listener has taken or dropped the offer.
+            DispatchQueue.main.async { [weak self] in self?.onChange?() }
+            guard let bytes, let card = DeshiApproval.decode(bytes, tokens: self.secretTokens) else { return nil }
+            // The request hook travels separately and may arrive slightly later.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak p, id = card.id] in
+                guard let p, p.decisions?.card?.id == id, self?.approval(p.name) == nil else { return }
+                p.decisions?.withdraw()
+            }
+            return card
+        }
+        env["DOJO_DECIDE_SOCKET"] = p.decisions?.path
+        return env
+    }
+
+    /// The window can see a command only while its connection and request agree.
+    public func approval(_ name: String) -> DeshiApproval? {
+        guard let p = pane(named: name), p.state == .prompt, !p.switchingRunner,
+              let card = p.decisions?.card, let activity = p.activity, !activity.unattended,
+              activity.stop == nil, activity.run == card.run, activity.pending?.tool == "bash",
+              activity.pending?.id == card.request, p.answered == nil else { return nil }
+        return card
+    }
+
+    /// Called only from the owner's controls. No bus operation dispatches here.
+    /// A nil choice leaves the terminal in charge. A click never types a key.
+    @discardableResult
+    public func decide(_ name: String, card id: UUID, choice: DeshiApproval.Choice?) -> Bool {
+        guard let p = pane(named: name), let card = approval(name), card.id == id else { return false }
+        guard let choice else { p.decisions?.withdraw(); return true }
+        guard p.decisions?.answer(id, choice) == true else { return false }
+        p.answered = (card.request, card.run, choice)
+        return true
     }
 
     /// Desktop only. A review is bound to the pane that supplied the session.

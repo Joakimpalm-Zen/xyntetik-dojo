@@ -50,7 +50,7 @@ public struct DeshiApproval: Identifiable, Sendable {
     private var listener: DispatchSourceRead?
     private var client: DispatchSourceRead?
     private var line = Data()
-    private var card: DeshiApproval?
+    private(set) var card: DeshiApproval?
     private var generation = 0
 
     init?(pid: @escaping () -> pid_t, receive: @escaping (Data?) -> DeshiApproval?) {

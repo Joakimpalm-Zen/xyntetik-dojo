@@ -58,7 +58,7 @@ public struct DeshiActivity: Equatable, Sendable {
     }
 
     /// The bus checks the sender, assignment and sequence before applying this observation.
-    mutating func observe(_ name: String, _ event: [String: Any], tokens: [String]) {
+    mutating func observe(_ name: String, _ event: [String: Any], tokens: [String], desktop: Bool = false) {
         let mode = (event["permission_mode"] as? String).flatMap(Mode.init(rawValue:))
         let run = Self.uuid(event["run_id"])
         switch name {
@@ -75,11 +75,11 @@ public struct DeshiActivity: Equatable, Sendable {
                outcome != .exit || stop == nil { stop = outcome }
         default:
             guard let run, run == self.run, stop == nil else { return }
-            observeTool(name, event, tokens: tokens)
+            observeTool(name, event, tokens: tokens, desktop: desktop)
         }
     }
 
-    private mutating func observeTool(_ name: String, _ event: [String: Any], tokens: [String]) {
+    private mutating func observeTool(_ name: String, _ event: [String: Any], tokens: [String], desktop: Bool) {
         guard let tool = event["tool"] as? String, (1...64).contains(tool.utf8.count),
               tool.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
                   (97...122).contains($0) || [45, 46, 58, 95].contains($0) }),
@@ -94,7 +94,7 @@ public struct DeshiActivity: Equatable, Sendable {
             decision = nil
         case "PermissionResolved":
             guard let pending, pending.id == Self.uuid(event["approval_id"]), pending.tool == tool,
-                  event["by"] as? String == "terminal", let raw = event["decision"] as? String,
+                  desktop || event["by"] as? String == "terminal", let raw = event["decision"] as? String,
                   let answer = Decision(rawValue: raw) else { return }
             self.pending = nil
             decision = answer
