@@ -16,8 +16,9 @@ import Foundation
     private let port: Int
     private let loginShell: String
     private var piFlagCheck: Task<Bool, Never>?
-    private var remotePorts: [ObjectIdentifier: Int] = [:]
+    private(set) var remotePorts: [ObjectIdentifier: Int] = [:]
     private var runnerForwards: [ObjectIdentifier: Int] = [:]
+    var portIsFree: (Int) -> Bool = Launcher.portIsFree
     var probe: (String) async -> (RemoteShell, String?, String?) = { await Launcher.probeRemoteShell(host: $0) }
 
     public init(roster: PaneRoster, roles: RunnerRoles?, port: Int, loginShell: String) {
@@ -115,7 +116,7 @@ import Foundation
         let id = ObjectIdentifier(terminal)
         var forward: Int?
         if pane.kind == .runner {
-            guard let free = Launcher.runnerForwardPort(taken: Set(runnerForwards.values)) else {
+            guard let free = Launcher.runnerForwardPort(taken: Set(runnerForwards.values), isFree: portIsFree) else {
                 update(.note("No port in \(Launcher.runnerForwardPorts) is free here for this host's Runner.\r\n"))
                 return nil
             }

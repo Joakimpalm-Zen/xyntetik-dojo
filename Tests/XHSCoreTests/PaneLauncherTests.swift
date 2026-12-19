@@ -26,6 +26,20 @@ import Testing
         #expect(launch.runnerURL(for: "worker") == nil)
     }
 
+    @Test func noFreeForwardLeavesBothPortsUnreserved() async {
+        let bus = Bus(), launch = launcher(bus), io = MockIO()
+        let token = bus.add(name: "worker", kind: .runner, host: "box", io: io)
+        launch.probe = { _ in (.posix, nil, nil) }
+        launch.portIsFree = { _ in false }
+        var note = ""
+        let plan = await launch.prepare(io, pane: pane(.runner, host: "box"), token: token, reopened: false) {
+            if case .note(let text) = $0 { note = text }
+        }
+        #expect(plan == nil && note.contains("No port"))
+        #expect(launch.runnerURL(for: "worker") == nil)
+        #expect(launch.remotePorts.isEmpty)
+    }
+
     @Test func aHostProbeFollowsARenameAndReleasesItsForwardOnClose() async throws {
         let bus = Bus(), launch = launcher(bus), io = MockIO()
         let token = bus.add(name: "worker", kind: .runner, host: "box", io: io)
