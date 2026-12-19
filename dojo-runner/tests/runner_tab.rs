@@ -1,0 +1,315 @@
+//! What the app's Runner tab asks to fill its model list and its preview: `model.choices`, the models this computer
+//! can run without a download, and `fit.preview`, what a start of one would choose now. Tested offline with
+//! scripted Runner stand-ins; neither starts a server, fetches or writes anything.
+mod common;
+use common::*;
+use dojo_runner::client::Client;
+use dojo_runner::contract::Code;
+use dojo_runner::fit::PreviewAsk;
+use dojo_runner::server;
+use dojo_runner::supervisor::Supervisor;
+use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+fn install_script(h: &Home, version: &str, body: &str) {
+    let dir = h.paths.versions().join(version);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = dir.join("runner");
+    std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    h.made(&bin);
+}
+
+fn file(h: &Home, path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    h.made(path);
+}
+
+/// A fit object of Runner's shape, with the layers on the card for the format named.
+fn fit(verdict: &str, kv: &str, on_card: i64, trained: i64) -> Value {
+    json!({"schema_version": "xyntetik.runner.fit.v1",
+        "model": {"architecture": "qwen3", "layers": 40, "experts": 0, "experts_used": 0, "sparse": false, "nextn_blocks_declared": 0},
+        "context": {"requested": null, "effective": 4096, "trained": trained},
+        "machine": {"available_ram_bytes": 64_000_000_000_u64, "gpu": "Test GPU"},
+        "verdict": {"code": verdict, "plan": "device", "kv_format": kv},
+        "plans": {"device": {"placement": {"per_kv_format": {kv: {"gpu_layers": on_card, "layers": 40}}}}},
+        "gates": [], "notes": []})
+}
+
+fn ask(v: Value) -> PreviewAsk {
+    serde_json::from_value(v).unwrap()
+}
+
+fn preview(s: &Arc<Supervisor>, v: Value) -> Value {
+    s.fit_preview_until(&ask(v), &|| false).unwrap()
+}
+
+fn listed<'a>(answer: &'a Value, path: &Path) -> Option<&'a Value> {
+    answer["models"].as_array().unwrap().iter().find(|m| m["path"] == json!(path))
+}
+
+#[test]
+fn the_list_has_complete_cached_models_and_every_profiles_model_and_asks_no_fit() {
+    let h = Home::new();
+    let cache = h.dir.path().join("hf-cache");
+    let cached = cache.join("org--coder/coder-q8.gguf");
+    let auxiliary = cache.join("org--coder/mmproj.gguf");
+    let partial = cache.join("org--big/big-q4.gguf");
+    for p in [&cached, &auxiliary, &partial] {
+        file(&h, p, "gguf");
+    }
+    // A split model outside the cache, its two parts beside each other; a profile whose file is gone; one that
+    // cannot be read.
+    let first = h.dir.path().join("models/split-00001-of-00002.gguf");
+    file(&h, &first, "123");
+    file(&h, &h.dir.path().join("models/split-00002-of-00002.gguf"), "4567");
+    let gone = h.dir.path().join("models/gone.gguf");
+    // A name that promises many parts, with one there.
+    let promise = h.dir.path().join("models/huge-00001-of-99999.gguf");
+    file(&h, &promise, "12");
+    h.profile_for("promise", &promise, json!({}));
+    h.profile_for("alpha", &cached, json!({"context": {"mode": "auto"}}));
+    h.profile_for("local", &first, json!({"context": {"mode": "fixed", "tokens": 32768}, "kv": "q8"}));
+    h.profile_for("missing", &gone, json!({}));
+    file(&h, &h.paths.profiles().join("broken.json"), "{");
+
+    let calls = h.dir.path().join("calls");
+    let payload = h.dir.path().join("cached.json");
+    file(&h, &calls, "");
+    let doc = json!({"schema_version": "xyntetik.runner.cached.v1", "cache_root": cache, "errors": [{"error": "one entry is unreadable"}],
+    "models": [
+        {"path": cached, "repo": "org/coder", "size_bytes": 8_000_000_000_u64, "complete": true, "auxiliary": false,
+         "files": [{"path": cached}]},
+        {"path": auxiliary, "repo": "org/coder", "size_bytes": 600_000_000_u64, "complete": true, "auxiliary": true, "files": []},
+        {"path": partial, "repo": "org/big", "size_bytes": 1_000_u64, "complete": false, "auxiliary": false, "files": []}
+    ]});
+    file(&h, &payload, &doc.to_string());
+    install_script(
+        &h,
+        "1.25.2",
+        &format!(
+            r#"if [ "$1" = "--version" ]; then echo "runner 1.25.2"; exit 0; fi
+echo "$@" >> "{}"
+cat "{}""#,
+            calls.display(),
+            payload.display()
+        ),
+    );
+    let s = h.supervisor();
+    let v = s.model_choices().unwrap();
+    assert_eq!(v["runner_version"], json!("1.25.2"), "{v}");
+    assert_eq!(v["cache_root"], json!(cache));
+    assert!(v["free_disk_bytes"].as_u64().is_some(), "{v}");
+    let models = v["models"].as_array().unwrap();
+    assert_eq!(models.len(), 4, "the cached model, the split model, the promising one and the gone one: {v}");
+    let c = listed(&v, &cached).unwrap();
+    assert_eq!(
+        (&c["name"], &c["repo"], &c["bytes"], &c["complete"], &c["in_cache"], &c["profiles"]),
+        (&json!("coder-q8.gguf"), &json!("org/coder"), &json!(8_000_000_000_u64), &json!(true), &json!(true), &json!(["alpha"]))
+    );
+    let split = listed(&v, &first).unwrap();
+    assert_eq!(
+        (&split["bytes"], &split["parts"], &split["complete"], &split["in_cache"], &split["profiles"]),
+        (&json!(7), &json!(2), &json!(true), &json!(false), &json!(["local"])),
+        "both parts are counted: {split}"
+    );
+    let p = listed(&v, &promise).unwrap();
+    assert_eq!((&p["bytes"], &p["parts"], &p["complete"]), (&json!(2), &json!(99_999), &json!(false)), "{p}");
+    let g = listed(&v, &gone).unwrap();
+    assert_eq!((&g["bytes"], &g["complete"]), (&Value::Null, &json!(false)));
+    assert!(listed(&v, &auxiliary).is_none() && listed(&v, &partial).is_none(), "{v}");
+    let profiles = v["profiles"].as_array().unwrap();
+    let by = |id: &str| profiles.iter().find(|p| p["profile_id"] == id).unwrap().clone();
+    assert_eq!((by("alpha")["context"].clone(), by("alpha")["path"].clone()), (json!("auto"), json!(cached)));
+    assert_eq!((by("local")["context"].clone(), by("local")["kv"].clone()), (json!(32768), json!("q8")));
+    assert!(by("broken")["error"].as_str().is_some_and(|e| !e.is_empty()), "{v}");
+    assert!(v["errors"].as_array().unwrap().contains(&json!("one entry is unreadable")), "{v}");
+    // One question to Runner, for the sizes of its cache: no fit, no digests.
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().trim(), "cached --json --sizes-only");
+
+    // A cache that cannot be read leaves the profiles' models in the list, and says why.
+    std::fs::write(&payload, "not json").unwrap();
+    let v = s.model_choices().unwrap();
+    assert_eq!(v["models"].as_array().unwrap().len(), 4, "{v}");
+    assert_eq!(listed(&v, &cached).unwrap()["in_cache"], json!(false), "known from a profile now: {v}");
+    assert!(v["errors"][0].as_str().unwrap().starts_with("Runner's download cache could not be read"), "{v}");
+    assert_eq!(v["free_disk_bytes"], Value::Null);
+}
+
+#[test]
+fn a_preview_of_an_automatic_context_tells_each_size_asked_and_the_one_a_start_takes() {
+    let h = Home::new();
+    // 262144 is above the trained context and is not told; the trained 200000 and 131072 leave layers on the CPU;
+    // 65536 fits with q8.
+    let how = json!({"fit_at": {
+        "262144": fit("fits", "f16", 40, 200_000),
+        "200000": fit("fits", "f16", 20, 200_000),
+        "131072": fit("fits", "f16", 30, 200_000),
+        "65536": fit("fits_with_kv", "q8", 40, 200_000),
+        "32768": fit("fits", "f16", 40, 200_000),
+    }});
+    let model = h.profile("main", how, json!({"context": {"mode": "fixed", "tokens": 32768}, "kv": "auto"}));
+    let s = h.supervisor();
+
+    // A file, as a new profile from the tab would hold it: auto unless asked otherwise.
+    let v = preview(&s, json!({"path": model}));
+    assert_eq!(v["chosen"], json!({"tokens": 65536, "kv": "q8", "may_page": false}), "{v}");
+    assert_eq!(v["trained_context"], json!(200_000));
+    assert_eq!(
+        v["steps"],
+        json!([
+            {"context": 200000, "answer": "fits", "kv_format": "f16", "auto_takes": false},
+            {"context": 131072, "answer": "fits", "kv_format": "f16", "auto_takes": false},
+            {"context": 65536, "answer": "fits_with_kv", "kv_format": "q8", "auto_takes": true}
+        ]),
+        "{v}"
+    );
+    assert_eq!(
+        (&v["answer"], &v["question"]["context"], &v["question"]["context_mode"]),
+        (&json!("fits_with_kv"), &json!(65536), &json!("auto"))
+    );
+
+    // A saved profile keeps its own fixed context, or takes the one the tab asks about. Its file is unchanged.
+    let saved = std::fs::read(h.paths.profiles().join("main.json")).unwrap();
+    let v = preview(&s, json!({"profile_id": "main"}));
+    assert_eq!((&v["chosen"], &v["question"]["context_mode"]), (&Value::Null, &json!("fixed")), "{v}");
+    assert_eq!(v["steps"], json!([{"context": 32768, "answer": "fits", "kv_format": "f16", "auto_takes": null}]), "{v}");
+    let v = preview(&s, json!({"profile_id": "main", "context": "auto"}));
+    assert_eq!(v["chosen"]["tokens"], json!(65536), "{v}");
+    let v = preview(&s, json!({"profile_id": "main", "context": 131072}));
+    // A fixed context starts as asked, with what does not fit on the card on the CPU: the answer says so, and no
+    // step claims that a start would not happen. The trained context is there to compare with.
+    assert_eq!(
+        (&v["answer"], &v["steps"][0]["auto_takes"], &v["trained_context"]),
+        (&json!("partial_gpu"), &Value::Null, &json!(200_000)),
+        "{v}"
+    );
+    assert_eq!(std::fs::read(h.paths.profiles().join("main.json")).unwrap(), saved);
+    assert!(s.instances().unwrap().is_empty(), "nothing was started");
+}
+
+#[test]
+fn a_preview_without_a_file_is_incomplete_and_a_wrong_question_is_refused() {
+    let h = Home::new();
+    let s = h.supervisor();
+    let v = preview(&s, json!({"path": h.dir.path().join("nowhere.gguf"), "context": 8192}));
+    assert_eq!(
+        (&v["answer"], &v["missing"][0]["code"], &v["steps"], &v["chosen"]),
+        (&json!("incomplete"), &json!("not_found"), &json!([]), &Value::Null),
+        "{v}"
+    );
+    for wrong in [
+        json!({}),
+        json!({"profile_id": "a", "path": "/m.gguf"}),
+        json!({"path": "relative.gguf"}),
+        json!({"path": "/m.gguf", "context": "large"}),
+        json!({"path": "/m.gguf", "context": 0}),
+    ] {
+        let e = s.fit_preview_until(&ask(wrong.clone()), &|| false).unwrap_err();
+        assert_eq!(e.code, Code::InvalidRequest, "{wrong}: {e:?}");
+    }
+    assert!(serde_json::from_value::<PreviewAsk>(json!({"path": "/m.gguf", "kv": "q8"})).is_err(), "an unknown field is refused");
+}
+
+struct ServerGuard(Arc<Supervisor>);
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(true);
+        self.0.end();
+    }
+}
+
+#[test]
+fn the_app_asks_both_over_its_socket() {
+    let h = Home::new();
+    let model: PathBuf = h.profile("main", json!({"fit": fit("fits", "f16", 40, 32768)}), json!({"context": {"mode": "auto"}}));
+    guard::clear(h.dir.path());
+    let only = server::only_one(&h.paths).unwrap().expect("free lock");
+    let sup = h.supervisor();
+    let bg = sup.clone();
+    let paths = h.paths.clone();
+    std::thread::spawn(move || {
+        let _ = server::serve(bg, &paths, only);
+    });
+    let _guard = ServerGuard(sup.clone());
+    until("socket answers", Duration::from_secs(5), || Client::find(&h.paths).ok().flatten().is_some());
+    let mut client = Client::find(&h.paths).unwrap().unwrap();
+    let choices = client.ask("model.choices", json!({})).unwrap().unwrap();
+    assert!(listed(&choices, &model).is_some(), "{choices}");
+    let refused = client.ask("model.choices", json!({"digests": true})).unwrap().unwrap_err();
+    assert_eq!(refused.code, Code::InvalidRequest);
+    let v = client.ask("fit.preview", json!({"path": model})).unwrap().unwrap();
+    assert_eq!((&v["chosen"]["tokens"], &v["answer"]), (&json!(32768), &json!("fits")), "{v}");
+}
+
+/// What the stand-in Runner was started with: its words, or nothing when it never started.
+fn words_of(m: &Path) -> String {
+    let given = std::fs::read_to_string(format!("{}.env", m.display())).unwrap_or_default();
+    given.lines().find_map(|l| l.strip_prefix("(args: ").map(|w| w.trim_end_matches(')').to_string())).unwrap_or_default()
+}
+
+/// The preview of `name`'s automatic context, and then a real start of it with the stand-in Runner: the same
+/// context, the same cache format and the same warning.
+fn preview_then_start(h: &Home, s: &Arc<Supervisor>, name: &str, model: &Path) -> (Value, String, Value) {
+    let v = preview(s, json!({"profile_id": name}));
+    let op = s.start(name, Some(name), None, dojo_runner::contract::StartedBy::Cli).unwrap();
+    assert_eq!(done(s, &op).phase, dojo_runner::contract::Phase::Done, "{name}");
+    let listed = serde_json::to_value(instance(s, name)).unwrap();
+    let _ = h;
+    (v, words_of(model), listed)
+}
+
+#[test]
+fn the_preview_and_a_start_take_the_same_largest_fitting_size() {
+    let h = Home::new();
+    let s = h.supervisor();
+    let pages = fit("pages", "fp4", 10, 262_144);
+
+    // Only a size below the old smallest fits: 8192, found before falling back to paging.
+    let small =
+        h.profile("small", json!({"fit": pages, "fit_at": {"8192": fit("fits", "q8", 40, 262_144)}}), json!({"context": {"mode": "auto"}}));
+    let (v, words, listed) = preview_then_start(&h, &s, "small", &small);
+    assert_eq!(v["chosen"], json!({"tokens": 8192, "kv": null, "may_page": false}), "{v}");
+    let asked: Vec<Value> = v["steps"].as_array().unwrap().iter().map(|s| s["context"].clone()).collect();
+    assert_eq!(asked, [262_144, 131_072, 65_536, 32_768, 16_384, 8_192].map(|n| json!(n)), "{v}");
+    assert!(words.ends_with(&format!("-m {} -c 8192", small.display())), "{words}");
+    assert_eq!(listed["asked"]["context"], json!(8192), "{listed}");
+    assert!(!listed["warnings"].as_array().unwrap().iter().any(|w| w == "context_may_page"), "{listed}");
+
+    // A trained context between the presets is asked, and taken when it fits.
+    let trained = fit("pages", "fp4", 10, 100_000);
+    let between = h.profile(
+        "between",
+        json!({"fit": trained, "fit_at": {"100000": fit("fits", "f16", 40, 100_000)}}),
+        json!({"context": {"mode": "auto"}}),
+    );
+    let (v, words, listed) = preview_then_start(&h, &s, "between", &between);
+    assert_eq!(v["chosen"]["tokens"], json!(100_000), "{v}");
+    assert_eq!(v["steps"][0]["context"], json!(100_000), "262144 is above the trained context and is not told: {v}");
+    assert!(words.ends_with("-c 100000"), "{words}");
+    assert_eq!(listed["asked"]["context"], json!(100_000));
+
+    // Nothing fits: the preview says a start pages at 16384, and a start does.
+    let none = h.profile("none", json!({"fit": pages}), json!({"context": {"mode": "auto"}}));
+    let (v, words, listed) = preview_then_start(&h, &s, "none", &none);
+    assert_eq!(v["chosen"], json!({"tokens": 16384, "kv": "q8", "may_page": true}), "{v}");
+    assert_eq!(v["steps"].as_array().unwrap().len(), 7, "every preset was asked: {v}");
+    assert_eq!(v["question"]["context"], json!(16384), "the estimate is the one for the size taken: {v}");
+    assert!(words.ends_with("-c 16384 --kv q8"), "{words}");
+    assert!(listed["warnings"].as_array().unwrap().iter().any(|w| w == "context_may_page"), "{listed}");
+}
+
+#[test]
+fn the_sizes_of_an_automatic_context() {
+    use dojo_runner::fit::auto_sizes;
+    assert_eq!(auto_sizes(None), [262_144, 131_072, 65_536, 32_768, 16_384, 8_192, 4_096]);
+    assert_eq!(auto_sizes(Some(1_048_576)), auto_sizes(None), "none above the largest preset");
+    assert_eq!(auto_sizes(Some(100_000)), [100_000, 65_536, 32_768, 16_384, 8_192, 4_096]);
+    assert_eq!(auto_sizes(Some(32_768)), [32_768, 16_384, 8_192, 4_096]);
+    assert_eq!(auto_sizes(Some(2_048)), [2_048]);
+}

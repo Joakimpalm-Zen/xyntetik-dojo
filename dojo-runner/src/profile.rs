@@ -555,6 +555,11 @@ impl Profile {
         self.server.kv.as_deref()
     }
 
+    /// The fixed context the profile asks for: None for `auto` and for Runner's own default.
+    pub fn context_tokens(&self) -> Option<u32> {
+        self.server.context.as_ref().filter(|c| c.mode != "auto").and_then(|c| c.tokens)
+    }
+
     pub fn slots(&self) -> u32 {
         self.server.slots.unwrap_or(1)
     }

@@ -4314,6 +4314,25 @@ impl Supervisor {
         crate::fit::check_profile(&self.paths, self.env(), &self.limits, &profile, running, &|| cancel() || self.is_over())
     }
 
+    /// The models this computer can run without a download, for the Runner tab: `fit::choices`. A look: unlike
+    /// `inventory.list`, it does not copy the earlier Runner in.
+    pub fn model_choices(&self) -> Result<Value, ApiError> {
+        self.lock().open()?;
+        Ok(crate::fit::choices(&self.paths, self.env(), &self.limits))
+    }
+
+    /// What a start of a saved profile or a model file would choose now, for the Runner tab: `fit::preview`. Ends
+    /// when `cancel` says so, as when the tab asks about another choice, or when the supervisor ends.
+    pub fn fit_preview_until(&self, ask: &crate::fit::PreviewAsk, cancel: &dyn Fn() -> bool) -> Result<Value, ApiError> {
+        let running = {
+            let st = self.lock();
+            st.open()?;
+            st.instances.iter().filter(|i| i.running()).map(|i| i.p.instance_id.clone()).collect()
+        };
+        // A look, like `model.choices`: the earlier Runner is not copied in for it.
+        crate::fit::preview(&self.paths, self.env(), &self.limits, ask, running, &|| cancel() || self.is_over())
+    }
+
     /// Check whether a model on the Hub fits on this computer, from its header, before it is fetched. Ends when
     /// `cancel` says so, as when its client goes away, or when the supervisor ends.
     pub fn fit_model(&self, ask: &crate::fit::Ask, cancel: &dyn Fn() -> bool) -> Result<Value, ApiError> {

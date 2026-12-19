@@ -810,9 +810,11 @@ fn a_status_that_only_looks_starts_no_supervisor_and_makes_nothing() {
     }
     // One that runs is shown as a plain status shows it.
     assert_eq!(b.json(&["ensure"]).0, 0);
+    // Beside it, where it listens: the app watches its readings there.
     let ((code, looked), (_, plain)) = (b.json(&["status", "--if-running"]), b.json(&["status"]));
-    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    let keys = |v: &Value| v.as_object().unwrap().keys().filter(|k| *k != "socket").cloned().collect::<Vec<_>>();
     assert_eq!((code, &looked["supervisor"]["pid"], keys(&looked)), (0, &plain["supervisor"]["pid"], keys(&plain)));
+    assert_eq!((&looked["socket"], &plain["socket"]), (&json!(b.h.paths.socket()), &Value::Null));
     // A plain status starts a supervisor, as it did.
     assert_eq!(b.json(&["shutdown"]).0, 0);
     let until = Instant::now() + S5;

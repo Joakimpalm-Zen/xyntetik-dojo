@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use std::io::Write;
 
+/// How long `machine` waits for the GPU driver, each of its two questions: a look from a window is short.
+const MACHINE_DRIVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
 const USAGE: &str = "usage: dojo-runner COMMAND [--json]
 
   status [--if-running]          the supervisor, the instances, the attached servers, the operations.
@@ -25,6 +28,7 @@ const USAGE: &str = "usage: dojo-runner COMMAND [--json]
   resume NAME [--force] [--no-wait]
   remove NAME                    take a stopped instance off the list, with its logs
   logs NAME [--lines N] [--follow]
+  machine                        this computer's memory and GPUs, read once. It asks and starts no supervisor
   top [NAME]                     live telemetry, memory bars and machine health
   turns [NAME] [--limit N]       recent finished turns, newest first
   events [NAME] [--limit N] [--follow]
@@ -365,6 +369,21 @@ pub fn run() -> i32 {
     if args.has("--if-running") && args.words != ["status"] {
         return usage(&format!("--if-running does not go with {}", args.words[0]));
     }
+    // This computer's memory, read here and now: no supervisor is asked or started, and nothing is written. The
+    // app's Runner tab asks this when no supervisor runs, so its memory bars have something to show.
+    if args.words == ["machine"] {
+        if let Err(e) = args.only(&[]) {
+            return usage(&e);
+        }
+        let view = crate::telemetry::machine_once(&crate::telemetry::HostProbe::real(), MACHINE_DRIVER_TIMEOUT);
+        let v = json!({ "machine": view });
+        if args.json {
+            put(&format!("{}\n", answer(None, &Ok(v))));
+        } else {
+            put(&crate::telemetry::describe_machine(&v["machine"]));
+        }
+        return 0;
+    }
     let paths = Paths::from_env();
     if args.words == ["supervise"] {
         return match paths.and_then(supervise) {
@@ -417,6 +436,14 @@ pub fn run() -> i32 {
         return out(&Ok(json!({"socket": socket, "protocol": PROTOCOL})), &|v| format!("{}\n", v["socket"].as_str().unwrap_or("")));
     };
     let mut asked = client.ask(op, params);
+    // A look that found a supervisor says where it listens: the app's Runner tab watches its readings there, on a
+    // socket that a supervisor which has ended leaves nobody to answer, so that nothing can start one.
+    if looks
+        && let Ok(Ok(v)) = &mut asked
+        && let (Some(o), Ok(p)) = (v.as_object_mut(), &paths)
+    {
+        o.insert("socket".into(), json!(p.socket()));
+    }
     if wait && let Ok(Ok(v)) = &asked {
         let id = v["operation_id"].clone();
         asked = client.ask("operation.get", json!({"operation_id": id, "wait": true}));
