@@ -191,7 +191,7 @@ import Testing
         try fm.createDirectory(at: root.appendingPathComponent("work"), withIntermediateDirectories: true)
         let path = Self.environment["PATH"] ?? "/usr/bin:/bin"
 
-        let model = try await SuitePrograms.startModelServer(in: root, path: path, requestWrite: true)
+        let model = try await SuitePrograms.startModelServer(in: root, path: path, request: .write)
         defer { model.server.stop() }
         let modelPort = model.port
 

@@ -92,10 +92,12 @@ enum SuitePrograms {
                     first = record.tell() == 0
                     record.write(body.replace(b"\n", b" ") + b"\n")
                 reply = {"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]}
-                if first and sys.argv[3] == "write":
+                if first and sys.argv[3] in ("write", "bash"):
                     args = json.dumps({"path": "result.txt", "content": "ready"})
+                    if sys.argv[3] == "bash":
+                        args = json.dumps({"command": "printf approved > result.txt"})
                     call = {"index": 0, "id": "call_1", "type": "function",
-                            "function": {"name": "write", "arguments": args}}
+                            "function": {"name": sys.argv[3], "arguments": args}}
                     reply = {"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}
                 self.answer("text/event-stream", "data: " + json.dumps(reply) + "\n\ndata: [DONE]\n\n")
             else:
@@ -107,16 +109,18 @@ enum SuitePrograms {
 
     """#
 
+    enum Request: String { case reply, write, bash }
+
     /// Starts the stand-in server in `folder`. The caller stops it; if the caller's whole process ends
     /// before it can, the server ends by itself within a second. `requests` is the file its chat
     /// requests are written to, a line each.
-    static func startModelServer(in folder: URL, path: String, requestWrite: Bool = false) async throws -> (server: Launcher.Detached, port: Int, requests: URL) {
+    static func startModelServer(in folder: URL, path: String, request: Request = .reply) async throws -> (server: Launcher.Detached, port: Int, requests: URL) {
         let script = folder.appendingPathComponent("model-server.py")
         try modelServer.write(to: script, atomically: true, encoding: .utf8)
         let requests = folder.appendingPathComponent("model-requests.jsonl")
         FileManager.default.createFile(atPath: requests.path, contents: nil)
         let server = try Launcher.Detached(spawning: "/usr/bin/env", ["python3", script.path, requests.path,
-                                                                    "\(ProcessInfo.processInfo.processIdentifier)", requestWrite ? "write" : "reply"],
+                                                                    "\(ProcessInfo.processInfo.processIdentifier)", request.rawValue],
                                            environment: ["PATH": path])
         let first: String = await withCheckedContinuation { continuation in
             Thread.detachNewThread {
