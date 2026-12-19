@@ -1,0 +1,480 @@
+import Foundation
+import Testing
+@testable import XHSCore
+
+/// The Runner tab's card: what it says and draws for readings, models, contexts, Runner's fit and its buttons.
+@Suite struct RunnerLocalTests {
+    static let gib = 1_073_741_824.0
+
+    static func measure(_ value: Double?, _ state: String = "measured", reason: String? = nil, unit: String = "bytes") -> [String: Any] {
+        var m: [String: Any] = ["unit": unit, "at": "2026-12-19T10:00:00Z", "source": "os", "state": state]
+        if let value { m["value"] = value }
+        if let reason { m["reason"] = reason }
+        return m
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, _ object: Any) throws -> T {
+        try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: object))
+    }
+
+    static func machine(ram: Double = 64, free: Double = 40, gpus: [[String: Any]]? = nil) throws -> RunnerReadings.Machine {
+        let card: [String: Any] = ["name": "Test GPU", "utilization_pct": measure(nil, "unavailable", reason: "x", unit: "percent"),
+                                   "power_w": measure(nil, "unavailable", reason: "x", unit: "watts"),
+                                   "temperature_c": measure(nil, "unavailable", reason: "x", unit: "celsius"),
+                                   "vram_total_bytes": measure(32 * gib), "vram_used_bytes": measure(26 * gib)]
+        return try decode(RunnerReadings.Machine.self, [
+            "gpus": gpus ?? [card], "ram_total_bytes": measure(ram * gib), "ram_available_bytes": measure(free * gib),
+            "load_1m": measure(0.5, unit: "load"), "cores": measure(16, unit: "cores"),
+        ])
+    }
+
+    static func server(_ name: String, code: String, ram: [String: Any], vram: [String: Any]?) throws -> RunnerReadings.Server {
+        func bar(_ memory: String, _ runner: [String: Any]) -> [String: Any] {
+            ["memory": memory, "device": memory == "vram" ? "Test GPU" : NSNull(), "mode": "live", "total": measure(64 * gib),
+             "this_runner": runner, "other": measure(0), "free": measure(0)]
+        }
+        var bars = [bar("host_ram", ram)]
+        if let vram { bars.insert(bar("vram", vram), at: 0) }
+        return try decode(RunnerReadings.Server.self, [
+            "name": name, "instance_id": name, "condition": ["code": code, "message": code.capitalized],
+            "slots": ["busy": measure(0, unit: "slots"), "total": measure(1, unit: "slots")],
+            "memory": ["bars": bars],
+        ])
+    }
+
+    static let choicesJSON: [String: Any] = [
+        "checked_at": "2026-12-19T10:00:00Z", "runner_version": "1.27.0", "free_disk_bytes": 400 * gib, "errors": [],
+        "models": [
+            ["path": "/m/big.gguf", "name": "big.gguf", "repo": "org/big", "bytes": 60 * gib, "parts": 1, "complete": true, "in_cache": true, "profiles": []],
+            ["path": "/m/coder.gguf", "name": "coder.gguf", "repo": "org/coder", "bytes": 18 * gib, "parts": 1, "complete": true, "in_cache": true,
+             "profiles": ["coder"]],
+            ["path": "/m/gone.gguf", "name": "gone.gguf", "repo": NSNull(), "bytes": NSNull(), "parts": 1, "complete": false, "in_cache": false,
+             "profiles": ["gone"]],
+        ],
+        "profiles": [
+            ["profile_id": "coder", "path": "/m/coder.gguf", "context": "auto", "kv": "auto", "error": NSNull()],
+            ["profile_id": "gone", "path": "/m/gone.gguf", "context": 8192, "kv": NSNull(), "error": NSNull()],
+        ],
+    ]
+
+    static func preview(answer: String, context: Int?, chosen: [String: Any]?, steps: [[String: Any]], trained: Int = 131_072,
+                        vram: Double? = 29, ram: Double = 3) throws -> RunnerLocal.Preview {
+        var bars: [[String: Any]] = [["memory": "host_ram", "device": NSNull(), "parts": [["code": "host_required", "bytes": ram * gib]]]]
+        if let vram {
+            bars.insert(["memory": "vram", "device": "Test GPU", "parts": [["code": "weights", "bytes": (vram - 5) * gib],
+                                                                         ["code": "cache_and_buffers", "bytes": 5 * gib]]], at: 0)
+        }
+        let none: Any = NSNull()
+        let fields: [String: Any] = [
+            "answer": answer, "checked_at": "2026-12-19T10:04:00Z", "runner_version": "1.27.0", "context": context.map { $0 as Any } ?? none,
+            "kv_format": "q8", "gpu_layers": 48, "layers": 48, "chosen": chosen.map { $0 as Any } ?? none, "trained_context": trained,
+            "steps": steps, "estimated_bars": bars, "missing": [] as [Any], "fit": ["refusal": none],
+        ]
+        return try decode(RunnerLocal.Preview.self, fields)
+    }
+
+    static func listed(_ primary: RunnerLocal.Primary = .init(profile: "coder", elsewhere: nil, revision: 4, serving: nil)) throws -> RunnerLocal {
+        var card = RunnerLocal(unified: false)
+        card.controllerRunning = true
+        card.choices = try decode(RunnerLocal.Choices.self, choicesJSON)
+        card.primary = primary
+        card.model = "/m/coder.gguf"
+        return card
+    }
+
+    // MARK: memory
+
+    @Test func oneReadingWithoutASupervisorShowsUseAndSaysRunnersShareIsNotKnown() throws {
+        var card = RunnerLocal(unified: false)
+        card.controllerRunning = false
+        card.readings = .once(try Self.machine())
+        let bars = card.view().bars
+        #expect(bars.map(\.title) == ["RAM", "VRAM · Test GPU"])
+        let ram = bars[0]
+        #expect(ram.drawn && ram.runner == nil)
+        #expect(abs(ram.other - 24.0 / 64) < 1e-9)
+        #expect(ram.lines[0].text == "In use 24.00 GiB · available 40.00 GiB of 64.00 GiB")
+        #expect(ram.lines[1].text.hasPrefix("Runner's share not known"))
+        #expect(card.view().readingsNote?.text.contains("Read once") == true)
+        #expect(card.view().status.text == "Local controller not running")
+    }
+
+    @Test func aGPUWithoutNumbersIsAnEmptyBarWithItsReason() throws {
+        var card = RunnerLocal(unified: false)
+        let card0: [String: Any] = ["name": NSNull(), "utilization_pct": Self.measure(nil, "unavailable", reason: "x", unit: "percent"),
+                                    "power_w": Self.measure(nil, "unavailable", reason: "x", unit: "watts"),
+                                    "temperature_c": Self.measure(nil, "unavailable", reason: "x", unit: "celsius"),
+                                    "vram_total_bytes": Self.measure(nil, "unavailable", reason: "nvidia-smi was not found"),
+                                    "vram_used_bytes": Self.measure(nil, "unavailable", reason: "nvidia-smi was not found")]
+        card.readings = .once(try Self.machine(gpus: [card0]))
+        let vram = card.view().bars[1]
+        #expect(vram.title == "VRAM" && !vram.drawn && vram.runner == nil && vram.other == 0 && vram.estimate == nil)
+        #expect(vram.lines.map(\.text) == ["Not available (nvidia-smi was not found)"])
+    }
+
+    @Test func liveReadingsCountRunningServersAndNotPausedOnes() throws {
+        var card = RunnerLocal(unified: false)
+        let running = try Self.server("coder", code: "ok", ram: Self.measure(2 * Self.gib), vram: Self.measure(20 * Self.gib))
+        let paused = try Self.server("helper", code: "paused", ram: Self.measure(nil, "unavailable", reason: "Runner is not running"),
+                                     vram: Self.measure(nil, "unavailable", reason: "Runner is not running"))
+        card.readings = .live(RunnerReadings(telemetry: [running, paused], machine: try Self.machine()))
+        let bars = card.view().bars
+        #expect(abs((bars[0].runner ?? -1) - 2.0 / 64) < 1e-9)
+        #expect(bars[0].lines[0].text == "Runner 2.00 GiB · other 22.00 GiB · available 40.00 GiB of 64.00 GiB")
+        #expect(abs((bars[1].runner ?? -1) - 20.0 / 32) < 1e-9)
+        #expect(abs(bars[1].other - 6.0 / 32) < 1e-9)
+        let note = try #require(card.view().readingsNote?.text)
+        #expect(note.contains("coder ok") && note.contains("helper paused, holds no memory"), "\(note)")
+
+        // The same server running again with its share not measured: no number is made up for it.
+        let unknown = try Self.server("helper", code: "ok", ram: Self.measure(nil, "unavailable", reason: "Process resident memory is not available"),
+                                      vram: nil)
+        card.readings = .live(RunnerReadings(telemetry: [running, unknown], machine: try Self.machine()))
+        let ram = card.view().bars[0]
+        #expect(ram.runner == nil && abs(ram.other - 24.0 / 64) < 1e-9)
+        #expect(ram.lines[1].text == "Runner's share not available (Process resident memory is not available)")
+
+        // No server: Runner holds nothing, and says so.
+        card.readings = .live(RunnerReadings(telemetry: [], machine: try Self.machine()))
+        #expect(card.view().bars[0].runner == 0)
+        #expect(card.view().bars[0].lines[0].text.hasPrefix("Runner none running"))
+    }
+
+    @Test func unifiedMemoryIsOnePoolCountedOnce() throws {
+        var card = RunnerLocal(unified: true)
+        card.readings = .once(try Self.machine())
+        #expect(card.view().bars.map(\.title) == ["Unified memory"])
+    }
+
+    // MARK: models and contexts
+
+    @Test func theListIsANotePressUntilListedAndDownloadedIsNotAFit() throws {
+        var card = RunnerLocal(unified: false)
+        #expect(card.view().actions.map(\.id) == ["list"])
+        #expect(card.view().models.isEmpty && card.view().contexts.isEmpty)
+        #expect(card.view().modelsNote?.text.contains("No model is loaded") == true)
+        card = try Self.listed()
+        let titles = card.view().models.map(\.title)
+        #expect(titles == ["big.gguf · 60.00 GiB · downloaded · fit not checked",
+                           "coder.gguf · 18.00 GiB · downloaded · fit not checked · profile coder",
+                           "gone.gguf · size not known · incomplete · files missing · profile gone"])
+        #expect(card.view().modelsNote?.text.contains("says nothing of fit") == true)
+        #expect(card.view().preview.map(\.text) == ["Fit not checked for this choice. Press Check fit, or choose a model or a context."])
+        #expect(card.view().disk?.text == "Disk · Selected model 18.00 GiB in Runner's download cache, nothing to download · Runner's cache disk 400.00 GiB free")
+    }
+
+    @Test func checkedFitsComeFirstAndNoPresetFittingIsNeverAFit() throws {
+        var card = try Self.listed()
+        card.verdicts["/m/coder.gguf"] = try Self.preview(answer: "fits_with_kv", context: 65536,
+                                                          chosen: ["tokens": 65536, "kv": "q8", "may_page": false], steps: [])
+        card.verdicts["/m/big.gguf"] = try Self.preview(answer: "pages", context: 16384,
+                                                        chosen: ["tokens": 16384, "kv": "q8", "may_page": true], steps: [])
+        let titles = card.view().models.map(\.title)
+        #expect(titles[0].hasPrefix("coder.gguf") && titles[0].contains("fits, Auto 65536"))
+        #expect(titles[1].hasPrefix("big.gguf") && titles[1].contains("no preset size fits now") && !titles[1].contains("fits,"))
+        #expect(titles[2].hasPrefix("gone.gguf"))
+    }
+
+    @Test func contextsAreAutoAndThePresetsUpToTheTrainedContextMarkedByRunnersAnswers() throws {
+        var card = try Self.listed()
+        #expect(card.view().contexts.map(\.id) == ["auto", "262144", "131072", "65536", "32768", "16384", "8192", "4096"])
+        let steps: [[String: Any]] = [
+            ["context": 100_000, "answer": "pages", "kv_format": "f16", "auto_takes": false],
+            ["context": 65536, "answer": "fits", "kv_format": "f16", "auto_takes": true],
+        ]
+        let p = try Self.preview(answer: "fits", context: 65536, chosen: ["tokens": 65536, "kv": NSNull(), "may_page": false], steps: steps,
+                                 trained: 100_000)
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), p)
+        let options = card.view().contexts
+        #expect(options.map(\.id) == ["auto", "100000", "65536", "32768", "16384", "8192", "4096"])
+        #expect(options[0].title == "Auto · largest fitting size (now 65536)")
+        #expect(options[1].title == "100000 · would page · trained context")
+        #expect(options[2].title == "65536 · fits")
+        #expect(options[3].title == "32768", "a size not asked is not marked")
+    }
+
+    // MARK: the preview and its buttons
+
+    @Test func autoSaysWhichSizeItTakesAndThatTheEstimateIsAgainstMemoryFreeThen() throws {
+        var card = try Self.listed()
+        card.readings = .once(try Self.machine())
+        let steps: [[String: Any]] = [
+            ["context": 131_072, "answer": "partial_gpu", "kv_format": "f16", "auto_takes": false],
+            ["context": 65536, "answer": "fits_with_kv", "kv_format": "q8", "auto_takes": true],
+        ]
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto),
+                             try Self.preview(answer: "fits_with_kv", context: 65536, chosen: ["tokens": 65536, "kv": "q8", "may_page": false], steps: steps))
+        let lines = card.view().preview.map(\.text)
+        #expect(lines[0] == "Runner's fit · Fits with a compressed KV cache · 65536 tokens · KV q8 · 48 of 48 layers on the GPU")
+        #expect(lines[1] == "Auto takes 65536 tokens, the largest size that fits (131072 did not).")
+        #expect(lines.contains("Estimate · VRAM ≈ 29.00 GiB (weights 24.00 GiB, cache and buffers 5.00 GiB) · RAM ≈ 3.00 GiB"))
+        #expect(lines.last?.contains("against the memory free then") == true)
+        let vram = card.view().bars[1]
+        #expect(abs((vram.estimate ?? 0) - 29.0 / 32) < 1e-9 && vram.estimateFits)
+        #expect(vram.lines.last?.text.contains("Runner's estimate against memory free when it was asked") == true)
+        let save = try #require(card.view().actions.first { $0.id == "save" })
+        #expect(save.enabled)
+        #expect(card.view().note == "Save as Primary makes profile coder Primary for new panes. Nothing starts.")
+        #expect(card.view().actions.first { $0.id == "start" }?.enabled == true, "the choice is Primary's own profile")
+    }
+
+    @Test func noPresetFittingPartialOffloadAndNotFittingAreEachSaidAndOnlyOffloadMaySave() throws {
+        var card = try Self.listed()
+        // Auto with nothing that fits: the paging fallback is said, and is no fit.
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto),
+                             try Self.preview(answer: "pages", context: 16384, chosen: ["tokens": 16384, "kv": "q8", "may_page": true], steps: []))
+        var view = card.view()
+        #expect(view.preview.contains { $0.tone == .warn && $0.text.hasPrefix("No size fits in memory now. A start would take 16384 tokens with KV q8 and may page") })
+        #expect(view.actions.first { $0.id == "save" }?.enabled == false)
+        #expect(view.actions.first { $0.id == "start" }?.enabled == false)
+        #expect(view.note?.hasPrefix("No preset size fits in memory now") == true)
+
+        // A fixed size with some layers on the CPU: said, and allowed.
+        card.context = .tokens(131_072)
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .tokens(131_072)),
+                             try Self.preview(answer: "partial_gpu", context: 131_072, chosen: nil,
+                                              steps: [["context": 131_072, "answer": "partial_gpu", "kv_format": "f16", "auto_takes": NSNull()]]))
+        view = card.view()
+        #expect(view.preview[0].text.hasPrefix("Runner's fit · Fits with some layers on the CPU") && view.preview[0].tone == .warn)
+        #expect(view.preview.contains { $0.text.hasPrefix("A start at a fixed size goes ahead whatever the fit says") })
+        #expect(view.actions.first { $0.id == "save" }?.enabled == true)
+        #expect(view.note?.contains("saves profile coder-131072 (context 131072") == true, "\(view.note ?? "")")
+
+        // Does not fit, at a size above the trained context: both said, and no save.
+        card.context = .tokens(262_144)
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .tokens(262_144)),
+                             try Self.preview(answer: "does_not_fit", context: 262_144, chosen: nil, steps: []))
+        view = card.view()
+        #expect(view.preview[0].text.hasPrefix("Runner's fit · Does not fit"))
+        #expect(view.preview.contains { $0.text == "262144 tokens is above the model's trained context of 131072 tokens." })
+        #expect(view.actions.first { $0.id == "save" }?.enabled == false)
+        #expect(view.note?.hasPrefix("Runner says this does not fit") == true)
+    }
+
+    @Test func switchingFromAManualSizeBackToAutoUsesTheAnswerForAutoOnly() throws {
+        var card = try Self.listed()
+        let auto = try Self.preview(answer: "fits", context: 65536, chosen: ["tokens": 65536, "kv": NSNull(), "may_page": false], steps: [])
+        card.context = .tokens(32768)
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .tokens(32768)),
+                             try Self.preview(answer: "fits", context: 32768, chosen: nil, steps: []))
+        card.verdicts["/m/coder.gguf"] = auto
+        #expect(card.view().preview[0].text.contains("32768 tokens"))
+        card.context = .auto
+        // The manual answer is not shown for Auto: Check fits' answer at Auto is, the same question.
+        #expect(card.view().preview[1].text == "Auto takes 65536 tokens, the largest size that fits.")
+        #expect(card.view().contexts[0].title == "Auto · largest fitting size (now 65536)")
+        #expect(card.view().actions.first { $0.id == "save" }?.enabled == true)
+        // While Auto is asked again, nothing older stands for it, and nothing can be saved.
+        card.check = .checking(.init(path: "/m/coder.gguf", context: .auto))
+        #expect(card.view().preview.map(\.text) == ["Asking Runner's fit about coder.gguf at Auto…"])
+        #expect(card.view().actions.first { $0.id == "save" }?.enabled == false)
+        #expect(card.view().note == "Choosing a model or a context asks Runner's fit about it and changes nothing.")
+        // Back to the manual size with no answer for it: not checked.
+        card.context = .tokens(32768)
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), auto)
+        #expect(card.view().preview.map(\.text) == ["Fit not checked for this choice. Press Check fit, or choose a model or a context."])
+        #expect(card.view().actions.first { $0.id == "save" }?.enabled == false)
+    }
+
+    @Test func theQuestionUsesTheModelsOwnProfileForItsContextElseTheFileAsSavedFromHere() throws {
+        let card = try Self.listed()
+        #expect(card.question(path: "/m/coder.gguf", context: .auto) as NSDictionary == ["profile_id": "coder"])
+        #expect(card.question(path: "/m/coder.gguf", context: .tokens(8192)) as NSDictionary == ["path": "/m/coder.gguf", "context": 8192])
+        #expect(card.question(path: "/m/big.gguf", context: .auto) as NSDictionary == ["path": "/m/big.gguf", "context": "auto"])
+    }
+
+    @Test func newProfileNamesAreSafeAndUnique() throws {
+        var card = try Self.listed()
+        card.model = "/m/big.gguf"
+        #expect(card.newProfileName() == "big")
+        card.context = .tokens(8192)
+        #expect(card.newProfileName() == "big-8192")
+        card.model = "/m/coder.gguf"
+        card.context = .auto
+        #expect(card.reusableProfile() == "coder")
+        #expect(card.newProfileName() == "coder-2", "coder is taken")
+    }
+
+    @Test func savingIsOffWhilePrimaryIsElsewhereOrServingKeepsItsMemory() throws {
+        var card = try Self.listed(.init(profile: nil, elsewhere: "the local override", revision: 4, serving: nil))
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto),
+                             try Self.preview(answer: "fits", context: 65536, chosen: ["tokens": 65536, "kv": NSNull(), "may_page": false], steps: []))
+        #expect(card.view().status.text == "Primary · the local override")
+        #expect(card.view().actions.first { $0.id == "save" }?.enabled == false)
+        #expect(card.view().note?.hasPrefix("Save as Primary is off while Primary is the local override") == true)
+        card.primary = .init(profile: "coder", elsewhere: nil, revision: 4, serving: "primary")
+        card.model = "/m/big.gguf"
+        card.check = .answer(.init(path: "/m/big.gguf", context: .auto),
+                             try Self.preview(answer: "fits", context: 32768, chosen: ["tokens": 32768, "kv": NSNull(), "may_page": false], steps: []))
+        #expect(card.view().status.text == "Primary · coder · serving as primary")
+        #expect(card.view().preview.last?.text == "primary keeps its memory until it is stopped.")
+        #expect(card.view().note == "Save as Primary saves profile big (context Auto, KV and GPU layers Runner's choice, one slot) and makes it Primary for new panes. Nothing starts, and primary keeps running for its panes.")
+        #expect(card.view().actions.contains { $0.id == "start" } == false, "Primary serves already")
+    }
+
+    @Test func theMachineAnswerOfAnOlderProgramIsSaidNotGuessed() throws {
+        if case .failure(let p) = RunnerLocal.machine(Data(), exit: 2) { #expect(p.why.contains("cannot read memory without a supervisor")) } else { Issue.record("no failure") }
+        if case .failure = RunnerLocal.machine(Data("{}".utf8), exit: 0) {} else { Issue.record("no failure") }
+        let good = try JSONSerialization.data(withJSONObject: ["schema": RunnerControl.schema, "ok": true, "id": NSNull(), "result": ["machine": [
+            "gpus": [], "ram_total_bytes": Self.measure(8 * Self.gib), "ram_available_bytes": Self.measure(4 * Self.gib),
+            "load_1m": Self.measure(0.1, unit: "load"), "cores": Self.measure(8, unit: "cores")]]])
+        if case .success(let m) = RunnerLocal.machine(good, exit: 0) { #expect(m.ram_total_bytes.value == 8 * Self.gib) } else { Issue.record("no reading") }
+    }
+
+    @Test func theLookKeepsOnlyASocketPathThatCanBeOne() throws {
+        func look(_ socket: Any) throws -> String? {
+            let answer: [String: Any] = ["schema": RunnerControl.schema, "ok": true, "result": [
+                "supervisor": ["version": "0.4.0", "pid": 7, "started_at": "now"], "instances": [], "endpoints": [], "socket": socket]]
+            guard case .status(let s) = RunnerControl.read(try JSONSerialization.data(withJSONObject: answer), exit: 0) else { return "none" }
+            return s.socket
+        }
+        #expect(try look("/run/user/1000/dojo/runner.sock") == "/run/user/1000/dojo/runner.sock")
+        #expect(try look("relative.sock") == nil)
+        #expect(try look("/a\nb") == nil)
+        #expect(try look(String(repeating: "/x", count: 60)) == nil)
+        #expect(try look(5) == nil)
+    }
+
+    // MARK: the Studio grouping
+
+    @Test func studioMetersShowFreeFiguresTotalsAndLegendsAndTheDiskOnceListed() throws {
+        var card = RunnerLocal(unified: false)
+        let running = try Self.server("coder", code: "ok", ram: Self.measure(2 * Self.gib), vram: Self.measure(20 * Self.gib))
+        card.readings = .live(RunnerReadings(telemetry: [running], machine: try Self.machine()))
+        var meters = card.view().studio.meters
+        #expect(meters.map(\.title) == ["RAM", "VRAM · Test GPU", "Disk"])
+        #expect((meters[0].figure, meters[0].total, meters[0].unit) == ("40.0", "64 GiB", "GiB free"))
+        #expect(meters[0].legend.map(\.text) == ["Runner 2.0", "Other 22.0"])
+        #expect(meters[0].segments.map(\.part) == [.runner, .other])
+        #expect((meters[1].figure, meters[1].total) == ("6.0", "32 GiB"))
+        #expect(meters[1].legend.map(\.text) == ["Runner 20.0", "Other 6.0"])
+        #expect(meters[2].figure == nil && meters[2].segments.isEmpty && meters[2].notes.map(\.text) == ["Read with the models: press List models."])
+        // Listed: the disk of Runner's cache, and the estimate on the pools it touches.
+        card.choices = try Self.decode(RunnerLocal.Choices.self, Self.choicesJSON.merging(["total_disk_bytes": 1000 * Self.gib]) { $1 })
+        card.primary = .init(profile: "coder", elsewhere: nil, revision: 4, serving: nil)
+        card.model = "/m/coder.gguf"
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto),
+                             try Self.preview(answer: "fits", context: 65536, chosen: ["tokens": 65536, "kv": NSNull(), "may_page": false], steps: []))
+        meters = card.view().studio.meters
+        #expect((meters[2].figure, meters[2].total) == ("400.0", "1000 GiB"), "\(meters[2])")
+        #expect(meters[2].legend.map(\.text) == ["Used 600.0"])
+        #expect(abs((meters[1].estimate ?? 0) - 29.0 / 32) < 1e-9)
+        #expect(meters[1].notes.contains { $0.text.hasPrefix("Selected model ≈ 29.00 GiB") })
+        // Without a supervisor no share is drawn, and why is said.
+        card.readings = .once(try Self.machine())
+        meters = card.view().studio.meters
+        #expect(meters[0].segments.map(\.part) == [.used] && meters[0].legend.map(\.text) == ["In use 24.0"])
+        #expect(meters[0].notes.first?.text.hasPrefix("Runner's share not known") == true)
+    }
+
+    @Test func studioSetupTilesStatusAndTheMainButton() throws {
+        var card = try Self.listed()
+        var setup = card.view().studio.setup
+        #expect(setup.modelHint == "Fit not checked" && setup.contextHint == "Largest fit")
+        #expect(setup.tiles.map(\.title) == ["RAM", "VRAM", "Disk"] && setup.tiles.map(\.figure) == ["–", "–", "18.0"])
+        // The choice is Primary's own profile: Start Primary, off until its fit is checked.
+        #expect(setup.status == "Fit not checked" && setup.primary?.id == "start" && setup.primary?.enabled == false)
+        #expect(setup.more.map(\.id) == ["list", "check", "checkAll"])
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto),
+                             try Self.preview(answer: "fits_with_kv", context: 65536, chosen: ["tokens": 65536, "kv": "q8", "may_page": false], steps: []))
+        setup = card.view().studio.setup
+        #expect(setup.modelHint == "Fits this machine" && setup.modelMood == .good)
+        #expect(setup.tiles.map(\.figure) == ["3.0", "29.0", "18.0"])
+        #expect(setup.status == "Fits at 65536 tokens" && setup.statusMood == .good)
+        #expect(setup.primary?.id == "start" && setup.primary?.enabled == true, "the choice is Primary's own profile, not running")
+        #expect(setup.tilesNote == "GiB · Runner's estimate at " + setup.tilesNote.suffix(5) && setup.warnings.isEmpty)
+        #expect(setup.details.first?.text.hasPrefix("Runner's fit · Fits with a compressed KV cache") == true)
+        #expect(setup.details.contains { $0.text.hasPrefix("Estimated by Runner 1.27.0's fit at") })
+        // Nothing fits: no normal quick start.
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto),
+                             try Self.preview(answer: "pages", context: 16384, chosen: ["tokens": 16384, "kv": "q8", "may_page": true], steps: []))
+        setup = card.view().studio.setup
+        #expect(setup.modelHint == "No preset size fits now" && setup.statusMood == .warn && setup.primary?.enabled == false)
+        #expect(setup.warnings.map(\.text) == ["No size fits in memory now. A start would take 16384 tokens with KV q8 and may page from disk, which is slow."])
+        #expect(!setup.details.contains { $0.tone == .warn && $0 != setup.details.first })
+        // What Primary serves now is loaded already.
+        card.primary = .init(profile: "coder", elsewhere: nil, revision: 4, serving: "primary")
+        setup = card.view().studio.setup
+        #expect(setup.status == "Already loaded" && setup.primary == .init(id: "loaded", title: "Loaded", enabled: false))
+        // A manual size says what a fixed size does.
+        card.context = .tokens(8192)
+        #expect(card.view().studio.setup.contextHint == "Fixed size")
+        #expect(card.view().studio.setup.explanation == "A fixed size starts as asked, whatever the fit says.")
+    }
+
+    @Test func studioHeaderAndModelsList() throws {
+        var card = RunnerLocal(unified: false)
+        card.controllerRunning = false
+        #expect(card.view().studio.header == .init(title: "Runner on this computer", state: "Controller not running", mood: .muted,
+                                                   detail: "Nothing is managed. List models starts the local controller only."))
+        card = try Self.listed(.init(profile: "coder", elsewhere: nil, revision: 4, serving: "primary"))
+        let running = try Self.server("primary", code: "ok", ram: Self.measure(2 * Self.gib), vram: nil)
+        card.readings = .live(RunnerReadings(telemetry: [running], machine: try Self.machine()))
+        #expect(card.view().studio.header == .init(title: "coder", state: "Running", mood: .good,
+                                                   detail: "Profile coder · server primary · 0 active requests"))
+        let paused = try Self.server("primary", code: "paused", ram: Self.measure(nil, "unavailable", reason: "Runner is not running"), vram: nil)
+        card.readings = .live(RunnerReadings(telemetry: [paused], machine: try Self.machine()))
+        #expect(card.view().studio.header.state == "Paused" && card.view().studio.header.mood == .muted)
+        card.verdicts["/m/big.gguf"] = try Self.preview(answer: "fits", context: 32768, chosen: ["tokens": 32768, "kv": NSNull(), "may_page": false],
+                                                        steps: [], trained: 131_072)
+        let models = card.view().studio.models
+        #expect(models.map(\.title) == ["big", "coder", "gone"])
+        #expect(models[0].detail == "org/big · 128k max · fits, Auto 32768" && models[0].mood == .good && models[0].size == "60.0 GiB")
+        #expect(models[1].selected && models[1].mood == .muted && models[1].detail == "org/coder · fit not checked")
+        #expect(models[2].mood == .warn && models[2].size == "size not known")
+        #expect(card.view().studio.modelsCount == "3 models on this computer")
+    }
+
+    @Test func unifiedMemoryIsOneTileAndOneMeter() throws {
+        var card = try Self.listed()
+        card.unified = true
+        card.readings = .once(try Self.machine())
+        #expect(card.view().studio.meters.map(\.title) == ["Unified memory", "Disk"])
+        #expect(card.view().studio.setup.tiles.map(\.title) == ["Unified", "Disk"])
+    }
+
+    @Test func theSavedProfileOfAChoiceIsPrimarysWhenSeveralMatch() throws {
+        var json = Self.choicesJSON
+        var models = json["models"] as! [[String: Any]]
+        models[1]["profiles"] = ["coder", "coder-q8"]
+        json["models"] = models
+        var profiles = json["profiles"] as! [[String: Any]]
+        profiles.append(["profile_id": "coder-q8", "path": "/m/coder.gguf", "context": "auto", "kv": "q8", "error": NSNull()])
+        json["profiles"] = profiles
+        var card = RunnerLocal(unified: false)
+        card.choices = try Self.decode(RunnerLocal.Choices.self, json)
+        card.model = "/m/coder.gguf"
+        card.primary = .init(profile: "coder-q8", elsewhere: nil, revision: 4, serving: nil)
+        #expect(card.reusableProfile() == "coder-q8")
+        #expect(card.question(path: "/m/coder.gguf", context: .auto) as NSDictionary == ["profile_id": "coder-q8"])
+        card.primary = .init(profile: "coder", elsewhere: nil, revision: 4, serving: nil)
+        #expect(card.reusableProfile() == "coder" && card.choiceIsPrimary)
+        card.primary = .init(profile: "big", elsewhere: nil, revision: 4, serving: nil)
+        #expect(card.reusableProfile() == "coder" && !card.choiceIsPrimary, "no match is Primary: the first")
+    }
+
+    @Test func onlyAServingServerIsLoadedAndTheCheckedRevisionIsTheAnswers() throws {
+        var card = try Self.listed()
+        var p = try Self.preview(answer: "fits", context: 65536, chosen: ["tokens": 65536, "kv": NSNull(), "may_page": false], steps: [])
+        p.question = try Self.decode(RunnerLocal.Preview.Question.self, ["profile_id": "coder", "revision": 7])
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), p)
+        #expect(card.checkedRevision == 7)
+        var primary = RunnerLocal.Primary(profile: "coder", elsewhere: nil, revision: 4, serving: "primary")
+        primary.state = "unloaded"
+        card.primary = primary
+        var setup = card.view().studio.setup
+        #expect(setup.status == "Fits at 65536 tokens" && setup.primary == .init(id: "start", title: "Start Primary", enabled: true))
+        #expect(card.view().studio.header.state == "Unloaded")
+        primary.state = "loading"
+        card.primary = primary
+        setup = card.view().studio.setup
+        #expect(setup.status == "Primary is loading" && setup.primary == .init(id: "loaded", title: "Loading", enabled: false))
+        primary.state = "serving"
+        card.primary = primary
+        #expect(card.view().studio.setup.status == "Already loaded")
+        // An answer about a file is no answer about a saved profile's revision.
+        p.question = try Self.decode(RunnerLocal.Preview.Question.self, ["profile_id": "preview", "revision": 0])
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), p)
+        #expect(card.checkedRevision == nil)
+    }
+}

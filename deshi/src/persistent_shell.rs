@@ -1,7 +1,7 @@
 use crate::events::ToolStatus;
 use crate::jobs::{ShellProcessGroup, shell_process};
 use crate::spill::OutputCapture;
-use crate::tools::{MAX_BASH_LIVE_LINES, ToolLimits, ToolOutcome, bash_timeout_secs};
+use crate::tools::{ToolLimits, ToolOutcome, bash_timeout_secs};
 use crate::ui::Theme;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
@@ -70,16 +70,7 @@ impl PersistentShell {
             result = tokio::time::timeout(Duration::from_secs(seconds), process.run(script, |text| {
                 output.append(text);
                 if stream_live {
-                    for line in text.lines() {
-                        if live_lines == MAX_BASH_LIVE_LINES {
-                            println!("  {}", theme.dim("│ … (streaming output truncated in view)"));
-                        } else if live_lines < MAX_BASH_LIVE_LINES {
-                            println!("  {}", theme.dim(&format!("│ {line}")));
-                        } else {
-                            break;
-                        }
-                        live_lines += 1;
-                    }
+                    crate::ui::print_shell_output(theme, text, &mut live_lines);
                 }
             })) => match result {
                 Ok(result) => result,

@@ -1,7 +1,10 @@
 /// Colours relayed messages on the way to the screen. A harness paints its own transcript, so the only
 /// place to make a `[from: <name>]` tag stand out is the byte stream from the harness to the terminal:
-/// every tag is wrapped in a truecolour foreground code and a reset to the default foreground.
+/// every tag is wrapped in a foreground code and a reset to the default foreground.
 public enum Highlight {
+    /// Palette entry 6 follows the selected appearance, including tags already in scrollback.
+    public static let tagColor = Array("\u{1B}[36m".utf8)
+
     static let open: [UInt8] = Array("[from: ".utf8)
     static let maxTagLength = open.count + 24 + 1
 

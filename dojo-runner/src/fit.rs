@@ -26,11 +26,18 @@ fn normalized_path(p: &Path) -> PathBuf {
 }
 
 fn free_disk_bytes(cache_root: Option<&str>) -> Option<u64> {
+    disk_bytes(cache_root).map(|(free, _)| free)
+}
+
+/// The free bytes and the size of the disk that holds `cache_root` (or its nearest folder that is there).
+fn disk_bytes(cache_root: Option<&str>) -> Option<(u64, u64)> {
     let root = Path::new(cache_root?);
     let target = root.ancestors().find(|p| !p.as_os_str().is_empty() && p.exists())?;
     let vfs = nix::sys::statvfs::statvfs(target).ok()?;
     #[allow(clippy::unnecessary_cast)]
-    Some((vfs.blocks_available() as u64).saturating_mul(vfs.fragment_size() as u64))
+    let unit = vfs.fragment_size() as u64;
+    #[allow(clippy::unnecessary_cast)]
+    Some(((vfs.blocks_available() as u64).saturating_mul(unit), (vfs.blocks() as u64).saturating_mul(unit)))
 }
 
 fn profile_model_usage(profiles_dir: &Path) -> BTreeMap<PathBuf, Vec<String>> {
@@ -329,16 +336,36 @@ pub fn check_profile(
 
 // ------------------------------------------------------------ at a start
 
-/// The sizes an automatic context tries, largest first, as `runner-start.sh` did. None above the model's trained
-/// context.
-pub const LADDER: [u32; 5] = [262_144, 131_072, 65_536, 32_768, 16_384];
+/// The preset sizes an automatic context tries, largest first. None above the model's trained context, and the
+/// trained context itself between them when it is below the largest: see `auto_sizes`.
+pub const LADDER: [u32; 7] = [262_144, 131_072, 65_536, 32_768, 16_384, 8_192, 4_096];
+
+/// The size a start takes when no size fits, with `may_page` said: this, or the trained context when that is
+/// smaller. A model that does not fit in 4096 tokens is held back by its weights, not its cache.
+pub const PAGE_FALLBACK: u32 = 16_384;
+
+/// The sizes an automatic context asks about, largest first, for a model trained for `trained` tokens (None when
+/// that is not known yet): the presets at or below it, and the trained context itself when it lies below the
+/// largest preset and is none of them.
+pub fn auto_sizes(trained: Option<u32>) -> Vec<u32> {
+    let mut sizes: Vec<u32> = LADDER.iter().copied().filter(|s| trained.is_none_or(|t| *s <= t)).collect();
+    if let Some(t) = trained.filter(|t| *t < LADDER[0] && !LADDER.contains(t)) {
+        sizes.push(t);
+    }
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    sizes
+}
+
+/// What `profile_plan_steps` tells of each question: the context asked, Runner's answer, and for an automatic
+/// context whether a start takes that size.
+type Tell<'a> = dyn FnMut(Option<u32>, &Value, Option<bool>) + 'a;
 
 /// Runner's cache formats, the one that takes most memory first: the order its fit tries them in.
 const KV_ORDER: [&str; 4] = ["f16", "q8", "k8v4", "fp4"];
 
-/// What a start chose for a context of `auto`: the first size that fits, and the cache format it fits with when
-/// the profile leaves that to Runner. When none fits, the smallest, with `q8` when the format is Runner's choice,
-/// and `may_page` said.
+/// What a start chose for a context of `auto`: the largest size of `auto_sizes` that fits, and the cache format it
+/// fits with when the profile leaves that to Runner. When none fits, `PAGE_FALLBACK` (or the trained context when
+/// smaller), with `q8` when the format is Runner's choice, and `may_page` said.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Chosen {
     pub tokens: u32,
@@ -469,6 +496,21 @@ fn profile_plan(
     profile: &Profile,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(Option<Chosen>, Value), NoRunner> {
+    profile_plan_steps(binary, version, env, limits, profile, cancelled, &mut |_, _, _| {})
+}
+
+/// `profile_plan`, telling `tell` of every question asked: the context it asked at (None for Runner's own
+/// default), Runner's answer, and for an automatic context whether it takes that size. A fixed context is started
+/// as it is asked, whatever the answer (what does not fit on the card runs on the CPU), so that is None for one.
+fn profile_plan_steps(
+    binary: &Path,
+    version: &str,
+    env: &Env,
+    limits: &Limits,
+    profile: &Profile,
+    cancelled: &dyn Fn() -> bool,
+    tell: &mut Tell<'_>,
+) -> Result<(Option<Chosen>, Value), NoRunner> {
     let auto = profile.context_is_auto();
     let ask = |args| {
         if cancelled() {
@@ -482,31 +524,37 @@ fn profile_plan(
     let (chosen, raw) = if auto {
         let mut trained: Option<u32> = None;
         let mut found = None;
-        let mut last = Value::Null;
-        for step in LADDER.into_iter().chain([0]) {
-            // The last question, at the trained context, only when that is below every size of the ladder.
-            let step = match (step, trained) {
-                (0, Some(t)) if t < LADDER[LADDER.len() - 1] => t,
-                (0, _) => break,
-                (s, Some(t)) if s > t => continue,
-                (s, _) => s,
-            };
+        // Every answer by the size it was asked at, so that the answer kept is the one for the size chosen.
+        let mut answers: Vec<(u32, Value)> = vec![];
+        // The trained context is known from the first answer, so the sizes are worked out again after each one.
+        // At most one question for each preset and one for the trained context, whatever Runner answers.
+        while answers.len() <= LADDER.len()
+            && let Some(step) = auto_sizes(trained).into_iter().find(|s| !answers.iter().any(|(asked, _)| asked == s))
+        {
             let raw = ask(profile.fit_arguments_at(step))?;
             trained = raw["context"]["trained"].as_u64().filter(|t| *t > 0).map(|t| t.min(u64::from(u32::MAX)) as u32);
             let above = trained.is_some_and(|t| step > t);
-            if !above && let Some(ask_kv) = fits_at(&raw, kv) {
-                found = Some(Chosen { tokens: step, kv: ask_kv, may_page: false });
+            let fits = if above { None } else { fits_at(&raw, kv) };
+            if !above {
+                tell(Some(step), &raw, Some(fits.is_some()));
             }
-            last = raw;
-            if found.is_some() {
+            answers.push((step, raw));
+            if let Some(ask_kv) = fits {
+                found = Some(Chosen { tokens: step, kv: ask_kv, may_page: false });
                 break;
             }
         }
-        let smallest = trained.map_or(LADDER[LADDER.len() - 1], |t| t.min(LADDER[LADDER.len() - 1]));
+        let smallest = trained.map_or(PAGE_FALLBACK, |t| t.min(PAGE_FALLBACK));
         let chosen = found.unwrap_or_else(|| Chosen { tokens: smallest, kv: kv.is_none().then(|| "q8".to_string()), may_page: true });
+        let last = match answers.iter().position(|(asked, _)| *asked == chosen.tokens) {
+            Some(i) => answers.swap_remove(i).1,
+            None => answers.pop().map_or(Value::Null, |(_, raw)| raw),
+        };
         (Some(chosen), last)
     } else {
-        (None, ask(profile.fit_arguments())?)
+        let raw = ask(profile.fit_arguments())?;
+        tell(profile.context_tokens(), &raw, None);
+        (None, raw)
     };
     Ok((chosen, raw))
 }
@@ -1170,6 +1218,272 @@ pub fn describe_fit(v: &Value) -> String {
         }
     }
     out
+}
+
+// ------------------------------------------------------------ the Runner tab
+
+/// A split model's parts beside its first, by Runner's names `NAME-00001-of-00003.gguf`: the bytes of the parts
+/// that are there, how many it has, and whether every one is there as a regular file. A file that is no split
+/// model is its own only part.
+fn parts_on_disk(first: &Path) -> (Option<u64>, u64, bool) {
+    let size = |p: &Path| std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len());
+    let name = first.file_name().and_then(OsStr::to_str).unwrap_or("");
+    let split = name.strip_suffix(".gguf").and_then(|stem| {
+        let (head, of) = stem.rsplit_once("-of-")?;
+        let (base, index) = head.rsplit_once('-')?;
+        let digits = |s: &str| s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit());
+        (digits(index) && digits(of) && index == "00001").then(|| (base.to_string(), of.parse::<u64>().ok()))
+    });
+    match split {
+        Some((base, Some(count))) if count >= 1 => {
+            // The parts in order, up to the first that is not there: a name that promises many parts costs no
+            // more than the parts that are there.
+            let folder = first.parent().unwrap_or(Path::new("/"));
+            let mut total = 0u64;
+            for i in 1..=count {
+                match size(&folder.join(format!("{base}-{i:05}-of-{count:05}.gguf"))) {
+                    Some(n) => total = total.saturating_add(n),
+                    None if i == 1 => return (None, count, false),
+                    None => return (Some(total), count, false),
+                }
+            }
+            (Some(total), count, true)
+        }
+        _ => match size(first) {
+            Some(n) => (Some(n), 1, true),
+            None => (None, 1, false),
+        },
+    }
+}
+
+/// The saved profiles as the tab lists them: each one's model file and context, or why it cannot be read.
+fn saved_profiles(profiles_dir: &Path) -> Vec<Value> {
+    let Ok(meta) = profiles_dir.symlink_metadata() else { return vec![] };
+    if !meta.is_dir() || meta.uid() != nix::unistd::geteuid().as_raw() {
+        return vec![];
+    }
+    let Ok(entries) = std::fs::read_dir(profiles_dir) else { return vec![] };
+    let mut ids: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|s| s.strip_suffix(".json")).filter(|s| plain_name(s)).map(str::to_owned))
+        .collect();
+    ids.sort();
+    ids.into_iter()
+        .map(|id| match Profile::document(profiles_dir, &id) {
+            Ok((profile, doc)) => {
+                let path = profile.model_path();
+                let context = &doc["server"]["context"];
+                let context = if context["mode"] == "auto" { json!("auto") } else { context["tokens"].clone() };
+                json!({
+                    "profile_id": id,
+                    "path": (!path.as_os_str().is_empty()).then(|| path.to_path_buf()),
+                    "context": context,
+                    "kv": doc["server"]["kv"],
+                    "error": null,
+                })
+            }
+            Err(e) => json!({"profile_id": id, "path": null, "context": null, "kv": null, "error": e.message}),
+        })
+        .collect()
+}
+
+/// The models this computer can run without a download, for the Runner tab's list: every complete model file of
+/// Runner's download cache (not its auxiliary files), and every saved profile's model, each with the profiles that
+/// use it. It asks Runner for `cached --sizes-only` and reads the profiles. It asks no fit, fetches nothing and
+/// writes nothing, not even the earlier Runner copied in. Without a Runner to ask, the profiles' models are listed
+/// all the same, and `errors` says why the cache is not. That a file is complete says nothing of whether it fits.
+pub fn choices(paths: &Paths, env: &Env, limits: &Limits) -> Value {
+    let profiles = saved_profiles(&paths.profiles());
+    let mut errors: Vec<Value> = vec![];
+    let cached = inventory(paths, env, limits, false)
+        .map_err(|e| errors.push(json!(format!("Runner's download cache could not be read: {}", e.message))))
+        .ok();
+    let mut models: Vec<Value> = vec![];
+    let mut seen: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    let used_by = |path: &Path| -> Vec<Value> {
+        let key = normalized_path(path);
+        profiles
+            .iter()
+            .filter(|p| p["path"].as_str().is_some_and(|q| normalized_path(Path::new(q)) == key))
+            .map(|p| p["profile_id"].clone())
+            .collect()
+    };
+    for m in cached.as_ref().and_then(|c| c["models"].as_array()).into_iter().flatten() {
+        let Some(path) = m["path"].as_str().filter(|p| p.starts_with('/')) else { continue };
+        if m["complete"] != json!(true) || m["auxiliary"] == json!(true) {
+            continue;
+        }
+        let path = Path::new(path);
+        seen.insert(normalized_path(path), models.len());
+        models.push(json!({
+            "path": path,
+            "name": path.file_name().and_then(OsStr::to_str),
+            "repo": m["repo"],
+            "bytes": m["size_bytes"],
+            "parts": m["files"].as_array().map_or(1, |f| f.len().max(1)),
+            "complete": true,
+            "in_cache": true,
+            "profiles": used_by(path),
+        }));
+    }
+    for p in &profiles {
+        let Some(path) = p["path"].as_str().map(Path::new) else { continue };
+        if seen.contains_key(&normalized_path(path)) {
+            continue;
+        }
+        let (bytes, parts, complete) = parts_on_disk(path);
+        seen.insert(normalized_path(path), models.len());
+        models.push(json!({
+            "path": path,
+            "name": path.file_name().and_then(OsStr::to_str),
+            "repo": null,
+            "bytes": bytes,
+            "parts": parts,
+            "complete": complete,
+            "in_cache": false,
+            "profiles": used_by(path),
+        }));
+    }
+    for e in cached.as_ref().and_then(|c| c["errors"].as_array()).into_iter().flatten() {
+        errors.push(e["error"].as_str().map_or_else(|| e.clone(), |s| json!(s)));
+    }
+    json!({
+        "checked_at": now(),
+        "runner_version": cached.as_ref().map_or(Value::Null, |c| c["runner_version"].clone()),
+        "cache_root": cached.as_ref().map_or(Value::Null, |c| c["cache_root"].clone()),
+        "free_disk_bytes": cached.as_ref().map_or(Value::Null, |c| c["free_disk_bytes"].clone()),
+        "total_disk_bytes": cached.as_ref().and_then(|c| disk_bytes(c["cache_root"].as_str())).map(|(_, total)| total),
+        "models": models,
+        "profiles": profiles,
+        "errors": errors,
+    })
+}
+
+/// The parameters of `fit.preview`: a saved profile, or a model file as a new profile from the tab would hold it
+/// (Runner's choice of cache format and GPU layers, one slot), at a context of `auto` or a number of tokens.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewAsk {
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+    /// `auto` or a number of tokens. A saved profile keeps its own when it is left out; a file is asked at `auto`.
+    #[serde(default)]
+    pub context: Option<Value>,
+}
+
+fn preview_profile(paths: &Paths, ask: &PreviewAsk) -> Result<Profile, ApiError> {
+    let wrong = |field: &str, why: &str| ApiError::new(Code::InvalidRequest, format!("{field}: {why}")).with("field", field);
+    let context = match &ask.context {
+        None => None,
+        Some(Value::String(s)) if s == "auto" => Some(json!({"mode": "auto"})),
+        Some(Value::Number(n)) if n.as_u64().is_some_and(|t| t > 0 && t <= u64::from(u32::MAX)) => {
+            Some(json!({"mode": "fixed", "tokens": n}))
+        }
+        Some(_) => return Err(wrong("context", "is auto or a number of tokens")),
+    };
+    match (&ask.profile_id, &ask.path) {
+        (Some(id), None) => {
+            let (_, mut doc) = Profile::document(&paths.profiles(), id)?;
+            if let Some(context) = context {
+                if !doc["server"].is_object() {
+                    doc["server"] = json!({});
+                }
+                doc["server"]["context"] = context;
+            }
+            Profile::parse(id, &doc.to_string())
+        }
+        (None, Some(path)) => {
+            if !path.is_absolute() {
+                return Err(wrong("path", "is an absolute path"));
+            }
+            let server = json!({"context": context.unwrap_or_else(|| json!({"mode": "auto"}))});
+            let doc = json!({"schema": PROFILE_SCHEMA, "profile_id": "preview", "model": {"path": path}, "server": server});
+            Profile::parse("preview", &doc.to_string()).map_err(as_request)
+        }
+        _ => Err(ApiError::new(Code::InvalidRequest, "give profile_id or path, and only one of them")),
+    }
+}
+
+/// Why `profile`'s model file cannot be asked about: the words of a fit that is `incomplete`.
+fn no_model_file(profile: &Profile) -> Option<(&'static str, String)> {
+    let path = profile.model_path();
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_file() => None,
+        Ok(_) => Some(("not_found", format!("no regular model file at {}", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            Some(("access_denied", format!("cannot read {}: {e}", path.display())))
+        }
+        Err(_) => Some(("not_found", format!("no model file at {}", path.display()))),
+    }
+}
+
+/// What a start of a saved profile, or of a model file, would ask Runner and choose now, for the Runner tab's
+/// preview: the fit answer of `fit.check`, and beside it `chosen`, `trained_context` and `steps`.
+///
+/// For an `auto` context, `steps` are the sizes asked, largest first (262144 down to 4096, none above the trained
+/// context, the trained context itself when it lies between them or below them), each with Runner's answer and `auto_takes`:
+/// whether a start takes it, which is a fit (with the profile's cache format or a smaller one) and, on a card with
+/// memory of its own, every layer on the card. `chosen` is the first taken, or when none is, `PAGE_FALLBACK` (16384,
+/// or the trained context when smaller) with `may_page`. For a fixed context there is one step, with `auto_takes` null and `chosen` null: a start asks for that
+/// context whatever the fit says.
+///
+/// It runs Runner's fit and nothing else: no server is started, nothing is fetched, and nothing is written, not even
+/// the earlier Runner copied in. Memory in use now, by running servers too, is what Runner counts as taken.
+pub fn preview(
+    paths: &Paths,
+    env: &Env,
+    limits: &Limits,
+    ask: &PreviewAsk,
+    running: Vec<String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Value, ApiError> {
+    let profile = preview_profile(paths, ask)?;
+    let mut question = profile.fit_question();
+    question["context_mode"] = json!(if profile.context_is_auto() { "auto" } else { "fixed" });
+    let empty = |v: Value| {
+        let mut v = v;
+        v["chosen"] = Value::Null;
+        v["trained_context"] = Value::Null;
+        v["steps"] = json!([]);
+        v
+    };
+    let (binary, runner_version) = match fit_runner(paths, env, limits, profile.min_runner.as_deref()) {
+        Ok(r) => r,
+        Err(NoRunner::Missing(m, rv)) => return Ok(empty(incomplete_fit(question, rv, running, m.code, m.message, m.part))),
+        Err(NoRunner::Error(e)) => return Err(e),
+    };
+    if let Some((code, message)) = no_model_file(&profile) {
+        return Ok(empty(incomplete_fit(question, Some(runner_version), running, code, message, None)));
+    }
+    let mut steps = vec![];
+    let mut tell = |tokens: Option<u32>, raw: &Value, takes: Option<bool>| {
+        steps.push(json!({
+            "context": tokens,
+            "answer": raw["verdict"]["code"],
+            "kv_format": raw["verdict"]["kv_format"],
+            "auto_takes": takes,
+        }));
+    };
+    match profile_plan_steps(&binary, &runner_version, env, limits, &profile, cancel, &mut tell) {
+        Ok((chosen, raw)) => {
+            let trained = raw["context"]["trained"].clone();
+            if let Some(choice) = &chosen {
+                question["context"] = json!(choice.tokens);
+                if let Some(kv) = &choice.kv {
+                    question["kv"] = json!(kv);
+                }
+            }
+            let mut v = interpret_fit_v1(question, runner_version, running, raw);
+            v["chosen"] = json!(chosen);
+            v["trained_context"] = trained;
+            v["steps"] = json!(steps);
+            Ok(v)
+        }
+        Err(NoRunner::Missing(m, rv)) => Ok(empty(incomplete_fit(question, rv, running, m.code, m.message, m.part))),
+        Err(NoRunner::Error(e)) => Err(e),
+    }
 }
 
 #[cfg(test)]

@@ -98,8 +98,8 @@ use crate::tools::{
 };
 use crate::ui::{
     Approval, BannerInfo, MarkdownStreamer, PhaseSpinner, StatusLineInfo, TerminalEchoGuard, Theme,
-    ThinkingRenderer, format_session_summary, format_statusline, format_token_count,
-    format_turn_footer, print_banner, print_tool_call, print_tool_result_expanded,
+    ThinkingRenderer, format_session_summary, format_statusline_for, format_token_count,
+    format_turn_footer, turn_warnings, print_banner, print_tool_call, print_tool_result_expanded,
     print_tool_result_preview, print_user_prompt, prompt_permission, prompt_permission_with, stdin_is_tty,
 };
 use anyhow::{Result, Context, anyhow};
@@ -277,7 +277,8 @@ pub struct Agent {
     env_attached: bool,
     rendered_log: Vec<String>,
     pub tool_output_expanded: bool,
-    last_tool_outputs: Vec<(String, bool, String, String)>,
+    /// The latest tool results for Ctrl+O: name, call summary, ok, result summary, output.
+    last_tool_outputs: Vec<(String, String, bool, String, String)>,
     pub settings: DeshiSettings,
     pub keybindings: Keybindings,
     pub project_trusted: bool,
@@ -1780,14 +1781,19 @@ Suggest a short session title.")),
         msg
     }
 
+    // Only the interactive reader keeps a footer visible throughout the turn.
+    fn has_pane_footer(&self) -> bool {
+        self.dojo.is_enabled() && self.live_input_rx.is_some()
+    }
+
     pub fn render_statusline(&self) -> String {
         let active_mcp = self
             .tools
             .iter()
             .filter(|t| t.function.name.starts_with("mcp__"))
             .count();
-        let mut line = String::from("Deshi · ");
-        line.push_str(&format_statusline(
+        let in_pane = self.dojo.is_enabled();
+        let mut line = format_statusline_for(
             self.theme,
             &StatusLineInfo {
                 model: &self.model,
@@ -1804,14 +1810,18 @@ Suggest a short session title.")),
                 pinned: self.pinned_context_id.is_some(),
                 mcp_active: active_mcp,
             },
-        ));
+            in_pane,
+        );
+        if !in_pane {
+            line.insert_str(0, "Deshi · ");
+        }
         if let Some(summary) = self.tasks.format_status_summary() {
             line.push_str(&format!(" · {summary}"));
         }
         if let Some(goal) = &self.goal {
             line.push_str(&format!(" · {}", goal.format_status_summary()));
         }
-        if let Some(cwd) = self.persistent_shell.cwd() {
+        if let Some(cwd) = self.persistent_shell.cwd().filter(|cwd| !in_pane || *cwd != self.cwd) {
             line.push_str(&format!(" · shell cwd: {}", cwd.display()));
         }
         let running_jobs = self.shell_jobs.running_ids()
@@ -1884,6 +1894,7 @@ Suggest a short session title.")),
             SlashAction::Exit => true,
             SlashAction::Handled => {
                 composer.set_keybindings(self.keybindings.clone());
+                composer.set_commands(crate::commands::completion_entries(&self.resources));
                 composer.update_tasks(self.render_task_panel());
                 composer.update_status(self.render_statusline(), false);
                 false
@@ -1954,6 +1965,7 @@ Suggest a short session title.")),
     pub async fn run_interactive(&mut self, initial_prompt: Option<String>) -> Result<()> {
         let mut composer = PinnedComposer::new_with_keybindings(self.theme, self.keybindings.clone());
         composer.set_cwd(self.cwd.clone());
+        composer.set_commands(crate::commands::completion_entries(&self.resources));
         let hooks_count = self.hooks.total_rules();
         print_banner(
             self.theme,
@@ -2110,6 +2122,10 @@ Suggest a short session title.")),
                 }
                 ComposerEvent::ToggleToolOutput => {
                     self.toggle_tool_output();
+                }
+                ComposerEvent::ToggleThinking => {
+                    self.toggle_thinking_display();
+                    composer.update_status(self.render_statusline(), false);
                 }
                 ComposerEvent::RecallQueued => {
                     if let Some(recalled) = self.recall_queued_to_draft() {
@@ -3120,13 +3136,18 @@ Suggest a short session title.")),
             self.session.append_telemetry(&turn_metrics);
 
             if self.output_mode == OutputMode::Text {
-                let footer = format_turn_footer(
-                    self.theme,
-                    &turn_metrics,
-                    self.context_window,
-                    self.soft_context,
-                );
-                println!("{footer}");
+                // Interactive sessions show speed and context in the footer and in /stats, so
+                // only warnings are printed per request. Print runs keep the stats box.
+                if self.has_pane_footer() || !self.print_mode {
+                    let warnings = turn_warnings(&turn_metrics);
+                    if !warnings.is_empty() {
+                        println!("{}", self.theme.yellow(&warnings));
+                    }
+                } else {
+                    println!("{}", format_turn_footer(
+                        self.theme, &turn_metrics, self.context_window, self.soft_context,
+                    ));
+                }
                 if !completion.content.is_empty() {
                     self.record_rendered_line(completion.content.clone());
                 }
@@ -4333,21 +4354,23 @@ Suggest a short session title.")),
                 }
                 self.record_tool_output(
                     &tc.function.name,
+                    &arg_summary,
                     outcome.status.ok(),
                     &outcome.ui_summary,
                     &outcome.output,
                 );
-                self.emit_tool_result_status(
+                self.emit_tool_result_status_timed(
                     &tc.id,
                     &tc.function.name,
                     outcome.status,
                     &outcome.ui_summary,
+                    Some(elapsed),
                 );
                 if self.output_mode == OutputMode::Text
                     && self.tool_output_expanded
                     && !outcome.output.trim().is_empty()
                 {
-                    print_tool_result_expanded(self.theme, &outcome.output);
+                    print_tool_result_expanded(self.theme, &tc.function.name, &outcome.ui_summary, &outcome.output);
                 }
 
                 let hook_notes = if self.permission_mode == PermissionMode::Plan {
@@ -6776,6 +6799,19 @@ Suggest a short session title.")),
     }
 
     fn emit_tool_result_status(&mut self, id: &str, name: &str, status: ToolStatus, summary: &str) {
+        self.emit_tool_result_status_timed(id, name, status, summary, None);
+    }
+
+    /// As `emit_tool_result_status`, with how long the tool ran. Only the coloured terminal line
+    /// shows the time; events and the unattended markers keep the plain summary.
+    fn emit_tool_result_status_timed(
+        &mut self,
+        id: &str,
+        name: &str,
+        status: ToolStatus,
+        summary: &str,
+        elapsed_s: Option<f64>,
+    ) {
         if name == "edit" { self.edits.record(status); }
         let ok = status.ok();
         let dispatched = status.dispatched();
@@ -6787,7 +6823,14 @@ Suggest a short session title.")),
                 name.escape_default(), summary.escape_default(), id.escape_default());
         }
         if self.output_mode == OutputMode::Text {
-            print_tool_result_preview(self.theme, ok, summary);
+            match elapsed_s.filter(|_| self.theme.color) {
+                Some(seconds) => print_tool_result_preview(
+                    self.theme,
+                    ok,
+                    &format!("{summary} · {}", format_tool_duration(seconds)),
+                ),
+                None => print_tool_result_preview(self.theme, ok, summary),
+            }
         } else {
             self.emit_harness_event(HarnessEvent::ToolResult {
                 id: id.to_string(),
@@ -7194,6 +7237,7 @@ Suggest a short session title.")),
             phase.start("prefilling");
         }
         let mut thinking = ThinkingRenderer::new(self.thinking_display, self.theme);
+        thinking.transient = self.has_pane_footer();
         let mut md = MarkdownStreamer::new(self.theme);
         let started = Instant::now();
         let mut ttft_client: Option<f64> = None;
@@ -7706,7 +7750,10 @@ Suggest a short session title.")),
                     let restore_files = match opts.restore_files {
                         Some(v) => v,
                         None if file_plan_count > 0 && !self.print_mode && stdin_is_tty() => {
-                            prompt_tree_restore_files_offer(self.theme, file_plan_count)
+                            let Some(restore) = prompt_tree_restore_files_offer(self.theme, file_plan_count) else {
+                                return SlashAction::Handled;
+                            };
+                            restore
                         }
                         None => false,
                     };
@@ -7867,7 +7914,7 @@ Suggest a short session title.")),
                     }
                     if !self.print_mode && stdin_is_tty() {
                         if let Some(choice) =
-                            prompt_inline_choice(self.theme, "Fork from message # or node id (empty to cancel): ")
+                            prompt_picker_choice(self.theme, "Fork from message # or node id (empty to cancel): ")
                         {
                             match self.fork_from_user_message(&choice).await {
                                 Ok((new_id, prompt_text)) => {
@@ -8246,59 +8293,9 @@ Suggest a short session title.")),
             }
             "/help" => {
                 println!("{}", self.theme.bold("Commands:"));
-                println!("  /stats                                 Show tok/s and cumulative token telemetry");
-                println!("  /context [N|json]                      Show token breakdown of what fills the context window");
-                println!("  /tasks [clear]                         Show or clear the active task checklist");
-                println!("  /goal [--verify CMD|--reviewer] [budgets] <objective> | pause|resume|clear|status");
-                println!("  /memory [list|show|delete|clear|path]  Inspect or manage persistent project memory");
-                println!("  /think [collapsed|expanded|hidden]     Control encapsulated thinking display");
-                println!("  /thinking [off..max|cycle|default]     Change reasoning level mid-session (also Shift+Tab)");
-                println!("  /mode [plan|manual|accept-edits|auto-review|auto]  Switch tool permission mode");
-                println!("  /permissions [project] [allow|deny|remove-allow|remove-deny RULE]  View or edit persistent rules");
-                println!("  /plan [show|approve|edit|clear]        Enter plan mode or inspect/approve/edit active plan");
-                println!("  /plan approve [mode] --goal [verifier and budget options]  Approve and start a verified goal");
-                println!("  /plan run [verifier and budget options]  Start a goal from the approved plan");
-                println!("  /model [primary|helper] [name|number]   List and select primary or helper models");
-                println!("  /settings [set|unset|project ...]      Inspect or persist ~/.dojo/deshi.json settings");
-                println!("  /trust [on|off|reset]                  Inspect or persist project trust decision");
-                println!("  /reload                                Reload settings, keybindings, hooks, and skills");
-                println!("  /init [--yes]                          Explore repo read-only and write AGENTS.md (diff approval)");
-                println!("  /doctor                                Check Runner, model, MCP servers, hooks, skills, and Dojo bus");
-                println!("  /review [base] [focus]                 Run read-only code review on working diff or branch");
-                println!("  /side [--profile P] [--model M] <question>  Run an isolated read-only side turn");
-                println!("  /btw [--model <id>] <question>         Ask an isolated side question (stays out of main history)");
-                println!("  /advisor [--profile P] [--model M] [focus]  Get a read-only second opinion (defaults to reviewer)");
-                println!("  /commit [instructions]                Draft and approve a commit from staged changes");
-                println!("  /add-dir [path]                        List or add extra workspace directories");
-                println!("  /hotkeys                               Show active composer keybindings");
-                println!("  /new [name]                            Start a fresh session (optional display name)");
-                println!("  {:<45}{}", "/name [name|--suggest]", "Show or set the current session display name (--suggest: suggested title)");
-                println!("  /session [pick]                        Show session details or open the session picker");
-                println!("  /tree [node-prefix] [--restore-files] [--summarize]  Inspect, branch, and optionally restore files/summarize");
-                println!("  /diff [worktree|turns|<N|id|last>|undo|checkpoints] [--full]  Inspect git working-tree diff and per-turn checkpoint diffs");
-                println!("  /diff staged                          Inspect the staged snapshot");
-                println!("  /diff review [worktree|branch REF|turn N|staged] [--commit] [-- focus]");
-                println!("  /undo [list]                           Revert last turn's file edits or list checkpoints");
-                println!("  /clone                                 Duplicate active branch into a new session");
-                println!("  /fork [number|node-prefix]             Fork a new session from an earlier user message");
-                println!("  /import <path>                         Import a JSONL session file and switch to it");
-                println!("  /resume [id|number|name]               Open session picker or resume by selector");
-                println!("  /copy                                  Copy last assistant answer (OSC 52; also Ctrl+X)");
-                println!("  /export [path|html|jsonl]              Export session transcript to HTML or JSONL");
-                println!("  /debug [path]                          Write rendered output and messages to a debug log");
-                println!("  /skills                                List discovered skills & prompt templates");
-                println!("  {:<45}{}", "/learn <file|folder|url>", "Learn a skill from a local source or URL (requires trusted project)");
-                println!("  /agents [name] [prompt]                List agent profiles or run a sub-agent turn");
-                println!("  /import-config <claude|codex>          Preview and import trusted MCP servers and hooks");
-                println!("  /mcp [list|tools|reconnect|enable|disable]  Inspect or manage MCP servers & tools");
-                println!("  /lsp                                 Show language-server availability (requires --lsp)");
-                println!("  {:<45}{}", "/arena --models A,B [--verify cmd] -- task", "Run models sequentially in linked worktrees");
-                println!("  {:<45}{}", "/arena merge N", "Fast-forward merge the chosen winner into the checkout");
-                println!("  /compact [instructions|prune]          Tier-2 six-section summary (optional focus) or batch prune");
-                println!("  /clear                                 Reset active branch to root system prompt");
-                println!("  /quit                                  Exit and print session summary");
-                println!("  !cmd / !!cmd                           Run shell and include output (!cmd) or run locally without context (!!cmd)");
-                println!("  @path / @fuzzy                         Attach file inline (Tab completes paths & @fuzzy; Shift+Enter newline; Ctrl+G $EDITOR; Ctrl+O tool output)");
+                for line in crate::commands::help_lines() {
+                    println!("{line}");
+                }
                 println!("  While running: Enter steers | Alt+Enter queues follow-up | Alt+Up recalls queued | Esc/Ctrl+C stops");
             }
             other => {
@@ -8423,7 +8420,7 @@ Suggest a short session title.")),
             } else {
                 "diff [w=worktree, s=staged, r=review, c=checkpoints, u=undo, q=close]: ".to_string()
             };
-            let Some(choice) = prompt_inline_choice(self.theme, &prompt) else {
+            let Some(choice) = prompt_picker_choice(self.theme, &prompt) else {
                 break;
             };
             let lower = choice.trim().to_ascii_lowercase();
@@ -9619,9 +9616,17 @@ Suggest a short session title.")),
         );
     }
 
-    fn record_tool_output(&mut self, name: &str, ok: bool, summary: &str, output: &str) {
+    fn record_tool_output(
+        &mut self,
+        name: &str,
+        call: &str,
+        ok: bool,
+        summary: &str,
+        output: &str,
+    ) {
         self.last_tool_outputs.push((
             name.to_string(),
+            call.to_string(),
             ok,
             summary.to_string(),
             output.to_string(),
@@ -9642,16 +9647,31 @@ Suggest a short session title.")),
             };
             println!("{}", self.theme.dim(&format!("tool output: {state}")));
             if self.tool_output_expanded {
-                if let Some((name, ok, summary, output)) = self.last_tool_outputs.last() {
-                    print_tool_call(self.theme, name, summary);
+                if let Some((name, call, ok, summary, output)) = self.last_tool_outputs.last() {
+                    print_tool_call(self.theme, name, call);
                     print_tool_result_preview(self.theme, *ok, summary);
                     if !output.trim().is_empty() {
-                        print_tool_result_expanded(self.theme, output);
+                        print_tool_result_expanded(self.theme, name, summary, output);
                     }
                 }
             }
         }
         self.tool_output_expanded
+    }
+
+    /// Ctrl+T: shows the thinking text of later answers, or folds it again.
+    pub fn toggle_thinking_display(&mut self) -> ThinkingDisplay {
+        self.thinking_display = toggled_thinking(self.thinking_display);
+        if self.output_mode == OutputMode::Text {
+            println!(
+                "{}",
+                self.theme.dim(&format!(
+                    "thinking display: {} (Ctrl+T or /think)",
+                    self.thinking_display.as_str()
+                ))
+            );
+        }
+        self.thinking_display
     }
 
     fn record_rendered_line(&mut self, text: String) {
@@ -9749,7 +9769,7 @@ Suggest a short session title.")),
                 );
                 return SlashAction::Handled;
             }
-            let Some(action) = prompt_inline_choice(
+            let Some(action) = prompt_picker_choice(
                 self.theme,
                 "Picker [<#|id|name>, /search, rename <#|id|active> <name>, clone [session], branches [session], delete <#|id>, q]: ",
             ) else {
@@ -9884,7 +9904,7 @@ Suggest a short session title.")),
                 .unwrap_or("").chars().take(64).collect();
             println!("  {}. {id}  {preview:?}", index + 1);
         }
-        let Some(selector) = prompt_inline_choice(self.theme, "Message [number or node ID, empty to cancel]: ") else {
+        let Some(selector) = prompt_picker_choice(self.theme, "Message [number or node ID, empty to cancel]: ") else {
             return SlashAction::Handled;
         };
         let node = match session.resolve_user_node(&selector) {
@@ -9894,7 +9914,7 @@ Suggest a short session title.")),
                 return SlashAction::Handled;
             }
         };
-        let Some(action) = prompt_inline_choice(
+        let Some(action) = prompt_picker_choice(
             self.theme, "Action [s=switch and keep files, r=switch and restore files, f=fork, empty to cancel]: ",
         ) else {
             return SlashAction::Handled;
@@ -10007,6 +10027,22 @@ fn resolve_picker_item<'a>(
     None
 }
 
+/// Keep picker input separate from the chat history. A short escape timeout
+/// distinguishes a single Esc from the beginning of a cursor key.
+fn read_picker_line(theme: Theme, prompt: &str) -> Option<String> {
+    use rustyline::{Cmd, Config, KeyCode, KeyEvent, Modifiers};
+    let config = Config::builder().keyseq_timeout(Some(40)).build();
+    let mut editor = DefaultEditor::with_config(config).ok()?;
+    editor.bind_sequence(KeyEvent(KeyCode::Esc, Modifiers::NONE), Cmd::Interrupt);
+    editor.readline(&theme.cyan(prompt)).ok()
+}
+
+fn prompt_picker_choice(theme: Theme, prompt: &str) -> Option<String> {
+    let line = read_picker_line(theme, prompt)?;
+    let choice = line.trim();
+    (!choice.is_empty()).then(|| choice.to_string())
+}
+
 fn prompt_inline_choice(theme: Theme, prompt: &str) -> Option<String> {
     use std::io::Write;
     print!("{}", theme.cyan(prompt));
@@ -10025,6 +10061,27 @@ fn prompt_inline_choice(theme: Theme, prompt: &str) -> Option<String> {
 
 /// Normalizes a failed bash output into a compact error fingerprint so repeated identical
 /// compiler/test failures across turns are caught cleanly.
+/// Ctrl+T: expanded thinking folds; folded or hidden thinking is shown.
+fn toggled_thinking(display: ThinkingDisplay) -> ThinkingDisplay {
+    match display {
+        ThinkingDisplay::Expanded => ThinkingDisplay::Collapsed,
+        ThinkingDisplay::Collapsed | ThinkingDisplay::Hidden => ThinkingDisplay::Expanded,
+    }
+}
+
+/// How long a tool ran, as the terminal shows it after the result: "0.4s", "12s", "2m 05s".
+fn format_tool_duration(seconds: f64) -> String {
+    let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+    if seconds < 10.0 {
+        format!("{seconds:.1}s")
+    } else if seconds < 60.0 {
+        format!("{}s", seconds.floor() as u64)
+    } else {
+        let whole = seconds.floor() as u64;
+        format!("{}m {:02}s", whole / 60, whole % 60)
+    }
+}
+
 fn bash_error_fingerprint(output: &str) -> String {
     output
         .lines()
@@ -10101,39 +10158,23 @@ pub fn parse_tree_args(rest: &str) -> (&str, bool, Option<String>) {
     (prefix, false, None)
 }
 
-fn prompt_tree_restore_files_offer(theme: Theme, file_count: usize) -> bool {
-    use std::io::Write;
+fn prompt_tree_restore_files_offer(theme: Theme, file_count: usize) -> Option<bool> {
     let noun = if file_count == 1 { "file" } else { "files" };
-    print!(
-        "{}",
-        theme.cyan(&format!(
-            "Restore {file_count} {noun} from recorded checkpoints for this branch transition? [y/N]: "
-        ))
+    let prompt = format!(
+        "Restore {file_count} {noun} from recorded checkpoints for this branch transition? [y/N]: "
     );
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).is_err() {
-        return false;
-    }
-    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+    let line = read_picker_line(theme, &prompt)?;
+    Some(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
 }
 
 /// Interactive prompt offering to summarize an abandoned `/tree` branch.
 /// Returns `None` to skip, `Some(None)` to summarize with default instructions, or
 /// `Some(Some(instructions))` when the user types custom focus instructions.
 fn prompt_branch_summary_offer(theme: Theme, abandoned_count: usize) -> Option<Option<String>> {
-    use std::io::Write;
-    print!(
-        "{}",
-        theme.cyan(&format!(
-            "Summarize abandoned branch ({abandoned_count} msg(s)) onto this branch? [y/N or focus instructions]: "
-        ))
+    let prompt = format!(
+        "Summarize abandoned branch ({abandoned_count} msg(s)) onto this branch? [y/N or focus instructions]: "
     );
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).is_err() {
-        return None;
-    }
+    let line = read_picker_line(theme, &prompt)?;
     let trimmed = line.trim();
     if trimmed.is_empty() || matches!(trimmed.to_ascii_lowercase().as_str(), "n" | "no") {
         None
@@ -10296,7 +10337,10 @@ enum SlashAction {
 
 #[cfg(test)]
 mod tests {
-    use super::{TreeOptions, parse_shell_escape, parse_tree_args, parse_tree_options};
+    use super::{
+        ThinkingDisplay, TreeOptions, format_tool_duration, parse_shell_escape, parse_tree_args,
+        parse_tree_options, toggled_thinking,
+    };
 
     #[test]
     fn parse_shell_escape_matches_pi_semantics() {
@@ -10306,6 +10350,25 @@ mod tests {
         assert_eq!(parse_shell_escape("!!  pwd "), Some(("pwd", false)));
         assert_eq!(parse_shell_escape("normal prompt"), None);
         assert_eq!(parse_shell_escape("/help"), None);
+    }
+
+    #[test]
+    fn ctrl_t_shows_folded_or_hidden_thinking_and_folds_shown_thinking() {
+        assert_eq!(toggled_thinking(ThinkingDisplay::Collapsed), ThinkingDisplay::Expanded);
+        assert_eq!(toggled_thinking(ThinkingDisplay::Hidden), ThinkingDisplay::Expanded);
+        assert_eq!(toggled_thinking(ThinkingDisplay::Expanded), ThinkingDisplay::Collapsed);
+    }
+
+    #[test]
+    fn tool_durations_read_briefly() {
+        assert_eq!(format_tool_duration(0.04), "0.0s");
+        assert_eq!(format_tool_duration(0.36), "0.4s");
+        assert_eq!(format_tool_duration(9.94), "9.9s");
+        assert_eq!(format_tool_duration(12.7), "12s");
+        assert_eq!(format_tool_duration(125.2), "2m 05s");
+        assert_eq!(format_tool_duration(3_600.0), "60m 00s");
+        assert_eq!(format_tool_duration(-1.0), "0.0s");
+        assert_eq!(format_tool_duration(f64::NAN), "0.0s");
     }
 
     #[test]

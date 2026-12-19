@@ -303,12 +303,14 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
                 });
             }
             // It can take minutes, and is ended when its client goes away.
-            "fit.check" | "profile.options" => {
+            "fit.check" | "profile.options" | "fit.preview" => {
                 let (sup, writer, gone) = (sup.clone(), writer.clone(), streams.begin(id.as_deref()));
                 std::thread::spawn(move || {
                     let cancelled = || gone.load(SeqCst);
                     let r = if request.op == "profile.options" {
                         params(request.params).and_then(|ask| sup.profile_options_until(ask, &cancelled))
+                    } else if request.op == "fit.preview" {
+                        params(request.params).and_then(|ask| sup.fit_preview_until(&ask, &cancelled))
                     } else {
                         fit_check(&sup, request.params, &cancelled)
                     };
@@ -346,6 +348,7 @@ fn can_take_long(op: &str) -> bool {
             | "profile.import"
             | "supervisor.shutdown"
             | "inventory.list"
+            | "model.choices"
             | "instance.resume"
             | "telemetry.get"
     ) || op.starts_with("version.")
@@ -626,6 +629,7 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy, conn_id: 
         op if op.starts_with("role.") => sup.role_request(params(json!({"op":op,"params":v}))?),
         op if op.starts_with("profile.") => sup.profile_request(params(json!({"op":op,"params":v}))?),
         "inventory.list" => sup.inventory_list(params::<InventoryList>(v)?.digests),
+        "model.choices" => params::<Nothing>(v).and_then(|_| sup.model_choices()),
         "telemetry.get" => {
             let p: TelemetryGet = params(v)?;
             sup.telemetry_get(p.instance_id.as_deref(), p.endpoint_id.as_deref())

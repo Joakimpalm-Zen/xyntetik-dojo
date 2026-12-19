@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
-pub(crate) const MAX_BASH_LIVE_LINES: usize = 40;
 const MAX_GLOB_RESULTS: usize = 200;
 const MAX_GREP_FILE_BYTES: usize = 2 * 1024 * 1024;
 const GREP_BINARY_PREFIX_BYTES: usize = 8 * 1024;
@@ -1378,14 +1377,7 @@ async fn tool_bash(
         };
         let text = String::from_utf8_lossy(&bytes[..end]);
         if stream_live {
-            for line in text.lines() {
-                if printed < MAX_BASH_LIVE_LINES {
-                    println!("  {}", theme.dim(&format!("│ {line}")));
-                } else if printed == MAX_BASH_LIVE_LINES {
-                    println!("  {}", theme.dim("│ … (streaming output truncated in view)"));
-                }
-                printed += 1;
-            }
+            crate::ui::print_shell_output(theme, &text, &mut printed);
         }
         capture.append(&text);
         line_count += text.bytes().filter(|b| *b == b'\n').count();

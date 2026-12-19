@@ -1,69 +1,61 @@
 import AppKit
 import SwiftUI
 
-/// The Xyntetik brand as the window uses it: the site's accent colours on a recycled-paper ground, and
-/// the Ensō mark from its favicon. The ground is the same in light and dark mode: paper has one colour.
+/// The chrome follows the effective AppKit appearance. A terminal also needs concrete RGB
+/// colours for its ANSI palette and its user-message band.
 enum Theme {
-    // MARK: colours
+    private static func adaptive(_ light: UInt32, _ dark: UInt32) -> NSColor {
+        NSColor(name: nil) { appearance in
+            color(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
+        }
+    }
 
-    /// Recycled paper: warm, a little grey, for the window; a shade lighter for headers and the picker;
-    /// the lightest sheet for the terminals. `shade` is the header tone as an RGB triple, for the bands a
-    /// harness paints white.
-    // Warm, toward Novel's tan but short of its yellow: green stays close to red so it never turns pink.
-    static let bg = color(0xD8D2BA)
-    static let surface = color(0xE1DBC5)
-    static let paper = color(0xE8E3CD)
-    /// The band behind a user's message in a pane: a very light teal tint, the brand at 5 percent over
-    /// `terminalPaper` (owner's pick, D28 variant 3, 2026-11-11). Out of focus it sits the same way over
-    /// `terminalPaperDimmed`.
-    static let shade = (red: 0xD5, green: 0xD8, blue: 0xC0)
-    static let shadeDimmed = (red: 0xCC, green: 0xCE, blue: 0xB6)
-    static let ink = color(0x16232A)
-    static let muted = color(0x514D45)
-    static let line = color(0xC5BEA5)
-    /// The edge of a pane's card, and the rule under the tabs and over the Runner strip: deeper than a
-    /// hairline, so two terminals on the same paper read as two, and a pane's foot does not blend into the
-    /// status lines above it.
-    static let rule = color(0x8F8770)
-    static let ruleWidth: CGFloat = 2
-    /// The corner of a tab and of the buttons in the picker.
-    static let corner: CGFloat = 6
-    /// A pane is a card: the corner of its sheet, and the gap to the next pane and to the window's edge
-    /// (owner, 2026-11-28, from the Linux window, where the panes were cards first).
-    static let paneCorner: CGFloat = 7
-    static let paneGap: CGFloat = 6
-    /// The terminal sits this far in from its card's edges: half the gap at the sides and the foot, one point
-    /// under the header, as the Linux window sets its terminal in from the card.
-    static let terminalInset = NSEdgeInsets(top: 1, left: paneGap / 2, bottom: paneGap / 2, right: paneGap / 2)
-    /// The pane's ground, its text and its sixteen colours: Terminal.app's Novel profile, so a pane is not
-    /// brighter than a Terminal window beside it (owner, 2026-11-06). The ground is a little darker than
-    /// `surface`.
-    static let terminalPaper = color(0xDFDBC3)
-    /// The ground of the panes without the keys, one step down (owner, 2026-11-06).
-    static let terminalPaperDimmed = color(0xD6D1B9)
-    static let terminalInk = color(0x4D2F2D)
-    static let ansi: [UInt32] = [0x000000, 0xCC0000, 0x00A600, 0x999900, 0x0000B2, 0xB200B2, 0x00A6B2, 0xBFBFBF,
-                                 0x666666, 0xE50000, 0x00D900, 0xE5E500, 0x0000FF, 0xE500E5, 0x00E5E5, 0xE5E5E5]
-    /// The least contrast terminal text keeps against its background, as a WCAG ratio. Novel's colours were
-    /// made for its darker ground: half of them are under 3 on paper. Only colours below the limit shift.
-    static let minimumContrast: CGFloat = 4.5
-    /// The fibre flecks in the paper, drawn over the ground by `Paper`.
-    static let fleck = color(0x6B5E48)
-    /// A fill only: 2.15 on the window ground, too light for text or a thin glyph.
+    static let bg = adaptive(0xF0F4F4, 0x101719)
+    static let surface = adaptive(0xFFFFFF, 0x192326)
+    static let paper = adaptive(0xF6F9F9, 0x152023)
+    static let ink = adaptive(0x16272B, 0xE5F0F0)
+    static let muted = adaptive(0x536873, 0xA1B5BD)
+    static let line = adaptive(0xDCE4E6, 0x324247)
+    static let rule = adaptive(0xCEDCDE, 0x41565B)
+    static let tealInk = adaptive(0x006E60, 0x51D5BA)
+    static let coralInk = adaptive(0xA53419, 0xFFA081)
+    static let blue = adaptive(0x324EC4, 0x99B0FF)
+    static let wordmarkX = adaptive(0x007C69, 0x51D5BA)
+    static let stateIdle = adaptive(0x007C69, 0x51D5BA)
+    static let stateRunning = adaptive(0x4F6BD8, 0x8BA0FF)
+    static let stateExited = adaptive(0xC8532F, 0xFFA081)
+    static let brand = adaptive(0x006E60, 0x51D5BA)
+
     static let teal = color(0x14A08F)
-    static let tealInk = color(0x0B5E54)
     static let coral = color(0xFF7A5C)
-    static let coralInk = color(0x8C3A21)
-    static let blue = color(0x2A47BC)
-    /// The x of the wordmark: large text, so it can stay lighter than `brand`, between it and `teal`.
-    static let wordmarkX = color(0x0E7C6E)
-    /// The state dots. They are fills, not text: in the darker text tones idle, running and exited have the
-    /// same lightness and only their hue would tell them apart at this size.
-    static let stateIdle = color(0x0E7C6E)
-    static let stateRunning = color(0x4F6BD8)
-    static let stateExited = color(0xC8532F)
-    /// The Xyntetik green for the name in the title bar and the `[from: <name>]` tags.
-    static let brand = color(0x0B5E54)
+    static let action = color(0x007C69)
+    static let ruleWidth: CGFloat = 1
+    static let corner: CGFloat = 8
+    static let paneCorner: CGFloat = 12
+    static let paneGap: CGFloat = 10
+    static let terminalInset = NSEdgeInsets(top: 6, left: 9, bottom: 7, right: 9)
+    static let minimumContrast: CGFloat = 4.5
+    static let terminalPaperDimmed = paper
+
+    struct TerminalPalette {
+        let dark: Bool
+        var ink: NSColor { color(dark ? 0xE5F0F0 : 0x16272B) }
+        func ground(dimmed: Bool) -> NSColor {
+            color(dark ? (dimmed ? 0x152023 : 0x192326) : (dimmed ? 0xF6F9F9 : 0xFFFFFF))
+        }
+        func band(dimmed: Bool) -> (red: Int, green: Int, blue: Int) {
+            if dark { return dimmed ? (0x19, 0x33, 0x32) : (0x1D, 0x3B, 0x39) }
+            return dimmed ? (0xDB, 0xEE, 0xEB) : (0xE2, 0xF3, 0xF0)
+        }
+        var ansi: [UInt32] {
+            if dark {
+                return [0x101719, 0xFF918B, 0x51D5BA, 0xF1C86E, 0x96AEFF, 0xD9A5F8, 0x6CDAE5, 0xDBE6E8,
+                        0x869BA4, 0xFFADA0, 0x74E7CA, 0xFFDA87, 0xADBEFF, 0xE9BAFF, 0x94E8EF, 0xFFFFFF]
+            }
+            return [0x16272B, 0xAE2D23, 0x066B52, 0x866100, 0x314EC2, 0x803A98, 0x006E60, 0xBFCBCD,
+                    0x536873, 0xC43C2B, 0x06745D, 0x866500, 0x395AD0, 0x9146AA, 0x007666, 0xFFFFFF]
+        }
+    }
 
     /// The mark's own colours, the same in both appearances.
     static let markTealStart = color(0x159A89)
@@ -290,7 +282,7 @@ private struct FlatButtonBody<Label: View>: View {
                     .font(FlatLook.font.weight(FlatLook.primaryWeight))
                     .foregroundStyle(Color(FlatLook.onTeal))
                     .padding(.horizontal, FlatLook.paddingH).padding(.vertical, FlatLook.paddingV)
-                    .background(Color(Theme.tealInk), in: shape)
+                    .background(Color(Theme.action), in: shape)
                     .overlay(shape.fill(Color.white.opacity(over ? FlatLook.hoverLift : 0)))
                     .contentShape(shape)
             case .quiet:
@@ -352,33 +344,5 @@ private struct FlatSegment: ButtonStyle {
             .overlay(shape.strokeBorder(Color(chosen ? Theme.tealInk : Theme.line), lineWidth: 1))
             .contentShape(shape)
             .opacity(configuration.isPressed ? FlatLook.pressedOpacity : 1)
-    }
-}
-
-/// A sheet of recycled paper: a tone with faint fibre flecks scattered over it. The flecks come from a fixed
-/// seed, so the sheet looks the same every time it is drawn.
-struct Paper: View {
-    var tone: NSColor = Theme.bg
-    var density: CGFloat = 1
-
-    var body: some View {
-        Color(tone).overlay(
-            Canvas { context, size in
-                var state: UInt64 = 0x9E37_79B9_7F4A_7C15
-                func next() -> CGFloat {
-                    state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-                    return CGFloat(state >> 33) / CGFloat(1 << 31)
-                }
-                let count = Int(size.width * size.height / 900 * density)
-                for _ in 0..<count {
-                    let x = next() * size.width, y = next() * size.height
-                    let long = 0.8 + next() * 2.2, wide = 0.5 + next() * 0.6
-                    let alpha = 0.05 + next() * 0.09
-                    let fleck = Path(ellipseIn: CGRect(x: x, y: y, width: long, height: wide))
-                    context.fill(fleck, with: .color(Color(Theme.fleck).opacity(alpha)))
-                }
-            }
-            .allowsHitTesting(false)
-        )
     }
 }

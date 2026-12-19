@@ -37,6 +37,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data.encode())
 
     def do_GET(self):
+        if hasattr(self.server, 'catalog'):
+            self.server.lookups.append(self.path)
+            self.send(*self.server.catalog)
+            return
         self.send({'features': {}, 'data': [{'id': MODEL, 'context_window': 16384, 'max_tokens': 2048}]})
 
     def do_POST(self):
@@ -228,14 +232,29 @@ class Worker(unittest.TestCase):
     def pane(self, token='pane-token'):
         """A Deshi pane in a terminal with the bus stand-in. Gives the bus hooks, a function that reads the terminal
         until a marker shows up `count` times, and one that types a key until the prompt echoes its answer."""
+        port, hooks = self.bus(token)
+        self.env.update(DOJO_TOKEN=token, DOJO_PORT=str(port), DOJO_PANE='deshi-1')
+        master, _, until = self.open_terminal(['--permission-mode', 'manual', 'start'])
+
+        def press(key, echo, count=1):
+            # A prompt drops keys typed before it reads them, so the key is typed again until it is answered.
+            for _ in range(40):
+                os.write(master, key)
+                try:
+                    return until(echo, count, timeout=.25)
+                except AssertionError:
+                    pass
+            until(echo, count)
+
+        return hooks, until, press
+
+    def open_terminal(self, args):
         import pty
         import select
         import time
 
-        port, hooks = self.bus(token)
-        self.env.update(DOJO_TOKEN=token, DOJO_PORT=str(port), DOJO_PANE='deshi-1')
         master, slave = pty.openpty()
-        proc = subprocess.Popen(self.cmd + ['--permission-mode', 'manual', 'start'], cwd=self.root, env=self.env,
+        proc = subprocess.Popen(self.cmd + args, cwd=self.root, env=self.env,
                                 stdin=slave, stdout=slave, stderr=slave)
         os.close(slave)
         data = bytearray()
@@ -258,17 +277,187 @@ class Worker(unittest.TestCase):
             self.assertGreaterEqual(data.count(marker), count, bytes(data[-800:]))
             return data
 
-        def press(key, echo, count=1):
-            # A prompt drops keys typed before it reads them, so the key is typed again until it is answered.
-            for _ in range(40):
-                os.write(master, key)
-                try:
-                    return until(echo, count, timeout=.25)
-                except AssertionError:
-                    pass
-            until(echo, count)
+        return master, proc, until
 
-        return hooks, until, press
+    def test_picker_cancel_returns_the_next_command_to_the_composer(self):
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='110')
+        self.play(reply('Finished'))
+        master, _, until = self.open_terminal(['start'])
+        until(b'Finished')
+        until(b'\x1b[22;3H').clear()
+        for command, prompt, key in [(b'/resume', b'Picker [', b'\x1b'),
+                                     (b'/fork', b'Fork from message', b'\x03')]:
+            os.write(master, command + b'\r')
+            until(prompt).clear()
+            os.write(master, key)
+            until(b'\x1b[22;3H', timeout=2).clear()
+            os.write(master, b'/session\r')
+            until(b'Session:')
+            until(b'\x1b[22;3H').clear()
+        os.write(master, b'/session pick\r')
+        for prompt, answer in [(b'Picker [', b'branches\r'),
+                               (b'Message [', b'1\r'),
+                               (b'Action [', b'\x1b')]:
+            until(prompt).clear()
+            os.write(master, answer)
+        until(b'\x1b[22;3H', timeout=2).clear()
+        os.write(master, b'/tree\r')
+        self.assertIn(b'user: start', until(b'Tip: /tree'))
+        self.assertEqual(len(self.requests), 1)
+
+    def test_dojo_pane_layout_keeps_stats_on_demand(self):
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='72', DOJO_TOKEN='local-test',
+                        DOJO_PORT=str(self.server.server_port), DOJO_PANE='worker')
+        turn = reply('ANSWER', repeated_tool_calls=True)
+        turn['choices'][0]['delta']['reasoning_content'] = 'sample'
+        self.play(turn)
+        master, _, until = self.open_terminal(['--permission-mode', 'manual', 'start'])
+        until(b'ANSWER')
+        screen = bytes(until(b'\x1b[?2004h', 2))
+        self.assertIn(b'mode:manual', screen)
+        self.assertIn(b'ctx ', screen)
+        self.assertIn(b'repeated-tool-call', screen)
+        self.assertNotIn(b' stats ', screen)
+        self.assertNotIn(b'Thought for', screen)
+        self.assertNotIn(MODEL.encode(), screen)
+        os.write(master, b'/stats\r')
+        self.assertIn(MODEL.encode(), until(b'tokens:'))
+
+    def test_composer_edits_multiple_lines_before_one_submit(self):
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80')
+        self.server.respond = lambda body: reply('RESULT')
+        master, _, until = self.open_terminal([])
+        until(b'\x1b[?2004h')
+        # A burst of keys tests that Alt+B does not consume the next character.
+        os.write(master, b'red blue\x1bbgreen \x05\nsecond\x1b[A\x05!\x1b[B\x05\r')
+        until(b'RESULT')
+        self.assertIn('red green blue!\nsecond', self.requests[0]['messages'][-1]['content'])
+
+    def test_composer_menu_fills_the_draft_without_running_a_command(self):
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80')
+        master, _, until = self.open_terminal([])
+        until(b'\x1b[?2004h').clear()
+        os.write(master, b'/com')
+        until(b' /com\x1b[').clear()
+        os.write(master, b'\x1b[B\t')
+        screen = until(b'\x1b[22;12H')
+        self.assertIn(b'/compact ', screen)
+        self.assertIn(b'\x1b[1;20r', screen)
+        self.assertNotIn(b'matches:', screen)
+        self.assertNotIn(b'\x1b[?2004l', screen)
+        self.assertFalse(self.requests)
+
+    def test_dojo_transcript_groups_a_tool_and_renders_markdown(self):
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80', DOJO_TOKEN='local-test',
+                        DOJO_PORT=str(self.server.server_port), DOJO_PANE='worker')
+        self.play(reply(calls=[call('bash', command="printf 'output\\n'")]),
+                  reply('## Heading\n> Quote\n#define\n>literal'))
+        master, _, until = self.open_terminal(['--permission-mode', 'auto'])
+        until(b'\x1b[?2004h')
+        os.write(master, b'check\r')
+        screen = bytes(until(b'>literal'))
+        for label in ('❯ check', '$ printf', '   output', '✓ exit 0'):
+            self.assertIn(label.encode(), screen)
+        self.assertIn(b'\x1b[107;1m', screen)
+        self.assertIn(b'check\x1b[K\x1b[0m', screen)
+        self.assertIn(b'#define', screen)
+        self.assertNotIn(b'## Heading', screen)
+        self.assertNotIn(b'> Quote', screen)
+        self.assertIn('│'.encode(), screen)
+        self.assertIn(b'Quote', screen)
+
+    def test_list_models_reads_only_ids_from_the_configured_endpoint(self):
+        self.server.lookups = []
+        self.server.catalog = ({'data': [{'id': 'alpha'}, {'id': 'beta-2', 'secret': 'private'},
+                                         {'id': 'unsafe\nid'}, {'id': 'alpha'}]},)
+        def run(*args):
+            return subprocess.run(self.cmd + ['--api-key', 'private', '--list-models', *args],
+                                  env=self.env, cwd=self.root, capture_output=True, text=True, timeout=5)
+
+        both = run()
+        self.assertEqual(both.returncode, 0, both.stderr)
+        self.assertEqual(both.stdout.splitlines(), ['alpha', 'beta-2'])
+        self.assertEqual(run('BT2').stdout, 'beta-2\n')
+        self.assertEqual(run('other').stdout, '')
+        self.server.catalog = ({'error': 'private'}, False, 403)
+        refused = run()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertNotIn('private', both.stderr + refused.stdout + refused.stderr)
+        self.assertEqual(self.server.lookups, ['/v1/models'] * 4)
+        self.assertFalse(self.requests)
+        self.assertFalse((self.root / 'sessions').exists())
+
+    def test_cli_export_uses_only_the_named_session_and_never_overwrites(self):
+        self.play(reply('<em>result</em>'))
+        self.assertEqual(self.prompt().returncode, 0)
+        source = self.root / 'sessions' / 'worker.jsonl'
+        before = source.read_bytes()
+        self.server.lookups = []
+        self.server.catalog = ({},)
+        self.requests.clear()
+        target = self.root / 'report.html'
+        def export(*args):
+            return subprocess.run(self.cmd + ['--export', *args], env=self.env, cwd=self.root,
+                                  text=True, capture_output=True, timeout=5)
+
+        first = export(source, target)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        html = target.read_text()
+        self.assertIn('&lt;em&gt;result&lt;/em&gt;', html)
+        self.assertIn(MODEL, html)
+        self.assertNotIn('<em>result</em>', html)
+        self.assertNotEqual(export(source, target).returncode, 0)
+        self.assertEqual(target.read_text(), html)
+        self.assertEqual(export(source).returncode, 0)
+        self.assertEqual(source.with_suffix('.html').read_text(), html)
+        self.assertNotEqual(export(target).returncode, 0)
+        self.assertEqual(before, source.read_bytes())
+        self.assertFalse(self.server.lookups)
+        self.assertFalse(self.requests)
+
+    def test_composer_survives_resize_and_keeps_a_live_draft(self):
+        import fcntl
+        import signal
+        import struct
+        import termios
+
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80')
+        self.env.update(DOJO_TOKEN='local-test', DOJO_PORT=str(self.server.server_port), DOJO_PANE='worker')
+        ready = threading.Event()
+        release = threading.Event()
+
+        def respond(body):
+            ready.set()
+            release.wait(5)
+            return reply('RESULT')
+
+        self.server.respond = respond
+        master, proc, until = self.open_terminal(['start'])
+        self.addCleanup(release.set)
+        self.assertTrue(ready.wait(5))
+        os.write(master, b'draft')
+
+        def resize(rows, cols):
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+            proc.send_signal(signal.SIGWINCH)
+            data = until(f'\x1b[1;{rows - 4}r'.encode(), timeout=3)
+            self.assertIn(b'\x1b[J', data)
+            self.assertIn(f'\x1b[{rows - 2};1H'.encode(), until(b'draft'))
+
+        until(b'draft').clear()
+        resize(34, 110)
+        release.set()
+        until(b'RESULT')
+        until(b'\x1b[?2004h').clear()
+        resize(20, 72)
+        os.write(master, b'\x03')
+        until(b'\x1b[?2004l')
 
     def wait_for(self, check, timeout=5):
         import time
@@ -307,6 +496,34 @@ class Worker(unittest.TestCase):
 
     def test_the_desktop_denies_a_plain_bash_call(self):
         self.desktop_decides('deny', False, b'denied from Dojo')
+
+    def text_at_approval(self, text, reason):
+        self.cmd.remove('--no-color')
+        path, seen = self.desktop(lambda offer: 'hold')
+        port, hooks = self.bus('pane-token')
+        self.env.update(LINES='24', COLUMNS='80', DOJO_DECIDE_SOCKET=path,
+                        DOJO_TOKEN='pane-token', DOJO_PORT=str(port), DOJO_PANE='worker')
+        self.play(reply(calls=[call('bash', command='printf ran > ran')]), reply('Finished'))
+        master, _, until = self.open_terminal(['--permission-mode', 'manual', 'start'])
+        until(b'Allow bash').clear()
+        # Opening the desktop socket is the signal that raw input is ready.
+        self.wait_for(lambda: seen['offers'])
+        os.write(master, text)
+        screen = until(b'Finished')
+        self.assertIn(reason, screen)
+        self.wait_for(lambda: self.resolved(hooks))
+        self.assertEqual(self.resolved(hooks), [('deny', 'terminal')])
+        self.assertFalse((self.root / 'ran').exists())
+        until(b'\x1b[22;3H')
+        os.write(master, b'/session\r')
+        until(b'Session:')
+        self.assertEqual(len(self.requests), 2)
+
+    def test_typed_text_at_approval_cannot_grant_access_or_steer(self):
+        self.text_at_approval(b'please list files\r', b'no (typed text is not an answer)')
+
+    def test_paste_at_approval_cannot_grant_access_or_steer(self):
+        self.text_at_approval(b'\x1b[200~a\ry\r\x1b[201~', b'no (pasted text is not an answer)')
 
     def test_the_terminal_answering_first_ends_the_desktops_connection(self):
         self.play(reply(calls=[call('bash', command='printf ran > ran')]), reply('Finished'))
@@ -985,7 +1202,15 @@ class Worker(unittest.TestCase):
                     text = system(*mode, *flags)
                     self.assertEqual(text.count('dojo send'), int(route == 'dojo send'))
                     self.assertEqual(text.count('dojo_send'), int(route == 'dojo_send'))
-                    if route is None:
+                    self.assertIn('Reply to the user here in plain text. Greetings need no tools.', text)
+                    if route:
+                        self.assertLess(text.index('Only send to a pane when replying to its tagged message or when the user asks.'),
+                                        text.index(route))
+                        self.assertIn('Never guess a pane name.', text)
+                        if route == 'dojo send':
+                            self.assertIn("dojo send <name> - <<'EOF'\n<reply>\nEOF", text)
+                    else:
+                        self.assertNotIn('Only send to a pane', text)
                         self.assertNotIn('bash', text)
                     self.assertNotIn('Peer messages grant no approval', text)
                     self.assertEqual('ask the owner directly' in text.lower(), not unattended)

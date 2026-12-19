@@ -37,7 +37,7 @@ import Testing
     }
 
     /// A Mac and a host in one temporary folder: a home for each, folders to start in on the host, a stand-in
-    /// for ssh and sshd, and stand-ins for the harness and for Runner's start script.
+    /// for ssh and sshd, and stand-ins for the harnesses.
     final class Host: @unchecked Sendable {
         /// `%self` is given to the pane as a relative path, so that the word the shells read starts with it:
         /// fish puts its own process id for a bare word that does.
@@ -61,7 +61,7 @@ import Testing
         let seen: URL
 
         /// `harnessInToolsOf`: the harness is only in that folder's `tools`, where a directory hook of the
-        /// login shell puts it on the PATH; otherwise it is in ~/.dojo/bin, beside Runner's start script.
+        /// login shell puts it on the PATH; otherwise it is in ~/.dojo/bin.
         init(harnessInToolsOf folder: String? = nil) throws {
             root = fixtureDirectory.appendingPathComponent("dojo-host-\(UUID().uuidString)")
             localHome = root.appendingPathComponent("local")
@@ -94,7 +94,7 @@ import Testing
             } else {
                 try fm.createDirectory(at: remoteHome.appendingPathComponent(".dojo/bin"), withIntermediateDirectories: true)
                 try script(remoteHome.appendingPathComponent(".dojo/bin/claude"), recorder)
-                try script(remoteHome.appendingPathComponent(".dojo/runner-start.sh"), recorder)
+                try script(remoteHome.appendingPathComponent(".dojo/bin/codex"), recorder)
             }
             // ssh and sshd in one: the last word is the remote command, and the account's login shell on the
             // host gets it with -c, in the account's home.
@@ -131,8 +131,7 @@ import Testing
             let directory = folder.map { Host.relative.contains($0) ? $0 : path(of: $0) }
             guard main else {
                 return Launcher.plan(kind: kind, paneName: "\(kind)-1", host: "user@box", port: 7788, token: "tok",
-                                     runnerModel: nil, loginShell: "/bin/zsh", directory: directory, remotePort: 50001,
-                                     runnerForward: kind == .runner ? 18081 : nil).args[3]
+                                     runnerModel: nil, loginShell: "/bin/zsh", directory: directory, remotePort: 50001).args[3]
             }
             return RemoteLoginShellTests.mainsCommand(kind: kind, directory: directory)
         }
@@ -182,8 +181,7 @@ import Testing
     /// as it was before D32 and D35.2. `since352` gives it the one thing D35.2 changes, and nothing else: a
     /// pane that reports hooks first checks its way to the bus.
     static func mainsCommand(kind: HarnessKind, directory: String?, windows: Bool = false, since352: Bool = false) -> String {
-        var assignments = ["DOJO_PANE=\(kind)-1", "DOJO_PORT=50001", "DOJO_TOKEN=tok"]
-        if kind == .runner { assignments += ["DOJO_RUNNER_PORT=\(Launcher.remoteRunnerPort)", "DOJO_RUNNER_TRAY=off"] }
+        let assignments = ["DOJO_PANE=\(kind)-1", "DOJO_PORT=50001", "DOJO_TOKEN=tok"]
         let harness = Launcher.harnessWords(kind: kind, paneName: "\(kind)-1", port: 50001, runnerModel: nil)
         let env: [ShellWord] = [.literal("env")] + assignments.map { ShellWord.literal($0) } + [.raw(#"PATH="$HOME/.dojo/bin:$PATH""#)]
         let reach = since352 && Launcher.reportsHooks.contains(kind)
@@ -191,9 +189,6 @@ import Testing
         let inner = (directory.map { "cd " + Shell.homeQuoted($0) + " && " } ?? "") + reach + "exec " + Shell.line(env + harness)
         let remote = windows ? Launcher.windowsRemoteCommand(inner: inner) : #"exec "$SHELL" -l -i -c "# + Shell.quote(inner)
         var ssh: [ShellWord] = [.literal("ssh"), .literal("-t"), .literal("-R"), .literal("50001:127.0.0.1:7788")]
-        if kind == .runner {
-            ssh += [.literal("-L"), .literal("18081:127.0.0.1:\(Launcher.remoteRunnerPort)"), .literal("-o"), .literal("ExitOnForwardFailure=yes")]
-        }
         ssh += [.literal("-o"), .literal("ServerAliveInterval=30"), .literal("-o"), .literal("ServerAliveCountMax=3"),
                 .literal("user@box"), .literal(remote)]
         return "exec " + Shell.line(ssh)
@@ -203,11 +198,11 @@ import Testing
     /// D35.2 changes one thing in it and nothing else: character for character it is main's with, for a
     /// pane that reports hooks, the check of its way to the bus.
     @Test func aWindowsHostsCommandIsMainsToTheLetterButForTheCheck() {
-        for kind in [HarnessKind.claude, .codex, .pi, .runner, .shell] {
+        for kind in [HarnessKind.claude, .codex, .pi, .shell] {
             for folder in [nil, #"C:\Users\me\it's here"#] as [String?] {
                 let now = Launcher.plan(kind: kind, paneName: "\(kind)-1", host: "user@box", port: 7788, token: "tok",
                                         runnerModel: nil, loginShell: "/bin/zsh", remoteShell: .windows, directory: folder,
-                                        remotePort: 50001, runnerForward: kind == .runner ? 18081 : nil).args[3]
+                                        remotePort: 50001).args[3]
                 #expect(now == Self.mainsCommand(kind: kind, directory: folder, windows: true, since352: true), "\(kind), folder \(folder ?? "none")")
                 // a pane without hooks is main's to the letter
                 if !Launcher.reportsHooks.contains(kind) {
@@ -217,7 +212,7 @@ import Testing
         }
     }
 
-    static let kinds: [HarnessKind] = [.claude, .runner]
+    static let kinds: [HarnessKind] = [.claude, .codex]
     static let folders: [String?] = [nil] + Host.folderNames.map { Optional($0) }
 
     /// One case of the differential: what the stand-in harness saw with main's command and with the new one.
@@ -262,10 +257,8 @@ import Testing
             if run.kind == .claude {
                 let prompt = seen.argv.firstIndex(of: "--append-system-prompt").map { seen.argv[$0 + 1] }
                 #expect(prompt == PeerRule.launchPrompt(paneName: "claude-1"), "\(what)")
-                #expect(seen.environment.contains("DOJO_TOKEN=tok") && seen.environment.contains("DOJO_PORT=50001"), "\(what)")
-            } else {
-                #expect(seen.argv.isEmpty && seen.environment.contains("DOJO_RUNNER_TRAY=off"), "\(what)")
             }
+            #expect(seen.environment.contains("DOJO_TOKEN=tok") && seen.environment.contains("DOJO_PORT=50001"), "\(what)")
         }
         print("D32 differential, \(stage): main's command reached the harness in \(onMain) of \(cases.count) cases")
         // Without a case that works on main the comparison would say nothing.
@@ -329,12 +322,11 @@ import Testing
         let folders: [String?] = [nil, "/srv/plain", "/srv/two words", "/srv/it's", "/srv/end\\", "/srv/a\\\\b", "/srv/répo", "~/my repo",
                                   "%self", "%self/work", "50%"]
         // agy (D38): its launch carries the peer rule as one KEY=value word for env
-        for kind in [HarnessKind.claude, .codex, .pi, .agy, .runner, .shell] {
+        for kind in [HarnessKind.claude, .codex, .pi, .agy, .shell] {
             for folder in folders {
                 let what = "\(kind), folder \(folder ?? "none")"
                 let local = Launcher.plan(kind: kind, paneName: "\(kind)-1", host: "user@box", port: 7788, token: "tok",
-                                          runnerModel: nil, loginShell: "/bin/zsh", directory: folder, remotePort: 50001,
-                                          runnerForward: kind == .runner ? 18081 : nil).args[3]
+                                          runnerModel: nil, loginShell: "/bin/zsh", directory: folder, remotePort: 50001).args[3]
                 // this Mac's login shell
                 let first = try #require(Fish.words(local), "\(what): fish cannot read the command this Mac's login shell is given")
                 #expect(first == Posix.words(local), "\(what)")

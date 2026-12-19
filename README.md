@@ -22,9 +22,12 @@
 </p>
 
 <p align="center">
-  <img src="packaging/readme/rollcall.png" alt="Six panes: two Claude Code, two Codex and a pi on a local model answer a roll call sent over the bus from the sixth, with Runner serving in the strip along the bottom" width="900">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="packaging/readme/window-dark.png">
+    <img src="packaging/readme/window.png" alt="Four terminals working on a report export. Claude is waiting for a decision, Codex and Deshi are running, and pi has finished the release notes." width="960">
+  </picture>
 </p>
-<p align="center"><sub>A roll call: one session asks five others to report over the bus, and they do; Runner serves the pi pane's model in the strip at the bottom.</sub></p>
+<p align="center"><sub>Dojo on Ubuntu with sample terminal output and usage figures. <a href="packaging/readme/window.png">Light</a> · <a href="packaging/readme/window-dark.png">Dark</a></sub></p>
 
 Claude Code, Codex, Antigravity and local models in one window, on your Mac or Ubuntu machine or over SSH,
 talking to each other on a bus that runs on that machine. One asks another for a
@@ -32,9 +35,11 @@ review, hears when it is done and reads the answer. Mark one as the coordinator
 and the others become its workers. You see every message land, and no message
 ever answers a prompt for you.
 
+Switch between **Panes**, **Runner** and **Bocka** in the sidebar. Under **Theme**, choose **Light**, **Dark** or **Match system** (the default). Switching views or themes keeps your terminals running. You type directly into each agent’s own command line.
+
 Use [Bocka](#bocka) to plan the work and [Deshi](#deshi) to work on an item with a local model. Both are part of Dojo.
 
-- **Every agent in one window.** Claude Code, Codex, Google's Antigravity CLI, pi and Deshi side by side in real terminals, on this machine or on a Linux, Mac or Windows host over SSH. Press plus to add one; each pane also has a tab of its own for a close look.
+- **Every agent in one window.** Claude Code, Codex, Google's Antigravity CLI, pi and Deshi side by side in real terminals, on this machine or on a Linux, Mac or Windows host over SSH. Choose **New pane** to add one. Select its tab or the expand button in its header to focus it. **All** brings the grid back.
 - **They talk, you see it.** `dojo send codex-1 "review the diff"` lands in that terminal as typed input, tagged with who sent it. `dojo watch` tells a pane when another finishes, and `dojo read` shows another pane's screen.
 - **You stay in charge.** A message never answers a permission prompt and never sends the text you have half typed. The sender comes from the pane, never from the text, and what one pane reads of another has the keys and passwords it recognises taken out. These rules guard against a confused agent, not a hostile one: every pane runs as you, and a pane that asks before it acts can send work to one that does not ([the limits](docs/guide.md#safety-rules)).
 - **It tells you when you are needed.** Each pane shows whether it is working, idle or waiting on you. A prompt or a finished turn in a pane you cannot see raises a notification, and on a Mac counts on the Dock.
@@ -167,7 +172,7 @@ To test a source build, `make test-all` runs the four components and their inter
   <img src="packaging/readme/picker.png" alt="The New terminal sheet: Claude, Codex, pi, Antigravity and Deshi with host, folder and name, the Skip permission prompts box with what it does, and the Open button" width="540">
 </p>
 
-Press plus, pick Claude, Codex, pi, Antigravity or [Deshi](#deshi), and press Open. Fill in a host to run it on another machine, a folder to start in, or a name if `claude-1` is not it. A pane keeps its harness's own permission prompts unless you tick **Skip permission prompts**, and the picker remembers that per agent. For Pi and Deshi the sheet says which Runner the pane will use: set it up and start it in the [Runner tab](#local-runner-controller).
+Choose **New pane**, pick Claude, Codex, pi, Antigravity or [Deshi](#deshi), and press Open. Fill in a host to run it on another machine, a folder to start in, or a name if `claude-1` is not it. A pane keeps its harness's own permission prompts unless you tick **Skip permission prompts**, and the picker remembers that per agent. Set up the local model for Pi and Deshi in [Runner](#local-runner-controller).
 
 <a id="how-harnesses-talk"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> How they talk
@@ -181,10 +186,6 @@ dojo watch codex-1                 # one line comes here when codex-1 next goes 
 dojo read codex-1 60               # the last 60 lines of codex-1's screen
 ```
 
-<p align="center">
-  <img src="packaging/readme/window.png" alt="Three panes in one window: Claude Code coordinates, Codex reviews a function and Antigravity runs the tests; the review and the typed report land in the coordinator's pane as [from: name] lines" width="900">
-</p>
-
 Mark one pane as the coordinator (right-click its name) and the others become workers that read only the panes you allow. [Every operation, hook and rule](docs/guide.md#how-harnesses-talk).
 
 The strip below the tabs shows five-hour and weekly balances for all live metered panes. Scroll sideways to see more. Below 15% the amount is highlighted, and a known reset appears beside it. An empty window says **out**. A question mark means the pane did not show a readable figure. The usage balances in `dojo panes` and `dojo state` come from recognized Claude Code, Codex and agy status lines.
@@ -193,7 +194,7 @@ The strip below the tabs shows five-hour and weekly balances for all live metere
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Bocka keeps a shared plan
 
 <p align="center">
-  <img src="bocka/packaging/readme/window.png" alt="The Bocka window on an example plan: the views and projects on the left, the items of one project in the middle with an agent's claim and a hold, and on the right an item asking the owner where the new site should run, with the recommended answer first" width="900">
+  <img src="packaging/readme/plan.png" alt="Bocka in Dojo. The report exports project shows two claims and one hold. The selected item asks who can download reports and offers two answers." width="960">
 </p>
 
 You can see who claimed an item, what’s blocking it and which questions need your answer. The Bocka tab and the `bocka` command use the same plan. Each item lives in a small text file in a folder you choose.
@@ -242,7 +243,7 @@ To work on a Bocka item, select it, choose **Start Deshi** and confirm the local
 
 Deshi reads code, runs commands and edits files with a model you choose. It runs as a single Rust program and connects to [Xyntetik Runner](https://github.com/Joakimpalm-Zen/xyntetik-runner), vLLM or another OpenAI-compatible server. With Runner, it reports generation speed and prompt reuse. As a session grows, Deshi prunes stale tool output in batches so later turns can reuse the prompt cache.
 
-**Open a Deshi pane** with **+ → Deshi → Open**. Dojo connects it to the server of the role chosen for Deshi under **Runner → Manage**, or to a serving SSH Runner pane when no roles are configured. Over the bus, `dojo_send` sends a message and `dojo_delegate` hands an assignment to another pane and can wait for its report. Picking an Inkling 2 Mini model selects the four-tool profile (read, bash, edit and write) and leaves permissions alone.
+**Open a Deshi pane** with **+ → Deshi → Open**. Dojo connects it to the server of the role chosen for Deshi under **Runner → Manage**. Over the bus, `dojo_send` sends a message and `dojo_delegate` hands an assignment to another pane and can wait for its report. Picking an Inkling 2 Mini model selects the four-tool profile (read, bash, edit and write) and leaves permissions alone.
 
 **Activity** in a local Deshi pane shows its linked Bocka item, model, permissions and latest turn. For a linked task it shows the status, claim, questions and evidence given in the original plan. A remote plan uses the local copy. Opening Activity makes no SSH connection. Choose **Refresh** to update the view. For a local Deshi shell command, **Review command** shows the command when a complete preview is available. **Allow once** applies to this request only. **Deny** refuses it. **Use terminal** leaves the prompt waiting for your keys. The terminal stays available throughout and handles all other prompts.
 
@@ -275,11 +276,26 @@ deshi doctor                                           # checks the server and i
 <a id="local-runner-controller"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Local models with Runner
 
-Runner on this computer starts from the **Runner** tab, through the controller, never from the plus sign: that only opens terminals. Pi and Deshi share the one model set up for Primary, unless you give one of them Helper.
+Open **Runner** in the sidebar to see which model is running and how much memory is free. Pi and Deshi share the Primary model unless you assign one of them to Helper. **New pane** opens terminals.
 
-The **Runner** tab shows the local supervisor, its instances and any servers you attached for monitoring. Opening the tab or pressing **Refresh** checks status once. Neither action starts a supervisor or loads a model. From a terminal, use `dojo runner status --if-running` for the same check. Add `--json` for scripts.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="packaging/readme/runner-dark.png">
+    <img src="packaging/readme/runner.png" alt="Runner shows free RAM, VRAM and disk space. The selected model fits at 65,536 tokens, with an estimated 3 GiB of RAM and 20 GiB of VRAM." width="960">
+  </picture>
+</p>
+<p align="center"><sub>Sample models and simulated readings. The solid segments show current use. The dashed outlines show what the selected model would need.</sub></p>
 
-**Start Primary** loads the model set up for Primary, or says that it is serving. The first time, with no role set up, it restores the model and context the previous local picker remembered when Runner has that model cached, as **Manage** does. With still no Primary it says how to set one up: under **Manage**, choose **List cached models** or **New profile**, then **Use for Primary**. A Pi or Deshi pane opened before that says the same and starts nothing.
+Opening **Runner** or pressing **Refresh** checks the machine without starting a supervisor or loading a model. If the supervisor is running, the view follows its readings. On Apple silicon, look for unified memory. To check the supervisor from a terminal, run `dojo runner status --if-running`. Add `--json` for scripts.
+
+1. Choose **List models** to see local files and saved profiles. This can start the controller. **Check fits** checks the list at Auto, one model at a time.
+2. Select a model and a **Context** size. **Auto** checks presets from 262,144 down to 4,096 tokens, including the trained limit when it falls below the top preset. It chooses the largest tested size that fits and checks again at startup. Choose a fixed token count for a manual size.
+3. Review the estimated load and **Fit details**. A selection runs a fit check. It leaves the running model and saved settings alone. The disk figure shows the size of the model on disk.
+4. Choose **Save as Primary** to use the checked settings for new panes. **Start Primary** loads the model. Existing panes keep their connection until you reconnect them.
+
+Open **Advanced controls** for profiles, roles, downloads and server management.
+
+On first use, **Start Primary** and **Manage** can restore the model and context from the previous local picker if the model is still cached. If Primary is unset, choose **Manage**, then **List cached models** or **New profile**, and **Use for Primary**.
 
 Choose **Manage** to connect to the supervisor or start it. Assign a saved profile or an attached endpoint to Primary or Helper. Choose which role Pi and Deshi use for new panes. **Start** loads the role's model if needed. For a managed server, you can pause when idle, resume, stop or restart it. **Update controls** shows current progress and any panes a pause is waiting for. **Refresh** returns to the status view. Attached servers stay under their original owner's control.
 
@@ -297,7 +313,9 @@ The controller is bundled with Dojo. The inference engine and model files are se
 
 Choose **Live readings** under **Manage** to see current requests, memory use, CPU load and GPU readings when available. The coloured part of a memory bar shows the server's share. The darker grey part shows other use. On Apple silicon, Dojo estimates available memory from free and inactive pages. A fit check shows a separate estimate of the memory a profile would need. Missing readings stay blank or say why they are unavailable. Stale readings show their age when known. Leaving the view stops the live feed.
 
-While connected to the local supervisor, a compact status row at the bottom of the window tracks the local Runner of the focused pane, or the Primary role when the focused view uses none. It shows the role and model, condition, live memory bar, last decode rate with a bounded trend across recent turns, prompt reuse, busy slots and a managed-only **Yield GPU** or **Resume** button. Narrow windows drop trailing figures from right to left while keeping the role, condition and action; hiding or minimizing the window stops the status feed.
+While connected to the local supervisor, the **Runner** sidebar badge shows **Running** even when the model is idle. It counts all serving local Runners managed by Dojo, including those outside the focused pane. An idle model can still hold GPU memory. **Yield GPU** pauses the selected Runner. Check the tab for any others still running.
+
+A compact status row at the bottom of the window tracks the local Runner of the focused pane, or the Primary role when the focused view uses none. It shows the role and model, condition, live memory bar, last decode rate with a bounded trend across recent turns, prompt reuse, busy slots and a managed-only **Yield GPU** or **Resume** button. Narrow windows drop trailing figures from right to left while keeping the role, condition and action; hiding or minimizing the window stops the status feed.
 
 Choose **Loaded settings** beside a managed server to compare the settings requested at launch with what Runner reports. Differences appear first. Editing the saved profile does not change this view. The first request for device and model details may cause Runner to hash the model in the background. A reported digest alone does not verify its source.
 
@@ -366,7 +384,7 @@ Once you configure roles, opening a local Pi or Deshi pane connects it to the se
 
 While a managed server is paused, messages to its panes wait in Dojo. If the pause begins after a paste, Dojo also waits to press Enter. Delivery resumes when the same server accepts requests at the pane's address. If the server moves, reconnect the session first. A lost status connection holds messages until Dojo can check the server again. Attached servers and SSH panes keep their existing delivery behavior.
 
-With no role set up, a local Pi or Deshi pane uses a Runner pane on an SSH host when one serves, and otherwise says how to set up Primary. Dojo no longer uses port 8080 on this computer. Panes on SSH hosts always use the Runner on that host.
+Without a configured role or local override, Dojo shows how to set up Primary. A remote agent uses the model server already running on its host.
 
 ### Checking a local model
 
@@ -381,10 +399,6 @@ Use `dojo runner pause coding --no-wait` to block new role connections, wait for
 Status shows whether memory release could be measured. Use `dojo runner resume coding` to reload the profile. The controller tries the previous port first. If that port is in use, check the new address before reconnecting. A failed reload leaves the instance paused. If Runner reports insufficient memory, resume stops before loading. Use `dojo runner resume coding --force` to override that memory check. An incomplete estimate does not block a reload.
 
 A normal stop waits for work in progress. To attach an existing local server, use `dojo runner endpoint add URL --name NAME`. The local supervisor keeps its files in `~/.dojo/runner-control`.
-
-### Runner on SSH hosts
-
-A model too big for this computer can run on a host where it fits. In the Runner tab, under **Runner on SSH hosts**, type the host and choose **Open Runner pane**. The pane runs Dojo's start script on that host, which picks a model that fits there and serves it on the host's port 18080. The pane's connection brings that port here, and its strip at the bottom of the window shows the model and its log. A Pi pane on that host uses it. Closing the strip stops it. The host needs the [setup for remote panes](docs/guide.md#remote-panes). A Runner pane for this computer is not offered, and one saved by an earlier Dojo is not reopened.
 
 <a id="details-and-limits"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Details and limits

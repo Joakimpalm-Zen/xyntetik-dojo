@@ -6,6 +6,13 @@ public struct RunnerStatusLine: Equatable, Sendable {
         case ready, active, warning, muted
     }
 
+    /// All local instances on the controller's watch, independent of the focused role.
+    public struct Badge: Equatable, Sendable {
+        public let label: String
+        public let tone: Tone
+        public let detail: String
+    }
+
     public struct Part: Equatable, Sendable {
         public let text: String
         public let detail: String
@@ -397,6 +404,33 @@ struct RunnerStatusState: RunnerWatch, Sendable {
             let dropIDs = Set(ordered.prefix(matching.count - Self.maxTurnsPerTarget).map { $0.turn.request_id })
             turns.removeAll { $0.targetKey == targetKey && dropIDs.contains($0.turn.request_id) }
         }
+    }
+
+    /// An idle server still holds its model. Only the instance events tell us
+    /// when a pause has finished. Endpoints and the supervisor itself don't count.
+    var badge: RunnerStatusLine.Badge? {
+        guard initialized else { return nil }
+        let running = instances.count { $0.state == "serving" }
+        if running > 0 {
+            return .init(label: running == 1 ? "Running" : "\(running) running", tone: .ready,
+                         detail: "A local Runner can hold GPU memory even while idle. Use Yield GPU in the status bar to pause the selected Runner.")
+        }
+        let states = Set(instances.map(\.state))
+        for phase in ["loading", "starting", "draining", "stopping", "unloaded"] where states.contains(phase) {
+            let note = phase == "unloaded" ? "The local server is running with its model unloaded."
+                : "A local Runner is \(phase)."
+            return .init(label: phase.capitalized, tone: .active, detail: note)
+        }
+        if !states.isSubset(of: ["stopped", "failed"]) {
+            return .init(label: "Unknown", tone: .warning, detail: "Check local instances in the Runner tab.")
+        }
+        if states.contains("failed") {
+            return .init(label: "Failed", tone: .warning, detail: "A local Runner failed. Open the Runner tab for details.")
+        }
+        if instances.contains(where: { $0.pause != nil }) {
+            return .init(label: "Paused", tone: .muted, detail: "Local Runners are stopped. Use Resume to reload a paused model.")
+        }
+        return .init(label: "Stopped", tone: .muted, detail: "No local Runner managed by Dojo is running.")
     }
 
     func line(focus: RunnerRoles.Target?, at now: Date, busyInstances: Set<String> = []) -> RunnerStatusLine? {

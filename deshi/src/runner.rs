@@ -413,6 +413,42 @@ impl RunnerClient {
         &self.base_url
     }
 
+    async fn models_response(&self) -> reqwest::Result<reqwest::Response> {
+        self.client
+            .get(format!("{}/models", self.base_url))
+            .bearer_auth(&self.api_key)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+    }
+
+    /// The listing is a single catalog read, without probing capabilities or
+    /// context. Keep response bodies and URLs out of error messages.
+    pub async fn list_models(&self, search: &str) -> Result<Vec<String>> {
+        let response = self.models_response().await
+            .map_err(|_| anyhow!("Could not reach the model catalog"))?;
+        if !response.status().is_success() {
+            return Err(anyhow!("GET /v1/models failed ({})", response.status()));
+        }
+        let catalog: Value = response.json().await
+            .map_err(|_| anyhow!("Invalid JSON from /v1/models"))?;
+        let data = catalog["data"].as_array().context("Missing data array in /v1/models")?;
+        let query = search.trim().to_lowercase();
+        let mut ids = Vec::new();
+        for entry in data {
+            let Some(id) = entry["id"].as_str() else { continue };
+            if id.trim().is_empty() || id.chars().any(char::is_control) { continue; }
+            let name = id.to_lowercase();
+            let mut chars = name.chars();
+            if query.chars().all(|wanted| chars.any(|c| c == wanted)) {
+                ids.push(id.to_owned());
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
+
     /// Probes `/v1/capabilities`, `/v1/models`, and (if needed) `/props` for context limits.
     pub async fn discover(&self) -> Result<ServerInfo> {
         let mut info = ServerInfo::default();
@@ -437,13 +473,7 @@ impl RunnerClient {
         }
 
         let models_url = format!("{}/models", self.base_url);
-        let resp = self
-            .client
-            .get(&models_url)
-            .bearer_auth(&self.api_key)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await
+        let resp = self.models_response().await
             .with_context(|| format!("Failed to reach local model server at {models_url}"))?;
 
         if !resp.status().is_success() {

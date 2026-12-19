@@ -349,15 +349,17 @@ import Testing
         #expect(tab.looking && tab.rows.map(\.text) == ["Asking the Runner control program."])
         await Self.wait { !tab.looking }
         #expect(tab.rows.map(\.text) == ["No Runner supervisor runs, so nothing is managed here.", "This status check started and changed nothing."])
-        #expect(calls() == ["status --if-running --json"] && drawn == 2)
+        // With no supervisor, the memory is read once by the program itself, which starts nothing either.
+        await Self.wait { calls().count >= 2 && drawn >= 3 }
+        #expect(calls() == ["status --if-running --json", "machine --json"] && drawn == 3)
 
         // While a look is under way, another is not started. Giving it up ends the program, and the tab can look again.
         try Data().write(to: beside("slow"))
         tab.look()
         tab.look()
-        await Self.wait { calls().count >= 2 }
+        await Self.wait { calls().count >= 3 }
         try await Task.sleep(nanoseconds: 300_000_000)
-        #expect(tab.looking && calls().count == 2)
+        #expect(tab.looking && calls().count == 3)
         let began = Date()
         tab.giveUp()
         await Self.wait { !tab.looking }
@@ -373,7 +375,7 @@ import Testing
         await Self.wait(2) { !tab.looking && tab.rows.first?.warns == true }
         #expect(tab.rows.first?.text.contains("is a link or no regular file, so it is not run") == true)
         try await Task.sleep(nanoseconds: 300_000_000)
-        #expect(calls().count == 2 && !FileManager.default.fileExists(atPath: elsewhere.path + ".calls"))
+        #expect(calls().count == 3 && !FileManager.default.fileExists(atPath: elsewhere.path + ".calls"))
         // And one that is gone is said to be gone.
         try FileManager.default.removeItem(at: helper)
         tab.look()

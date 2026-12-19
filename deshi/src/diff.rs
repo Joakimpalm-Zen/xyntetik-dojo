@@ -216,12 +216,7 @@ pub fn collect_turn_changes(session: &SessionStore) -> Vec<TurnChanges> {
 }
 
 fn preview_turn_prompt(raw: &str, max_chars: usize) -> String {
-    let mut text = raw.trim();
-    if let Some(rest) = text.strip_prefix("<env>") {
-        if let Some(end) = rest.find("</env>") {
-            text = rest[end + "</env>".len()..].trim();
-        }
-    }
+    let text = crate::session::prompt_body(raw);
     let mut collapsed = String::new();
     let mut prev_ws = false;
     for ch in text.chars() {

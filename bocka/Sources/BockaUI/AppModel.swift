@@ -693,7 +693,6 @@ public final class AppModel: ObservableObject {
         if Headless.isRequested { return .cancel }
         let alert = NSAlert()
         // In another app the question is the plan's own window, and light as the plan is.
-        if Headless.hosted { alert.window.appearance = NSAppearance(named: .aqua) }
         alert.messageText = question.ids.count == 1 ? "An edit is not saved" : "\(question.ids.count) edits are not saved"
         alert.informativeText = question.text
         alert.addButton(withTitle: "Review")

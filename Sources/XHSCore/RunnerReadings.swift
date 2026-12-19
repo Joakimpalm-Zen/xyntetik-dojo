@@ -112,7 +112,7 @@ struct RunnerReadings: Decodable, Sendable {
     }
 
     struct Server: Decodable, Sendable {
-        struct Condition: Decodable { let message: String }
+        struct Condition: Decodable { let message: String; var code: String? = nil }
         struct Slots: Decodable { let busy, total: Measure }
         struct File: Decodable { let in_memory: Measure; let size_bytes: Double; let storage: String? }
         struct Release: Decodable { let cause, message, measured_at: String }

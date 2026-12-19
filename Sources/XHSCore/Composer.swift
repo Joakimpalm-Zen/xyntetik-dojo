@@ -352,14 +352,36 @@ public enum Composer {
                     end += 1
                 }
             case .deshi:
-                guard at > 0, at + 3 == foot.count,
-                      isRuledLine(foot[at - 1].text), isRuledLine(foot[at + 1].text),
-                      foot[at + 2].text.hasPrefix("Deshi ·") || foot[at + 2].text.contains(" · ctx ")
+                let closing = foot.count - 2
+                guard at > 0, closing > at,
+                      isRuledLine(foot[at - 1].text), isRuledLine(foot[closing].text),
+                      foot[closing + 1].text.hasPrefix("Deshi ·") || foot[closing + 1].text.contains(" · ctx ")
                 else { return nil }
+                // Only an empty single row is ready for delivery. After pasting,
+                // require the entire draft, including each wrapped continuation.
                 if afterPaste, let pasted {
-                    guard sameText(first.replacingOccurrences(of: "↵", with: "\n"), pasted) else { return nil }
+                    let visible = rows(to: closing)
+                    if first.hasPrefix("[paste ") {
+                        // Only a bracketed bus paste into an empty editor can
+                        // produce this summary. A matching suffix alone is unsafe.
+                        let bytes = Data(pasted.utf8)
+                        guard pasted.hasPrefix("[from: "), before?.composer.isEmpty == true,
+                              first == "[paste \(bytes.count) \(BusRecord.hash(bytes).prefix(20))]",
+                              cursorLine == nil || cursorLine == closing - 1 + dropped
+                        else { return nil }
+                        let tail = visible.dropFirst().joined().unicodeScalars.filter { !$0.properties.isWhitespace }
+                        let body = pasted.unicodeScalars.filter { !$0.properties.isWhitespace }
+                        guard !tail.isEmpty, body.suffix(tail.count).elementsEqual(tail) else { return nil }
+                        headHidden = true
+                    } else {
+                        guard sameText(visible.joined(separator: " "), pasted)
+                            || (closing == at + 1 && sameText(first.replacingOccurrences(of: "↵", with: "\n"), pasted))
+                        else { return nil }
+                    }
+                } else if closing != at + 1 {
+                    return nil
                 }
-                (end, block) = (at + 2, at + 1)
+                (end, block) = (closing + 1, closing)
             case .pi, .runner, .shell:
                 return nil
             }

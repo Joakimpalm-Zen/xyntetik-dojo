@@ -1,3 +1,7 @@
+mod menu;
+use menu::Menu;
+mod layout;
+use layout::{Layout, Window};
 use crate::context::{format_at_mention, fuzzy_search_files};
 use crate::settings::{ComposerAction, Keybindings};
 use crate::ui::{Theme, stdin_is_tty, stdout_is_tty, terminal_columns, truncate_ansi};
@@ -46,6 +50,8 @@ pub enum ComposerEvent {
     CycleThinking,
     EditExternal(String),
     ToggleToolOutput,
+    /// Ctrl+T: show or hide the thinking text of later answers.
+    ToggleThinking,
     RecallQueued,
     Interrupted,
     Eof,
@@ -84,6 +90,15 @@ pub enum LiveEscapeAction {
     Home,
     End,
     Delete,
+    PageUp,
+    PageDown,
+    Undo,
+    WordLeft,
+    WordRight,
+    KillLeft,
+    KillRight,
+    YankPrevious,
+    Newline,
     PasteStart,
     PasteEnd,
     Ignore,
@@ -102,6 +117,15 @@ pub fn classify_escape_sequence(seq: &[u8]) -> LiveEscapeAction {
         b"[H" | b"OH" | b"[1~" => LiveEscapeAction::Home,
         b"[F" | b"OF" | b"[4~" => LiveEscapeAction::End,
         b"[3~" => LiveEscapeAction::Delete,
+        b"b" | b"[1;3D" | b"[1;5D" => LiveEscapeAction::WordLeft,
+        b"f" | b"[1;3C" | b"[1;5C" => LiveEscapeAction::WordRight,
+        b"\x7f" | b"\x08" => LiveEscapeAction::KillLeft,
+        b"d" | b"[3;3~" | b"[3;5~" => LiveEscapeAction::KillRight,
+        b"y" => LiveEscapeAction::YankPrevious,
+        b"[5~" | b"[5;5~" => LiveEscapeAction::PageUp,
+        b"[6~" | b"[6;5~" => LiveEscapeAction::PageDown,
+        b"[45;5u" | b"[27;5;45~" => LiveEscapeAction::Undo,
+        seq if is_shift_enter_sequence(seq) => LiveEscapeAction::Newline,
         b"[200~" => LiveEscapeAction::PasteStart,
         b"[201~" => LiveEscapeAction::PasteEnd,
         _ => LiveEscapeAction::Ignore,
@@ -134,6 +158,12 @@ pub struct LineBuffer {
     history: Vec<String>,
     history_idx: Option<usize>,
     draft_before_history: String,
+    kills: std::collections::VecDeque<Vec<char>>,
+    yanked: Option<(usize, usize)>, // ring index and insertion point
+    undo: std::collections::VecDeque<(Vec<char>, usize)>,
+    typing_at: Option<usize>,
+    pasting: bool,
+    pasted_into_empty: bool,
 }
 
 impl LineBuffer {
@@ -149,7 +179,51 @@ impl LineBuffer {
         self.chars.is_empty()
     }
 
+    // A paste is one edit. Bound both the number of edits and the total
+    // retained text, including when a large draft is loaded from an editor.
+    fn checkpoint(&mut self) {
+        self.pasted_into_empty = false;
+        self.typing_at = None;
+        self.yanked = None;
+        const MAX_CHARS: usize = 64 * 1024;
+        if self.chars.len() > MAX_CHARS {
+            self.undo.clear();
+            return;
+        }
+        let mut size = self.chars.len() + self.undo.iter().map(|(text, _)| text.len()).sum::<usize>();
+        while size > MAX_CHARS || self.undo.len() >= 40 {
+            size -= self.undo.pop_front().unwrap().0.len();
+        }
+        self.undo.push_back((self.chars.clone(), self.cursor));
+    }
+
+    fn undo(&mut self) {
+        self.pasted_into_empty = false;
+        if let Some((text, cursor)) = self.undo.pop_back() {
+            self.chars = text;
+            self.cursor = cursor;
+            self.history_idx = None;
+            self.yanked = None;
+            self.typing_at = None;
+        }
+    }
+
+    fn start_paste(&mut self) {
+        self.checkpoint();
+        self.pasted_into_empty = self.is_empty();
+        self.pasting = true;
+    }
+
+    fn reset_edits(&mut self) {
+        self.yanked = None;
+        self.undo.clear();
+        self.pasting = false;
+        self.pasted_into_empty = false;
+        self.typing_at = None;
+    }
+
     pub fn clear(&mut self) {
+        self.reset_edits();
         self.chars.clear();
         self.cursor = 0;
         self.history_idx = None;
@@ -157,6 +231,7 @@ impl LineBuffer {
     }
 
     pub fn set_text(&mut self, text: &str) {
+        self.reset_edits();
         self.chars = text.chars().collect();
         self.cursor = self.chars.len();
         self.history_idx = None;
@@ -177,13 +252,21 @@ impl LineBuffer {
     }
 
     pub fn insert(&mut self, ch: char) {
+        if !self.pasting {
+            if self.typing_at != Some(self.cursor) || ch.is_whitespace() {
+                self.checkpoint();
+            }
+            self.typing_at = Some(self.cursor + 1);
+        }
         self.history_idx = None;
         self.chars.insert(self.cursor, ch);
         self.cursor += 1;
     }
 
     pub fn backspace(&mut self) {
+        self.yanked = None;
         if self.cursor > 0 {
+            self.checkpoint();
             self.history_idx = None;
             self.cursor -= 1;
             self.chars.remove(self.cursor);
@@ -191,64 +274,152 @@ impl LineBuffer {
     }
 
     pub fn delete(&mut self) {
+        self.yanked = None;
         if self.cursor < self.chars.len() {
+            self.checkpoint();
             self.history_idx = None;
             self.chars.remove(self.cursor);
         }
     }
 
     pub fn move_left(&mut self) {
+        self.typing_at = None;
+        self.yanked = None;
         if self.cursor > 0 {
             self.cursor -= 1;
         }
     }
 
     pub fn move_right(&mut self) {
+        self.typing_at = None;
+        self.yanked = None;
         if self.cursor < self.chars.len() {
             self.cursor += 1;
         }
     }
 
+    fn line_start(&self, pos: usize) -> usize {
+        self.chars[..pos].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1)
+    }
+
+    fn line_end(&self, pos: usize) -> usize {
+        pos + self.chars[pos..].iter().take_while(|&&c| c != '\n').count()
+    }
+
     pub fn move_home(&mut self) {
-        self.cursor = 0;
+        self.typing_at = None;
+        self.yanked = None;
+        self.cursor = self.line_start(self.cursor);
     }
 
     pub fn move_end(&mut self) {
-        self.cursor = self.chars.len();
+        self.typing_at = None;
+        self.yanked = None;
+        self.cursor = self.line_end(self.cursor);
+    }
+
+    fn vertical(&mut self, up: bool) {
+        let layout = Layout::new(self, terminal_size().1.saturating_sub(4));
+        if let Some(position) = layout.adjacent(self, up) {
+            self.cursor = position;
+        } else if up {
+            self.history_prev();
+        } else {
+            self.history_next();
+        }
+    }
+
+    fn word_edge(&self, backwards: bool) -> usize {
+        let mut i = self.cursor;
+        let mut punctuation = None;
+        while let Some(c) = if backwards { self.chars[..i].last() } else { self.chars.get(i) } {
+            if c.is_whitespace() {
+                if punctuation.is_some() { break; }
+            } else {
+                let punct = c.is_ascii_punctuation() && *c != '_';
+                if *punctuation.get_or_insert(punct) != punct { break; }
+            }
+            if backwards { i -= 1; } else { i += 1; }
+        }
+        i
+    }
+
+    fn kill(&mut self, edge: usize) {
+        if edge == self.cursor { return; }
+        self.checkpoint();
+        let start = edge.min(self.cursor);
+        let removed = self.chars.drain(start..edge.max(self.cursor));
+        if removed.len() <= 64 * 1024 {
+            self.kills.push_front(removed.collect());
+            self.kills.truncate(20);
+        } else {
+            self.kills.clear();
+        }
+        self.yanked = None;
+        self.history_idx = None;
+        self.cursor = start;
     }
 
     pub fn kill_to_start(&mut self) {
-        if self.cursor > 0 {
-            self.history_idx = None;
-            self.chars.drain(..self.cursor);
-            self.cursor = 0;
-        }
+        let start = self.line_start(self.cursor);
+        self.kill(if start == self.cursor { start.saturating_sub(1) } else { start });
     }
 
     pub fn kill_to_end(&mut self) {
-        if self.cursor < self.chars.len() {
-            self.history_idx = None;
-            self.chars.truncate(self.cursor);
-        }
+        let end = self.line_end(self.cursor);
+        self.kill(if end == self.cursor { (end + 1).min(self.chars.len()) } else { end });
     }
 
     pub fn kill_prev_word(&mut self) {
-        if self.cursor == 0 {
-            return;
-        }
+        self.kill(self.word_edge(true));
+    }
+
+    fn yank(&mut self, rotate: bool) {
+        if self.kills.is_empty() { return; }
+        let (index, start) = if rotate {
+            let Some((last, start)) = self.yanked else { return };
+            ((last + 1) % self.kills.len(), start)
+        } else {
+            (0, self.cursor)
+        };
+        self.checkpoint();
+        let text = &self.kills[index];
+        self.chars.splice(start..self.cursor, text.iter().copied());
+        self.cursor = start + text.len();
         self.history_idx = None;
-        let mut idx = self.cursor;
-        while idx > 0 && self.chars[idx - 1].is_whitespace() {
-            idx -= 1;
+        self.yanked = Some((index, start));
+    }
+
+    fn edit(&mut self, action: LiveEscapeAction) {
+        use LiveEscapeAction::*;
+        self.typing_at = None;
+        if action != YankPrevious { self.yanked = None; }
+        match action {
+            Left => self.move_left(),
+            Right => self.move_right(),
+            Home => self.move_home(),
+            End => self.move_end(),
+            Delete => self.delete(),
+            WordLeft | WordRight => self.cursor = self.word_edge(action == WordLeft),
+            KillLeft | KillRight => self.kill(self.word_edge(action == KillLeft)),
+            YankPrevious => self.yank(true),
+            HistoryPrev | HistoryNext => self.vertical(action == HistoryPrev),
+            PageUp | PageDown => {
+                let (rows, cols) = terminal_size();
+                let page = (rows / 3).clamp(1, 10);
+                let layout = Layout::new(self, cols.saturating_sub(4));
+                if let Some(pos) = layout.offset(self, action == PageUp, page) {
+                    self.cursor = pos;
+                }
+            }
+            Undo => self.undo(),
+            Newline => self.insert('\n'),
+            _ => {}
         }
-        while idx > 0 && !self.chars[idx - 1].is_whitespace() {
-            idx -= 1;
-        }
-        self.chars.drain(idx..self.cursor);
-        self.cursor = idx;
     }
 
     pub fn history_prev(&mut self) {
+        self.yanked = None;
         if self.history.is_empty() {
             return;
         }
@@ -260,18 +431,22 @@ impl LineBuffer {
             Some(0) => 0,
             Some(i) => i - 1,
         };
+        self.reset_edits();
         self.history_idx = Some(next);
         self.chars = self.history[next].chars().collect();
         self.cursor = self.chars.len();
     }
 
     pub fn history_next(&mut self) {
+        self.yanked = None;
         let Some(idx) = self.history_idx else {
             return;
         };
+        self.reset_edits();
         if idx + 1 < self.history.len() {
             let next = idx + 1;
-            self.history_idx = Some(next);
+            self.reset_edits();
+        self.history_idx = Some(next);
             self.chars = self.history[next].chars().collect();
         } else {
             self.history_idx = None;
@@ -280,27 +455,6 @@ impl LineBuffer {
                 .collect();
         }
         self.cursor = self.chars.len();
-    }
-
-    /// Returns `(visible_text, cursor_column_offset)` fitting inside `max_width` columns
-    /// with horizontal scrolling when input exceeds one row. Newlines display as `↵`.
-    pub fn visible_slice(&self, max_width: usize) -> (String, usize) {
-        let max_w = max_width.max(4);
-        let display: Vec<char> = self
-            .chars
-            .iter()
-            .map(|&c| if c == '\n' || c == '\r' { '↵' } else { c })
-            .collect();
-        let len = display.len();
-        let start = if self.cursor >= max_w {
-            self.cursor + 1 - max_w
-        } else {
-            0
-        };
-        let end = (start + max_w).min(len);
-        let text: String = display[start..end].iter().collect();
-        let col = self.cursor.saturating_sub(start);
-        (text, col)
     }
 
     /// Completes the token ending at `self.cursor`:
@@ -320,7 +474,8 @@ impl LineBuffer {
 
         if let Some(query_raw) = token.strip_prefix('@') {
             let query = query_raw.trim_matches('"');
-            let matches = fuzzy_search_files(cwd, query, 12);
+            let mut matches = fuzzy_search_files(cwd, query, 12);
+            matches.retain(|name| !name.chars().any(char::is_control));
             if matches.is_empty() {
                 return Vec::new();
             }
@@ -357,6 +512,7 @@ impl LineBuffer {
     }
 
     fn replace_span(&mut self, start: usize, end: usize, replacement: &str) {
+        self.checkpoint();
         let rep_chars: Vec<char> = replacement.chars().collect();
         let new_cursor = start + rep_chars.len();
         self.chars.splice(start..end, rep_chars);
@@ -406,7 +562,7 @@ pub fn complete_fs_path(cwd: &Path, token: &str) -> Vec<String> {
     let mut out = Vec::new();
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == ".git" {
+        if name == ".git" || name.chars().any(char::is_control) {
             continue;
         }
         if file_prefix.is_empty() && name.starts_with('.') {
@@ -559,19 +715,156 @@ fn open_in_editor_in(editor_cmd: &str, initial_text: &str, temp_dir: &Path) -> R
     Ok(edited.trim_end_matches(&['\r', '\n'][..]).to_string())
 }
 
-/// Manages a pinned 4-row Claude-style composer + statusline dock at the bottom of the
-/// terminal while all chat output scrolls above it via DECSTBM (`\x1b[1;<H-4>r`).
-/// Native terminal scrollback and `dojo read` stay intact (no alternate screen).
-pub struct PinnedComposer {
+/// The same layout paints the idle prompt and the live draft during a turn.
+#[derive(Clone)]
+struct Dock {
     theme: Theme,
-    enabled: bool,
     rows: usize,
     cols: usize,
     statusline: String,
     task_lines: Vec<String>,
+    extra_rows: usize,
+    menu_rows: usize,
+}
+
+/// Keep native scrollback above the input field without using an alternate screen.
+pub struct PinnedComposer {
+    enabled: bool,
+    dock: Dock,
     buffer: LineBuffer,
     keybindings: Keybindings,
+    commands: Vec<(String, String)>,
+    menu: Menu,
     cwd: PathBuf,
+}
+
+impl Dock {
+    fn dock_top_row(&self) -> usize {
+        self.rows.saturating_sub(3 + self.extra_rows)
+    }
+
+    fn input_row(&self) -> usize {
+        self.dock_top_row() + 1
+    }
+
+    fn dock_bottom_row(&self) -> usize {
+        self.rows.saturating_sub(1 + self.menu_rows)
+    }
+
+    fn status_row(&self) -> usize {
+        self.rows
+    }
+
+    fn task_panel_rows(&self) -> usize {
+        if self.rows < 12 {
+            0
+        } else {
+            self.task_lines.len().min(4)
+        }
+    }
+
+    fn scroll_bottom(&self) -> usize {
+        self.rows
+            .saturating_sub(4 + self.extra_rows + self.task_panel_rows())
+            .max(1)
+    }
+
+    /// Reflow can move the old dock anywhere below the chat cursor. Clear from
+    /// that cursor, then scroll just enough to reserve the new rows. IND keeps
+    /// the column intact even in the middle of a streamed line.
+    fn reserve(&self) {
+        print!("\x1b7\x1b[r\x1b8\x1b[J");
+        if self.rows >= 8 {
+            let room = 4 + self.extra_rows + self.task_panel_rows();
+            print!("{}\x1b[{room}A\x1b7\x1b[1;{}r\x1b8", "\x1bD".repeat(room), self.scroll_bottom());
+        }
+        let _ = io::stdout().flush();
+    }
+
+    fn window(&self, buffer: &LineBuffer) -> Window {
+        let limit = (self.rows / 3).clamp(1, 10);
+        let width = self.cols.saturating_sub(4);
+        let mut window = Layout::new(buffer, width).window(buffer, limit);
+        // Keep enough of a long bus paste visible for Dojo to check the
+        // complete draft before pressing Enter. Never mark a partial paste.
+        if window.clipped && limit >= 2 && buffer.pasted_into_empty && !buffer.pasting
+            && buffer.cursor == buffer.chars.len() && buffer.chars.starts_with(&['[', 'f', 'r', 'o', 'm', ':', ' '])
+        {
+            let text = buffer.text();
+            let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+            let hex: String = digest.as_ref()[..10].iter().map(|b| format!("{b:02x}")).collect();
+            let marker = format!("[paste {} {hex}]", text.len());
+            if marker.len() <= width {
+                window.lines[0] = marker;
+                window.clipped = false;
+            }
+        }
+        window
+    }
+
+    fn draw_lines(&self, window: &Window, continuation: bool) {
+        let prefix = self.theme.blue(if continuation || window.clipped { "…" } else { "❯" });
+        for (i, text) in window.lines.iter().enumerate() {
+            let mark = if i == 0 { prefix.as_str() } else { " " };
+            print!("\x1b[{};1H\x1b[2K{mark} {text}", self.input_row() + i);
+        }
+    }
+
+    /// Draws the bottom dock (top rule, input, bottom rule, statusline) while
+    /// preserving the chat viewport cursor position via DECSC/DECRC (`\x1b7` / `\x1b8`).
+    fn draw(&self, buffer: &LineBuffer, busy: bool) {
+        if self.rows < 8 {
+            return;
+        }
+        let w = self.cols.saturating_sub(1);
+        let rule = self.theme.dim(&"─".repeat(w));
+        let fitted_status = truncate_ansi(&self.statusline, w);
+        let input_preview = if busy && buffer.is_empty() {
+            format!(
+                "{} {}",
+                self.theme.magenta("●"),
+                self.theme.dim("working… (Ctrl+C to cancel)")
+            )
+        } else {
+            let vis = self.window(buffer).lines.remove(0);
+            format!("{} {vis}", self.theme.blue("❯"))
+        };
+        let panel_rows = self.task_panel_rows();
+        let panel_start = self.dock_top_row().saturating_sub(panel_rows);
+        print!("\x1b7");
+        for (i, line) in self.task_lines.iter().take(panel_rows).enumerate() {
+            let row = panel_start + i;
+            let fitted = truncate_ansi(line, w);
+            print!("\x1b[{row};1H\x1b[2K{fitted}");
+        }
+        print!(
+            "\x1b[{};1H\x1b[2K{}\
+             \x1b[{};1H\x1b[2K{}\
+             \x1b[{};1H\x1b[2K{}\
+             \x1b[{};1H\x1b[2K{}\
+             \x1b8",
+            self.dock_top_row(),
+            rule,
+            self.input_row(),
+            truncate_ansi(&input_preview, w),
+            self.dock_bottom_row(),
+            rule,
+            self.status_row(),
+            fitted_status,
+        );
+        let _ = io::stdout().flush();
+    }
+
+    fn resized(&mut self) -> bool {
+        #[cfg(unix)]
+        let resized = RESIZED.swap(false, Ordering::SeqCst);
+        #[cfg(not(unix))]
+        let resized = false;
+        let size = terminal_size();
+        let changed = resized || size != (self.rows, self.cols);
+        (self.rows, self.cols) = size;
+        changed
+    }
 }
 
 impl PinnedComposer {
@@ -583,14 +876,12 @@ impl PinnedComposer {
         let enabled = stdin_is_tty() && stdout_is_tty() && theme.color;
         let (rows, cols) = terminal_size();
         let mut this = Self {
-            theme,
             enabled: enabled && rows >= 8,
-            rows,
-            cols,
-            statusline: String::new(),
-            task_lines: Vec::new(),
+            dock: Dock { theme, rows, cols, statusline: String::new(), task_lines: Vec::new(), extra_rows: 0, menu_rows: 0 },
             buffer: LineBuffer::new(),
             keybindings,
+            commands: Vec::new(),
+            menu: Menu::default(),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         };
         if this.enabled {
@@ -601,6 +892,10 @@ impl PinnedComposer {
             this.init_viewport();
         }
         this
+    }
+
+    pub fn set_commands(&mut self, commands: Vec<(String, String)>) {
+        self.commands = commands;
     }
 
     pub fn set_keybindings(&mut self, keybindings: Keybindings) {
@@ -618,7 +913,7 @@ impl PinnedComposer {
     /// Temporarily releases the pinned scroll region while an external full-screen `$EDITOR` runs.
     pub fn suspend_for_external(&self) {
         if self.enabled {
-            print!("\x1b[r\x1b[{};1H\n", self.rows);
+            print!("\x1b[r\x1b[{};1H\n", self.dock.rows);
             let _ = io::stdout().flush();
         }
     }
@@ -626,9 +921,6 @@ impl PinnedComposer {
     /// Re-initializes the pinned scroll region after an external `$EDITOR` exits.
     pub fn resume_after_external(&mut self) {
         if self.enabled {
-            let (r, c) = terminal_size();
-            self.rows = r;
-            self.cols = c;
             self.init_viewport();
         }
     }
@@ -652,7 +944,7 @@ impl PinnedComposer {
             }
             self.buffer.clear();
         }
-        let theme = self.theme;
+        let mut dock = self.dock.clone();
         let keybindings = self.keybindings.clone();
         let stop_bg = stop.clone();
         let pause_bg = pause.clone();
@@ -688,16 +980,21 @@ impl PinnedComposer {
             let raw_active = std::cell::Cell::new(true);
 
             let paint_live_input = |buf: &LineBuffer| {
-                let (rows, cols) = terminal_size();
-                if rows < 8 {
-                    return;
+                // Keep cursor saves and restores together with respect to streaming output.
+                let _out = io::stdout().lock();
+                let resized = dock.resized();
+                let window = dock.window(buf);
+                if resized || dock.extra_rows != window.lines.len() - 1 {
+                    dock.extra_rows = window.lines.len() - 1;
+                    dock.reserve();
+                    dock.draw(buf, true);
                 }
-                let input_row = rows.saturating_sub(1);
-                let max_text = cols.saturating_sub(3);
-                let (vis, _) = buf.visible_slice(max_text);
-                let prompt = theme.bold_blue("> ");
-                print!("\x1b7\x1b[{input_row};1H\x1b[2K{prompt}{vis}\x1b8");
-                let _ = io::stdout().flush();
+                if dock.rows >= 8 {
+                    print!("\x1b7");
+                    dock.draw_lines(&window, false);
+                    print!("\x1b8");
+                    let _ = io::stdout().flush();
+                }
             };
 
             run_live_reader_loop(
@@ -723,6 +1020,10 @@ impl PinnedComposer {
                 paint_live_input,
             );
 
+            if dock.extra_rows > 0 {
+                dock.extra_rows = 0;
+                dock.reserve();
+            }
             if raw_active.get() {
                 restore_cooked(&orig);
             }
@@ -748,181 +1049,67 @@ impl PinnedComposer {
         self.enabled
     }
 
-    fn dock_top_row(&self) -> usize {
-        self.rows.saturating_sub(3)
-    }
-
-    fn input_row(&self) -> usize {
-        self.rows.saturating_sub(2)
-    }
-
-    fn dock_bottom_row(&self) -> usize {
-        self.rows.saturating_sub(1)
-    }
-
-    fn status_row(&self) -> usize {
-        self.rows
-    }
-
-    fn task_panel_rows(&self) -> usize {
-        if self.rows < 12 {
-            0
-        } else {
-            self.task_lines.len().min(4)
-        }
-    }
-
-    fn scroll_bottom(&self) -> usize {
-        self.rows
-            .saturating_sub(4 + self.task_panel_rows())
-            .max(1)
-    }
-
-    /// Updates the compact task checklist rendered immediately above the composer box.
     pub fn update_tasks(&mut self, lines: Vec<String>) {
-        let old_rows = self.task_panel_rows();
-        self.task_lines = lines;
-        if !self.enabled {
-            return;
-        }
-        let new_rows = self.task_panel_rows();
-        if new_rows != old_rows && self.rows >= 8 {
-            if new_rows > old_rows {
-                let extra = new_rows - old_rows;
-                let newlines = "\n".repeat(extra);
-                print!("{newlines}\x1b[{extra}A\r\x1b7\x1b[1;{}r\x1b8", self.scroll_bottom());
-            } else {
-                // Clear vacated task rows before expanding the scroll region back down.
-                let start_clear = self.dock_top_row().saturating_sub(old_rows);
-                let end_clear = self.dock_top_row().saturating_sub(new_rows);
-                print!("\x1b7");
-                for row in start_clear..end_clear {
-                    print!("\x1b[{row};1H\x1b[2K");
-                }
-                print!("\x1b[1;{}r\x1b8", self.scroll_bottom());
+        let old_rows = self.dock.task_panel_rows();
+        self.dock.task_lines = lines;
+        if self.enabled {
+            if self.dock.resized() || old_rows != self.dock.task_panel_rows() {
+                self.dock.reserve();
             }
-            let _ = io::stdout().flush();
+            self.dock.draw(&self.buffer, false);
         }
-        self.render_dock_idle(false);
     }
 
     fn init_viewport(&mut self) {
-        let (r, c) = terminal_size();
-        self.rows = r;
-        self.cols = c;
-        if self.rows < 8 {
-            self.enabled = false;
-            return;
-        }
-        // Make room for the 4-row dock so existing terminal lines scroll up cleanly instead of being overwritten.
-        print!("\n\n\n\n\x1b[4A\r\x1b7");
-        // Set scroll region to rows 1..H-4; DECSTBM homes cursor, so restore saved chat cursor after.
-        print!("\x1b[1;{}r\x1b8", self.scroll_bottom());
-        let _ = io::stdout().flush();
-        self.render_dock_idle(true);
+        (self.dock.rows, self.dock.cols) = terminal_size();
+        self.dock.reserve();
+        self.dock.draw(&self.buffer, true);
     }
 
-    /// Re-applies scroll region and redraws the dock if the terminal was resized.
     pub fn sync_resize(&mut self, at_prompt: bool) {
-        if !self.enabled {
-            return;
+        if self.enabled && self.dock.resized() {
+            self.dock.reserve();
+            self.dock.draw(&self.buffer, !at_prompt);
         }
-        #[cfg(unix)]
-        let resized = RESIZED.swap(false, Ordering::SeqCst);
-        #[cfg(not(unix))]
-        let resized = false;
-
-        let (r, c) = terminal_size();
-        if !resized && r == self.rows && c == self.cols {
-            return;
-        }
-        let old_rows = self.rows;
-        self.rows = r;
-        self.cols = c;
-        if self.rows < 8 {
-            print!("\x1b[r");
-            let _ = io::stdout().flush();
-            return;
-        }
-        // Preserve chat cursor, update DECSTBM scroll region, clamp inside viewport if shrunk, redraw dock.
-        if self.rows < old_rows {
-            print!("\x1b[1;{}r\x1b[{};1H", self.scroll_bottom(), self.scroll_bottom());
-        } else {
-            print!("\x1b7\x1b[1;{}r\x1b8", self.scroll_bottom());
-        }
-        let _ = io::stdout().flush();
-        self.render_dock_idle(!at_prompt);
     }
 
-    /// Updates the pinned statusline row in place without disturbing the scrolling chat above.
     pub fn update_status(&mut self, statusline: String, busy: bool) {
-        self.statusline = statusline;
-        if !self.enabled {
-            return;
+        self.dock.statusline = statusline;
+        if self.enabled {
+            if self.dock.resized() {
+                self.dock.reserve();
+            }
+            self.dock.draw(&self.buffer, busy);
         }
-        self.sync_resize(!busy);
-        self.render_dock_idle(busy);
     }
 
-    /// Draws the 4-row bottom dock (top rule, input row, bottom rule, statusline) while
-    /// preserving the chat viewport cursor position via DECSC/DECRC (`\x1b7` / `\x1b8`).
-    fn render_dock_idle(&self, busy: bool) {
-        if !self.enabled || self.rows < 8 {
-            return;
+    fn paint_input(&mut self, continuation: bool) {
+        let resized = self.dock.resized();
+        let window = self.dock.window(&self.buffer);
+        let room = self.dock.rows.saturating_sub(6 + self.dock.task_panel_rows() + window.lines.len());
+        let choices = self.menu.rows(room.min(5));
+        let extra = window.lines.len() - 1 + choices.len();
+        if resized || self.dock.extra_rows != extra || self.dock.menu_rows != choices.len() {
+            // Recover the saved chat cursor before changing the scrolling region.
+            print!("\x1b8");
+            self.dock.extra_rows = extra;
+            self.dock.menu_rows = choices.len();
+            self.dock.reserve();
+            self.dock.draw(&self.buffer, false);
+            print!("\x1b7");
         }
-        let w = self.cols.saturating_sub(1).max(20);
-        let rule = self.theme.dim_blue(&"─".repeat(w));
-        let fitted_status = truncate_ansi(&self.statusline, w);
-        let input_preview = if busy {
-            format!(
-                "{} {}",
-                self.theme.magenta("●"),
-                self.theme.dim("working… (Ctrl+C to cancel)")
-            )
-        } else {
-            let (vis, _) = self.buffer.visible_slice(w.saturating_sub(3));
-            format!("{} {vis}", self.theme.blue("❯"))
-        };
-        let panel_rows = self.task_panel_rows();
-        let panel_start = self.dock_top_row().saturating_sub(panel_rows);
-        print!("\x1b7");
-        for (i, line) in self.task_lines.iter().take(panel_rows).enumerate() {
-            let row = panel_start + i;
-            let fitted = truncate_ansi(line, w);
-            print!("\x1b[{row};1H\x1b[2K{fitted}");
+        if self.dock.rows >= 8 {
+            self.dock.draw_lines(&window, continuation);
+            for (i, (selected, name, help)) in choices.enumerate() {
+                let row = self.dock.dock_bottom_row() + i + 1;
+                let label = if selected { self.dock.theme.bold_cyan(&format!("→ {name}")) }
+                    else { format!("  {name}") };
+                let text = format!("{label}  {}", self.dock.theme.dim(help));
+                let fitted = truncate_ansi(&text, self.dock.cols.saturating_sub(1));
+                print!("\x1b[{row};1H\x1b[2K{fitted}");
+            }
+            print!("\x1b[{};{}H", self.dock.input_row() + window.row, 3 + window.column);
         }
-        print!(
-            "\x1b[{};1H\x1b[2K{}\
-             \x1b[{};1H\x1b[2K{}\
-             \x1b[{};1H\x1b[2K{}\
-             \x1b[{};1H\x1b[2K{}\
-             \x1b8",
-            self.dock_top_row(),
-            rule,
-            self.input_row(),
-            input_preview,
-            self.dock_bottom_row(),
-            rule,
-            self.status_row(),
-            fitted_status,
-        );
-        let _ = io::stdout().flush();
-    }
-
-    /// Redraws only the input line inside the pinned dock and places the cursor at the edit position.
-    fn focus_input_row(&self, continuation: bool) {
-        let w = self.cols.saturating_sub(1).max(20);
-        let (vis, col) = self.buffer.visible_slice(w.saturating_sub(3));
-        let prefix = self.theme.blue(if continuation { "…" } else { "❯" });
-        let cursor_col = 3 + col;
-        print!(
-            "\x1b[{};1H\x1b[2K{} {}\x1b[{};{}H",
-            self.input_row(),
-            prefix,
-            vis,
-            self.input_row(),
-            cursor_col
-        );
         let _ = io::stdout().flush();
     }
 
@@ -948,9 +1135,9 @@ impl PinnedComposer {
 
         self.sync_resize(true);
         // Save the chat cursor position, paint the full dock, then move cursor into the input row.
-        self.render_dock_idle(false);
+        self.dock.draw(&self.buffer, false);
         print!("\x1b7\x1b[?2004h");
-        self.focus_input_row(continuation);
+        self.paint_input(continuation);
 
         let mut orig: libc::termios = unsafe { std::mem::zeroed() };
         if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut orig) } != 0 {
@@ -968,28 +1155,14 @@ impl PinnedComposer {
         }
         let _guard = RawModeGuard(orig);
 
-        let mut in_paste = false;
         let mut utf8_buf: Vec<u8> = Vec::with_capacity(4);
 
         let result = loop {
-            if RESIZED.swap(false, Ordering::SeqCst) {
-                // Temporarily restore chat cursor to preserve it across resize, then re-focus input row.
+            if RESIZED.load(Ordering::SeqCst) {
                 print!("\x1b8");
-                let _ = io::stdout().flush();
-                let old_rows = self.rows;
-                let (r, c) = terminal_size();
-                self.rows = r;
-                self.cols = c;
-                if self.rows >= 8 {
-                    if self.rows < old_rows {
-                        print!("\x1b[1;{}r\x1b[{};1H", self.scroll_bottom(), self.scroll_bottom());
-                    } else {
-                        print!("\x1b7\x1b[1;{}r\x1b8", self.scroll_bottom());
-                    }
-                    self.render_dock_idle(false);
-                }
+                self.sync_resize(true);
                 print!("\x1b7");
-                self.focus_input_row(continuation);
+                self.paint_input(continuation);
             }
 
             let mut pfd = libc::pollfd {
@@ -998,7 +1171,7 @@ impl PinnedComposer {
                 revents: 0,
             };
             let ready = unsafe { libc::poll(&mut pfd, 1, 100) };
-            if ready <= 0 {
+            if ready <= 0 || RESIZED.load(Ordering::SeqCst) {
                 continue;
             }
             let mut b: u8 = 0;
@@ -1010,12 +1183,12 @@ impl PinnedComposer {
             }
 
             // Inside bracketed paste, accumulate characters until `\x1b[201~`.
-            if in_paste {
+            if self.buffer.pasting {
                 if b == 0x1b {
                     let seq = read_escape_tail();
                     if seq == b"[201~" {
-                        in_paste = false;
-                        self.focus_input_row(continuation);
+                        self.buffer.pasting = false;
+                        self.paint_input(continuation);
                     }
                     continue;
                 }
@@ -1024,12 +1197,19 @@ impl PinnedComposer {
                 } else {
                     push_utf8_byte(&mut utf8_buf, b, &mut self.buffer);
                 }
-                self.focus_input_row(continuation);
                 continue;
             }
 
+            let mut refresh_menu = true;
             match b {
-                b'\r' | b'\n' => {
+                b'\r' if self.menu.moved => {
+                    // Fill the selected entry for review. Only an explicit submit runs it.
+                    self.menu.accept(&mut self.buffer);
+                }
+                b'\n' => self.buffer.insert('\n'),
+                0x1f => self.buffer.undo(),
+                0x19 if self.keybindings.resolve_ctrl_byte(b).is_none() => self.buffer.yank(false),
+                b'\r' => {
                     let line = self.buffer.text();
                     self.buffer.clear();
                     break ComposerEvent::Line(line);
@@ -1048,16 +1228,13 @@ impl PinnedComposer {
                     }
                 }
                 0x09 => {
-                    // Tab: complete filesystem path or @fuzzy workspace file mention
-                    let candidates = self.buffer.complete_at_cursor(&self.cwd);
-                    if !candidates.is_empty() {
-                        print!("\x1b8");
-                        println!(
-                            "{}",
-                            self.theme.dim(&format!("  matches: {}", candidates.join("  ")))
-                        );
-                        print!("\x1b7");
+                    if self.menu.active() {
+                        self.menu.accept(&mut self.buffer);
+                        self.menu = Menu::default();
+                    } else {
+                        self.menu = Menu::paths(&mut self.buffer, &self.cwd);
                     }
+                    refresh_menu = false;
                 }
                 0x7f | 0x08 => {
                     // Both DEL (0x7f) and BS (^H / 0x08) delete backwards cleanly!
@@ -1074,6 +1251,7 @@ impl PinnedComposer {
                             ComposerAction::ToggleToolOutput => {
                                 break ComposerEvent::ToggleToolOutput;
                             }
+                            ComposerAction::ToggleThinking => break ComposerEvent::ToggleThinking,
                             ComposerAction::Home => self.buffer.move_home(),
                             ComposerAction::End => self.buffer.move_end(),
                             ComposerAction::Left => self.buffer.move_left(),
@@ -1089,23 +1267,22 @@ impl PinnedComposer {
                 }
                 0x1b => {
                     let seq = read_escape_tail();
-                    if is_shift_enter_sequence(&seq) {
-                        self.buffer.insert('\n');
-                    } else {
-                        match seq.as_slice() {
-                            b"[A" | b"OA" => self.buffer.history_prev(),
-                            b"[B" | b"OB" => self.buffer.history_next(),
-                            b"[D" | b"OD" => self.buffer.move_left(),
-                            b"[C" | b"OC" => self.buffer.move_right(),
-                            b"[H" | b"OH" | b"[1~" => self.buffer.move_home(),
-                            b"[F" | b"OF" | b"[4~" => self.buffer.move_end(),
-                            b"[3~" => self.buffer.delete(),
-                            b"[Z" => break ComposerEvent::CycleThinking,
-                            b"[1;3A" | b"[1;9A" | b"\x1b[A" => break ComposerEvent::RecallQueued,
-                            b"[200~" => in_paste = true,
-                            b"[201~" => in_paste = false,
-                            _ => {}
+                    match classify_escape_sequence(&seq) {
+                        LiveEscapeAction::AltUp => break ComposerEvent::RecallQueued,
+                        LiveEscapeAction::PasteStart | LiveEscapeAction::Stop => {
+                            if seq == b"[200~" {
+                                self.buffer.start_paste();
+                            }
+                            self.menu = Menu::default();
+                            refresh_menu = false;
                         }
+                        action @ (LiveEscapeAction::HistoryPrev | LiveEscapeAction::HistoryNext)
+                            if self.menu.active() => {
+                            self.menu.step(action == LiveEscapeAction::HistoryPrev);
+                            refresh_menu = false;
+                        }
+                        LiveEscapeAction::Ignore if seq == b"[Z" => break ComposerEvent::CycleThinking,
+                        action => self.buffer.edit(action),
                     }
                 }
                 b if b >= 0x20 => {
@@ -1113,14 +1290,23 @@ impl PinnedComposer {
                 }
                 _ => {}
             }
-            self.focus_input_row(continuation);
+            if refresh_menu {
+                self.menu = Menu::commands(&self.buffer, &self.commands);
+            }
+            self.paint_input(continuation);
         };
 
         drop(_guard);
         // Restore chat cursor into the scrolling viewport above the dock.
         print!("\x1b8");
+        self.menu = Menu::default();
+        if self.dock.extra_rows > 0 {
+            self.dock.menu_rows = 0;
+            self.dock.extra_rows = 0;
+            self.dock.reserve();
+        }
         let _ = io::stdout().flush();
-        self.render_dock_idle(false);
+        self.dock.draw(&self.buffer, false);
         result
     }
 
@@ -1134,7 +1320,7 @@ impl Drop for PinnedComposer {
     fn drop(&mut self) {
         if self.enabled {
             // Reset scroll region and move cursor cleanly to the bottom row so the shell resumes normally.
-            print!("\x1b[r\x1b[{};1H\n", self.rows);
+            print!("\x1b[r\x1b[{};1H\n", self.dock.rows);
             let _ = io::stdout().flush();
         }
     }
@@ -1324,7 +1510,6 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
     FPaint: FnMut(&LineBuffer),
 {
     use std::os::fd::AsRawFd;
-    let mut in_paste = false;
     let mut utf8_buf: Vec<u8> = Vec::with_capacity(4);
     let wake_raw = wake_read_fd.as_ref().map(|fd| fd.as_raw_fd());
 
@@ -1332,6 +1517,11 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
         if pause_bg.is_pause_requested() {
             pause_bg.park_while_paused(&mut on_pause, &mut on_resume);
             continue;
+        }
+
+        if RESIZED.load(Ordering::SeqCst) {
+            let Ok(buf) = draft_bg.lock() else { break };
+            on_paint(&buf);
         }
 
         let mut pfds = [
@@ -1383,11 +1573,11 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
             break;
         };
 
-        if in_paste {
+        if lb.pasting {
             if b == 0x1b {
                 let seq = read_escape_tail_fd(input_fd);
                 if seq == b"[201~" {
-                    in_paste = false;
+                    lb.pasting = false;
                     on_paint(&lb);
                 }
                 continue;
@@ -1397,12 +1587,23 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
             } else {
                 push_utf8_byte(&mut utf8_buf, b, &mut lb);
             }
-            on_paint(&lb);
             continue;
         }
 
         match b {
-            b'\r' | b'\n' => {
+            b'\n' => {
+                lb.insert('\n');
+                on_paint(&lb);
+            }
+            0x1f => {
+                lb.undo();
+                on_paint(&lb);
+            }
+            0x19 if keybindings.resolve_ctrl_byte(b).is_none() => {
+                lb.yank(false);
+                on_paint(&lb);
+            }
+            b'\r' => {
                 let line = lb.text();
                 lb.clear();
                 on_paint(&lb);
@@ -1438,6 +1639,7 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
                         ComposerAction::CopyLast
                         | ComposerAction::EditExternal
                         | ComposerAction::ToggleToolOutput
+                        | ComposerAction::ToggleThinking
                         | ComposerAction::CycleThinking => {}
                     }
                     on_paint(&lb);
@@ -1460,31 +1662,14 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
                     LiveEscapeAction::AltUp => {
                         let _ = tx.send(LiveInputEvent::RecallQueued);
                     }
-                    LiveEscapeAction::Left => {
-                        lb.move_left();
+                    LiveEscapeAction::PasteStart => {
+                        lb.start_paste();
+                    }
+                    LiveEscapeAction::PasteEnd => lb.pasting = false,
+                    action => {
+                        lb.edit(action);
                         on_paint(&lb);
                     }
-                    LiveEscapeAction::Right => {
-                        lb.move_right();
-                        on_paint(&lb);
-                    }
-                    LiveEscapeAction::Home => {
-                        lb.move_home();
-                        on_paint(&lb);
-                    }
-                    LiveEscapeAction::End => {
-                        lb.move_end();
-                        on_paint(&lb);
-                    }
-                    LiveEscapeAction::Delete => {
-                        lb.delete();
-                        on_paint(&lb);
-                    }
-                    LiveEscapeAction::PasteStart => in_paste = true,
-                    LiveEscapeAction::PasteEnd => in_paste = false,
-                    LiveEscapeAction::HistoryPrev
-                    | LiveEscapeAction::HistoryNext
-                    | LiveEscapeAction::Ignore => {}
                 }
             }
             b if b >= 0x20 => {
@@ -1552,12 +1737,12 @@ fn read_escape_tail_fd(fd: libc::c_int) -> Vec<u8> {
             break;
         }
         seq.push(b);
-        // Alt+Enter (`ESC \r` / `ESC \n`) is a single-byte tail; stop immediately.
-        if seq.len() == 1 && (b == b'\r' || b == b'\n') {
+        // A Meta key ends after one byte. Never eat the next keystroke.
+        if seq.len() == 1 && !matches!(b, b'[' | b'O' | 0x1b) {
             break;
         }
         // Stop once a CSI terminator (0x40..=0x7E) arrives after `[` or `O`.
-        if seq.len() >= 2 && (seq[0] == b'[' || seq[0] == b'O') && (0x40..=0x7e).contains(&b) {
+        if (seq.len() >= 2 && matches!(seq[0], b'[' | b'O') || seq.starts_with(b"\x1b[") && seq.len() >= 3) && (0x40..=0x7e).contains(&b) {
             break;
         }
     }
@@ -1615,14 +1800,62 @@ mod tests {
     }
 
     #[test]
-    fn visible_slice_scrolls_horizontally_with_cursor() {
+    fn only_a_complete_unedited_paste_into_an_empty_editor_gets_a_marker() {
+        let dock = Dock {
+            rows: 14, cols: 38, theme: Theme::new(false), task_lines: Vec::new(),
+            statusline: String::new(), extra_rows: 0, menu_rows: 0,
+        };
+        let mut input = LineBuffer::new();
+        let body = (0..24).map(|i| format!("line{i:02}: {}", "abcdef".repeat(14)))
+            .collect::<Vec<_>>().join("\n");
+        let text = format!("[from: peer] {body}");
+        input.start_paste();
+        for ch in text.chars() { input.insert(ch); }
+        assert!(dock.window(&input).clipped);
+        input.pasting = false;
+        assert_eq!(dock.window(&input).lines[0], "[paste 2244 03a279796180d9763200]");
+        input.insert('x');
+        assert!(dock.window(&input).clipped);
+        input.start_paste();
+        for ch in text.chars() { input.insert(ch); }
+        input.pasting = false;
+        assert!(dock.window(&input).clipped);
+    }
+
+    #[test]
+    fn undo_is_bounded_and_never_crosses_prompts() {
+        let mut input = LineBuffer::new();
+        for ch in "one two".chars() { input.insert(ch); }
+        input.undo();
+        assert_eq!(input.text(), "one");
+        input.kill_prev_word();
+        input.edit(classify_escape_sequence(b"[45;5u"));
+        assert_eq!(input.text(), "one");
+        for _ in 0..50 { input.insert(' '); }
+        assert_eq!(input.undo.len(), 40);
+        input.clear();
+        input.undo();
+        assert!(input.is_empty());
+    }
+
+    #[test]
+    fn word_edits_and_yank_rotation_stay_in_the_draft() {
         let mut lb = LineBuffer::new();
-        for ch in "abcdefghij".chars() {
-            lb.insert(ch);
-        }
-        let (vis, col) = lb.visible_slice(5);
-        assert_eq!(vis, "ghij");
-        assert_eq!(col, 4);
+        lb.set_text("one two\nthree four");
+        lb.edit(classify_escape_sequence(b"[1;5D"));
+        lb.edit(classify_escape_sequence(b"d"));
+        lb.kill_to_start();
+        assert_eq!(lb.text(), "one two\n");
+        lb.yank(false);
+        assert_eq!(lb.text(), "one two\nthree ");
+        lb.edit(classify_escape_sequence(b"y"));
+        assert_eq!(lb.text(), "one two\nfour");
+        lb.move_left();
+        lb.yank(true);
+        assert_eq!(lb.text(), "one two\nfour");
+        lb.move_home();
+        lb.kill_to_start();
+        assert_eq!(lb.text(), "one twofour");
     }
 
     #[test]
@@ -1740,10 +1973,10 @@ mod tests {
         });
 
         // 1. Before pause, live reader owns the stream and turns lines into Steer events.
-        write_file.write_all(b"steer before\n").unwrap();
+        write_file.write_all(b"steer\nbefore\r").unwrap();
         write_file.flush().unwrap();
         let first = rx.blocking_recv().expect("expected steering event before pause");
-        assert_eq!(first, LiveInputEvent::Steer("steer before".into()));
+        assert_eq!(first, LiveInputEvent::Steer("steer\nbefore".into()));
 
         // 2. Request acknowledged pause; live reader parks before picker touches the fd.
         let guard = pause.request_pause_and_wait();
@@ -1780,10 +2013,10 @@ mod tests {
 
         // 3. Releasing the guard restores live reader ownership.
         drop(guard);
-        write_file.write_all(b"steer after\n").unwrap();
+        write_file.write_all(b"steer\x1b[13;2uafter\r").unwrap();
         write_file.flush().unwrap();
         let after = rx.blocking_recv().expect("expected steering event after resume");
-        assert_eq!(after, LiveInputEvent::Steer("steer after".into()));
+        assert_eq!(after, LiveInputEvent::Steer("steer\nafter".into()));
 
         stop.store(true, Ordering::SeqCst);
         pause.mark_stopped();

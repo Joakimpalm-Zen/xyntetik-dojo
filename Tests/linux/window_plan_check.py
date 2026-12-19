@@ -2,11 +2,12 @@
 """Dojo's Ubuntu window with the plan's tab does what real clicks and keys ask of it.
 
 Runs the real window in a private X server in its driven mode (DOJO_SMOKE=1 DOJO_SMOKE_DRIVEN=1: a
-state folder of its own, one shell pane that waits for a line, no routine), with a small plan in its
+state folder of its own, shell panes that wait for a line, no routine), with a small plan in its
 tab, sends pointer and key events through the server's test extension, and reads what came of them
 from two state files: the window's own (DOJO_TEST_STATE) and the plan's (BOCKA_TEST_STATE). No
 picture is compared.
 
+  Six shells keep their keys through resize, zoom, focus, theme and view changes. Then with one shell:
   Alt+B shows the plan; a click on a row of it opens the item (the plan has the keys).
   Edit and two letters leave an edit unsaved. Alt+1 turns to the panes.
   The window's close button, with that edit unsaved AND a session running: the window stays, turns
@@ -41,6 +42,7 @@ import time
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "bocka", "Tests", "gtk"))
+from window_size import resize  # noqa: E402
 from window_click_check import Hands, end, small_plan, state  # noqa: E402
 
 NAME = "window plan check"
@@ -125,6 +127,60 @@ def close_unasked(hands, shown, ours):
         failed("the app ended with status %d when its window was closed" % status)
 
 
+def resize_grid(dojo, env, display, plan, folder, hands):
+    """Keep an unfinished line through resizing, zoom, focus, a theme change and a trip into Bocka."""
+    ours, plans = os.path.join(folder, "grid.json"), os.path.join(folder, "grid-plan.json")
+    shown = start(dojo, env, display, plan, ours, plans, dict(DOJO_TEST_GRID="1", G_DEBUG="fatal-criticals"))
+    try:
+        wait_for(ours, lambda s: s["live"] == 6 and "pane" in s["where"], "the six shells did not open")
+        hands.click(place(ours, "pane", "no first terminal"))
+        hands.type("before")
+        wait_for(ours, lambda s: "before" in s["paneText"], "the first pane did not take the draft")
+        for width, height in [(1280, 720), (960, 540), (800, 600), (640, 480), (1500, 950)]:
+            resize(hands, width, height)
+            wait_for(ours, lambda s: width - 60 < s["where"]["close"][0] < width and s["live"] == 6
+                     and width / 2 > s["where"]["focusPane"][0], "grid did not fit %dx%d" % (width, height), seconds=4)
+        hands.press("7", held="Alt_L")
+        place(ours, "visibleTab", "the last tab was not in view")
+        resize(hands, 700, 520)
+        wait_for(ours, lambda s: s["where"]["close"][0] < 700 and "visibleTab" in s["where"],
+                 "shrinking hid the active tab", seconds=3)
+        hands.press("1", held="Alt_L")
+        wait_for(ours, lambda s: "focusPane" in s["where"] and "visibleTab" in s["where"],
+                 "returning to the grid left All out of view", seconds=3)
+        hands.click(place(ours, "focusPane", "cannot focus the first shell"))
+        place(ours, "restoreGrid", "the terminal did not expand")
+        hands.press("equal", held="Control_L")
+        for width in range(1500, 619, -40):
+            resize(hands, width, 520)
+            time.sleep(0.02)
+        wait_for(ours, lambda s: 520 < s["where"]["restoreGrid"][0] < 630, "the focused pane did not shrink")
+        hands.click(place(ours, "appearance", "no theme menu"))
+        hands.click(place(ours, "themeDark", "no dark theme"))
+        wait_for(ours, lambda s: s["dark"] and "themeDark" not in s["where"], "the dark theme did not take")
+        hands.click(place(ours, "restoreGrid", "lost the restore button"))
+        resize(hands, 1280, 720)
+        wait_for(ours, lambda s: s["where"]["close"][0] > 1200 and "focusPane" in s["where"], "no restored grid")
+        hands.press("0", held="Control_L")
+        hands.click(place(ours, "planTab", "no plan tab"))
+        wait_for(ours, lambda s: s["shown"] == "plan", "the plan did not open")
+        hands.press("2", held="Alt_L")
+        wait_for(ours, lambda s: "restoreGrid" in s["where"] and s["live"] == 6, "lost a shell on the way back")
+        hands.type("after")
+        hands.press("Return")
+        wait_for(ours, lambda s: "ok beforeafter" in s["paneText"] and s["live"] == 5,
+                 "resizing lost input or changed the target terminal")
+        for i in range(3, 8):
+            hands.press(str(i), held="Alt_L")
+            hands.press("Return")
+            wait_for(ours, lambda s: s["live"] == 7 - i, "the next terminal did not receive Return")
+        close_unasked(hands, shown, ours)
+        print("%s: six shells kept their keys through resizing, zoom, focus, theme and view changes" % NAME)
+    finally:
+        RUNNING[:] = []
+        end(shown)
+
+
 def on_this_machine(dojo, cli, env, display, plan, folder, hands):
     ours, plans = os.path.join(folder, "dojo.json"), os.path.join(folder, "plan.json")
     shown = start(dojo, env, display, plan, ours, plans)
@@ -133,18 +189,45 @@ def on_this_machine(dojo, cli, env, display, plan, folder, hands):
                  "the window did not come up with its one running pane shown")
         wait_for(plans, lambda s: s["readsTaken"] >= 1 and s["items"] >= 5, "the plan in the window's tab was not opened")
 
+        # Theme and navigation live outside the terminal. Changing either keeps its session.
+        where = state(ours)["where"]
+        if "appearance" not in where or "panesTab" not in where:
+            failed("the rail has no appearance menu or Panes button")
+        if not (where["panesTab"][1] < where["planTab"][1] < where["appearance"][1]):
+            failed("the appearance menu belongs below Panes and Bocka")
+        hands.click(place(ours, "focusPane", "the pane has no expand button"))
+        place(ours, "restoreGrid", "the expanded pane has no restore button")
+        system = state(ours)["dark"]
+        for name, dark in (("themeDark", True), ("themeLight", False), ("themeSystem", system)):
+            hands.click(place(ours, "appearance", "the theme menu is missing"))
+            hands.click(place(ours, name, "no " + name + " choice"))
+            wait_for(ours, lambda s: name not in s["where"] and s["dark"] == dark and s["live"] == 1,
+                     "the theme did not change with the terminal still running: " + name)
+        hands.click(place(ours, "restoreGrid", "the theme change lost the focused pane"))
+        place(ours, "focusPane", "the header did not restore the grid")
+        hands.click(place(ours, "planTab", "the plan is missing"))
+        wait_for(ours, lambda s: s["shown"] == "plan", "the Bocka rail button did not open the plan")
+        hands.click(place(ours, "panesTab", "the Panes button is missing"))
+        wait_for(ours, lambda s: s["shown"] == "panes" and s["live"] == 1, "the terminal was lost")
         # Alt+B, by a real key: the plan is shown and has the keys.
         hands.click(place(ours, "pane", "the pane is not on the screen"))
         hands.press("b", held="Alt_L")
         wait_for(ours, lambda s: s["shown"] == "plan", "Alt+B did not show the plan")
+        resize(hands, 800, 600)
+        wait_for(ours, lambda s: s["where"]["close"][0] < 800, "the plan did not shrink")
         hands.click(place(plans, "row", "the plan shows no row"))
         chosen = wait_for(plans, lambda s: s["selected"] != "", "a click on a row of the plan opened no item")
 
         # An edit that is not saved, and a session that runs: the close button.
+        wait_for(plans, lambda s: 0 < s["where"]["edit"][0] < 780,
+                 "the selected item's Edit button was cut off at 800 pixels", seconds=4)
         hands.click(place(plans, "edit", "the open item has no Edit button"))
         wait_for(plans, lambda s: s["editing"] and s.get("focusText") == chosen["title"], "Edit did not open the editor with the keys")
         hands.type("zq")
         wait_for(ours, lambda s: s["unsavedInThePlan"] != "", "the plan did not tell the window of its unsaved edit")
+        resize(hands, 1500, 950)
+        wait_for(ours, lambda s: s["where"]["close"][0] > 1400 and s["unsavedInThePlan"],
+                 "the unsaved plan edit did not survive restoring the window")
         hands.press("1", held="Alt_L")
         wait_for(ours, lambda s: s["shown"] == "panes", "Alt+1 did not turn to the panes")
         hands.click(place(ours, "close", "the window has no close button"))
@@ -326,7 +409,7 @@ def main():
         plan = small_plan(cli, folder, env)
 
         read_end, write_end = os.pipe()
-        server = subprocess.Popen([xvfb, "-displayfd", str(write_end), "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
+        server = subprocess.Popen([xvfb, "-displayfd", str(write_end), "-screen", "0", "1600x1000x24", "-nolisten", "tcp"],
                                   pass_fds=[write_end], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.close(write_end)
         number = b""
@@ -341,6 +424,7 @@ def main():
             hands = Hands(display)
         except OSError as error:
             skipped("real clicks and keys cannot be sent here: %s" % error, required)
+        resize_grid(dojo, env, display, plan, folder, hands)
         on_this_machine(dojo, cli, env, display, plan, folder, hands)
         on_a_silent_host(dojo, cli, env, display, folder, hands)
         print("%s: ok" % NAME)

@@ -32,6 +32,12 @@ struct DojoApp {
     GtkWidget *window;
     GtkWidget *stack;
     GtkWidget *rows;
+    GtkWidget *rail, *panes_tab, *view_title;
+    GtkWidget *appearance, *choices[3];
+    GtkCssProvider *style;
+    GSettings *desktop;
+    gboolean dark;
+    int preference;
     GtkWidget *tabs;
     GtkWidget *tabs_view;
     GtkWidget *usage_view;
@@ -40,8 +46,24 @@ struct DojoApp {
     // The plan's tab, NULL while the window has no plan.
     GtkWidget *plan_tab;
     // The Runner tab, its rows and its Refresh, NULL while the window has no control program to ask.
-    GtkWidget *runner_tab;
+    GtkWidget *runner_tab, *runner_badge;
     GtkWidget *runner_rows;
+    // The card above the rows: its two parts, the part being drawn, the row of buttons being filled, and the
+    // part that holds the rows, which opens and closes.
+    GtkWidget *runner_card[2];
+    GtkAdjustment *runner_width;
+    GtkWidget *runner_card_target;
+    GtkWidget *runner_card_actions;
+    // The containers the part is being drawn into, the run of legend items or tiles being filled, and how
+    // many model rows the part has.
+    GtkWidget *runner_card_stack[6];
+    int runner_card_depth;
+    GtkWidget *runner_card_run;
+    int runner_card_run_kind;
+    int runner_card_rows;
+    // Whether the card's Fit details are open, kept across the card's redraws.
+    gboolean runner_details_open;
+    GtkWidget *runner_advanced;
     GtkWidget *runner_refresh;
     GtkWidget *runner_actions;
     GtkWidget *all_count;
@@ -124,6 +146,7 @@ struct DojoPane {
     GtkWidget *state_word;
     GtkWidget *activity, *summary, *changes, *diffs, *review_title, *request;
     GtkWidget *term;
+    GtkWidget *expand;
     GtkWidget *tab;
     GtkWidget *tab_group;
     GtkWidget *tab_dot;
@@ -145,95 +168,173 @@ struct DojoPane {
     gboolean live;
 };
 
-// Theme.swift: bg D8D2BA, surface E1DBC5, paper E8E3CD, ink 16232A, muted 514D45, line C5BEA5, rule 8F8770,
-// teal 14A08F, tealInk and brand 0B5E54, coral FF7A5C, coralInk 8C3A21, blue 2A47BC, the terminal's paper
-// DFDBC3 and the state dots.
+// The same roles are used by both appearances.
+static const struct { const char *role, *light, *dark; } colors[] = {
+    { "bg", "#F0F4F4", "#101719" },
+    { "panel", "#FFFFFF", "#192326" },
+    { "inset", "#F7F9FA", "#151E21" },
+    { "ink", "#16272B", "#E5F0F0" },
+    { "muted", "#536873", "#A1B5BD" },
+    { "line", "#DCE4E6", "#324247" },
+    { "rule", "#9DAFB7", "#657C85" },
+    { "accent", "#007964", "#51D5BA" },
+    { "tint", "#E2F2EE", "#163D38" },
+    { "solid", "#007963", "#006F5F" },
+    { "hover", "#006554", "#00594E" },
+    { "alert", "#FF916F", "#FF9877" },
+    { "warning", "#A64912", "#FFAE77" },
+    { "blue", "#325BC0", "#93B9FF" },
+};
+
+// GTK resolves these names in the embedded plan as the host appearance changes.
+static const char *PLAN_PALETTE =
+    "@define-color bocka_canvas @dojo_panel;"
+    "@define-color bocka_panel @dojo_panel;"
+    "@define-color bocka_inset @dojo_inset;"
+    "@define-color bocka_ink @dojo_ink;"
+    "@define-color bocka_muted @dojo_muted;"
+    "@define-color bocka_rule @dojo_rule;"
+    "@define-color bocka_edge @dojo_line;"
+    "@define-color bocka_line @dojo_line;"
+    "@define-color bocka_accent @dojo_accent;"
+    "@define-color bocka_brand @dojo_accent;"
+    "@define-color bocka_mark @dojo_accent;"
+    "@define-color bocka_hover @dojo_hover;"
+    "@define-color bocka_blue @dojo_blue;"
+    "@define-color bocka_warning @dojo_warning;"
+    "@define-color bocka_claimed @dojo_tint;"
+    "@define-color bocka_owner alpha(@dojo_blue,0.12);"
+    "@define-color bocka_held alpha(@dojo_alert,0.23);"
+    "@define-color bocka_blocked alpha(@dojo_warning,0.14);"
+    "@define-color bocka_field @dojo_inset;"
+    "@define-color bocka_entry @dojo_inset;"
+    "@define-color bocka_solid @dojo_solid;"
+    "@define-color bocka_sidebar @dojo_inset;"
+    "@define-color bocka_highlight @dojo_bg;";
+
 static const char *STYLE =
-    "window.dojo { background: #D8D2BA; color: #16232A; }"
-    "window.dojo headerbar { background: #D8D2BA; color: #16232A; border: none; box-shadow: none; min-height: 36px; }"
-    "window.dojo headerbar:backdrop { background: #D8D2BA; }"
-    ".dojo-title { font-weight: 600; font-size: 1.02em; color: #0B5E54; }"
-    ".dojo-add { color: #0B5E54; }"
-    ".dojo-rule { background: #8F8770; min-height: 2px; }"
-    ".dojo-line { background: #C5BEA5; min-height: 1px; }"
-    ".dojo-tabs { padding: 2px 8px 5px 8px; background: #D8D2BA; }"
-    ".dojo-tabs button { padding: 1px 10px; min-height: 0; border-radius: 6px; border: 1px solid #C5BEA5;"
-    "  background: #D8D2BA; background-image: none; box-shadow: none; color: #16232A; }"
-    ".dojo-tabs button:hover { background: #E1DBC5; }"
-    ".dojo-tabs button:checked { background: #E8E3CD; border-color: #8F8770; }"
-    ".dojo-usage { padding: 4px 14px; background: #E8E3CD; color: #514D45; font-size: 0.88em;"
-    "  border-bottom: 1px solid #C5BEA5; }"
-    ".dojo-usage .amount { color: #16232A; }"
-    ".dojo-usage .low { color: #8C3A21; font-weight: bold; }"
-    ".dojo-usage progressbar trough { min-height: 6px; min-width: 34px; background: #C5BEA5; }"
-    ".dojo-usage progressbar progress { min-height: 6px; min-width: 0; background: #087B70; }"
-    ".dojo-usage progressbar.low progress { background: #C34D32; }"
-    ".dojo-tab-name { font-family: monospace; }"
+    "window.dojo { background: @dojo_bg; color: @dojo_ink; }"
+    "window.dojo headerbar { background: @dojo_bg; color: @dojo_ink; border: none; box-shadow: none; min-height: 36px; }"
+    "window.dojo headerbar:backdrop { background: @dojo_bg; }"
+    ".dojo-title { font-weight: 700; font-size: 1.65em; color: @dojo_ink; }"
+    ".dojo-tools { padding: 10px 16px; }"
+    ".dojo-rail { background: @dojo_panel; border-right: 1px solid @dojo_line; padding: 18px 8px; }"
+    ".dojo-rail > button, .dojo-rail > menubutton > button { border: none; box-shadow: none; border-radius: 12px;"
+    "  background: transparent; padding: 12px 4px; min-width: 62px; color: @dojo_muted; font-size: 0.9em; }"
+    ".dojo-rail > button:hover, .dojo-rail > menubutton > button:hover { background: @dojo_inset; }"
+    ".dojo-rail > button:checked { background: @dojo_tint; color: @dojo_accent; font-weight: 600; }"
+    ".dojo-rail .dojo-status-cond { font-size: 0.9em; padding: 2px 4px; }"
+    ".dojo-plan { border: 1px solid @dojo_line; background: @dojo_panel; margin: 0 14px 12px; border-radius: 12px; }"
+    ".dojo-appearance contents { background: @dojo_panel; color: @dojo_ink; padding: 8px; }"
+    ".dojo-appearance checkbutton { padding: 8px; color: @dojo_ink; }"
+    ".dojo-appearance checkbutton:hover { background: @dojo_tint; border-radius: 8px; }"
+    ".dojo-rule { background: @dojo_rule; min-height: 2px; }"
+    ".dojo-line { background: @dojo_line; min-height: 1px; }"
+    ".dojo-tabs { padding: 3px; border-radius: 10px; background: @dojo_line; }"
+    ".dojo-tabs button { padding: 4px 11px; min-height: 20px; border-radius: 8px; border: none;"
+    "  background: transparent; box-shadow: none; color: @dojo_muted; }"
+    ".dojo-tabs button:hover { background: @dojo_inset; }"
+    ".dojo-tabs button:checked { background: @dojo_panel; color: @dojo_accent; }"
+    ".dojo-usage { padding: 2px 18px 5px; background: @dojo_bg; color: @dojo_muted; font-size: 0.9em; }"
+    ".dojo-usage .amount { color: @dojo_ink; }"
+    ".dojo-usage .low { color: @dojo_warning; font-weight: bold; }"
+    ".dojo-usage progressbar trough { min-height: 6px; min-width: 34px; background: @dojo_line; }"
+    ".dojo-usage progressbar progress { min-height: 6px; min-width: 0; background: @dojo_accent; }"
+    ".dojo-usage progressbar.low progress { background: @dojo_warning; }"
+    ".dojo-tab-name { font-weight: 550; color: @dojo_ink; }"
     ".dojo-tabs button:checked .dojo-tab-name { font-weight: bold; }"
-    ".dojo-label { font-family: monospace; font-size: 0.88em; color: #16232A; background: #E8E3CD;"
-    "  border: 1px solid #8F8770; border-radius: 9px; padding: 0 6px; }"
-    ".dojo-label.flagged { color: #8C3A21; background: alpha(#FF7A5C, 0.18); border-color: #FF7A5C; }"
+    ".dojo-label { font-family: monospace; font-size: 0.88em; color: @dojo_ink; background: @dojo_panel;"
+    "  border: 1px solid @dojo_rule; border-radius: 9px; padding: 0 6px; }"
+    ".dojo-label.flagged { color: @dojo_warning; background: alpha(@dojo_alert, 0.18); border-color: @dojo_alert; }"
     ".dojo-count { font-weight: bold; }"
-    ".dojo-waiting { background: #FF7A5C; color: #16232A; border-radius: 9px; padding: 0 6px; font-size: 0.85em; }"
-    ".dojo-grid { background: #D8D2BA; padding: 6px; }"
-    ".dojo-pane { background: #DFDBC3; border: 1px solid #8F8770; border-radius: 7px; }"
-    ".dojo-pane.focused { border-color: #14A08F; }"
-    ".dojo-pane.prompt { border-color: #FF7A5C; outline: 2px solid #FF7A5C; outline-offset: -3px; }"
-    ".dojo-header { padding: 3px 8px 3px 8px; background: #E1DBC5; border-bottom: 1px solid #C5BEA5; }"
-    ".dojo-pane.focused .dojo-header { padding-bottom: 2px; background: #E8E3CD; border-bottom: 2px solid #14A08F; }"
-    ".dojo-header button { min-height: 0; min-width: 0; padding: 1px 3px; color: #514D45; }"
-    ".dojo-name { font-family: monospace; font-weight: bold; color: #16232A; }"
+    ".dojo-waiting { background: @dojo_alert; color: #16272B; border-radius: 9px; padding: 0 6px; font-size: 0.85em; }"
+    ".dojo-grid { background: @dojo_bg; padding: 6px 15px 12px; }"
+    ".dojo-pane { background: @dojo_inset; border: 1px solid @dojo_line; border-radius: 12px; }"
+    ".dojo-pane.focused { border-color: @dojo_accent; background: @dojo_panel; }"
+    ".dojo-pane.prompt { border-color: @dojo_alert; outline: 2px solid @dojo_alert; outline-offset: -2px; }"
+    ".dojo-header { padding: 7px 12px; background: @dojo_panel; border-bottom: 1px solid @dojo_line; }"
+    ".dojo-header button { min-height: 0; min-width: 0; padding: 1px 3px; color: @dojo_muted; }"
+    ".dojo-name { font-weight: bold; color: @dojo_ink; }"
     ".dojo-name-entry { font-family: monospace; min-height: 0; padding: 0 6px; }"
-    ".dojo-words { color: #514D45; }"
-    ".dojo-note { color: #8C3A21; font-size: 0.88em; }"
+    ".dojo-words { color: @dojo_muted; }"
+    ".dojo-note { color: @dojo_warning; font-size: 0.88em; }"
     ".dojo-state { font-size: 0.88em; }"
-    ".dojo-state.state-starting { color: #514D45; }"
-    ".dojo-state.state-running { color: #2A47BC; }"
-    ".dojo-state.state-idle { color: #0B5E54; }"
-    ".dojo-state.state-prompt { color: #8C3A21; }"
-    ".dojo-state.state-exited { color: #8C3A21; }"
-    ".dojo-pane vte-terminal { padding: 2px 8px 4px 8px; }"
-    ".dojo-strip-line { padding: 3px 8px; background: #E1DBC5; }"
-    ".dojo-strip-line button { min-height: 0; min-width: 0; padding: 1px 3px; color: #514D45; }"
+    ".dojo-state.state-starting { color: @dojo_muted; }"
+    ".dojo-state.state-running { color: @dojo_blue; }"
+    ".dojo-state.state-idle { color: @dojo_accent; }"
+    ".dojo-state.state-prompt { color: @dojo_warning; }"
+    ".dojo-state.state-exited { color: @dojo_warning; }"
+    ".dojo-pane vte-terminal { padding: 8px 12px 10px; }"
+    ".dojo-strip-line { padding: 3px 8px; background: @dojo_inset; }"
+    ".dojo-strip-line button { min-height: 0; min-width: 0; padding: 1px 3px; color: @dojo_muted; }"
     ".dojo-strip-name { font-weight: bold; }"
     ".dojo-phase { font-weight: bold; font-size: 0.82em; letter-spacing: 1px; border-radius: 9px; padding: 1px 7px; }"
-    ".dojo-phase.state-running { background: alpha(#0B5E54, 0.18); color: #0B5E54; }"
+    ".dojo-phase.state-running { background: alpha(@dojo_accent, 0.18); color: @dojo_accent; }"
     ".dojo-phase.state-starting, .dojo-phase.state-idle, .dojo-phase.state-prompt, .dojo-phase.state-exited"
-    "  { background: alpha(#8C3A21, 0.18); color: #8C3A21; }"
+    "  { background: alpha(@dojo_warning, 0.18); color: @dojo_warning; }"
     ".dojo-strip vte-terminal { padding: 2px 8px 4px 8px; }"
-    ".dojo-bar { padding: 6px 10px; background: #FF7A5C; color: #16232A; }"
-    ".dojo-saved { padding: 6px 10px; background: #E1DBC5; }"
-    "window.dojo-sheet { background: #E1DBC5; }"
+    ".dojo-bar { padding: 6px 10px; background: @dojo_alert; color: #16272B; }"
+    ".dojo-saved { padding: 6px 10px; background: @dojo_inset; }"
+    "window.dojo-sheet { background: @dojo_inset; color: @dojo_ink; }"
     // The entries and the check boxes Dojo makes itself, by a class each carries: a rule for every
     // entry under the window would also style a part of the window that is not Dojo's own.
-    "entry.dojo-entry { background: #FFFFFF; color: #16232A; border-radius: 6px; }"
-    "entry.dojo-entry:focus-within { outline-color: #14A08F; }"
-    "checkbutton.dojo-check { color: #16232A; }"
-    ".dojo-card { background: #E8E3CD; border: 1px solid #C5BEA5; border-radius: 8px; padding: 12px; }"
-    ".dojo-headline { font-weight: bold; font-size: 1.08em; color: #16232A; }"
-    ".dojo-caption { font-size: 0.88em; color: #514D45; }"
+    "entry.dojo-entry { background: @dojo_panel; color: @dojo_ink; border-radius: 6px; }"
+    "entry.dojo-entry:focus-within { outline-color: @dojo_accent; }"
+    "checkbutton.dojo-check { color: @dojo_ink; }"
+    ".dojo-card { background: @dojo_panel; border: 1px solid @dojo_line; border-radius: 8px; padding: 12px; }"
+    ".dojo-headline { font-weight: bold; font-size: 1.08em; color: @dojo_ink; }"
+    ".dojo-caption { font-size: 0.88em; color: @dojo_muted; }"
     ".dojo-segments button, button.dojo-quiet, menubutton.dojo-quiet > button {"
-    "  padding: 3px 13px; min-height: 0; border-radius: 7px; border: 1px solid #C5BEA5; background: #E8E3CD;"
-    "  background-image: none; box-shadow: none; color: #16232A; }"
-    ".dojo-segments button:hover, button.dojo-quiet:hover, menubutton.dojo-quiet > button:hover { border-color: #8F8770; }"
-    ".dojo-segments button:checked { background: alpha(#14A08F, 0.18); border-color: #0B5E54; color: #0B5E54; font-weight: 500; }"
-    "button.dojo-quiet:disabled { color: alpha(#16232A, 0.4); }"
-    "button.dojo-primary { padding: 3px 13px; min-height: 0; border-radius: 7px; border: 1px solid #0B5E54;"
-    "  background: #0B5E54; background-image: none; box-shadow: none; color: #FFFFFF; font-weight: 500; }"
-    "button.dojo-primary:hover { background: #0E7C6E; }"
+    "  padding: 3px 13px; min-height: 0; border-radius: 7px; border: 1px solid @dojo_line; background: @dojo_panel;"
+    "  background-image: none; box-shadow: none; color: @dojo_ink; }"
+    ".dojo-segments button:hover, button.dojo-quiet:hover, menubutton.dojo-quiet > button:hover { border-color: @dojo_rule; }"
+    ".dojo-segments button:checked { background: alpha(@dojo_accent, 0.18); border-color: @dojo_accent; color: @dojo_accent; font-weight: 500; }"
+    "button.dojo-quiet:disabled { color: alpha(@dojo_ink, 0.4); }"
+    "button.dojo-primary { padding: 3px 13px; min-height: 0; border-radius: 7px; border: 1px solid @dojo_solid;"
+    "  background: @dojo_solid; background-image: none; box-shadow: none; color: #FFFFFF; font-weight: 500; }"
+    "button.dojo-primary:hover { background: @dojo_hover; }"
     ".dojo-wordmark { font-weight: 600; font-size: 1.9em; letter-spacing: -1px; }"
-    ".dojo-sub { font-weight: 500; font-size: 1.1em; color: #514D45; }"
-    ".dojo-muted { color: #514D45; }"
-    ".dojo-error { color: #8C3A21; }"
-    ".dojo-runner-status { padding: 4px 10px; background: #E1DBC5; font-size: 0.88em; }"
-    ".dojo-status-scope { font-weight: 600; color: #16232A; }"
+    ".dojo-sub { font-weight: 500; font-size: 1.1em; color: @dojo_muted; }"
+    ".dojo-muted { color: @dojo_muted; }"
+    ".dojo-runner-heading { font-weight: bold; }"
+    ".dojo-runner-card { background: @dojo_panel; border: 1px solid @dojo_line; border-radius: 12px; padding: 14px 16px; }"
+    ".dojo-runner-caption { font-size: 0.82em; font-weight: bold; letter-spacing: 1px; color: @dojo_muted; }"
+    ".dojo-runner-title { font-size: 1.35em; font-weight: bold; }"
+    ".dojo-runner-figure { font-size: 2em; font-weight: 600; }"
+    ".dojo-runner-aside { font-size: 0.88em; color: @dojo_muted; }"
+    ".dojo-runner-small { font-size: 0.88em; }"
+    ".dojo-runner-good { color: @dojo_accent; }"
+    ".dojo-runner-warn { color: @dojo_warning; }"
+    ".dojo-runner-pill { border-radius: 9px; padding: 1px 8px; font-size: 0.85em; font-weight: 600;"
+    "  background: @dojo_tint; color: @dojo_accent; }"
+    ".dojo-runner-pill.muted { background: @dojo_inset; color: @dojo_muted; }"
+    ".dojo-runner-pill.warn { background: alpha(@dojo_alert, 0.18); color: @dojo_warning; }"
+    ".dojo-runner-tile { background: @dojo_inset; border-radius: 8px; padding: 8px 12px; }"
+    ".dojo-runner-tile-figure { font-family: monospace; font-size: 1.3em; font-weight: 600; }"
+    ".dojo-runner-dot.runner { color: @dojo_accent; }"
+    ".dojo-runner-dot.other, .dojo-runner-dot.used { color: @dojo_rule; }"
+    ".dojo-runner-model { padding: 8px 10px; border-radius: 10px; background: transparent; border: none; box-shadow: none; }"
+    ".dojo-runner-model:hover { background: @dojo_inset; }"
+    ".dojo-runner-model.selected { background: @dojo_tint; }"
+    ".dojo-runner-model.selected .dojo-runner-model-name { color: @dojo_accent; }"
+    ".dojo-runner-model-name { font-weight: bold; }"
+    ".dojo-runner-primary { background: @dojo_solid; color: #FFFFFF; }"
+    ".dojo-runner-primary:disabled { background: @dojo_inset; color: @dojo_muted; }"
+    ".dojo-error { color: @dojo_warning; }"
+    ".dojo-runner-status { padding: 4px 10px; background: @dojo_inset; font-size: 0.88em; }"
+    ".dojo-status-scope { font-weight: 600; color: @dojo_ink; }"
     ".dojo-status-cond { font-weight: 600; font-size: 0.92em; border-radius: 9px; padding: 1px 7px; }"
-    ".dojo-status-cond.tone-ready { background: alpha(#0B5E54, 0.14); color: #0B5E54; }"
-    ".dojo-status-cond.tone-active { background: alpha(#2A47BC, 0.14); color: #2A47BC; }"
-    ".dojo-status-cond.tone-warning { background: alpha(#8C3A21, 0.16); color: #8C3A21; }"
-    ".dojo-status-cond.tone-muted { background: alpha(#514D45, 0.14); color: #514D45; }"
-    ".dojo-status-stale { opacity: 0.65; color: #514D45; }";
+    ".dojo-status-cond.tone-ready { background: alpha(@dojo_accent, 0.14); color: @dojo_accent; }"
+    ".dojo-status-cond.tone-active { background: alpha(@dojo_blue, 0.14); color: @dojo_blue; }"
+    ".dojo-status-cond.tone-warning { background: alpha(@dojo_warning, 0.16); color: @dojo_warning; }"
+    ".dojo-status-cond.tone-muted { background: alpha(@dojo_muted, 0.14); color: @dojo_muted; }"
+    "button.dojo-add { padding: 7px 15px; border-radius: 9px; }"
+    ".dojo-status-stale { opacity: 0.65; color: @dojo_muted; }";
 
+static const guint32 DARK_ANSI[16] = {
+    0x101719, 0xFF907D, 0x59D6AD, 0xF3CC79, 0x93B9FF, 0xD6A5FF, 0x67D6E6, 0xD5DFE3,
+    0x90A8B1, 0xFFA698, 0x78EAB6, 0xFFE2A4, 0xAECFFF, 0xEDBBFE, 0x8EE9FD, 0xFFFFFF,
+};
 static const guint32 ANSI[16] = {
     0x000000, 0xCC0000, 0x00A600, 0x999900, 0x0000B2, 0xB200B2, 0x00A6B2, 0xBFBFBF,
     0x666666, 0xE50000, 0x00D900, 0xE5E500, 0x0000FF, 0xE500E5, 0x00E5E5, 0xE5E5E5,
@@ -248,6 +349,16 @@ static GdkRGBA rgb(guint32 value) {
     return c;
 }
 
+// A colour of the palette, as the window shows it now.
+static void palette_ink(cairo_t *cr, DojoApp *app, const char *role, double alpha) {
+    for (size_t i = 0; i < G_N_ELEMENTS(colors); i++) {
+        if (!g_str_equal(colors[i].role, role)) continue;
+        GdkRGBA c;
+        if (gdk_rgba_parse(&c, app->dark ? colors[i].dark : colors[i].light)) cairo_set_source_rgba(cr, c.red, c.green, c.blue, alpha);
+        return;
+    }
+}
+
 static double channel(guint32 value) {
     double v = (value & 0xFF) / 255.0;
     return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
@@ -260,28 +371,22 @@ static double contrast(guint32 a, guint32 b) {
     return (MAX(la, lb) + 0.05) / (MIN(la, lb) + 0.05);
 }
 
-// The least contrast terminal text keeps against the ground (Theme.minimumContrast). Novel's colours were
-// made for a darker ground: on paper its green, yellow and cyan are near 2. The Mac's terminal lifts each
-// cell to the limit; VTE has no such rule, so the sixteen colours themselves are darkened, each by as
-// little as reaches the limit on the darker of the two grounds. The two whites stay: they are for text on
-// a coloured ground, where darker would read worse.
+// VTE lacks a per-cell minimum contrast. Lift the standard ANSI colors against the dimmed
+// background, except for whites that a program may use on a colored background.
 static guint32 readable(int index, guint32 colour) {
     if (index == 7 || index == 15) return colour;
     guint32 out = colour;
-    for (int k = 99; k >= 0 && contrast(out, 0xD6D1B9) < 4.5; k--) {
+    for (int k = 99; k >= 0 && contrast(out, 0xF7F9FA) < 4.5; k--) {
         out = ((((colour >> 16) & 0xFF) * k / 100) << 16) | ((((colour >> 8) & 0xFF) * k / 100) << 8) | ((colour & 0xFF) * k / 100);
     }
     return out;
 }
 
-// The terminal's 256 colours: the sixteen (made readable), xterm's cube and grey ramp, and in the slot the
-// core's Repaint puts near-white backgrounds in (Repaint.bandSlot, 137) the band's shade: the brand at 5
-// percent over the pane's paper, one step down for a pane without the keys (Theme.shade, shadeDimmed). The
-// Mac sets that slot through the stream, since SwiftTerm has no other way; VTE takes a palette.
-static void set_palette(VteTerminal *terminal, gboolean lit) {
+// Only indexed colors and terminal defaults change. The program still owns its stream.
+static void set_palette(VteTerminal *terminal, gboolean lit, gboolean dark) {
     static const int levels[6] = { 0, 95, 135, 175, 215, 255 };
     GdkRGBA palette[256];
-    for (int i = 0; i < 16; i++) palette[i] = rgb(readable(i, ANSI[i]));
+    for (int i = 0; i < 16; i++) palette[i] = rgb(dark ? DARK_ANSI[i] : readable(i, ANSI[i]));
     for (int i = 16; i < 232; i++) {
         int n = i - 16;
         palette[i] = rgb(((guint32)levels[n / 36] << 16) | ((guint32)levels[(n / 6) % 6] << 8) | (guint32)levels[n % 6]);
@@ -290,8 +395,10 @@ static void set_palette(VteTerminal *terminal, gboolean lit) {
         guint32 grey = (guint32)(8 + 10 * (i - 232));
         palette[i] = rgb((grey << 16) | (grey << 8) | grey);
     }
-    palette[137] = rgb(lit ? 0xD5D8C0 : 0xCCCEB6);
-    GdkRGBA ink = rgb(0x4D2F2D), ground = rgb(lit ? 0xDFDBC3 : 0xD6D1B9);
+    // The background for input echoed by the harness. See Repaint.bandSlot.
+    palette[137] = rgb(dark ? (lit ? 0x24423F : 0x1D3535) : (lit ? 0xE2F2EE : 0xDCEBE9));
+    GdkRGBA ink = rgb(dark ? 0xE5F0F0 : 0x16272B);
+    GdkRGBA ground = rgb(dark ? (lit ? 0x192326 : 0x151E21) : (lit ? 0xFFFFFF : 0xF7F9FA));
     vte_terminal_set_colors(terminal, &ink, &ground, palette, 256);
 }
 
@@ -303,57 +410,6 @@ static void set_state_class(GtkWidget *widget, const char *prefix, const char *s
         else gtk_widget_remove_css_class(widget, class);
         g_free(class);
     }
-}
-
-// MARK: the paper
-
-// The fibre flecks of recycled paper, as the Mac's Paper draws them: from the same fixed seed, one fleck to
-// 900 square points at density 1. Here they are a tile, written once a run to the cache folder and laid
-// over the ground's colour by the style sheet. Returns the tile's path, or NULL when it could not be written.
-static char *paper_tile(double density, const char *name) {
-    const int side = 512;
-    char *folder = g_build_filename(g_get_user_cache_dir(), "xyntetik-dojo", NULL);
-    g_mkdir_with_parents(folder, 0700);
-    char *path = g_build_filename(folder, name, NULL);
-    g_free(folder);
-    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, side, side);
-    cairo_t *cr = cairo_create(surface);
-    guint64 state = G_GUINT64_CONSTANT(0x9E3779B97F4A7C15);
-    #define NEXT() (state = state * G_GUINT64_CONSTANT(6364136223846793005) + G_GUINT64_CONSTANT(1442695040888963407), \
-                    (double)(state >> 33) / (double)(G_GUINT64_CONSTANT(1) << 31))
-    int count = (int)(side * side / 900.0 * density);
-    for (int i = 0; i < count; i++) {
-        double x = NEXT() * side, y = NEXT() * side;
-        double length = 0.8 + NEXT() * 2.2, wide = 0.5 + NEXT() * 0.6;
-        double alpha = 0.05 + NEXT() * 0.09;
-        cairo_save(cr);
-        cairo_translate(cr, x + length / 2, y + wide / 2);
-        cairo_scale(cr, length / 2, wide / 2);
-        cairo_arc(cr, 0, 0, 1, 0, 2 * G_PI);
-        cairo_restore(cr);
-        cairo_set_source_rgba(cr, 0x6B / 255.0, 0x5E / 255.0, 0x48 / 255.0, alpha);
-        cairo_fill(cr);
-    }
-    #undef NEXT
-    cairo_destroy(cr);
-    gboolean written = cairo_surface_write_to_png(surface, path) == CAIRO_STATUS_SUCCESS;
-    cairo_surface_destroy(surface);
-    if (!written) { g_free(path); return NULL; }
-    return path;
-}
-
-// The style sheet's lines that lay the flecks over the window's ground and, thinner, over the headers, the
-// tabs, the Runner strip's line and the picker. Empty when a tile could not be written: paper without flecks.
-static char *paper_style(void) {
-    char *full = paper_tile(1.0, "paper.png"), *thin = paper_tile(0.6, "paper-thin.png");
-    if (!full || !thin) { g_free(full); g_free(thin); return g_strdup(""); }
-    char *style = g_strdup_printf(
-        "window.dojo { background-image: url(\"file://%s\"); background-repeat: repeat; }"
-        ".dojo-tabs, .dojo-header, .dojo-pane.focused .dojo-header, .dojo-strip-line, .dojo-runner-status, window.dojo-sheet"
-        " { background-image: url(\"file://%s\"); background-repeat: repeat; }", full, thin);
-    g_free(full);
-    g_free(thin);
-    return style;
 }
 
 // MARK: the mark
@@ -477,13 +533,11 @@ static void draw_state(GtkDrawingArea *area, cairo_t *cr, int width, int height,
     double cx = width / 2.0, cy = height / 2.0;
     GdkRGBA c;
     if (g_strcmp0(state, "idle") == 0) {
-        c = rgb(0x0E7C6E);
-        cairo_set_source_rgb(cr, c.red, c.green, c.blue);
+        palette_ink(cr, data, "accent", 1);
         cairo_arc(cr, cx, cy, 4.5, 0, 2 * G_PI);
         cairo_fill(cr);
     } else if (g_strcmp0(state, "running") == 0) {
-        c = rgb(0x4F6BD8);
-        cairo_set_source_rgb(cr, c.red, c.green, c.blue);
+        palette_ink(cr, data, "blue", 1);
         cairo_move_to(cr, cx - 4.5, cy - 5);
         cairo_line_to(cr, cx + 4.5, cy);
         cairo_line_to(cr, cx - 4.5, cy + 5);
@@ -503,8 +557,7 @@ static void draw_state(GtkDrawingArea *area, cairo_t *cr, int width, int height,
         cairo_fill(cr);
     } else {
         gboolean exited = g_strcmp0(state, "exited") == 0;
-        c = rgb(exited ? 0xC8532F : 0x514D45);
-        cairo_set_source_rgb(cr, c.red, c.green, c.blue);
+        palette_ink(cr, data, exited ? "warning" : "muted", 1);
         cairo_set_line_width(cr, 1.5);
         if (!exited) {
             const double dash[] = { 2, 2 };
@@ -515,11 +568,11 @@ static void draw_state(GtkDrawingArea *area, cairo_t *cr, int width, int height,
     }
 }
 
-static GtkWidget *shape_new(void) {
+static GtkWidget *shape_new(DojoApp *app) {
     GtkWidget *area = gtk_drawing_area_new();
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 12);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), 12);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw_state, NULL, NULL);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw_state, app, NULL);
     gtk_widget_set_valign(area, GTK_ALIGN_CENTER);
     g_object_set_data_full(G_OBJECT(area), "dojo-state", g_strdup("starting"), g_free);
     return area;
@@ -533,17 +586,16 @@ static void shape_set(GtkWidget *area, const char *state) {
 
 // A small filled dot: finished, not yet seen (UnseenMark on the Mac).
 static void draw_unseen(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data) {
-    GdkRGBA c = rgb(0x0B5E54);
-    cairo_set_source_rgb(cr, c.red, c.green, c.blue);
+    palette_ink(cr, data, "accent", 1);
     cairo_arc(cr, width / 2.0, height / 2.0, 3, 0, 2 * G_PI);
     cairo_fill(cr);
 }
 
-static GtkWidget *unseen_new(void) {
+static GtkWidget *unseen_new(DojoApp *app) {
     GtkWidget *area = gtk_drawing_area_new();
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 6);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), 6);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw_unseen, NULL, NULL);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw_unseen, app, NULL);
     gtk_widget_set_valign(area, GTK_ALIGN_CENTER);
     gtk_widget_set_tooltip_text(area, "Finished, not yet seen");
     gtk_widget_set_visible(area, FALSE);
@@ -576,7 +628,7 @@ static void light_panes(DojoApp *app) {
         gboolean lit = pane == app->key_pane;
         if (lit) gtk_widget_add_css_class(pane->box, "focused");
         else gtk_widget_remove_css_class(pane->box, "focused");
-        set_palette(VTE_TERMINAL(pane->term), lit || !app->key_pane);
+        set_palette(VTE_TERMINAL(pane->term), lit || !app->key_pane, app->dark);
         GdkRGBA teal = rgb(0x14A08F);
         vte_terminal_set_color_cursor(VTE_TERMINAL(pane->term), &teal);
     }
@@ -597,6 +649,27 @@ static void count_panes(DojoApp *app) {
     gtk_label_set_text(GTK_LABEL(app->all_waiting), count);
     gtk_widget_set_visible(app->all_waiting, waiting > 0);
     g_ptr_array_free(list, TRUE);
+}
+
+// A keyboard shortcut can select a tab outside the viewport. Keep it in view as
+// the strip shrinks too, without taking keyboard focus from the terminal.
+static gboolean reveal_tab(GtkWidget *tabs, GdkFrameClock *clock, gpointer data) {
+    DojoApp *app = data;
+    if (app->shown.kind != DOJO_SHOWN_ALL && !solo(app)) return G_SOURCE_REMOVE;
+    GtkWidget *tab = solo(app) ? solo(app)->tab : app->all_tab;
+    GtkAdjustment *scroll = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(app->tabs_view));
+    graphene_rect_t bounds;
+    if (gtk_widget_compute_bounds(tab, tabs, &bounds)) {
+        // Leave the strip's padding visible alongside the button.
+        double left = bounds.origin.x;
+        gtk_adjustment_clamp_page(scroll, left, left + MIN(bounds.size.width + 6, gtk_adjustment_get_page_size(scroll)));
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void tabs_resized(GtkAdjustment *scroll, DojoApp *app) {
+    // During allocation GTK is still positioning the tab strip at its old offset.
+    gtk_widget_add_tick_callback(app->tabs, reveal_tab, app, NULL);
 }
 
 // Every pane back in its place, in the Mac's arrangement: as many columns as the square root of the count,
@@ -625,7 +698,7 @@ static void reflow(DojoApp *app) {
         DojoPane *pane = g_ptr_array_index(list, i);
         if (solo(app) && pane != solo(app)) continue;
         if (!row || in_row == columns) {
-            row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+            row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 11);
             gtk_box_set_homogeneous(GTK_BOX(row), TRUE);
             gtk_widget_set_vexpand(row, TRUE);
             gtk_box_append(GTK_BOX(app->rows), row);
@@ -638,14 +711,19 @@ static void reflow(DojoApp *app) {
     gtk_stack_set_visible_child_name(GTK_STACK(app->stack),
                                      app->shown.kind == DOJO_SHOWN_PLAN ? "plan" : app->shown.kind == DOJO_SHOWN_RUNNER ? "runner"
                                      : list->len == 0 ? "empty" : "grid");
-    // With a plan or the Runner tab there are always two tabs to choose between; without, none until a pane opens.
-    gtk_widget_set_visible(app->tabs_view, list->len > 0 || app->plan_tab != NULL || app->runner_tab != NULL);
+    gboolean panes = app->shown.kind == DOJO_SHOWN_ALL || solo(app);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->panes_tab), panes);
+    gtk_label_set_text(GTK_LABEL(app->view_title), panes ? "Panes" : app->shown.kind == DOJO_SHOWN_PLAN ? "Bocka" : "Runner");
+    gtk_widget_set_visible(app->tabs_view, list->len > 0);
     if (app->plan_tab) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->plan_tab), app->shown.kind == DOJO_SHOWN_PLAN);
     if (app->runner_tab) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->runner_tab), app->shown.kind == DOJO_SHOWN_RUNNER);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->all_tab), app->shown.kind == DOJO_SHOWN_ALL);
     for (guint i = 0; i < list->len; i++) {
         DojoPane *pane = g_ptr_array_index(list, i);
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(pane->tab), pane == solo(app));
+        gboolean expanded = pane == solo(app);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(pane->tab), expanded);
+        gtk_button_set_icon_name(GTK_BUTTON(pane->expand), expanded ? "view-restore-symbolic" : "view-fullscreen-symbolic");
+        gtk_widget_set_tooltip_text(pane->expand, expanded ? "Show all panes" : "Focus this pane");
         gtk_box_reorder_child_after(GTK_BOX(app->tabs), pane->tab_group,
                                     i == 0 ? app->all_tab : ((DojoPane *)g_ptr_array_index(list, i - 1))->tab_group);
     }
@@ -662,6 +740,7 @@ static void show_tab(DojoApp *app, DojoPane *pane) {
     DojoPane *before = solo(app);
     app->shown = pane ? (DojoShown){DOJO_SHOWN_PANE, pane} : (DojoShown){DOJO_SHOWN_ALL, NULL};
     reflow(app);
+    gtk_widget_add_tick_callback(app->tabs, reveal_tab, app, NULL);
     DojoPane *keys = pane ? pane : before ? before : app->key_pane;
     if (!keys || keys->strip) {
         GPtrArray *list = agents(app);
@@ -800,10 +879,6 @@ void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, con
     if (g_str_equal(key, "server.cpu_moe")) gtk_widget_add_css_class(entry, "runner-cpu");
     if (g_str_equal(key, "context")) gtk_widget_add_css_class(entry, "runner-context");
     if (g_str_equal(key, "model")) gtk_widget_add_css_class(entry, "runner-model");
-    if (g_str_equal(key, "ssh-host")) {
-        gtk_widget_add_css_class(entry, "runner-host");
-        gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "user@box");
-    }
     gtk_box_append(GTK_BOX(row), name);
     gtk_box_append(GTK_BOX(row), entry);
     g_object_set_data_full(G_OBJECT(row), "field", g_strdup(key), g_free);
@@ -827,6 +902,475 @@ const char *dojo_app_runner_value(DojoApp *app, const char *key) {
     return NULL;
 }
 
+// ---- the card
+
+void dojo_app_runner_card_begin(DojoApp *app, int part) {
+    if (part < 0 || part > 1 || !app->runner_card[part]) return;
+    GtkWidget *box = app->runner_card[part];
+    GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(app->window));
+    if (focus && gtk_widget_is_ancestor(focus, box)) gtk_widget_grab_focus(app->runner_refresh);
+    for (GtkWidget *row = gtk_widget_get_first_child(box); row; row = gtk_widget_get_first_child(box))
+        gtk_box_remove(GTK_BOX(box), row);
+    app->runner_card_target = box;
+    app->runner_card_actions = NULL;
+    app->runner_card_depth = 0;
+    app->runner_card_run = NULL;
+    app->runner_card_rows = 0;
+}
+
+// What is added next starts a new row of buttons, legend items or tiles.
+static void runner_card_add(DojoApp *app, GtkWidget *widget) {
+    gtk_box_append(GTK_BOX(app->runner_card_target), widget);
+    app->runner_card_actions = NULL;
+    app->runner_card_run = NULL;
+}
+
+// tone: 0 plain, 1 muted, 2 a warning, 3 a heading, 4 good, 5 a caption, 6 a title, 7 small.
+static GtkWidget *runner_card_label(const char *text, int tone) {
+    GtkWidget *label = gtk_label_new(text ? text : "");
+    gtk_label_set_use_markup(GTK_LABEL(label), FALSE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+    static const char *classes[] = {NULL, "dojo-muted", "dojo-note", "dojo-runner-heading", "dojo-runner-good",
+                                    "dojo-runner-caption", "dojo-runner-title", "dojo-runner-small"};
+    if (tone > 0 && tone < (int)G_N_ELEMENTS(classes)) gtk_widget_add_css_class(label, classes[tone]);
+    return label;
+}
+
+void dojo_app_runner_card_line(DojoApp *app, const char *text, int tone) {
+    if (!app->runner_card_target) return;
+    GtkWidget *row = runner_card_label(text, tone);
+    gtk_label_set_selectable(GTK_LABEL(row), TRUE);
+    gtk_widget_set_hexpand(row, TRUE);
+    runner_card_add(app, row);
+}
+
+void dojo_app_runner_card_push(DojoApp *app, int kind) {
+    if (!app->runner_card_target || app->runner_card_depth >= (int)G_N_ELEMENTS(app->runner_card_stack)) return;
+    gboolean row = kind == 1 || kind == 3;
+    GtkWidget *box = gtk_box_new(row ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL, kind == 1 ? 14 : kind == 0 ? 8 : 6);
+    if (kind == 0) gtk_widget_add_css_class(box, "dojo-runner-card");
+    if (kind == 1) gtk_box_set_homogeneous(GTK_BOX(box), TRUE);
+    gtk_widget_set_hexpand(box, TRUE);
+    if (kind == 0) gtk_widget_set_valign(box, GTK_ALIGN_START);
+    runner_card_add(app, box);
+    app->runner_card_stack[app->runner_card_depth++] = app->runner_card_target;
+    app->runner_card_target = box;
+}
+
+static void runner_details_toggled(GObject *expander, GParamSpec *spec, gpointer data) {
+    ((DojoApp *)data)->runner_details_open = gtk_expander_get_expanded(GTK_EXPANDER(expander));
+}
+
+void dojo_app_runner_card_disclosure(DojoApp *app, const char *title) {
+    if (!app->runner_card_target || app->runner_card_depth >= (int)G_N_ELEMENTS(app->runner_card_stack)) return;
+    GtkWidget *label = runner_card_label(title, 0);
+    GtkWidget *expander = gtk_expander_new(NULL);
+    gtk_expander_set_label_widget(GTK_EXPANDER(expander), label);
+    gtk_widget_add_css_class(expander, "runner-card-details");
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_margin_top(box, 4);
+    gtk_expander_set_child(GTK_EXPANDER(expander), box);
+    gtk_expander_set_expanded(GTK_EXPANDER(expander), app->runner_details_open);
+    g_signal_connect(expander, "notify::expanded", G_CALLBACK(runner_details_toggled), app);
+    runner_card_add(app, expander);
+    app->runner_card_stack[app->runner_card_depth++] = app->runner_card_target;
+    app->runner_card_target = box;
+}
+
+// Stack the cards when equal columns cannot fit. Use the viewport's width, since a
+// wide child (for example an advanced control) can make the content wider than it.
+static gboolean fit_runner_cards(gpointer data) {
+    GtkBox *box = GTK_BOX(data);
+    int available = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(box), "available-width"));
+    g_object_set_data(G_OBJECT(box), "available-width", NULL);
+    // Word wrapping alone would allow individual digits of a memory figure to wrap.
+    int count = 0, widest = 210;
+    for (GtkWidget *card = gtk_widget_get_first_child(GTK_WIDGET(box)); card; card = gtk_widget_get_next_sibling(card)) {
+        int minimum;
+        gtk_widget_measure(card, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, NULL, NULL, NULL);
+        widest = MAX(widest, minimum);
+        count++;
+    }
+    gboolean across = widest * count + gtk_box_get_spacing(box) * (count - 1) <= available;
+    gtk_orientable_set_orientation(GTK_ORIENTABLE(box), across ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL);
+    gtk_box_set_homogeneous(box, across);
+    return G_SOURCE_REMOVE;
+}
+
+static void runner_width_changed(GtkAdjustment *width, GParamSpec *spec, GtkBox *box) {
+    int available = gtk_adjustment_get_page_size(width);
+    if (!available) return;
+    // The viewport reports its size during allocation. Change layout after that pass.
+    if (!g_object_get_data(G_OBJECT(box), "available-width"))
+        g_idle_add_full(G_PRIORITY_HIGH_IDLE, fit_runner_cards, g_object_ref(box), g_object_unref);
+    g_object_set_data(G_OBJECT(box), "available-width", GINT_TO_POINTER(available));
+}
+
+void dojo_app_runner_card_pop(DojoApp *app) {
+    if (app->runner_card_depth <= 0) return;
+    GtkBox *box = GTK_BOX(app->runner_card_target);
+    if (gtk_box_get_homogeneous(box)) {
+        g_signal_connect_object(app->runner_width, "notify::page-size", G_CALLBACK(runner_width_changed), box, 0);
+        runner_width_changed(app->runner_width, NULL, box);
+    }
+    app->runner_card_target = app->runner_card_stack[--app->runner_card_depth];
+    app->runner_card_actions = NULL;
+    app->runner_card_run = NULL;
+}
+
+void dojo_app_runner_card_heading(DojoApp *app, const char *text, const char *aside, int tone, int aside_tone) {
+    if (!app->runner_card_target) return;
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *name = runner_card_label(text, tone);
+    gtk_widget_set_hexpand(name, TRUE);
+    gtk_box_append(GTK_BOX(row), name);
+    if (aside && *aside) {
+        GtkWidget *right = runner_card_label(aside, aside_tone);
+        gtk_label_set_xalign(GTK_LABEL(right), 1);
+        gtk_widget_add_css_class(right, "dojo-runner-aside");
+        gtk_box_append(GTK_BOX(row), right);
+    }
+    runner_card_add(app, row);
+}
+
+void dojo_app_runner_card_title(DojoApp *app, const char *title, const char *state, int mood) {
+    if (!app->runner_card_target) return;
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_box_append(GTK_BOX(row), runner_card_label(title, 6));
+    if (state && *state) {
+        GtkWidget *pill = gtk_label_new(state);
+        gtk_label_set_use_markup(GTK_LABEL(pill), FALSE);
+        gtk_widget_add_css_class(pill, "dojo-runner-pill");
+        if (mood == 1) gtk_widget_add_css_class(pill, "muted");
+        if (mood == 2) gtk_widget_add_css_class(pill, "warn");
+        gtk_widget_set_valign(pill, GTK_ALIGN_CENTER);
+        gtk_box_append(GTK_BOX(row), pill);
+    }
+    runner_card_add(app, row);
+}
+
+void dojo_app_runner_card_figure(DojoApp *app, const char *figure, const char *unit) {
+    if (!app->runner_card_target) return;
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    GtkWidget *big = runner_card_label(figure, 0);
+    gtk_widget_add_css_class(big, "dojo-runner-figure");
+    gtk_widget_set_valign(big, GTK_ALIGN_BASELINE_FILL);
+    GtkWidget *small = runner_card_label(unit, 1);
+    gtk_label_set_wrap(GTK_LABEL(small), FALSE);
+    gtk_widget_set_valign(small, GTK_ALIGN_BASELINE_FILL);
+    gtk_box_append(GTK_BOX(row), big);
+    gtk_box_append(GTK_BOX(row), small);
+    runner_card_add(app, row);
+}
+
+typedef struct {
+    DojoApp *app;
+    int count;
+    int parts[4];
+    double fractions[4];
+    double estimate;
+    int fits, drawn;
+} RunnerCardMeter;
+
+// Measured use from the left: Runner's share in the accent, the rest in the rule colour, on a track of the line
+// colour. Runner's estimate for the choice is a dashed outline from where the use ends, in the warning colour when
+// Runner's fit says it does not fit, with a mark at the end when it runs past it. No numbers: a dashed empty track.
+static void draw_runner_card_meter(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    const RunnerCardMeter *m = data;
+    double r = h / 2.0;
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, r, r, r, G_PI / 2, 3 * G_PI / 2);
+    cairo_arc(cr, w - r, r, r, 3 * G_PI / 2, G_PI / 2);
+    cairo_close_path(cr);
+    if (!m->drawn) {
+        static const double dash[] = {3, 3};
+        palette_ink(cr, m->app, "rule", 1);
+        cairo_set_dash(cr, dash, 2, 0);
+        cairo_set_line_width(cr, 1);
+        cairo_stroke(cr);
+        return;
+    }
+    palette_ink(cr, m->app, "line", 1);
+    cairo_fill_preserve(cr);
+    cairo_clip(cr);
+    double x = 0;
+    for (int i = 0; i < m->count; i++) {
+        double f = m->fractions[i] < 0 ? 0 : m->fractions[i];
+        double width = w * f;
+        if (x + width > w) width = w - x;
+        palette_ink(cr, m->app, m->parts[i] == 0 ? "accent" : "rule", 1);
+        cairo_rectangle(cr, x, 0, width, h);
+        cairo_fill(cr);
+        x += width;
+    }
+    if (m->estimate >= 0) {
+        static const double dash[] = {4, 2};
+        double width = w * m->estimate, end = x + width > w ? w : x + width;
+        palette_ink(cr, m->app, m->fits ? "accent" : "warning", 1);
+        cairo_set_dash(cr, dash, 2, 0);
+        cairo_set_line_width(cr, 1.5);
+        cairo_rectangle(cr, x + 0.75, 0.75, end - x - 1.5 > 1 ? end - x - 1.5 : 1, h - 1.5);
+        cairo_stroke(cr);
+        if (x + width > w) {
+            cairo_set_dash(cr, NULL, 0, 0);
+            palette_ink(cr, m->app, "warning", 1);
+            cairo_rectangle(cr, w - 3, 0, 3, h);
+            cairo_fill(cr);
+        }
+    }
+}
+
+void dojo_app_runner_card_meter(DojoApp *app, const int *parts, const double *fractions, int count, double estimate, int fits, int drawn) {
+    if (!app->runner_card_target) return;
+    RunnerCardMeter *m = g_new0(RunnerCardMeter, 1);
+    m->app = app;
+    m->count = count < 0 ? 0 : count > 4 ? 4 : count;
+    for (int i = 0; i < m->count; i++) {
+        m->parts[i] = parts[i];
+        m->fractions[i] = fractions[i];
+    }
+    m->estimate = estimate;
+    m->fits = fits;
+    m->drawn = drawn;
+    GtkWidget *drawing = gtk_drawing_area_new();
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(drawing), 10);
+    gtk_widget_set_hexpand(drawing, TRUE);
+    gtk_widget_set_margin_top(drawing, 4);
+    gtk_widget_set_margin_bottom(drawing, 4);
+    gtk_widget_add_css_class(drawing, "runner-card-meter");
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(drawing), draw_runner_card_meter, m, g_free);
+    runner_card_add(app, drawing);
+}
+
+// A run of small things side by side: legend items (kind 1) or tiles (kind 2).
+static GtkWidget *runner_card_run(DojoApp *app, int kind) {
+    if (!app->runner_card_run || app->runner_card_run_kind != kind) {
+        GtkWidget *run = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, kind == 2 ? 10 : 14);
+        if (kind == 2) gtk_box_set_homogeneous(GTK_BOX(run), TRUE);
+        runner_card_add(app, run);
+        app->runner_card_run = run;
+        app->runner_card_run_kind = kind;
+    }
+    return app->runner_card_run;
+}
+
+void dojo_app_runner_card_legend(DojoApp *app, int part, const char *text) {
+    if (!app->runner_card_target) return;
+    GtkWidget *run = runner_card_run(app, 1);
+    GtkWidget *item = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    GtkWidget *dot = gtk_label_new("\u25CF");
+    gtk_widget_add_css_class(dot, "dojo-runner-dot");
+    gtk_widget_add_css_class(dot, part == 0 ? "runner" : part == 1 ? "other" : "used");
+    gtk_widget_add_css_class(dot, "dojo-runner-small");
+    gtk_box_append(GTK_BOX(item), dot);
+    gtk_box_append(GTK_BOX(item), runner_card_label(text, 7));
+    gtk_box_append(GTK_BOX(run), item);
+}
+
+void dojo_app_runner_card_tile(DojoApp *app, const char *title, const char *figure) {
+    if (!app->runner_card_target) return;
+    GtkWidget *run = runner_card_run(app, 2);
+    GtkWidget *tile = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_add_css_class(tile, "dojo-runner-tile");
+    gtk_box_append(GTK_BOX(tile), runner_card_label(title, 1));
+    GtkWidget *big = runner_card_label(figure, 0);
+    gtk_widget_add_css_class(big, "dojo-runner-tile-figure");
+    gtk_box_append(GTK_BOX(tile), big);
+    gtk_box_append(GTK_BOX(run), tile);
+}
+
+typedef struct {
+    double runner, other, estimate;
+    int fits, drawn;
+} RunnerCardBar;
+
+// Measured use is filled: Runner's share teal, the rest grey. Runner's estimate for the choice is an outline from
+// where the use ends, coral when Runner's fit says it does not fit, with a mark at the end when it runs past it. A
+// pool with no numbers is an empty, dashed track.
+static void draw_runner_card_bar(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
+    const RunnerCardBar *bar = data;
+    cairo_set_source_rgba(cr, 0.50, 0.55, 0.62, 0.18);
+    cairo_rectangle(cr, 0, 0, w, h);
+    cairo_fill(cr);
+    if (!bar->drawn) {
+        static const double dash[] = {3, 3};
+        cairo_set_source_rgba(cr, 0.32, 0.30, 0.27, 0.6);
+        cairo_set_dash(cr, dash, 2, 0);
+        cairo_set_line_width(cr, 1);
+        cairo_rectangle(cr, 0.5, 0.5, w - 1, h - 1);
+        cairo_stroke(cr);
+        return;
+    }
+    double clamp_runner = bar->runner < 0 ? 0 : bar->runner > 1 ? 1 : bar->runner;
+    double clamp_other = bar->other < 0 ? 0 : bar->other > 1 - clamp_runner ? 1 - clamp_runner : bar->other;
+    double a = w * clamp_runner, b = w * clamp_other;
+    cairo_set_source_rgb(cr, 0.08, 0.63, 0.56);
+    cairo_rectangle(cr, 0, 0, a, h);
+    cairo_fill(cr);
+    cairo_set_source_rgb(cr, 0.48, 0.52, 0.60);
+    cairo_rectangle(cr, a, 0, b, h);
+    cairo_fill(cr);
+    if (bar->estimate >= 0) {
+        static const double dash[] = {4, 2};
+        double x = a + b, width = w * bar->estimate, end = x + width;
+        if (end > w) end = w;
+        if (bar->fits) cairo_set_source_rgb(cr, 0.04, 0.37, 0.33);
+        else cairo_set_source_rgb(cr, 1.0, 0.48, 0.36);
+        cairo_set_dash(cr, dash, 2, 0);
+        cairo_set_line_width(cr, 1.5);
+        cairo_rectangle(cr, x + 0.75, 0.75, (end - x) - 1.5 > 1 ? (end - x) - 1.5 : 1, h - 1.5);
+        cairo_stroke(cr);
+        if (x + width > w) {
+            cairo_set_dash(cr, NULL, 0, 0);
+            cairo_set_source_rgb(cr, 1.0, 0.48, 0.36);
+            cairo_rectangle(cr, w - 3, 0, 3, h);
+            cairo_fill(cr);
+        }
+    }
+}
+
+void dojo_app_runner_card_bar(DojoApp *app, double runner, double other, double estimate, int estimate_fits, int drawn) {
+    if (!app->runner_card_target) return;
+    RunnerCardBar *bar = g_new(RunnerCardBar, 1);
+    *bar = (RunnerCardBar){ runner, other, estimate, estimate_fits, drawn };
+    GtkWidget *drawing = gtk_drawing_area_new();
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(drawing), 12);
+    gtk_widget_add_css_class(drawing, "runner-card-bar");
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(drawing), draw_runner_card_bar, bar, g_free);
+    runner_card_add(app, drawing);
+}
+
+typedef struct {
+    DojoApp *app;
+    char *key;
+    char *id;
+} RunnerCardChoice;
+
+static gboolean runner_choice_later(gpointer data) {
+    RunnerCardChoice *choice = data;
+    if (choice->app->cb.runner_choice) choice->app->cb.runner_choice(choice->app->cb.ctx, choice->key, choice->id);
+    g_free(choice->key);
+    g_free(choice->id);
+    g_free(choice);
+    return G_SOURCE_REMOVE;
+}
+
+// Told after the list has closed, from the main loop: the answer redraws the part this list is in.
+static void runner_choice_changed(GObject *object, GParamSpec *spec, gpointer data) {
+    DojoApp *app = data;
+    char **ids = g_object_get_data(object, "ids");
+    guint at = gtk_drop_down_get_selected(GTK_DROP_DOWN(object));
+    if (!ids || at == GTK_INVALID_LIST_POSITION || at >= g_strv_length(ids)) return;
+    RunnerCardChoice *choice = g_new(RunnerCardChoice, 1);
+    *choice = (RunnerCardChoice){ app, g_strdup(g_object_get_data(object, "key")), g_strdup(ids[at]) };
+    g_idle_add(runner_choice_later, choice);
+}
+
+void dojo_app_runner_card_choice(DojoApp *app, const char *key, const char *label, const char *const *ids,
+                                 const char *const *titles, int count, int selected) {
+    if (!app->runner_card_target || count <= 0) return;
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *name = gtk_label_new(label);
+    gtk_widget_set_size_request(name, 80, -1);
+    gtk_label_set_xalign(GTK_LABEL(name), 0);
+    gtk_widget_set_visible(name, label && *label);
+    GtkStringList *list = gtk_string_list_new(NULL);
+    char **kept = g_new0(char *, count + 1);
+    for (int i = 0; i < count; i++) {
+        gtk_string_list_append(list, titles[i] ? titles[i] : "");
+        kept[i] = g_strdup(ids[i] ? ids[i] : "");
+    }
+    GtkWidget *drop = gtk_drop_down_new(G_LIST_MODEL(list), NULL);
+    gtk_widget_set_hexpand(drop, TRUE);
+    gtk_widget_add_css_class(drop, g_str_equal(key, "model") ? "runner-model-choice" : "runner-context-choice");
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(drop), selected >= 0 && selected < count ? (guint)selected : GTK_INVALID_LIST_POSITION);
+    g_object_set_data_full(G_OBJECT(drop), "ids", kept, (GDestroyNotify)g_strfreev);
+    g_object_set_data_full(G_OBJECT(drop), "key", g_strdup(key), g_free);
+    gtk_label_set_mnemonic_widget(GTK_LABEL(name), drop);
+    g_signal_connect(drop, "notify::selected", G_CALLBACK(runner_choice_changed), app);
+    gtk_box_append(GTK_BOX(row), name);
+    gtk_box_append(GTK_BOX(row), drop);
+    runner_card_add(app, row);
+}
+
+static void runner_model_clicked(GtkButton *button, gpointer data) {
+    DojoApp *app = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "id");
+    if (!id) return;
+    RunnerCardChoice *choice = g_new(RunnerCardChoice, 1);
+    *choice = (RunnerCardChoice){ app, g_strdup("model"), g_strdup(id) };
+    g_idle_add(runner_choice_later, choice);
+}
+
+void dojo_app_runner_card_model(DojoApp *app, const char *id, const char *title, const char *detail, const char *size,
+                                int selected, int mood) {
+    if (!app->runner_card_target) return;
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *words = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
+    gtk_widget_set_hexpand(words, TRUE);
+    GtkWidget *name = runner_card_label(title, 0);
+    gtk_widget_add_css_class(name, "dojo-runner-model-name");
+    gtk_box_append(GTK_BOX(words), name);
+    GtkWidget *more = runner_card_label(detail, mood == 2 ? 2 : 1);
+    gtk_widget_add_css_class(more, "dojo-runner-small");
+    gtk_box_append(GTK_BOX(words), more);
+    gtk_box_append(GTK_BOX(row), words);
+    GtkWidget *bytes = runner_card_label(size, 1);
+    gtk_label_set_wrap(GTK_LABEL(bytes), FALSE);
+    gtk_widget_add_css_class(bytes, "dojo-runner-small");
+    gtk_widget_set_valign(bytes, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(row), bytes);
+    GtkWidget *mark = gtk_label_new(selected ? "\u2713" : "\u2192");
+    gtk_widget_add_css_class(mark, selected ? "dojo-runner-good" : "dojo-muted");
+    gtk_widget_set_valign(mark, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(row), mark);
+    GtkWidget *button = gtk_button_new();
+    gtk_button_set_child(GTK_BUTTON(button), row);
+    gtk_widget_add_css_class(button, "dojo-runner-model");
+    if (selected) gtk_widget_add_css_class(button, "selected");
+    char *css = g_strdup_printf("runner-card-row%d", app->runner_card_rows++);
+    gtk_widget_add_css_class(button, css);
+    g_free(css);
+    g_object_set_data_full(G_OBJECT(button), "id", g_strdup(id), g_free);
+    g_signal_connect(button, "clicked", G_CALLBACK(runner_model_clicked), app);
+    runner_card_add(app, button);
+}
+
+static void runner_card_clicked(GtkButton *button, gpointer data) {
+    DojoApp *app = data;
+    const char *id = g_object_get_data(G_OBJECT(button), "id");
+    if (id && app->cb.runner_card_action) app->cb.runner_card_action(app->cb.ctx, id);
+}
+
+void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title, int enabled) {
+    if (!app->runner_card_target) return;
+    if (!app->runner_card_actions) {
+        GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+        runner_card_add(app, actions);
+        app->runner_card_actions = actions;
+    }
+    GtkWidget *button = gtk_button_new_with_label(title);
+    char *css = g_strconcat("runner-card-", id, NULL);
+    gtk_widget_add_css_class(button, css);
+    g_free(css);
+    // The main button of the model setup: Save as Primary, Start Primary, or Loaded.
+    if (g_str_equal(id, "save") || g_str_equal(id, "start") || g_str_equal(id, "loaded")) gtk_widget_add_css_class(button, "dojo-runner-primary");
+    g_object_set_data_full(G_OBJECT(button), "id", g_strdup(id), g_free);
+    gtk_widget_set_sensitive(button, enabled);
+    g_signal_connect(button, "clicked", G_CALLBACK(runner_card_clicked), app);
+    gtk_box_append(GTK_BOX(app->runner_card_actions), button);
+}
+
+void dojo_app_runner_advanced(DojoApp *app, int open) {
+    if (app->runner_advanced) gtk_expander_set_expanded(GTK_EXPANDER(app->runner_advanced), open);
+}
+
+int dojo_app_runner_advanced_open(DojoApp *app) {
+    return app->runner_advanced && gtk_expander_get_expanded(GTK_EXPANDER(app->runner_advanced));
+}
+
 static void runner_action_clicked(GtkButton *button, gpointer data) {
     DojoApp *app = data;
     int group = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "group"));
@@ -843,9 +1387,7 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     }
     if (!app->runner_actions) return;
     GtkWidget *button = gtk_button_new_with_label(title);
-    // The tab's own buttons: Manage (-1), Start Primary (-2) and a Runner pane on an SSH host (-3).
-    gtk_widget_add_css_class(button, group == -1 ? "runner-manage" : group == -2 ? "runner-start-primary"
-                                     : group == -3 ? "runner-host-open" : "runner-choice");
+    gtk_widget_add_css_class(button, group == -1 ? "runner-manage" : group == -2 ? "runner-start-primary" : "runner-choice");
     if (g_str_equal(title, "Review switch")) gtk_widget_add_css_class(button, "runner-switch");
     if (g_str_equal(title, "Review")) gtk_widget_add_css_class(button, "runner-review");
     if (g_str_equal(title, "Switch when they are idle")) gtk_widget_add_css_class(button, "runner-switch-confirm");
@@ -865,7 +1407,6 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     if (g_str_equal(title, "Save profile")) gtk_widget_add_css_class(button, "runner-save");
     if (group == -1) gtk_widget_set_tooltip_text(button, "Connect to the local supervisor, starting it if needed");
     if (group == -2) gtk_widget_set_tooltip_text(button, "Start the model set up for Primary, through the local supervisor");
-    if (group == -3) gtk_widget_set_tooltip_text(button, "Open a Runner pane on this SSH host");
     g_object_set_data(G_OBJECT(button), "group", GINT_TO_POINTER(group));
     g_object_set_data(G_OBJECT(button), "action", GINT_TO_POINTER(action));
     g_signal_connect(button, "clicked", G_CALLBACK(runner_action_clicked), app);
@@ -874,7 +1415,8 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
 
 static GtkWidget *test_find_class(GtkWidget *widget, const char *css_class) {
     if (!gtk_widget_get_mapped(widget)) return NULL;
-    if ((GTK_IS_BUTTON(widget) || GTK_IS_ENTRY(widget)) && gtk_widget_has_css_class(widget, css_class)) return widget;
+    if ((GTK_IS_BUTTON(widget) || GTK_IS_ENTRY(widget) || GTK_IS_DROP_DOWN(widget) || GTK_IS_EXPANDER(widget))
+        && gtk_widget_has_css_class(widget, css_class)) return widget;
     for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
         GtkWidget *found = test_find_class(child, css_class);
         if (found) return found;
@@ -885,7 +1427,12 @@ static GtkWidget *test_find_class(GtkWidget *widget, const char *css_class) {
 int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     GtkWidget *widget = NULL;
     if (!app->window) return 0;
-    if (g_strcmp0(what, "issue") == 0) widget = test_find_class(app->tabs, "dojo-issue");
+    if (g_strcmp0(what, "panesTab") == 0) widget = app->panes_tab;
+    else if (g_strcmp0(what, "appearance") == 0) widget = app->appearance;
+    else if (g_strcmp0(what, "themeSystem") == 0) widget = app->choices[0];
+    else if (g_strcmp0(what, "themeLight") == 0) widget = app->choices[1];
+    else if (g_strcmp0(what, "themeDark") == 0) widget = app->choices[2];
+    else if (g_strcmp0(what, "issue") == 0) widget = test_find_class(app->tabs, "dojo-issue");
     else if (g_strcmp0(what, "planTab") == 0) widget = app->plan_tab;
     else if (g_strcmp0(what, "runnerTab") == 0) widget = app->runner_tab;
     else if (g_strcmp0(what, "runnerManage") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-manage");
@@ -911,15 +1458,35 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "runnerSave") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-save");
     else if (g_strcmp0(what, "runnerChoice") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-choice");
     else if (g_strcmp0(what, "runnerRefresh") == 0) widget = app->runner_refresh;
+    else if (g_strcmp0(what, "runnerAdvanced") == 0 && app->runner_advanced) widget = gtk_expander_get_label_widget(GTK_EXPANDER(app->runner_advanced));
+    else if (g_strcmp0(what, "runnerCard:details") == 0 && app->runner_card[1]) {
+        GtkWidget *row = test_find_class(app->runner_card[1], "runner-card-details");
+        widget = row ? gtk_expander_get_label_widget(GTK_EXPANDER(row)) : NULL;
+    }
+    else if (g_str_has_prefix(what, "runnerCard:") && app->runner_card[0]) {
+        // "runnerCard:<id>": a button of the card, or its "model" or "context" list.
+        const char *id = what + strlen("runnerCard:");
+        char *css = g_str_equal(id, "model") || g_str_equal(id, "context") ? g_strconcat("runner-", id, "-choice", NULL)
+                                                                           : g_strconcat("runner-card-", id, NULL);
+        widget = test_find_class(gtk_widget_get_parent(app->runner_card[0]), css);
+        g_free(css);
+    }
     else if (g_strcmp0(what, "runnerStartPrimary") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-start-primary");
-    else if (g_strcmp0(what, "runnerHost") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-host");
-    else if (g_strcmp0(what, "runnerHostOpen") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-host-open");
     else if (g_strcmp0(what, "runnerStatus") == 0 && app->status_bar && gtk_widget_get_visible(app->status_bar)) widget = app->status_scope;
     else if (g_strcmp0(what, "runnerStatusAction") == 0 && app->status_bar && gtk_widget_get_visible(app->status_bar)) widget = app->status_action;
     else if (g_strcmp0(what, "allTab") == 0) widget = app->all_tab;
+    else if (g_strcmp0(what, "visibleTab") == 0) {
+        widget = solo(app) ? solo(app)->tab : app->all_tab;
+        graphene_rect_t bounds;
+        if (!gtk_widget_compute_bounds(widget, app->tabs_view, &bounds) || bounds.origin.x < -1 ||
+            bounds.origin.x + bounds.size.width > gtk_widget_get_width(app->tabs_view) + 1) return 0;
+    }
     else if (g_strcmp0(what, "pane") == 0) {
         GPtrArray *list = app->panes;
         if (list && list->len > 0) widget = ((DojoPane *)g_ptr_array_index(list, 0))->term;
+    } else if (g_strcmp0(what, "focusPane") == 0 || g_strcmp0(what, "restoreGrid") == 0) {
+        if (app->panes->len && (solo(app) != NULL) == g_str_equal(what, "restoreGrid"))
+            widget = ((DojoPane *)g_ptr_array_index(app->panes, 0))->expand;
     } else if (g_strcmp0(what, "paneClose") == 0) {
         GPtrArray *list = app->panes;
         if (list && list->len > 0) {
@@ -939,6 +1506,13 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     gtk_native_get_surface_transform(native, &sx, &sy);
     *x = out.x + sx;
     *y = out.y + sy;
+    // A popover has a native surface of its own. Driven clicks use window coordinates.
+    GdkSurface *surface = gtk_native_get_surface(native);
+    while (GDK_IS_POPUP(surface)) {
+        *x += gdk_popup_get_position_x(GDK_POPUP(surface));
+        *y += gdk_popup_get_position_y(GDK_POPUP(surface));
+        surface = gdk_popup_get_parent(GDK_POPUP(surface));
+    }
     return 1;
 }
 
@@ -968,6 +1542,23 @@ static void step_tab(DojoApp *app, int step) {
     g_ptr_array_free(list, TRUE);
 }
 
+static GtkWidget *rail_button(const char *title, GtkWidget *icon, const char *tip, GCallback select, DojoApp *app) {
+    GtkWidget *button = gtk_toggle_button_new();
+    GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
+    gtk_widget_set_halign(column, GTK_ALIGN_CENTER);
+    if (icon) {
+        gtk_widget_set_halign(icon, GTK_ALIGN_CENTER);
+        gtk_box_append(GTK_BOX(column), icon);
+    }
+    gtk_box_append(GTK_BOX(column), gtk_label_new(title));
+    gtk_button_set_child(GTK_BUTTON(button), column);
+    gtk_widget_set_focusable(button, FALSE);
+    gtk_widget_set_focus_on_click(button, FALSE);
+    gtk_widget_set_tooltip_text(button, tip);
+    g_signal_connect(button, "clicked", select, app);
+    return button;
+}
+
 static void on_plan_tab_clicked(GtkButton *button, gpointer data) {
     dojo_app_show_plan(data);
 }
@@ -979,24 +1570,12 @@ void *dojo_app_window(DojoApp *app) {
 void dojo_app_set_plan(DojoApp *app, void *plan_bar, void *plan_content, void *plan_mark) {
     if (app->plan_tab || !plan_bar || !plan_content) return;
     GtkWidget *bar = GTK_WIDGET(plan_bar), *content = GTK_WIDGET(plan_content);
-    // The tab, first in the strip, with Bocka's own mark when the plan gave one.
-    app->plan_tab = gtk_toggle_button_new();
-    gtk_widget_set_focusable(app->plan_tab, FALSE);
-    gtk_widget_set_focus_on_click(app->plan_tab, FALSE);
-    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-    if (plan_mark) {
-        gtk_widget_set_valign(GTK_WIDGET(plan_mark), GTK_ALIGN_CENTER);
-        gtk_box_append(GTK_BOX(row), GTK_WIDGET(plan_mark));
-    }
-    GtkWidget *name = gtk_label_new("Bocka");
-    gtk_widget_add_css_class(name, "dojo-count");
-    gtk_box_append(GTK_BOX(row), name);
-    gtk_button_set_child(GTK_BUTTON(app->plan_tab), row);
-    gtk_widget_set_tooltip_text(app->plan_tab, "The plan (Alt+B)");
-    g_signal_connect(app->plan_tab, "clicked", G_CALLBACK(on_plan_tab_clicked), app);
-    gtk_box_prepend(GTK_BOX(app->tabs), app->plan_tab);
+    app->plan_tab = rail_button("Bocka", plan_mark, "The plan (Alt+B)", G_CALLBACK(on_plan_tab_clicked), app);
+    gtk_box_insert_child_after(GTK_BOX(app->rail), app->plan_tab, app->runner_tab ? app->runner_tab : app->panes_tab);
     // The page: the plan's controls above everything else of it.
     GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(page, "dojo-plan");
+    gtk_widget_set_overflow(page, GTK_OVERFLOW_HIDDEN);
     gtk_widget_set_margin_start(bar, 8);
     gtk_widget_set_margin_end(bar, 8);
     gtk_widget_set_margin_top(bar, 4);
@@ -1032,21 +1611,37 @@ static void runner_realized(GtkWidget *page, gpointer data) {
         g_signal_connect(surface, "notify::state", G_CALLBACK(runner_window_state), data);
 }
 
+static void runner_tone(GtkWidget *widget, int tone) {
+    static const char *TONES[4] = { "tone-ready", "tone-active", "tone-warning", "tone-muted" };
+    int tone_idx = CLAMP(tone, 0, 3);
+    for (int i = 0; i < 4; i++) {
+        if (i == tone_idx) gtk_widget_add_css_class(widget, TONES[i]);
+        else gtk_widget_remove_css_class(widget, TONES[i]);
+    }
+}
+
+void dojo_app_runner_badge(DojoApp *app, const char *label, int tone, const char *detail) {
+    if (!app->runner_badge) return;
+    gtk_label_set_text(GTK_LABEL(app->runner_badge), label);
+    runner_tone(app->runner_badge, tone);
+    gtk_widget_set_visible(app->runner_badge, *label != 0);
+    gtk_widget_set_tooltip_text(app->runner_tab, detail);
+}
+
+const char *dojo_app_test_runner_badge(DojoApp *app) {
+    return app->runner_badge && gtk_widget_get_visible(app->runner_badge)
+        ? gtk_label_get_text(GTK_LABEL(app->runner_badge)) : "";
+}
+
 void dojo_app_set_runner(DojoApp *app) {
     if (app->runner_tab) return;
-    // The tab, after the plan's when there is one, and before All.
-    app->runner_tab = gtk_toggle_button_new();
-    gtk_widget_set_focusable(app->runner_tab, FALSE);
-    gtk_widget_set_focus_on_click(app->runner_tab, FALSE);
-    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-    gtk_box_append(GTK_BOX(row), runner_mark_new(12));
-    GtkWidget *name = gtk_label_new("Runner");
-    gtk_widget_add_css_class(name, "dojo-count");
-    gtk_box_append(GTK_BOX(row), name);
-    gtk_button_set_child(GTK_BUTTON(app->runner_tab), row);
-    gtk_widget_set_tooltip_text(app->runner_tab, "Local Runner status and controls");
-    g_signal_connect(app->runner_tab, "clicked", G_CALLBACK(on_runner_tab_clicked), app);
-    gtk_box_insert_child_after(GTK_BOX(app->tabs), app->runner_tab, app->plan_tab);
+    app->runner_tab = rail_button("Runner", runner_mark_new(24), "Local Runner status and controls",
+                                  G_CALLBACK(on_runner_tab_clicked), app);
+    app->runner_badge = gtk_label_new("");
+    gtk_widget_add_css_class(app->runner_badge, "dojo-status-cond");
+    gtk_widget_set_visible(app->runner_badge, FALSE);
+    gtk_box_append(GTK_BOX(gtk_button_get_child(GTK_BUTTON(app->runner_tab))), app->runner_badge);
+    gtk_box_insert_child_after(GTK_BOX(app->rail), app->runner_tab, app->panes_tab);
     // The page: Refresh above the rows.
     GtkWidget *page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_set_margin_start(page, 12);
@@ -1058,10 +1653,24 @@ void dojo_app_set_runner(DojoApp *app) {
     gtk_widget_set_tooltip_text(app->runner_refresh, "Look again. It starts nothing");
     g_signal_connect(app->runner_refresh, "clicked", G_CALLBACK(on_runner_refresh_clicked), app);
     gtk_box_append(GTK_BOX(page), app->runner_refresh);
+    // Below it the card (memory, then models and buttons) and the advanced controls, which open and close.
+    GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    for (int part = 0; part < 2; part++) {
+        app->runner_card[part] = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        gtk_box_append(GTK_BOX(content), app->runner_card[part]);
+    }
     app->runner_rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_margin_top(app->runner_rows, 6);
+    GtkWidget *advanced_label = gtk_label_new("Advanced controls");
+    gtk_widget_add_css_class(advanced_label, "dojo-runner-heading");
+    app->runner_advanced = gtk_expander_new(NULL);
+    gtk_expander_set_label_widget(GTK_EXPANDER(app->runner_advanced), advanced_label);
+    gtk_expander_set_child(GTK_EXPANDER(app->runner_advanced), app->runner_rows);
+    gtk_box_append(GTK_BOX(content), app->runner_advanced);
     GtkWidget *scroll = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), app->runner_rows);
+    app->runner_width = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(scroll));
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), content);
     gtk_widget_set_vexpand(scroll, TRUE);
     gtk_box_append(GTK_BOX(page), scroll);
     g_signal_connect(page, "unmap", G_CALLBACK(runner_hidden), app);
@@ -1471,7 +2080,7 @@ static GtkWidget *terminal_new(DojoPane *pane) {
     g_signal_connect(link, "pressed", G_CALLBACK(on_link_pressed), pane);
     gtk_widget_add_controller(term, GTK_EVENT_CONTROLLER(link));
     GdkRGBA teal = rgb(0x14A08F);
-    set_palette(terminal, TRUE);
+    set_palette(terminal, TRUE, pane->app->dark);
     vte_terminal_set_color_cursor(terminal, &teal);
     apply_font(pane, pane->app->font_points);
     g_signal_connect(terminal, "commit", G_CALLBACK(on_commit), pane);
@@ -1490,6 +2099,11 @@ static GtkWidget *terminal_new(DojoPane *pane) {
     g_signal_connect(drop, "drop", G_CALLBACK(on_drop), pane);
     gtk_widget_add_controller(term, GTK_EVENT_CONTROLLER(drop));
     return term;
+}
+
+static void on_expand(GtkButton *button, gpointer data) {
+    DojoPane *pane = data;
+    if (pane->live) show_tab(pane->app, solo(pane->app) == pane ? NULL : pane);
 }
 
 static GtkWidget *close_button(DojoPane *pane, const char *tip) {
@@ -1709,7 +2323,7 @@ static void build_cell(DojoPane *pane, gboolean review) {
 
     pane->header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_add_css_class(pane->header, "dojo-header");
-    pane->dot = shape_new();
+    pane->dot = shape_new(app);
 
     pane->name = gtk_label_new("");
     gtk_widget_add_css_class(pane->name, "dojo-name");
@@ -1742,7 +2356,7 @@ static void build_cell(DojoPane *pane, gboolean review) {
     gtk_label_set_ellipsize(GTK_LABEL(pane->label), PANGO_ELLIPSIZE_END);
     gtk_widget_set_valign(pane->label, GTK_ALIGN_CENTER);
     gtk_widget_set_visible(pane->label, FALSE);
-    pane->mark = unseen_new();
+    pane->mark = unseen_new(app);
     pane->words = gtk_label_new("");
     gtk_widget_add_css_class(pane->words, "dojo-words");
     gtk_label_set_ellipsize(GTK_LABEL(pane->words), PANGO_ELLIPSIZE_END);
@@ -1764,6 +2378,11 @@ static void build_cell(DojoPane *pane, gboolean review) {
     gtk_box_append(GTK_BOX(pane->header), pane->mark);
     if (review) gtk_box_append(GTK_BOX(pane->header), activity_button(pane));
     gtk_box_append(GTK_BOX(pane->header), pane->state_word);
+    pane->expand = gtk_button_new();
+    gtk_button_set_has_frame(GTK_BUTTON(pane->expand), FALSE);
+    gtk_widget_set_focusable(pane->expand, FALSE);
+    g_signal_connect(pane->expand, "clicked", G_CALLBACK(on_expand), pane);
+    gtk_box_append(GTK_BOX(pane->header), pane->expand);
     gtk_box_append(GTK_BOX(pane->header), close_button(pane, "Close this pane"));
 
     // Drag a header onto another pane and the two swap places.
@@ -1784,14 +2403,14 @@ static void build_cell(DojoPane *pane, gboolean review) {
     gtk_widget_set_focusable(pane->tab, FALSE);
     gtk_widget_set_focus_on_click(pane->tab, FALSE);
     GtkWidget *tab_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
-    pane->tab_dot = shape_new();
+    pane->tab_dot = shape_new(app);
     pane->tab_name = gtk_label_new("");
     gtk_widget_add_css_class(pane->tab_name, "dojo-tab-name");
     pane->tab_label = gtk_label_new("");
     gtk_widget_add_css_class(pane->tab_label, "dojo-label");
     gtk_widget_set_valign(pane->tab_label, GTK_ALIGN_CENTER);
     gtk_widget_set_visible(pane->tab_label, FALSE);
-    pane->tab_mark = unseen_new();
+    pane->tab_mark = unseen_new(app);
     gtk_box_append(GTK_BOX(tab_row), pane->tab_dot);
     gtk_box_append(GTK_BOX(tab_row), pane->tab_name);
     gtk_box_append(GTK_BOX(tab_row), pane->tab_label);
@@ -2484,7 +3103,7 @@ static GtkWidget *empty_new(void) {
     GtkWidget *mark = mark_new(96);
     gtk_widget_set_halign(mark, GTK_ALIGN_CENTER);
     GtkWidget *wordmark = gtk_label_new(NULL);
-    gtk_label_set_markup(GTK_LABEL(wordmark), "<span foreground=\"#0E7C6E\">x</span>yntetik");
+    gtk_label_set_markup(GTK_LABEL(wordmark), "<span foreground=\"#148879\">x</span>yntetik");
     gtk_widget_add_css_class(wordmark, "dojo-wordmark");
     GtkWidget *sub = gtk_label_new("Dojo");
     gtk_widget_add_css_class(sub, "dojo-sub");
@@ -2642,20 +3261,123 @@ unsigned long dojo_app_frames(DojoApp *app) {
 
 static GtkWidget *build_status_bar(DojoApp *app);
 
+// The desktop setting is read only. Explicit choices apply to this process alone.
+static gboolean desktop_is_dark(DojoApp *app) {
+    GtkSettings *settings = gtk_settings_get_default();
+    if (g_object_class_find_property(G_OBJECT_GET_CLASS(settings), "gtk-interface-color-scheme")) {
+        int scheme;
+        g_object_get(settings, "gtk-interface-color-scheme", &scheme, NULL);
+        // Older supported GTK versions have no GtkInterfaceColorScheme.
+        GParamSpec *spec = g_object_class_find_property(G_OBJECT_GET_CLASS(settings), "gtk-interface-color-scheme");
+        GEnumClass *values = G_PARAM_SPEC_ENUM(spec)->enum_class;
+        GEnumValue *value = g_enum_get_value(values, scheme);
+        if (value && g_str_equal(value->value_nick, "dark")) return TRUE;
+        if (value && g_str_equal(value->value_nick, "light")) return FALSE;
+    }
+    if (app->desktop) {
+        char *choice = g_settings_get_string(app->desktop, "color-scheme");
+        gboolean dark = g_str_equal(choice, "prefer-dark");
+        gboolean light = g_str_equal(choice, "prefer-light");
+        g_free(choice);
+        if (dark || light) return dark;
+    }
+    char *theme = NULL;
+    g_object_get(settings, "gtk-theme-name", &theme, NULL);
+    gboolean dark = theme && (strstr(theme, "dark") || strstr(theme, "Dark"));
+    g_free(theme);
+    return dark;
+}
+
+int dojo_app_is_dark(DojoApp *app) { return app->dark; }
+
+static void apply_appearance(DojoApp *app) {
+    app->dark = app->preference == 0 ? desktop_is_dark(app) : app->preference == 2;
+    GString *css = g_string_new(NULL);
+    for (size_t i = 0; i < G_N_ELEMENTS(colors); i++) {
+        g_string_append_printf(css, "@define-color dojo_%s %s;\n", colors[i].role,
+                               app->dark ? colors[i].dark : colors[i].light);
+    }
+    g_string_append(css, PLAN_PALETTE);
+    g_string_append(css, STYLE);
+    gtk_css_provider_load_from_string(app->style, css->str);
+    g_string_free(css, TRUE);
+    g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", app->dark, NULL);
+    light_panes(app);
+    if (app->window && app->cb.palette_changed) app->cb.palette_changed(app->cb.ctx);
+}
+
+static void desktop_changed(GObject *sender, gpointer property, gpointer data) {
+    DojoApp *app = data;
+    if (app->preference == 0 && app->dark != desktop_is_dark(app)) apply_appearance(app);
+}
+
+static void observe_desktop(DojoApp *app) {
+    GtkSettings *settings = gtk_settings_get_default();
+    g_signal_connect(settings, "notify::gtk-interface-color-scheme", G_CALLBACK(desktop_changed), app);
+    g_signal_connect(settings, "notify::gtk-theme-name", G_CALLBACK(desktop_changed), app);
+    GSettingsSchemaSource *source = g_settings_schema_source_get_default();
+    GSettingsSchema *schema = source ? g_settings_schema_source_lookup(source, "org.gnome.desktop.interface", TRUE) : NULL;
+    if (schema) {
+        if (g_settings_schema_has_key(schema, "color-scheme")) {
+            app->desktop = g_settings_new_full(schema, NULL, NULL);
+            g_signal_connect(app->desktop, "changed::color-scheme", G_CALLBACK(desktop_changed), app);
+        }
+        g_settings_schema_unref(schema);
+    }
+    apply_appearance(app);
+}
+
+static void choose_appearance(GtkCheckButton *item, gpointer data) {
+    if (!gtk_check_button_get_active(item)) return;
+    DojoApp *app = data;
+    for (int i = 0; i < 3; i++) {
+        if (app->choices[i] != GTK_WIDGET(item)) continue;
+        app->preference = i;
+        apply_appearance(app);
+        gtk_menu_button_popdown(GTK_MENU_BUTTON(app->appearance));
+        if ((app->shown.kind == DOJO_SHOWN_ALL || solo(app)) && app->key_pane)
+            gtk_widget_grab_focus(app->key_pane->term);
+        if (app->cb.appearance_changed) app->cb.appearance_changed(app->cb.ctx, i);
+    }
+}
+
+static GtkWidget *appearance_menu(DojoApp *app) {
+    GtkWidget *menu = gtk_menu_button_new();
+    app->appearance = menu;
+    gtk_widget_set_tooltip_text(menu, "Appearance");
+    GtkWidget *label = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
+    GtkWidget *icon = gtk_image_new_from_icon_name("preferences-desktop-appearance-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(icon), 21);
+    gtk_box_append(GTK_BOX(label), icon);
+    gtk_box_append(GTK_BOX(label), gtk_label_new("Theme"));
+    gtk_menu_button_set_child(GTK_MENU_BUTTON(menu), label);
+    GtkWidget *popover = gtk_popover_new();
+    gtk_widget_add_css_class(popover, "dojo-appearance");
+    gtk_popover_set_position(GTK_POPOVER(popover), GTK_POS_RIGHT);
+    GtkWidget *options = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
+    const char *titles[] = {"Match system", "Light", "Dark"};
+    for (int i = 0; i < 3; i++) {
+        GtkWidget *choice = app->choices[i] = gtk_check_button_new_with_label(titles[i]);
+        if (i) gtk_check_button_set_group(GTK_CHECK_BUTTON(choice), GTK_CHECK_BUTTON(app->choices[0]));
+        if (i == app->preference) gtk_check_button_set_active(GTK_CHECK_BUTTON(choice), TRUE);
+        gtk_box_append(GTK_BOX(options), choice);
+        g_signal_connect(choice, "toggled", G_CALLBACK(choose_appearance), app);
+    }
+    gtk_popover_set_child(GTK_POPOVER(popover), options);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
+    return menu;
+}
+
 static void on_activate(GtkApplication *gtk, gpointer data) {
     DojoApp *app = data;
     if (app->window) {
         gtk_window_present(GTK_WINDOW(app->window));
         return;
     }
-    GtkCssProvider *style = gtk_css_provider_new();
-    char *paper = paper_style(), *sheet = g_strconcat(STYLE, paper, NULL);
-    gtk_css_provider_load_from_string(style, sheet);
-    g_free(paper);
-    g_free(sheet);
-    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(style),
-                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-    g_object_unref(style);
+    app->style = gtk_css_provider_new();
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(app->style),
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    observe_desktop(app);
 
     app->window = gtk_application_window_new(gtk);
     gtk_widget_add_css_class(app->window, "dojo");
@@ -2663,24 +3385,42 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_window_set_default_size(GTK_WINDOW(app->window), app->width > 0 ? app->width : 1500, app->height > 0 ? app->height : 950);
     if (app->maximized) gtk_window_maximize(GTK_WINDOW(app->window));
 
-    // The title bar: the mark and the name in the middle, the plus at the end.
     GtkWidget *bar = gtk_header_bar_new();
-    GtkWidget *title = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    GtkWidget *name = gtk_label_new("Xyntetik Dojo");
-    gtk_widget_add_css_class(name, "dojo-title");
-    gtk_box_append(GTK_BOX(title), mark_new(20));
-    gtk_box_append(GTK_BOX(title), name);
-    gtk_header_bar_set_title_widget(GTK_HEADER_BAR(bar), title);
-    GtkWidget *add = gtk_button_new_from_icon_name("list-add-symbolic");
-    gtk_button_set_has_frame(GTK_BUTTON(add), FALSE);
+    gtk_header_bar_set_title_widget(GTK_HEADER_BAR(bar), gtk_label_new("Xyntetik Dojo"));
+    gtk_window_set_titlebar(GTK_WINDOW(app->window), bar);
+
+    GtkWidget *body = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    app->rail = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_widget_add_css_class(app->rail, "dojo-rail");
+    GtkWidget *mark = mark_new(39);
+    gtk_widget_set_halign(mark, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_bottom(mark, 17);
+    gtk_box_append(GTK_BOX(app->rail), mark);
+    GtkWidget *grid_icon = gtk_image_new_from_icon_name("view-grid-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(grid_icon), 23);
+    app->panes_tab = rail_button("Panes", grid_icon, "All panes (Alt+1)", G_CALLBACK(on_all_tab_clicked), app);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(app->panes_tab), TRUE);
+    gtk_box_append(GTK_BOX(app->rail), app->panes_tab);
+    GtkWidget *space = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_vexpand(space, TRUE);
+    gtk_box_append(GTK_BOX(app->rail), space);
+    gtk_box_append(GTK_BOX(app->rail), appearance_menu(app));
+    gtk_box_append(GTK_BOX(body), app->rail);
+    GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_hexpand(column, TRUE);
+    gtk_box_append(GTK_BOX(body), column);
+
+    GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
+    gtk_widget_add_css_class(toolbar, "dojo-tools");
+    app->view_title = gtk_label_new("Panes");
+    gtk_widget_add_css_class(app->view_title, "dojo-title");
+    gtk_box_append(GTK_BOX(toolbar), app->view_title);
+    GtkWidget *add = gtk_button_new_with_label("+  New pane");
     gtk_widget_set_focusable(add, FALSE);
+    gtk_widget_add_css_class(add, "dojo-primary");
     gtk_widget_add_css_class(add, "dojo-add");
     gtk_widget_set_tooltip_text(add, "Add a terminal (Ctrl+Shift+T)");
     g_signal_connect(add, "clicked", G_CALLBACK(on_add_clicked), app);
-    gtk_header_bar_pack_end(GTK_HEADER_BAR(bar), add);
-    gtk_window_set_titlebar(GTK_WINDOW(app->window), bar);
-
-    GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 
     app->problem = gtk_label_new("");
     gtk_widget_add_css_class(app->problem, "dojo-bar");
@@ -2720,7 +3460,7 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_widget_add_css_class(app->all_waiting, "dojo-waiting");
     gtk_widget_set_tooltip_text(app->all_waiting, "Panes that wait for you at a prompt");
     gtk_widget_set_visible(app->all_waiting, FALSE);
-    gtk_box_append(GTK_BOX(all_row), mark_new(12));
+    gtk_box_append(GTK_BOX(all_row), gtk_image_new_from_icon_name("view-grid-symbolic"));
     gtk_box_append(GTK_BOX(all_row), all_name);
     gtk_box_append(GTK_BOX(all_row), app->all_count);
     gtk_box_append(GTK_BOX(all_row), app->all_waiting);
@@ -2731,17 +3471,24 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     app->tabs_view = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(app->tabs_view), GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(app->tabs_view), app->tabs);
+    g_signal_connect(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(app->tabs_view)),
+                     "changed", G_CALLBACK(tabs_resized), app);
     gtk_widget_set_visible(app->tabs_view, FALSE);
 
     // The grid: rows of panes, each a card with a gap to the next.
-    app->rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    app->rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 11);
     gtk_widget_add_css_class(app->rows, "dojo-grid");
     gtk_box_set_homogeneous(GTK_BOX(app->rows), TRUE);
 
     app->stack = gtk_stack_new();
     gtk_widget_set_vexpand(app->stack, TRUE);
     gtk_stack_add_named(GTK_STACK(app->stack), empty_new(), "empty");
-    gtk_stack_add_named(GTK_STACK(app->stack), app->rows, "grid");
+    // Restoring a grid wider than a focused terminal must not enlarge the whole
+    // window or cut off the last column. Only the grid scrolls in that case.
+    GtkWidget *grid = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(grid), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(grid), app->rows);
+    gtk_stack_add_named(GTK_STACK(app->stack), grid, "grid");
 
     // One strip for each Runner pane, along the bottom, with the local Runner status line below them.
     app->strips = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -2749,7 +3496,11 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
 
     gtk_box_append(GTK_BOX(column), app->problem);
     gtk_box_append(GTK_BOX(column), app->saved_bar);
-    gtk_box_append(GTK_BOX(column), app->tabs_view);
+    gtk_widget_set_hexpand(app->tabs_view, TRUE);
+    gtk_widget_set_halign(app->tabs, GTK_ALIGN_START);
+    gtk_box_append(GTK_BOX(toolbar), app->tabs_view);
+    gtk_box_append(GTK_BOX(toolbar), add);
+    gtk_box_append(GTK_BOX(column), toolbar);
     app->usage = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 18);
     gtk_widget_add_css_class(app->usage, "dojo-usage");
     app->usage_view = gtk_scrolled_window_new();
@@ -2760,8 +3511,8 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_box_append(GTK_BOX(column), app->stack);
     gtk_box_append(GTK_BOX(column), app->strips);
     gtk_box_append(GTK_BOX(column), app->status_bar);
-    gtk_window_set_child(GTK_WINDOW(app->window), column);
-    app->content = column;
+    gtk_window_set_child(GTK_WINDOW(app->window), body);
+    app->content = body;
 
     GtkEventController *keys = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
@@ -2787,6 +3538,7 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
 int dojo_app_run(const char *application_id, int unique, int width, int height, int maximized, DojoAppCallbacks callbacks) {
     DojoApp *app = g_new0(DojoApp, 1);
     app->cb = callbacks;
+    app->preference = CLAMP(callbacks.appearance, 0, 2);
     app->width = width;
     app->height = height;
     app->maximized = maximized != 0;
@@ -2803,6 +3555,11 @@ int dojo_app_run(const char *application_id, int unique, int width, int height, 
     g_action_map_add_action(G_ACTION_MAP(app->gtk), G_ACTION(open));
     g_object_unref(open);
     int status = g_application_run(G_APPLICATION(app->gtk), 0, NULL);
+    g_signal_handlers_disconnect_by_data(gtk_settings_get_default(), app);
+    g_clear_object(&app->desktop);
+    if (app->style && gdk_display_get_default())
+        gtk_style_context_remove_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(app->style));
+    g_clear_object(&app->style);
     g_object_unref(app->gtk);
     return status;
 }
@@ -2819,7 +3576,12 @@ void dojo_usage_clear(DojoApp *app) {
 }
 
 void dojo_usage_pane(DojoApp *app, const char *name, const char *summary) {
-    GtkWidget *pane = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+    if (!gtk_widget_get_first_child(app->usage)) {
+        GtkWidget *label = gtk_label_new("Usage left");
+        gtk_widget_add_css_class(label, "dojo-count");
+        gtk_box_append(GTK_BOX(app->usage), label);
+    }
+    GtkWidget *pane = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 9);
     gtk_widget_set_tooltip_text(pane, summary);
     gtk_accessible_update_property(GTK_ACCESSIBLE(pane), GTK_ACCESSIBLE_PROPERTY_LABEL, summary, -1);
     GtkWidget *title = gtk_label_new(name);
@@ -2899,19 +3661,16 @@ static void draw_status_memory(GtkDrawingArea *area, cairo_t *cr, int w, int h, 
     if (app->status_mem_runner < 0 || w <= 0 || h <= 0) return;
     double runner = CLAMP(app->status_mem_runner, 0.0, 1.0);
     double other = CLAMP(app->status_mem_other, 0.0, 1.0 - runner);
-    GdkRGBA trough = rgb(0xC5BEA5);
-    cairo_set_source_rgba(cr, trough.red, trough.green, trough.blue, 0.65);
+    palette_ink(cr, app, "line", 1);
     cairo_rectangle(cr, 0, 0, w, h);
     cairo_fill(cr);
     if (runner > 0) {
-        GdkRGBA teal = rgb(0x14A08F);
-        cairo_set_source_rgb(cr, teal.red, teal.green, teal.blue);
+        palette_ink(cr, app, "accent", 1);
         cairo_rectangle(cr, 0, 0, w * runner, h);
         cairo_fill(cr);
     }
     if (other > 0) {
-        GdkRGBA muted = rgb(0x514D45);
-        cairo_set_source_rgba(cr, muted.red, muted.green, muted.blue, 0.65);
+        palette_ink(cr, app, "rule", 1);
         cairo_rectangle(cr, w * runner, 0, w * other, h);
         cairo_fill(cr);
     }
@@ -2928,19 +3687,17 @@ static void draw_status_sparkline(GtkDrawingArea *area, cairo_t *cr, int w, int 
     if (count <= 0 || w <= 2 || h <= 2) return;
     double pad_y = 2.0;
     double plot_h = MAX(1.0, h - pad_y * 2.0);
-    GdkRGBA rule = rgb(0x8F8770);
+    palette_ink(cr, app, "rule", 1);
     cairo_set_line_width(cr, 1.0);
     for (int i = 1; i < count; i++) {
         if (!app->status_spark_loads[i]) continue;
         double split_x = (status_spark_x(i - 1, count, w) + status_spark_x(i, count, w)) / 2.0;
-        cairo_set_source_rgb(cr, rule.red, rule.green, rule.blue);
         cairo_move_to(cr, split_x, 0);
         cairo_line_to(cr, split_x, h);
         cairo_stroke(cr);
     }
 
-    GdkRGBA ink = rgb(0x0B5E54);
-    cairo_set_source_rgb(cr, ink.red, ink.green, ink.blue);
+    palette_ink(cr, app, "accent", 1);
     cairo_set_line_width(cr, 1.4);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
@@ -3138,12 +3895,7 @@ void dojo_runner_status_set(DojoApp *app,
                             int action_busy,
                             const char *summary) {
     if (!app->status_bar) return;
-    static const char *TONES[4] = { "tone-ready", "tone-active", "tone-warning", "tone-muted" };
-    int tone_idx = CLAMP(tone, 0, 3);
-    for (int i = 0; i < 4; i++) {
-        if (i == tone_idx) gtk_widget_add_css_class(app->status_condition, TONES[i]);
-        else gtk_widget_remove_css_class(app->status_condition, TONES[i]);
-    }
+    runner_tone(app->status_condition, tone);
 
     gtk_label_set_text(GTK_LABEL(app->status_scope), scope ? scope : "");
     set_accessible(app->status_scope, scope);

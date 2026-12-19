@@ -4,10 +4,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-#if canImport(Darwin)
-private let streamSocket = SOCK_STREAM
-#else
-private let streamSocket = Int32(SOCK_STREAM.rawValue)
+#if !canImport(Darwin)
 /// glibc's POSIX_SPAWN_SETSID (spawn.h), which Swift sees only with _GNU_SOURCE.
 private let POSIX_SPAWN_SETSID: Int32 = 0x80
 /// Linux has no QoS classes. These keep the Darwin spelling compiling; the value is not used there.
@@ -178,11 +175,11 @@ public enum Launcher {
     /// The shim as the harness runs it; $HOME is expanded on the host the harness runs on.
     public static let shimCommand = #"exec python3 "$HOME/.dojo/dojo-mcp.py""#
 
-    /// Claude Code settings passed with --settings: the light theme for the paper panes and bus hooks.
+    /// Claude Code settings passed with --settings: the initial terminal theme and bus hooks.
     /// The theme applies locally and over SSH without changing the host's saved preference.
     /// SessionStart is a command hook through the shim: Claude Code does not run http hooks for that event.
     /// PostModelSwitch (after /model) goes the same way and carries the new model name for the header.
-    public static func claudeSettings(port: Int) -> [String: Any] {
+    public static func claudeSettings(port: Int, dark: Bool = false) -> [String: Any] {
         let hook: [String: Any] = [
             "type": "http",
             "url": "http://127.0.0.1:\(port)/hook",
@@ -192,7 +189,7 @@ public enum Launcher {
         ]
         let group: [[String: Any]] = [["hooks": [hook]]]
         let command: [String: Any] = ["type": "command", "command": shimCommand.replacingOccurrences(of: "exec ", with: "") + " hook", "timeout": 5]
-        return ["theme": "light", "hooks": [
+        return ["theme": dark ? "dark" : "light", "hooks": [
             "SessionStart": [["hooks": [command]]],
             "PostModelSwitch": [["hooks": [command]]],
             "UserPromptSubmit": group,
@@ -249,13 +246,13 @@ public enum Launcher {
     /// keeps the harness's own permission prompts unless the owner ticks it. pi has no permission prompts
     /// to skip (see `Permissions`), so the tick changes nothing there.
     public static func harnessWords(kind: HarnessKind, paneName: String, port: Int, runnerModel: String?, unrestricted: Bool = false, unattended: Bool = false,
-                                    session: String? = nil, issue: IssueLink? = nil) -> [ShellWord] {
+                                    session: String? = nil, issue: IssueLink? = nil, dark: Bool = false) -> [ShellWord] {
         let prompt = PeerRule.launchPrompt(paneName: paneName)
         switch kind {
         case .claude:
             return [.literal("claude")] + (session.map { [.literal("--resume"), .literal($0)] } ?? []) +
                    (unrestricted ? [.literal("--dangerously-skip-permissions")] : []) +
-                   [.literal("--settings"), .literal(json(claudeSettings(port: port))),
+                   [.literal("--settings"), .literal(json(claudeSettings(port: port, dark: dark))),
                     .literal("--append-system-prompt"), .literal(prompt),
                     .literal("--mcp-config"), .literal(json(claudeMCP()))]
         case .codex:
@@ -319,8 +316,8 @@ public enum Launcher {
             let identity = "You are in Dojo pane \(paneName)."
             return words + [.literal("--append-system-prompt"), .literal(identity + task)]
         case .runner:
-            // Finds or fetches Runner, picks a model that fits this machine and serves it (tools/runner-start.sh).
-            return [.literal("/bin/sh"), .raw(#""$HOME/.dojo/runner-start.sh""#)]
+            // A saved Runner kind is never a launchable harness.
+            return []
         case .shell:
             return [.literal("/bin/sh"), .literal("-c"), .literal("echo ok")]
         }
@@ -334,27 +331,19 @@ public enum Launcher {
     /// runs is what it always ran: the login shell changes folder and starts the harness itself. Each has its own `remotePort`, so closing one leaves the others on the bus.
     /// A Windows host (cmd.exe over OpenSSH) runs the same inner command in MSYS2 bash; see `windowsRemoteCommand`.
     ///
-    /// `runnerForward` (D12): a Runner pane on a host also forwards that host's Runner port to this port on
-    /// this Mac, on the same ssh connection, so the tunnel lives exactly as long as the pane.
     /// `runnerURL`: the Runner a pi pane uses when it is not the one on its own machine's 8080.
     public static func plan(kind: HarnessKind, paneName: String, host: String?, port: Int, token: String,
                             runnerModel: String?, loginShell: String, remoteShell: RemoteShell = .posix,
                             directory: String? = nil, unrestricted: Bool = false, unattended: Bool = false, remotePort: Int? = nil,
-                            session: String? = nil, runnerForward: Int? = nil, runnerURL: String? = nil, runnerRole: String? = nil,
-                            msysBash: String? = nil, issue: IssueLink? = nil) -> LaunchPlan {
+                            session: String? = nil, runnerURL: String? = nil, runnerRole: String? = nil,
+                            msysBash: String? = nil, issue: IssueLink? = nil, dark: Bool = false) -> LaunchPlan {
         let local = host?.isEmpty ?? true
-        if kind == .runner, local { return runnerRoleError(LocalRunner.refusal) }
+        if kind == .runner { return runnerRoleError(LocalRunner.refusal) }
         // The port the harness calls: on a host, its end of this pane's forward.
         let busPort = local ? port : remotePort ?? port
         var env = ["DOJO_PANE": paneName, "DOJO_PORT": String(busPort), "DOJO_TOKEN": token]
         if local, kind.usesRunner, let runnerRole { env["DOJO_RUNNER_ROLE"] = runnerRole }
         if let runnerURL { env["DOJO_RUNNER_URL"] = runnerURL }
-        if kind == .runner, !local {
-            // A Runner pane on a host serves on Dojo's port there, not the host's own 8080, and raises no
-            // tray: the pane owns the server, and closing it leaves nothing behind (runner-start.sh).
-            env["DOJO_RUNNER_PORT"] = String(remoteRunnerPort)
-            env["DOJO_RUNNER_TRAY"] = "off"
-        }
         let directory = directory?.isEmpty == false ? directory : nil
         if kind == .shell, local {
             // The smoke types a line into this pane and expects it back.
@@ -367,7 +356,7 @@ public enum Launcher {
             env["BOCKA_ACTOR"] = paneName
             env["DOJO_ASSIGNMENT"] = link.assignment?.uuidString.lowercased()
         }
-        let harness = harnessWords(kind: kind, paneName: paneName, port: busPort, runnerModel: runnerModel, unrestricted: unrestricted, unattended: unattended, session: session, issue: link)
+        let harness = harnessWords(kind: kind, paneName: paneName, port: busPort, runnerModel: runnerModel, unrestricted: unrestricted, unattended: unattended, session: session, issue: link, dark: dark)
         let path: ShellWord = .raw(#"PATH="$HOME/.dojo/bin:$PATH""#)
         guard let host, !local else {
             let line = "exec " + Shell.line([.literal("env"), path] + harness)
@@ -395,8 +384,7 @@ public enum Launcher {
         case .posix: remote = #"exec "$SHELL" -l -i -c "# + Shell.quoteAnyShell(inner)
         case .windows: remote = windowsRemoteCommand(inner: inner, bash: msysBash)
         }
-        let ssh = sshWords(host: host, port: port, remotePort: busPort, remoteCommand: remote,
-                           runnerForward: kind == .runner ? runnerForward : nil)
+        let ssh = sshWords(host: host, port: port, remotePort: busPort, remoteCommand: remote)
         return LaunchPlan(executable: loginShell, args: ["-l", "-i", "-c", "exec " + Shell.line(ssh, anyShell: anyShell)], environment: env)
     }
 
@@ -876,57 +864,11 @@ public enum Launcher {
     /// on `localhost` only refuses 127.0.0.1 by name. ssh then asks for the loopback listeners of both
     /// families and is content when either binds, so ssh's silence does not say the tunnel is there. The
     /// pane's own check does (`reachCheck`, D35.2).
-    public static func sshWords(host: String, port: Int, remotePort: Int, remoteCommand: String,
-                                runnerForward: Int? = nil) -> [ShellWord] {
+    public static func sshWords(host: String, port: Int, remotePort: Int, remoteCommand: String) -> [ShellWord] {
         // The keepalive: a dropped connection ends the pane within 90 seconds instead of hanging it.
-        var words: [ShellWord] = [.literal("ssh"), .literal("-t"), .literal("-R"), .literal("\(remotePort):127.0.0.1:\(port)")]
-        // D12: a Runner pane on a host brings that host's Runner to this Mac. ExitOnForwardFailure: a local port
-        // someone took since it was picked ends the pane with ssh's own message, not a pane with no tunnel.
-        // The option is for that forward alone. It is not how an agent pane learns that its tunnel failed
-        // (`reachCheck` is): it ends the pane on any forward that fails, the user's own in ~/.ssh/config too,
-        // and a second pane on a host alias with a LocalForward would never start.
-        if let runnerForward {
-            words += [.literal("-L"), .literal("\(runnerForward):127.0.0.1:\(remoteRunnerPort)"),
-                      .literal("-o"), .literal("ExitOnForwardFailure=yes")]
-        }
+        let words: [ShellWord] = [.literal("ssh"), .literal("-t"), .literal("-R"), .literal("\(remotePort):127.0.0.1:\(port)")]
         return words + [.literal("-o"), .literal("ServerAliveInterval=30"), .literal("-o"), .literal("ServerAliveCountMax=3"),
                         .literal(host), .literal(remoteCommand)]
-    }
-
-    /// The port Runner serves on, on this Mac.
-    public static let runnerPort = 8080
-
-    /// The port a Runner pane on another host serves on there (DOJO_RUNNER_PORT): Dojo's own, so a host's
-    /// 8080, which may be another server's, is never taken. A pi pane on that host reaches it at `hostRunnerURL`.
-    public static let remoteRunnerPort = 18080
-    public static let hostRunnerURL = "http://127.0.0.1:\(remoteRunnerPort)/v1"
-
-    /// Where a remote Runner pane's forward listens on this Mac: a block of its own, clear of Runner's own port
-    /// and the bus.
-    public static let runnerForwardPorts = 18081...18180
-
-    /// A port for a remote Runner pane's forward: not one another pane holds, and free to bind now.
-    public static func runnerForwardPort(taken: Set<Int>, isFree: (Int) -> Bool = Launcher.portIsFree) -> Int? {
-        runnerForwardPorts.first { !taken.contains($0) && isFree($0) }
-    }
-
-    /// Whether 127.0.0.1:`port` can be bound right now.
-    public static func portIsFree(_ port: Int) -> Bool {
-        let fd = socket(AF_INET, streamSocket, 0)
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = in_port_t(UInt16(port).bigEndian)
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        return withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
-        }
-    }
-
-    /// The URL a pi pane on this Mac reaches a Runner at: its own 8080, or a remote Runner pane's forward.
-    public static func runnerURL(forward: Int?) -> String {
-        forward.map { "http://127.0.0.1:\($0)/v1" } ?? runnerURL
     }
 
     /// Where a remote pane's forward can listen on its host: the dynamic ports, which nothing claims for good.
@@ -990,7 +932,7 @@ public enum Launcher {
                          and isinstance(m.get("id"), str) and m["id"] and m["id"].isprintable())
         except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, StopIteration):
             print("Runner is not answering at " + url + ".")
-            print("Open a Runner pane for this host in Dojo's Runner tab, under Runner on SSH hosts. Then close this pane and add pi again.")
+            print("Start the model server on this host, then reopen the pi pane.")
             sys.exit(1)
         print(model)
         """

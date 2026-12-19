@@ -16,6 +16,42 @@ import Testing
         return try JSONSerialization.data(withJSONObject: body)
     }
 
+    @Test func tabCountsLocalRunnersEvenWithoutAFocusedRole() throws {
+        var state = RunnerStatusState(id: "watch-1")
+        #expect(state.badge == nil)
+        let endpoint: [String: Any] = ["endpoint_id": "remote", "name": "remote", "reachable": true]
+        try state.receive(frame(["ok": true, "result": ["instances": [], "endpoints": [endpoint]]]))
+        #expect(state.badge?.label == "Stopped")
+        func update(_ id: String, _ phase: String, paused: Bool = false) throws {
+            var item: [String: Any] = ["instance_id": id, "name": id, "state": phase, "active_requests": 0]
+            if paused { item["pause"] = ["method": "stop"] }
+            try state.receive(frame(["event": "instance", "data": item]))
+        }
+        try update("one", "starting")
+        #expect(state.badge?.label == "Starting")
+        try update("one", "serving")
+        #expect(state.line(focus: nil, at: Date()) == nil)
+        #expect(state.badge?.label == "Running")
+        try update("two", "serving")
+        #expect(state.badge?.label == "2 running")
+        try update("one", "stopped", paused: true)
+        #expect(state.badge?.label == "Running")
+        try update("two", "unloaded")
+        #expect(state.badge?.label == "Unloaded")
+        try update("two", "loading")
+        #expect(state.badge?.label == "Loading")
+        try update("two", "draining")
+        #expect(state.badge?.label == "Draining")
+        try update("two", "stopping")
+        #expect(state.badge?.label == "Stopping")
+        try state.receive(frame(["event": "removed", "data": ["object": "instance", "id": "two"]]))
+        #expect(state.badge?.label == "Paused")
+        try update("one", "failed")
+        #expect(state.badge?.label == "Failed")
+        try update("one", "other")
+        #expect(state.badge?.label == "Unknown")
+    }
+
     @Test func focusScopeSelectsTheFocusedLocalRunnerPaneOrFallsBackToPrimary() {
         let primary = RunnerRoles.Target(url: "http://127.0.0.1:18200/v1", model: "main.gguf", role: "primary", instance: "i-1")
         let helper = RunnerRoles.Target(url: "http://127.0.0.1:18201/v1", model: "fast.gguf", role: "helper", instance: "i-2")
@@ -456,6 +492,7 @@ import Testing
         let idle = try #require(roles.statusLine)
         #expect(idle.scope == "Primary · Coder 7B")
         #expect(idle.condition == "Ready")
+        #expect(roles.statusBadge?.label == "Running")
         let yieldAction = try #require(idle.action)
         #expect(yieldAction.kind == .yieldGPU)
         #expect(await roles.perform(yieldAction) == nil)
@@ -463,6 +500,7 @@ import Testing
         while roles.statusLine?.action?.kind != .resume, Date() < deadline {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
+        #expect(roles.statusBadge?.label == "Paused")
         let resumeAction = try #require(roles.statusLine?.action)
         #expect(resumeAction.kind == .resume)
         #expect(await roles.perform(resumeAction) == nil)
@@ -473,6 +511,7 @@ import Testing
         let allCalls = ((try? String(contentsOfFile: callsFile, encoding: .utf8)) ?? "").split(separator: "\n")
         #expect(allCalls == ["ensure --json"])
         #expect(!updates.isEmpty)
+        #expect(roles.statusBadge == nil)
 
         roles.quit()
         _ = mock.output.readDataToEndOfFile()

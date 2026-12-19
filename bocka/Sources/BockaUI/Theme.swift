@@ -1,38 +1,38 @@
 import AppKit
 import SwiftUI
 
-/// The Xyntetik look, kept in step with Dojo by eye: `Sources/XHSApp/Theme.swift` in xyntetik-dojo has
-/// the same names and the same values. Recycled paper in both appearances, because paper has one
-/// colour. Views take their colours and fonts from here only.
+/// The standalone window keeps its paper palette. The embedded plan follows its host.
 enum Theme {
-    // MARK: colours
+    private static func adaptive(_ light: UInt32, _ dark: UInt32) -> NSColor {
+        NSColor(name: nil) { appearance in
+            color(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
+        }
+    }
 
-    /// Recycled paper: warm, a little grey, for the window and the sidebar; a shade lighter for headers
-    /// and bars; the lightest sheet for the cards and the detail pane.
-    static let bg = color(0xD8D2BA)
-    static let surface = color(0xE1DBC5)
-    static let paper = color(0xE8E3CD)
-    static let ink = color(0x16232A)
-    static let muted = color(0x514D45)
-    static let line = color(0xC5BEA5)
+    static let bg = Headless.hosted ? adaptive(0xF0F4F4, 0x101719) : color(0xD8D2BA)
+    static let surface = Headless.hosted ? adaptive(0xFFFFFF, 0x192326) : color(0xE1DBC5)
+    static let paper = Headless.hosted ? adaptive(0xF6F9F9, 0x152023) : color(0xE8E3CD)
+    static let ink = Headless.hosted ? adaptive(0x16272B, 0xE5F0F0) : color(0x16232A)
+    static let muted = Headless.hosted ? adaptive(0x536873, 0xA1B5BD) : color(0x514D45)
+    static let line = Headless.hosted ? adaptive(0xDCE4E6, 0x324247) : color(0xC5BEA5)
     /// The rule between panes: deeper and wider than a hairline.
-    static let rule = color(0xB3AB92)
+    static let rule = Headless.hosted ? adaptive(0xCEDCDE, 0x41565B) : color(0xB3AB92)
     static let ruleWidth: CGFloat = 2
     static let corner: CGFloat = 6
     /// The fibre flecks in the paper, drawn over the ground by `Paper`.
     static let fleck = color(0x6B5E48)
     /// Teal and coral are fills: too light for text or a glyph on paper, which take the ink tones.
     static let teal = color(0x14A08F)
-    static let tealInk = color(0x0B5E54)
+    static let tealInk = Headless.hosted ? adaptive(0x006E60, 0x51D5BA) : color(0x0B5E54)
     static let coral = color(0xFF7A5C)
-    static let coralInk = color(0x8C3A21)
-    static let blue = color(0x2A47BC)
+    static let coralInk = Headless.hosted ? adaptive(0xA53419, 0xFFA081) : color(0x8C3A21)
+    static let blue = Headless.hosted ? adaptive(0x324EC4, 0x99B0FF) : color(0x2A47BC)
     /// The Xyntetik green for the name in the title bar, dark enough to read as text.
-    static let brand = color(0x0B5E54)
+    static let brand = Headless.hosted ? adaptive(0x006E60, 0x51D5BA) : color(0x0B5E54)
     /// The x of the wordmark. Large text, so its bar is 3:1, and a lighter teal keeps it apart from the ink.
-    static let wordmarkX = color(0x0E7C6E)
+    static let wordmarkX = Headless.hosted ? adaptive(0x007C69, 0x51D5BA) : color(0x0E7C6E)
     /// What controls fill with. A default button's label is white, which teal does not carry.
-    static let controlTint = tealInk
+    static let controlTint = Headless.hosted ? color(0x007C69) : tealInk
     /// How much teal a selected row takes. Stronger and the text tones drop below 4.5:1 on it.
     static let selectedWash: CGFloat = 0.14
 
@@ -242,7 +242,7 @@ private struct FlatButtonBody<Label: View>: View {
                     .font(FlatLook.font.weight(FlatLook.primaryWeight))
                     .foregroundStyle(Color(FlatLook.onTeal))
                     .padding(.horizontal, FlatLook.paddingH).padding(.vertical, FlatLook.paddingV)
-                    .background(Color(Theme.tealInk), in: shape)
+                    .background(Color(Theme.controlTint), in: shape)
                     .overlay(shape.fill(Color.white.opacity(over ? FlatLook.hoverLift : 0)))
                     .contentShape(shape)
             case .quiet:
@@ -300,6 +300,7 @@ struct Paper: View {
                     state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
                     return CGFloat(state >> 33) / CGFloat(1 << 31)
                 }
+                guard !Headless.hosted else { return }
                 let count = Int(size.width * size.height / 900 * density)
                 for _ in 0..<count {
                     let x = next() * size.width, y = next() * size.height

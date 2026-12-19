@@ -22,7 +22,6 @@ silent. No supervisor, no Runner and no model is started by anything here.
   The stand-in is replaced by a link to itself while the window is up: the tab and Refresh say that it
   is not run, and it is not.
   Where dojo-runner is a link to a program, the tab says that it is not used, and nothing was called.
-  Open Runner pane with no host says why; with a host it opens that host's strip (a driven window starts no ssh).
   Start Primary with nothing set up says how to set Primary up; with Primary set it asks the controller to start it.
 
     window_runner_check.py <xyntetik-dojo> [--required]
@@ -38,16 +37,19 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "bocka", "Tests", "gtk"))
+from window_size import resize  # noqa: E402
 from window_click_check import Hands, end, state  # noqa: E402
 
 NAME = "window runner check"
 CONTRACT = os.path.join(HERE, "..", "..", "dojo-runner", "tests", "contract")
 ASKED = "status --if-running --json"
+MACHINE = "machine --json"
 NOTHING = "This status check started and changed nothing."
 # Every call is a line in the file beside it. It answers from another, or says nothing for as long as a
 # third is there, with a program of its own running meanwhile.
@@ -105,8 +107,38 @@ def up(ours):
                     "the window did not come up with its one running pane shown")
 
 
+# The hands, once there are some: `place` scrolls with them to what is out of the window's sight.
+HANDS = []
+# Leave a margin for controls inside the scrolling view of the 1500 by 950 window.
+SIGHT = 930
+
+
+def wheel(hands, at, down):
+    """Three notches of the wheel at `at`, as a person scrolls."""
+    hands.xtst.XTestFakeMotionEvent(hands.display, -1, int(at[0]), int(at[1]), 0)
+    for _ in range(3):
+        hands.xtst.XTestFakeButtonEvent(hands.display, 5 if down else 4, 1, 0)
+        hands.xtst.XTestFakeButtonEvent(hands.display, 5 if down else 4, 0, 0)
+    hands.x11.XFlush(hands.display)
+
+
 def place(path, name, said):
-    return wait_for(path, lambda s: name in s["where"], said)["where"][name]
+    """Where a thing of the window is, once it is there, scrolled into sight first when it is not."""
+    # The status strip sits below the scrolling view. Its centre can land at
+    # or below SIGHT depending on the theme. Scrolling cannot move it.
+    if name in ("runnerStatus", "runnerStatusAction"):
+        def visible(s):
+            x, y = s["where"][name]
+            return 0 < x < 1500 and 0 < y < 950
+        return wait_for(path, visible, said)["where"][name]
+    where = wait_for(path, lambda s: name in s["where"], said)["where"][name]
+    for _ in range(60):
+        if not HANDS or 10 < where[1] < SIGHT:
+            return where
+        wheel(HANDS[0], (900, 520), where[1] >= SIGHT)
+        time.sleep(0.4)
+        where = wait_for(path, lambda s: name in s["where"], said)["where"][name]
+    failed("%s stays out of sight at %s" % (name, where))
 
 
 def calls(helper):
@@ -124,6 +156,13 @@ def runs(pid):
             return f.read().rsplit(")", 1)[1].split()[0] != "Z"
     except (FileNotFoundError, ProcessLookupError):
         return False
+
+
+def settled(ours, helper):
+    """The look and the memory reading after it are done, so that nothing above the rows moves any more."""
+    return wait_for(ours, lambda s: s["shown"] == "runner" and not s["runnerLooking"] and len(calls(helper)) >= 2
+                    and s["runnerCard"]["readings"] not in ("", "Reading this computer's memory…"),
+                    "the look and the memory reading after it did not finish")
 
 
 def a_copy(dojo, folder, name):
@@ -170,9 +209,11 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
         hands.click(tab)
         none = wait_for(ours, lambda s: s["shown"] == "runner" and not s["runnerLooking"] and len(s["runnerRows"]) == 2,
                         "a click on the Runner tab did not show what a look found")
-        if none["runnerRows"] != ["No Runner supervisor runs, so nothing is managed here.", NOTHING] or calls(helper) != [ASKED]:
+        wait_for(ours, lambda s: len(calls(helper)) >= 2 and s["runnerCard"]["readings"].startswith("Memory not available"),
+                 "with no supervisor, the memory was not read once by the program")
+        if none["runnerRows"] != ["No Runner supervisor runs, so nothing is managed here.", NOTHING] or calls(helper) != [ASKED, MACHINE]:
             failed("the first look: rows %s, calls %s" % (none["runnerRows"], calls(helper)))
-        print("%s: the tab asked once, with %r, and says that no supervisor runs" % (NAME, ASKED))
+        print("%s: the tab asked once, with %r, says that no supervisor runs, and read the memory with %r" % (NAME, ASKED, MACHINE))
 
         # A status, with an address that carries a name and a password.
         with open(os.path.join(CONTRACT, "status.json")) as f:
@@ -188,7 +229,7 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
                   "helper failed: error: small.gguf is not a GGUF file",
                   "by-hand: http://[redacted: credentials]@127.0.0.1:8080/v1?api_key=[redacted: secret], answers, runner 1.25.1.", NOTHING]
         missing = [row for row in wanted if row not in rows]
-        if missing or calls(helper) != [ASKED, ASKED] or any(secret in "\n".join(rows) for secret in ("hunter2secret", "owner:", "querysecret")):
+        if missing or calls(helper) != [ASKED, MACHINE, ASKED] or any(secret in "\n".join(rows) for secret in ("hunter2secret", "owner:", "querysecret")):
             failed("the status: rows %s, missing %s, calls %s" % (rows, missing, calls(helper)))
         print("%s: Refresh asked once more and shows the status, the address without its name and password" % NAME)
 
@@ -203,7 +244,7 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
         took = time.time() - began
         if silent["runnerRows"] != ["The Runner control program did not answer in 3 seconds, and was ended.", NOTHING] or took > 10:
             failed("a silent program: rows %s after %.1f s" % (silent["runnerRows"], took))
-        if calls(helper) != [ASKED] * 3:
+        if calls(helper) != [ASKED, MACHINE, ASKED, ASKED]:
             failed("a press while the look was under way asked again: %s" % calls(helper))
         with open(helper + ".pids") as f:
             pids = [int(word) for word in f.read().split()]
@@ -221,7 +262,7 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
         hands.click(place(ours, "allTab", "the window has no All tab"))
         wait_for(ours, lambda s: s["shown"] == "panes", "a click on All did not show the panes")
         time.sleep(1.5)
-        if calls(helper) != [ASKED] * 3:
+        if calls(helper) != [ASKED, MACHINE, ASKED, ASKED]:
             failed("the control program was asked while its tab did not show: %s" % calls(helper))
         print("%s: with the tab not showing, nothing asked" % NAME)
 
@@ -235,7 +276,7 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
                            "a program that became a link while the window was up was not refused")
         hands.click(place(ours, "runnerRefresh", "the Runner tab has no Refresh"))
         time.sleep(1)
-        if calls(helper) != [ASKED] * 3 or calls(elsewhere) or state(ours)["runnerRows"] != swapped["runnerRows"]:
+        if calls(helper) != [ASKED, MACHINE, ASKED, ASKED] or calls(elsewhere) or state(ours)["runnerRows"] != swapped["runnerRows"]:
             failed("a program that became a link was run: %s %s, rows %s" % (calls(helper), calls(elsewhere), state(ours)["runnerRows"]))
         print("%s: a program replaced by a link while the window was up is not run" % NAME)
     finally:
@@ -244,7 +285,7 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
 
 
 def starting(dojo, env, display, folder, hands, port):
-    """Runner starts from the Runner tab: Start Primary through the controller, and a Runner pane on an SSH host."""
+    """Runner starts from the Runner tab: Start Primary through the local controller."""
     copy, helper = a_copy(dojo, folder, "starting")
     with open(helper, "w") as f:
         f.write(STAND_IN)
@@ -255,16 +296,8 @@ def starting(dojo, env, display, folder, hands, port):
     try:
         up(ours)
         hands.click(place(ours, "runnerTab", "Runner missing"))
-        # An SSH host: nothing typed is refused with a reason, a host gets its strip. No Runner pane is made for
-        # this computer, and a driven window starts no ssh.
-        hands.click(place(ours, "runnerHostOpen", "no Open Runner pane for an SSH host"))
-        wait_for(ours, lambda s: s["hostRunnerProblem"].startswith("Type the SSH host"), "an empty host was not refused")
-        hands.click(place(ours, "runnerHost", "no host field"))
-        hands.type("gpubox")
-        hands.click(place(ours, "runnerHostOpen", "no Open Runner pane after the host was typed"))
-        wait_for(ours, lambda s: s["runnerHosts"] == ["gpubox"] and s["hostRunnerProblem"] == "",
-                 "the host's Runner pane did not open from the tab")
-        print("%s: a Runner pane on an SSH host opened from the Runner tab, and an empty host was refused" % NAME)
+        settled(ours, helper)
+        hands.click(place(ours, "runnerAdvanced", "no advanced controls"))
         with socket.socket(socket.AF_UNIX) as server:
             path = os.path.join(folder, "start.sock")
             server.bind(path)
@@ -324,9 +357,13 @@ def managing(dojo, env, display, folder, hands, port):
     try:
         up(ours)
         hands.click(place(ours, "runnerTab", "Runner missing"))
+        settled(ours, helper)
+        if state(ours)["runnerAdvancedOpen"]:
+            failed("the advanced controls were open before anyone opened them")
+        hands.click(place(ours, "runnerAdvanced", "no advanced controls"))
         manage = place(ours, "runnerManage", "Manage missing")
-        if calls(helper) != [ASKED]:
-            failed("the tab started something before Manage")
+        if calls(helper) != [ASKED, MACHINE]:
+            failed("the tab started something before Manage: %s" % calls(helper))
         with socket.socket(socket.AF_UNIX) as server:
             path = os.path.join(folder, "control.sock")
             server.bind(path)
@@ -407,6 +444,10 @@ def managing(dojo, env, display, folder, hands, port):
                     wait_for(ours, lambda s: all((s.get("runnerStatusLine") or {}).get(k) == v
                                                 for k, v in fields.items()), "status row missing %s" % fields)
 
+                def expect_badge(label):
+                    wait_for(ours, lambda s: s.get("runnerBadge") == label,
+                             "Runner tab did not show %r" % label)
+
                 managed = dict(instance_id=instance_id, name="example", state="serving", profile="example",
                                resident_model="Small", origin="managed")
                 roles = dict(revision=6, roles=dict(primary=dict(profile_id="example")))
@@ -422,11 +463,13 @@ def managing(dojo, env, display, folder, hands, port):
                 server_view["live"] = []
                 send_strip(event="telemetry", seq=3, data=server_view)
                 expect_strip(action="Yield GPU")
+                expect_badge("Running")
                 hands.click(place(ours, "runnerStatusAction", "no yield action"))
                 reply("instance.pause", dict(instance_id=instance_id), dict(operation_id="pause-1"))
                 paused = dict(managed, state="stopped", pause=dict(method="stop"))
                 send_strip(event="instance", seq=4, data=paused)
                 expect_strip(action="Resume")
+                expect_badge("Paused")
                 hands.click(place(ours, "runnerStatusAction", "no resume action"))
                 probe, _ = server.accept()
                 probe.settimeout(4)
@@ -440,6 +483,7 @@ def managing(dojo, env, display, folder, hands, port):
                 client, stream = main
                 send_strip(event="instance", seq=5, data=managed)
                 expect_strip(action="Yield GPU")
+                expect_badge("Running")
                 hands.click(place(ours, "allTab", "All missing"))
                 wait_for(ours, lambda s: s["shown"] == "panes", "All not shown with the status row")
                 expect_strip(scope="Primary · Small", action="Yield GPU")
@@ -447,6 +491,7 @@ def managing(dojo, env, display, folder, hands, port):
                 wait_for(ours, lambda s: s["shown"] == "runner", "status row did not open the Runner tab")
                 send_strip(event="role", seq=6, data=dict(revision=7, roles=dict(primary=None)))
                 wait_for(ours, lambda s: s.get("runnerStatusLine") is None, "removed role stayed visible")
+                expect_badge("Running")
                 hands.click(place(ours, "runnerManage", "update controls missing"))
                 def switch_menu(operations):
                     local = dict(managed, started_by="desktop")
@@ -513,8 +558,8 @@ def managing(dojo, env, display, folder, hands, port):
                 wait_for(ours, lambda s: any(row.startswith("Saved example.") for row in s["runnerGroups"]),
                          "the profile was not saved")
                 print("%s: Edit preserved the model, version and cache format and saved the new context" % NAME)
-                if calls(helper) != [ASKED, "ensure --json", ASKED]:
-                    failed("the control program was asked more than once for the same connection")
+                if calls(helper) != [ASKED, MACHINE, "ensure --json", ASKED]:
+                    failed("the control program was asked more than once for the same connection: %s" % calls(helper))
                 print("%s: Manage connected once and assigned a profile at the displayed revision" % NAME)
                 hands.click(place(ours, "runnerHub", "no Hub fit editor"))
                 hands.click(place(ours, "runnerModel", "no model field"))
@@ -635,6 +680,7 @@ def managing(dojo, env, display, folder, hands, port):
                 expect_strip(scope="Primary · Small")
                 strip.close()
                 wait_for(ours, lambda s: s.get("runnerStatusLine") is None, "lost status stayed visible")
+                expect_badge("")
                 print("%s: Live readings consumed split messages, removed a server and ended on hide" % NAME)
     finally:
         RUNNING[:] = []
@@ -665,6 +711,405 @@ def with_a_link(dojo, env, display, folder, hands, port):
         end(shown)
 
 
+# ---- the card at the top of the tab
+
+GIB = 1073741824
+# A stand-in that answers each word from a file of its own: `$0.answer.status`, `$0.answer.ensure`, ...
+CARD_STAND_IN = """#!/bin/sh
+printf '%s\\n' "$*" >> "$0.calls"
+if [ -e "$0.answer.$1" ]; then cat "$0.answer.$1"; else cat "$0.answer"; fi
+"""
+PICTURES = {}
+
+
+def picture(name):
+    """With DOJO_CHECK_PICTURES set, the private screen as it is now, kept as Xvfb's own frame file."""
+    if not PICTURES:
+        return
+    time.sleep(0.6)
+    PICTURES["n"] += 1
+    folder = os.path.join(PICTURES["out"], "%02d-%s" % (PICTURES["n"], name))
+    os.makedirs(folder, exist_ok=True)
+    shutil.copy(os.path.join(PICTURES["fb"], "Xvfb_screen0"), os.path.join(folder, "Xvfb_screen0"))
+
+
+def measure(value, state="measured", unit="bytes", reason=None):
+    m = dict(unit=unit, at="2026-12-19T10:00:00Z", source="os", state=state)
+    if value is not None:
+        m["value"] = value
+    if reason:
+        m["reason"] = reason
+    return m
+
+
+def machine(vram_used):
+    off = lambda unit: measure(None, "unavailable", unit, "not watched")
+    card = dict(index=0, name="Test GPU", vram_total_bytes=measure(48 * GIB), vram_used_bytes=measure(vram_used * GIB),
+                utilization_pct=off("percent"), power_w=off("watts"), temperature_c=off("celsius"))
+    return dict(gpus=[card], ram_total_bytes=measure(64 * GIB), ram_available_bytes=measure(40 * GIB),
+                load_1m=measure(0.5, unit="load"), cores=measure(16, unit="cores"))
+
+
+def primary_server(paused):
+    held = (lambda n: measure(None, "unavailable", reason="Runner is not running")) if paused else (lambda n: measure(n * GIB))
+    bar = lambda memory, n: dict(memory=memory, device="Test GPU" if memory == "vram" else None, mode="live",
+                                 total=measure(64 * GIB), this_runner=held(n), other=measure(0), free=measure(0))
+    return dict(name="primary", instance_id="inst-1", condition=dict(code="paused" if paused else "ok",
+                                                                     message="Paused" if paused else "Ready", since="now"),
+                slots=dict(busy=measure(0, unit="slots"), total=measure(1, unit="slots")),
+                memory=dict(bars=[bar("vram", 20), bar("host_ram", 2)]))
+
+
+class Supervisor:
+    """A stand-in supervisor on a private socket. Each connection is served by a thread of its own; every request
+    is written down with its connection, and is answered from what the check put in place. Watches are kept, to
+    send readings on."""
+
+    def __init__(self, path):
+        self.lock = threading.Lock()
+        self.requests = []
+        self.watches = []
+        self.answers = {"desktop.hello": {}, "pane.use": {}, "pane.release": {}, "role.set": {}}
+        self.previews = {}
+        self.initial = {}
+        self.next = 0
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind(path)
+        self.server.listen(16)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            with self.lock:
+                self.next += 1
+                number = self.next
+            threading.Thread(target=self.serve, args=(conn, number), daemon=True).start()
+
+    def send(self, conn, msg, **fields):
+        try:
+            conn.sendall((json.dumps(dict(schema=msg["schema"], id=msg["id"], **fields)) + "\n").encode())
+        except OSError:
+            pass
+
+    def serve(self, conn, number):
+        with conn, conn.makefile("rb") as stream:
+            for line in stream:
+                msg = json.loads(line)
+                op, params = msg["op"], msg["params"]
+                with self.lock:
+                    self.requests.append((number, op, params))
+                if op == "desktop.quit":
+                    continue
+                if op == "watch":
+                    with self.lock:
+                        self.watches.append((conn, msg))
+                    topics = params.get("topics", [])
+                    self.send(conn, msg, ok=True, result=self.initial if "machine" in topics else
+                              dict(roles=self.answers["status"]["roles"], instances=self.answers["status"]["instances"]))
+                    continue
+                if op == "fit.preview":
+                    result = self.previews.get(json.dumps(params, sort_keys=True))
+                elif op == "profile.save":
+                    result = dict(profile_id=params["profile"]["profile_id"], revision=1)
+                else:
+                    result = self.answers.get(op)
+                if result is None:
+                    self.send(conn, msg, ok=False, error=dict(code="invalid_request", message="the check has no answer for %s" % op))
+                else:
+                    self.send(conn, msg, ok=True, result=result)
+
+    def push(self, event, data):
+        with self.lock:
+            watches = [w for w in self.watches if "machine" in w[1]["params"].get("topics", [])]
+        for conn, msg in watches:
+            self.send(conn, msg, event=event, seq=1, data=data)
+
+    def ops(self):
+        with self.lock:
+            return [op for _, op, _ in self.requests]
+
+    def asked(self, op):
+        with self.lock:
+            return [params for _, o, params in self.requests if o == op]
+
+    def connections(self):
+        """Each connection's requests, in order."""
+        with self.lock:
+            out = {}
+            for number, op, _ in self.requests:
+                out.setdefault(number, []).append(op)
+            return out
+
+    def close(self):
+        self.server.close()
+
+
+def card(dojo, env, display, folder, hands, port):
+    """The card above the rows: what opening the tab watches, the explicit list, fits and save, and that a choice
+    changes nothing."""
+    copy, helper = a_copy(dojo, folder, "card")
+    with open(helper, "w") as f:
+        f.write(CARD_STAND_IN)
+    os.chmod(helper, 0o755)
+    sock = os.path.join(folder, "card.sock")
+    sup = Supervisor(sock)
+    with open(os.path.join(CONTRACT, "status.json")) as f:
+        look = json.load(f)
+    look["socket"] = sock
+    with open(helper + ".answer.status", "w") as f:
+        f.write(answer(look))
+    with open(helper + ".answer.ensure", "w") as f:
+        f.write(answer({"socket": sock, "protocol": 1}))
+    with open(helper + ".answer", "w") as f:
+        f.write(answer({}))
+    sup.initial = dict(telemetry=[primary_server(False)], machine=machine(26))
+    roles = dict(revision=4, roles=dict(primary=dict(profile_id="coder"), helper=None))
+    serving = dict(instance_id="inst-1", name="primary", state="serving", started_by="desktop", profile="coder", origin="managed")
+    sup.answers["status"] = dict(roles=roles, instances=[serving], endpoints=[], operations=[])
+    models = [dict(path="/m/big.gguf", name="big.gguf", repo="org/big", bytes=40 * GIB, parts=1, complete=True, in_cache=True, profiles=[]),
+              dict(path="/m/coder.gguf", name="coder.gguf", repo="org/coder", bytes=18 * GIB, parts=1, complete=True, in_cache=True,
+                   profiles=["coder"]),
+              dict(path="/m/huge.gguf", name="huge.gguf", repo="org/huge", bytes=90 * GIB, parts=2, complete=True, in_cache=True,
+                   profiles=[])]
+    sup.answers["model.choices"] = dict(checked_at="2026-12-19T10:00:00Z", runner_version="1.27.0", free_disk_bytes=400 * GIB,
+                                        total_disk_bytes=1000 * GIB, models=models, errors=[],
+                                        profiles=[dict(profile_id="coder", path="/m/coder.gguf", context="auto", kv="auto", error=None)])
+
+    def bar(memory, device, total, needed, parts):
+        """An estimated bar as the controller writes it from Runner's fit."""
+        short = max(0, needed - total)
+        return dict(memory=memory, device=device, mode="estimated", total=measure(total * GIB, "estimated"),
+                    free=measure(max(0, total - needed) * GIB, "estimated"), budget_bytes=None,
+                    short_bytes=short * GIB if short else None, short_message="%d GiB too much" % short if short else None,
+                    parts=[dict(code=code, bytes=n * GIB) for code, n in parts])
+
+    # The card has 48 GiB, of which Primary's server holds 20 and others 6: 22 are free. What fits needs less.
+    def preview(params, verdict, context, chosen, steps, vram=20):
+        bars = [bar("vram", "Test GPU", 22, vram, [("weights", vram - 5), ("cache_and_buffers", 5)]),
+                bar("host_ram", None, 40, 3, [("host_required", 3)])]
+        sup.previews[json.dumps(params, sort_keys=True)] = dict(
+            answer=verdict, checked_at="2026-12-19T10:04:00Z", runner_version="1.27.0", context=context, kv_format="q8",
+            gpu_layers=48, layers=48, chosen=chosen, trained_context=131072, steps=steps, estimated_bars=bars, missing=[],
+            fit=dict(refusal=None))
+
+    preview(dict(path="/m/big.gguf", context="auto"), "fits_with_kv", 65536, dict(tokens=65536, kv="q8", may_page=False),
+            [dict(context=131072, answer="partial_gpu", kv_format="f16", auto_takes=False),
+             dict(context=65536, answer="fits_with_kv", kv_format="q8", auto_takes=True)])
+    preview(dict(path="/m/big.gguf", context=131072), "partial_gpu", 131072, None,
+            [dict(context=131072, answer="partial_gpu", kv_format="f16", auto_takes=None)], vram=30)
+    # Primary's own model: its server holds the memory the fit counts as taken, so no size fits beside it.
+    preview(dict(profile_id="coder"), "pages", 16384, dict(tokens=16384, kv="q8", may_page=True), [], vram=24)
+    preview(dict(path="/m/huge.gguf", context="auto"), "pages", 16384, dict(tokens=16384, kv="q8", may_page=True), [], vram=60)
+
+    ours = os.path.join(folder, "card.json")
+    shown = start(copy, env, display, ours, port)
+    try:
+        up(ours)
+        hands.click(place(ours, "runnerTab", "Runner missing"))
+        now = wait_for(ours, lambda s: s["runnerCard"]["readings"].startswith("Live from the local supervisor")
+                       and len(s["runnerCard"]["bars"]) == 2, "opening the tab did not watch the running supervisor's readings")
+        ram, vram = now["runnerCard"]["bars"]
+        if (ram["lines"][0], vram["lines"][0]) != ("Runner 2.00 GiB · other 22.00 GiB · available 40.00 GiB of 64.00 GiB",
+                                                   "Runner 20.00 GiB · other 6.00 GiB · available 22.00 GiB of 48.00 GiB"):
+            failed("the memory with Primary running: %s" % now["runnerCard"]["bars"])
+        if calls(helper) != [ASKED] or set(sup.ops()) != {"watch"}:
+            failed("opening the tab asked more than the look and a watch: calls %s, requests %s" % (calls(helper), sup.ops()))
+        if any(ops != ["watch"] for ops in sup.connections().values()):
+            failed("the watch connection asked something besides its watch: %s" % sup.connections())
+        if [a["id"] for a in now["runnerCard"]["actions"]] != ["list"] or now["runnerAdvancedOpen"]:
+            failed("before a press the card offers only List models, with the advanced controls closed: %s" % now["runnerCard"])
+        picture("open-running")
+        print("%s: opening the tab looked once and watched the running supervisor's readings, nothing else" % NAME)
+
+        # Paused: Primary's server holds nothing, and says so; running again, its share is back.
+        sup.push("telemetry", primary_server(True))
+        sup.push("machine", machine(6))
+        wanted = "Runner 0 B · other 6.00 GiB · available 42.00 GiB of 48.00 GiB"
+        paused = wait_for(ours, lambda s: "primary paused, holds no memory" in s["runnerCard"]["readings"]
+                          and s["runnerCard"]["bars"][1]["lines"][0] == wanted, "a paused server was not shown as holding no memory")
+        if paused["runnerCard"]["bars"][1]["runner"] != 0 or paused["runnerCard"]["studio"]["meters"][1]["legend"] != ["Runner 0.0", "Other 6.0"]:
+            failed("the memory with Primary paused: %s" % paused["runnerCard"]["bars"])
+        picture("paused")
+        sup.push("telemetry", primary_server(False))
+        sup.push("machine", machine(26))
+        wait_for(ours, lambda s: s["runnerCard"]["bars"][1]["lines"][0].startswith("Runner 20.00 GiB"), "the running share did not come back")
+        print("%s: a paused server counts as holding no memory, a running one as its measured share" % NAME)
+
+        # Refresh looks and watches again, and asks nothing else.
+        hands.click(place(ours, "runnerRefresh", "no Refresh"))
+        wait_for(ours, lambda s: len(calls(helper)) == 2 and sum(1 for ops in sup.connections().values() if ops == ["watch"]) >= 2,
+                 "Refresh did not look and watch again")
+        time.sleep(0.5)
+        if calls(helper) != [ASKED, ASKED] or set(sup.ops()) != {"watch"}:
+            failed("Refresh asked more than a look and a watch: calls %s, requests %s" % (calls(helper), sup.ops()))
+        print("%s: Refresh looked and watched again, and asked nothing else" % NAME)
+
+        # List models: one press connects (ensure) and lists; no fit is asked.
+        hands.click(place(ours, "runnerCard:list", "no List models"))
+        listed = wait_for(ours, lambda s: len(s["runnerCard"]["models"]) == 3 and not s["runnerCard"]["modelsNote"].startswith("Listing"),
+                          "List models did not list the models")
+        card_now = listed["runnerCard"]
+        if calls(helper) != [ASKED, ASKED, "ensure --json"] or "fit.preview" in sup.ops() or card_now["model"] != "/m/coder.gguf":
+            failed("List models: calls %s, requests %s, chosen %s" % (calls(helper), sup.ops(), card_now["model"]))
+        if card_now["preview"] != ["Fit not checked for this choice. Press Check fit, or choose a model or a context."]:
+            failed("a listed model was checked without a press: %s" % card_now["preview"])
+        picture("listed")
+        print("%s: List models connected once and listed %s, Primary's model chosen, no fit asked" % (NAME, card_now["models"]))
+
+        def choose(which, key, said, done):
+            """Opens a list of the card, moves with `key` and takes the item: the state once `done` says so."""
+            before = len(sup.asked("fit.preview"))
+            hands.click(place(ours, "runnerCard:" + which, "no %s list" % which))
+            time.sleep(0.6)
+            hands.press(key)
+            hands.press("Return")
+            return wait_for(ours, lambda s: len(sup.asked("fit.preview")) == before + 1 and done(s["runnerCard"]), said)
+
+        # A model chosen in its list: that choice is asked about, and nothing is changed.
+        now = choose("model", "Up", "choosing a model did not ask Runner's fit about it",
+                     lambda c: c["model"] == "/m/big.gguf" and c["preview"][:1] != ["Asking Runner's fit about big.gguf at Auto…"]
+                     and c["preview"][0].startswith("Runner's fit"))
+        if sup.asked("fit.preview")[-1] != dict(path="/m/big.gguf", context="auto") or now["runnerCard"]["model"] != "/m/big.gguf":
+            failed("choosing big asked %s" % sup.asked("fit.preview"))
+        if "Auto takes 65536 tokens, the largest size that fits (131072 did not)." not in now["runnerCard"]["preview"]:
+            failed("the preview at Auto: %s" % now["runnerCard"]["preview"])
+        if {"profile.save", "role.set", "role.resolve", "instance.start"} & set(sup.ops()):
+            failed("a choice changed something: %s" % sup.ops())
+        picture("model-auto")
+
+        # A check must not force a wider window, even while the model list and estimates are populated.
+        resize(hands, 800, 600)
+        wait_for(ours, lambda s: s["where"]["close"][0] < 800 and s["where"]["runnerCard:save"][0] < 730
+                 and s["where"]["runnerCard:row0"][1] > s["where"]["runnerCard:save"][1],
+                 "Runner did not fit the narrow window")
+        resize(hands, 1500, 950)
+        wait_for(ours, lambda s: s["where"]["close"][0] > 1400 and s["runnerCard"]["model"] == "/m/big.gguf",
+                 "resizing lost the checked model")
+        print("%s: choosing a model asked Runner's fit about it at Auto and changed nothing" % NAME)
+
+        # A choice that fits is said in one line, with nothing to warn of and Runner's answer in full folded; the
+        # main button is in sight without scrolling.
+        studio = now["runnerCard"]["studio"]
+        if studio["warnings"] or not studio["details"] or not studio["details"][0].startswith("Runner's fit · Fits"):
+            failed("the compact choice: warnings %s, details %s" % (studio["warnings"], studio["details"]))
+        save = state(ours)["where"].get("runnerCard:save")
+        if not save or not 10 < save[1] < SIGHT:
+            failed("Save as Primary is not in sight at the window's size: %s" % save)
+        hands.click(place(ours, "runnerCard:details", "no Fit details"))
+        picture("fit-details-open")
+        hands.click(place(ours, "runnerCard:details", "no Fit details"))
+        print("%s: a fitting choice is one line, Runner's answer in full folds open, and Save as Primary is in sight" % NAME)
+
+        # A manual size, then Auto again: each asked, each said in its own words.
+        now = choose("context", "Down", "choosing a size did not ask about it",
+                     lambda c: c["context"] == "131072" and c["preview"][0].startswith("Runner's fit"))
+        if sup.asked("fit.preview")[-1] != dict(path="/m/big.gguf", context=131072):
+            failed("choosing 131072 asked %s" % sup.asked("fit.preview")[-1])
+        lines = now["runnerCard"]["preview"]
+        if not lines[0].startswith("Runner's fit · Fits with some layers on the CPU") or not any(
+                line.startswith("A start at a fixed size goes ahead whatever the fit says") for line in lines):
+            failed("a fixed size with layers on the CPU: %s" % lines)
+        picture("manual-131072")
+        now = choose("context", "Up", "going back to Auto did not ask again",
+                     lambda c: c["context"] == "auto" and c["preview"][0].startswith("Runner's fit"))
+        if sup.asked("fit.preview")[-1] != dict(path="/m/big.gguf", context="auto") or now["runnerCard"]["context"] != "auto" or not any(
+                line.startswith("Auto takes 65536 tokens") for line in now["runnerCard"]["preview"]):
+            failed("back to Auto: %s, asked %s" % (now["runnerCard"]["preview"], sup.asked("fit.preview")[-1]))
+        if {"profile.save", "role.set"} & set(sup.ops()):
+            failed("a context choice changed something: %s" % sup.ops())
+        print("%s: a manual size and then Auto were each asked about, said in their own words, and changed nothing" % NAME)
+
+        # Check fits: every model at Auto; a model where no preset fits is never shown as fitting.
+        before = len(sup.asked("fit.preview"))
+        hands.click(place(ours, "runnerCard:checkAll", "no Check fits"))
+        checked = wait_for(ours, lambda s: len(sup.asked("fit.preview")) == before + 3 and not any(
+            a["id"] == "stopChecks" for a in s["runnerCard"]["actions"]) and not any(
+            "fit not checked" in title for title in s["runnerCard"]["models"]), "Check fits did not check every model")
+        titles = checked["runnerCard"]["models"]
+        if not (titles[0].startswith("big.gguf") and "fits, Auto 65536" in titles[0]
+                and titles[1].startswith("coder.gguf") and "no preset size fits now" in titles[1] and "fits," not in titles[1]
+                and titles[2].startswith("huge.gguf") and "no preset size fits now" in titles[2]):
+            failed("after Check fits: %s" % titles)
+        picture("checked")
+        print("%s: Check fits asked about each model; one where no preset fits is not shown as fitting" % NAME)
+
+        # A row of the list chooses its model too. What Primary serves now is loaded already; a model where no
+        # preset fits offers no quick start.
+        before = len(sup.asked("fit.preview"))
+        hands.click(place(ours, "runnerCard:row1", "no second model row"))
+        coder = wait_for(ours, lambda s: len(sup.asked("fit.preview")) == before + 1 and s["runnerCard"]["model"] == "/m/coder.gguf"
+                         and s["runnerCard"]["studio"]["status"] == "Already loaded", "the row of Primary's model did not say it is loaded")
+        if sup.asked("fit.preview")[-1] != dict(profile_id="coder") or coder["runnerCard"]["studio"]["primary"] != dict(id="loaded", enabled=False):
+            failed("the row for coder: asked %s, main button %s" % (sup.asked("fit.preview")[-1], coder["runnerCard"]["studio"]["primary"]))
+        hands.click(place(ours, "runnerCard:row2", "no third model row"))
+        huge = wait_for(ours, lambda s: len(sup.asked("fit.preview")) == before + 2 and s["runnerCard"]["model"] == "/m/huge.gguf"
+                        and s["runnerCard"]["studio"]["status"].startswith("No preset size fits in memory now"),
+                        "a model where no preset fits was not said so")
+        if huge["runnerCard"]["studio"]["primary"] != dict(id="save", enabled=False):
+            failed("a choice where no preset fits offered a quick start: %s" % huge["runnerCard"]["studio"]["primary"])
+        picture("row-no-fit")
+        hands.click(place(ours, "runnerCard:row0", "no first model row"))
+        wait_for(ours, lambda s: s["runnerCard"]["model"] == "/m/big.gguf" and s["runnerCard"]["studio"]["status"].startswith("Fits"),
+                 "the first row did not choose big again")
+        studio = state(ours)["runnerCard"]["studio"]
+        if studio["tiles"] != ["RAM 3.0", "VRAM 20.0", "Disk 40.0"] or studio["meters"][2]["legend"] != ["Used 600.0"]:
+            failed("the Studio figures for big: %s" % studio)
+        print("%s: rows of the list choose their model; tiles show Runner's estimate and the disk its use" % NAME)
+
+        # Save as Primary: one press saves a profile for the file and sets Primary. Nothing starts.
+        save = next(a for a in checked["runnerCard"]["actions"] if a["id"] == "save")
+        if not save["enabled"]:
+            failed("Save as Primary is off for a choice that fits: %s" % checked["runnerCard"])
+        after = dict(sup.answers["status"], roles=dict(revision=5, roles=dict(primary=dict(profile_id="big"), helper=None)))
+        sup.answers["role.set"] = {}
+        sup.answers["status"] = after
+        models[0]["profiles"] = ["big"]
+        sup.answers["model.choices"]["profiles"].append(
+            dict(profile_id="big", path="/m/big.gguf", context="auto", kv="auto", error=None))
+        sup.answers["profile.list"] = dict(profiles=[dict(profile_id="big", revision=1)])
+        file_fit = sup.previews[json.dumps(dict(path="/m/big.gguf", context="auto"), sort_keys=True)]
+        sup.previews[json.dumps(dict(profile_id="big"), sort_keys=True)] = dict(
+            file_fit, question=dict(profile_id="big", revision=1))
+        sup.answers["role.resolve"] = dict(wait="load-big")
+        hands.click(place(ours, "runnerCard:save", "no Save as Primary"))
+        saved = wait_for(ours, lambda s: s["runnerCard"]["receipt"][:1] == [
+            "Saved profile big and made it Primary for new panes. Nothing was started."], "Save as Primary did not save")
+        doc = sup.asked("profile.save")[-1]["profile"]
+        if (doc["profile_id"], doc["model"], doc["server"]) != ("big", dict(path="/m/big.gguf"), dict(
+                slots=1, kv="auto", gpu=dict(mode="auto"), context=dict(mode="auto"))):
+            failed("the saved profile: %s" % doc)
+        if sup.asked("role.set")[-1] != dict(role="primary", profile_id="big", base_revision=4):
+            failed("Primary was set with %s" % sup.asked("role.set"))
+        if {"role.resolve", "instance.start", "instance.stop", "role.switch"} & set(sup.ops()) or saved["runnerAdvancedOpen"]:
+            failed("a save started or stopped something: %s" % sup.ops())
+        picture("saved")
+        print("%s: Save as Primary saved profile big with Auto and set Primary at revision 4; nothing started" % NAME)
+
+        # The file preview predates the saved profile. Start needs a fit for that profile at its own revision.
+        wait_for(ours, lambda s: s["runnerCard"]["studio"]["primary"] == dict(id="start", enabled=True),
+                 "no Start Primary after saving")
+        hands.click(place(ours, "runnerCard:start", "no Start Primary"))
+        started = wait_for(ours, lambda s: any(line.startswith(("Starting Primary", "Not started"))
+                           for line in s["runnerCard"]["receipt"]), "no answer to Start Primary")
+        if sup.asked("role.resolve") != [dict(role="primary", base_revision=5)]:
+            failed("Start after saving: %s, requests %s" % (started["runnerCard"]["receipt"], sup.asked("role.resolve")))
+        sup.answers["profile.list"]["profiles"][0]["revision"] = 2
+        hands.click(place(ours, "runnerCard:start", "no Start Primary after profile edit"))
+        wait_for(ours, lambda s: any("changed since its fit was checked" in line for line in s["runnerCard"]["receipt"]),
+                 "Start did not refuse a profile edited after its fit")
+        if len(sup.asked("role.resolve")) != 1:
+            failed("a profile edited after its fit was started")
+        print("%s: Start used the new Primary and refused a subsequent profile edit" % NAME)
+    finally:
+        RUNNING[:] = []
+        end(shown)
+        sup.close()
+
+
 def main():
     arguments = [a for a in sys.argv[1:] if a != "--required"]
     required = "--required" in sys.argv[1:]
@@ -685,7 +1130,15 @@ def main():
     try:
         env = {"PATH": "/usr/bin:/bin", "HOME": folder, "TMPDIR": folder}
         read_end, write_end = os.pipe()
-        server = subprocess.Popen([xvfb, "-displayfd", str(write_end), "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
+        # A screen the whole window fits on (it opens at 1500 by 950), so that no control is off the screen.
+        pictures = os.environ.get("DOJO_CHECK_PICTURES")
+        more = []
+        if pictures:
+            # Pictures of the card's states for a reader: Xvfb's frame file, copied at each step.
+            PICTURES.update(out=pictures, fb=os.path.join(folder, "fb"), n=0)
+            os.mkdir(PICTURES["fb"])
+            more = ["-fbdir", PICTURES["fb"]]
+        server = subprocess.Popen([xvfb, "-displayfd", str(write_end), "-screen", "0", "1600x1000x24", "-nolisten", "tcp"] + more,
                                   pass_fds=[write_end], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.close(write_end)
         number = b""
@@ -700,12 +1153,14 @@ def main():
             hands = Hands(display)
         except OSError as error:
             skipped("real clicks and keys cannot be sent here: %s" % error, required)
+        HANDS[:] = [hands]
         port = os.environ.get("DOJO_CHECK_PORT", "7794")
         without_the_program(dojo, env, display, folder, port)
         with_a_stand_in(dojo, env, display, folder, hands, port)
         with_a_link(dojo, env, display, folder, hands, port)
         starting(dojo, env, display, folder, hands, port)
         managing(dojo, env, display, folder, hands, port)
+        card(dojo, env, display, folder, hands, port)
         # The previous selection is our own fixture. Only remove it after
         # confirming that the window left it and its folder unchanged.
         old = os.path.join(folder, ".dojo", "runner")

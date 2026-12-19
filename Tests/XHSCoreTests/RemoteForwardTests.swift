@@ -41,11 +41,10 @@ import Testing
     /// `localhost` only would refuse 127.0.0.1 by name. What finds a dead tunnel is the pane's check, not
     /// ssh's complaint.
     @Test func theForwardIsAskedForAsOnMain() {
-        for kind in [HarnessKind.claude, .codex, .pi, .shell, .runner] {
+        for kind in [HarnessKind.claude, .codex, .pi, .deshi, .shell] {
             for shell in [RemoteShell.posix, .windows] {
                 let words = shellArgs(Launcher.plan(kind: kind, paneName: "\(kind)-1", host: "user@box", port: 7788, token: "tok",
-                                                    runnerModel: nil, loginShell: "/bin/zsh", remoteShell: shell, remotePort: 50001,
-                                                    runnerForward: kind == .runner ? 18081 : nil).args[3])
+                                                    runnerModel: nil, loginShell: "/bin/zsh", remoteShell: shell, remotePort: 50001).args[3])
                 let forward = words.firstIndex(of: "-R").map { words[$0 + 1] }
                 #expect(forward == "50001:127.0.0.1:7788", "\(kind) \(shell)")
                 #expect(words.filter { $0 == "-R" }.count == 1, "\(kind) \(shell)")
@@ -54,26 +53,18 @@ import Testing
         }
     }
 
-    /// The option that ends ssh on any forward that fails is for a Runner pane's own -L, as on main. On an
-    /// agent pane it would also end the pane for a forward of the user's own in ~/.ssh/config: a second pane
-    /// on a host alias with a LocalForward would never start.
-    @Test func onlyARunnerPanesOwnForwardEndsThePaneWhenItFails() {
+    /// A second pane must still start if an alias already has its own LocalForward.
+    @Test func agentPanesLeaveTheUsersForwardingPolicyAlone() {
         for shell in [RemoteShell.posix, .windows] {
             for kind in [HarnessKind.claude, .codex, .pi, .shell] {
                 let line = plan(kind: kind, shell: shell, remotePort: 50001)
                 #expect(!line.contains("ExitOnForwardFailure"), "\(kind) \(shell)")
             }
-            let runner = shellArgs(Launcher.plan(kind: .runner, paneName: "runner-1", host: "user@box", port: 7788, token: "tok",
-                                                 runnerModel: nil, loginShell: "/bin/zsh", remoteShell: shell, remotePort: 50001,
-                                                 runnerForward: 18081).args[3])
-            #expect(runner.filter { $0 == "ExitOnForwardFailure=yes" }.count == 1, "\(shell)")
-            // without a forward of its own a Runner pane has no such option either
-            #expect(!plan(kind: .runner, shell: shell, remotePort: 50001).contains("ExitOnForwardFailure"), "\(shell)")
         }
     }
 
     /// A pane that reports hooks asks the bus for its own state through the tunnel before its harness starts,
-    /// with its own port and token; a shell pane and a Runner pane, which report none, start as on main.
+    /// with its own port and token; a shell pane reports none.
     @Test func aPaneThatReportsHooksChecksItsWayToTheBusFirst() throws {
         for shell in [RemoteShell.posix, .windows] {
             for kind in [HarnessKind.claude, .codex, .pi] {
@@ -86,11 +77,9 @@ import Testing
                 // the harness after it is given the same three and the same PATH
                 #expect(Array(harnessArgs(inner, home: "/remote/home").prefix(5)) == Array(check.prefix(5)), "\(kind) \(shell)")
             }
-            for kind in [HarnessKind.shell, .runner] {
-                let inner = try hostsLine(kind, shell)
-                #expect(!inner.contains("command -v dojo"), "\(kind) \(shell)")
-                #expect(!inner.contains(" && exec "), "\(kind) \(shell): one command, as on main")
-            }
+            let inner = try hostsLine(.shell, shell)
+            #expect(!inner.contains("command -v dojo"))
+            #expect(!inner.contains(" && exec "))
         }
         // a pane on this Mac has no tunnel to check
         let local = Launcher.plan(kind: .claude, paneName: "claude-1", host: nil, port: 7788, token: "tok", runnerModel: nil,

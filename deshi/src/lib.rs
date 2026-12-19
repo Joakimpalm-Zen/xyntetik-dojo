@@ -3,6 +3,7 @@ mod approval_review;
 mod arena;
 pub mod changes;
 pub mod checkpoints;
+pub mod commands;
 mod commit;
 pub mod composer;
 pub mod config;

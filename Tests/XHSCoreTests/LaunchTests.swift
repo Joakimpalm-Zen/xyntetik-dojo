@@ -139,9 +139,9 @@ import Testing
 
     @Test func windowsHostRunsTheSameInnerCommandInMsysBash() throws {
         let posix = Launcher.plan(kind: .claude, paneName: "claude-3", host: "me@box", port: 7788, token: "tok",
-                                  runnerModel: nil, loginShell: "/bin/zsh")
+                                  runnerModel: nil, loginShell: "/bin/zsh", dark: true)
         let windows = Launcher.plan(kind: .claude, paneName: "claude-3", host: "me@box", port: 7788, token: "tok",
-                                    runnerModel: nil, loginShell: "/bin/zsh", remoteShell: .windows)
+                                    runnerModel: nil, loginShell: "/bin/zsh", remoteShell: .windows, dark: true)
         let ssh = shellArgs(windows.args[3], home: home)
         #expect(Array(ssh.prefix(9)) == ["ssh", "-t", "-R", "7788:127.0.0.1:7788", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "me@box"])
         #expect(ssh.count == 10)
@@ -170,7 +170,7 @@ import Testing
                                              "PATH=/c/Users/me/.dojo/bin:/usr/bin:/bin", "claude"])
         let settings = try #require(harness.firstIndex(of: "--settings"))
         let parsed = try JSONSerialization.jsonObject(with: Data(harness[settings + 1].utf8)) as! NSDictionary
-        #expect(parsed["theme"] as? String == "light")
+        #expect(parsed["theme"] as? String == "dark")
     }
 
     @Test func remoteShellProbe() {
@@ -304,9 +304,9 @@ import Testing
         }
     }
 
-    @Test func aRunnerPaneRunsTheStartScript() {
+    @Test func legacyRunnerKindHasNoCommand() {
         let line = Shell.line(Launcher.harnessWords(kind: .runner, paneName: "runner-1", port: 7788, runnerModel: nil))
-        #expect(line == "/bin/sh \"$HOME/.dojo/runner-start.sh\"")
+        #expect(line.isEmpty)
         #expect(PaneNames.next(for: .runner, taken: []) == "runner-1")
     }
 

@@ -25,18 +25,18 @@ import Testing
         }
     }
 
-    @Test func validateBeforeReplacingAnExitedHostRunner() throws {
-        let bus = Bus(), roster = PaneRoster(bus: bus)
-        _ = bus.add(name: "runner-1", kind: .runner, host: "box")
-        for host in ["", " box "] {
+    @Test func runnerControlNeverOpensOrRestoresRunnerPanes() {
+        let roster = PaneRoster(bus: Bus())
+        for host in ["", "box", "user@box"] {
             #expect(throws: PaneRoster.Refusal.self) { try roster.opening(.runner, host: host, name: "", directory: "") }
+            roster.waiting = [SavedPane(kind: .runner, host: host, directory: "", name: "old", unrestricted: false, session: nil)]
+            let note = roster.reopen { _ in
+                Issue.record("Tried to launch an old Runner pane")
+                return nil
+            }
+            #expect(note.contains("old was not reopened"))
+            #expect(roster.waiting.isEmpty)
         }
-        bus.setState("runner-1", .exited)
-        #expect(throws: PaneRoster.Refusal.self) { try roster.opening(.runner, host: "box", name: "bad name", directory: "") }
-        let plan = try roster.opening(.runner, host: " box ", name: "", directory: " ~/on-host ")
-        #expect(plan.name == "runner-1" && plan.replacing == ["runner-1"])
-        #expect(plan.host == "box" && plan.directory == "~/on-host")
-        #expect(bus.names == ["runner-1"])
     }
 
     @Test func onlyLocalDeshiCanTakeAnAssignment() throws {
@@ -104,16 +104,16 @@ extension PaneRosterTests {
         }
     }
 
-    @Test func replacingAnExitedRunnerUpdatesReadersOnBothSidesOfItInTheSavedList() {
+    @Test func closingAPaneDuringReopenUpdatesReadersOnBothSidesOfIt() {
         let bus = Bus(), roster = PaneRoster(bus: bus)
         _ = bus.add(name: "old", kind: .runner, host: "box")
         bus.setState("old", .exited)
-        let runner = SavedPane(kind: .runner, host: "box", directory: "", name: "new", unrestricted: false, session: nil)
+        let middle = saved("new")
         let before = saved("before", reads: ["old"])
         let after = saved("after", reads: ["old", "before"])
-        roster.waiting = [before, runner, after]
+        roster.waiting = [before, middle, after]
         let message = roster.reopen { pane in
-            if pane.kind == .runner {
+            if pane.name == middle.name {
                 roster.closed("old")
                 bus.remove("old")
             }
@@ -123,7 +123,7 @@ extension PaneRosterTests {
         #expect(roster.waiting.isEmpty)
         #expect(bus.info("before")?.reads == [])
         #expect(bus.info("after")?.reads == ["before"])
-        #expect(roster.snapshot([before, runner, after]).map(\.name) == ["before", "new", "after"])
+        #expect(roster.snapshot([before, middle, after]).map(\.name) == ["before", "new", "after"])
     }
 
     @Test func aReconnectRestoresTheSessionAndBothGrants() {

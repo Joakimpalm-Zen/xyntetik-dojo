@@ -369,8 +369,8 @@ struct Sheets: ViewModifier {
             // A sheet is a window of its own: in another app it does not take the plan's light look
             // from the plan's view, and sets it on itself.
             content
-                .sheet(item: $model.prompt) { PromptSheet(prompt: $0).background(LightWindow(model: model)) }
-                .sheet(isPresented: $model.importing) { ImportSheet().background(LightWindow(model: model)) }
+                .sheet(item: $model.prompt) { PromptSheet(prompt: $0) }
+                .sheet(isPresented: $model.importing) { ImportSheet() }
         }
     }
 }

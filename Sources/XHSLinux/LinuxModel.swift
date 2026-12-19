@@ -51,6 +51,7 @@ final class LinuxModel {
     private var screenPower = ScreenPower()
     private var windowVisible = false
     private var displayedStatusLine: RunnerStatusLine?
+    private var displayedBadge: RunnerStatusLine.Badge?
     private var displayedStatusBusy = false
     private let server = DesktopBus()
     private var timer: DispatchSourceTimer?
@@ -66,9 +67,6 @@ final class LinuxModel {
     private let live: LiveState
     private lazy var outside = OutsideRoute(switchFile: state.outsideSwitch, tokenFile: state.outsideTokenFile, port: port)
     private var problem = "" { didSet { showProblem() } }
-    /// The SSH host typed in the Runner tab for a Runner pane there, and what the last try said.
-    private var hostRunnerHost = ""
-    private var hostRunnerProblem = ""
     /// Panes with a prompt or a finished turn the owner has not viewed. Their tabs are marked.
     private var unseen: Set<ObjectIdentifier> = []
     /// Panes with a desktop notification out, by name. Viewing, renaming or closing the pane takes it back:
@@ -96,6 +94,19 @@ final class LinuxModel {
     func run() -> Int32 {
         var callbacks = DojoAppCallbacks()
         callbacks.ctx = Unmanaged.passUnretained(self).toOpaque()
+        callbacks.appearance = Int32(DojoAppearance.allCases.firstIndex(of: .load(from: state)) ?? 0)
+        callbacks.palette_changed = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).refreshHeaders() }
+        }
+        callbacks.appearance_changed = { ctx, choice in
+            guard let ctx, DojoAppearance.allCases.indices.contains(Int(choice)) else { return }
+            MainActor.assumeIsolated {
+                let model = LinuxModel.from(ctx)
+                do { try DojoAppearance.allCases[Int(choice)].save(to: model.state) }
+                catch { model.problem = "Could not save appearance: \(error.localizedDescription)" }
+            }
+        }
         callbacks.activate = { ctx, app in
             guard let ctx, let app else { return }
             MainActor.assumeIsolated { LinuxModel.from(ctx).activated(app) }
@@ -131,10 +142,6 @@ final class LinuxModel {
                 let model = LinuxModel.from(ctx)
                 guard let tab = model.runnerTab, let app = model.app else { return }
                 if group == LinuxModel.startPrimaryGroup { return tab.startPrimary() }
-                if group == LinuxModel.hostRunnerGroup {
-                    let host = dojo_app_runner_value(app, LinuxModel.hostRunnerField).map { String(cString: $0) } ?? ""
-                    return model.openHostRunner(host)
-                }
                 var values: [String: String] = [:]
                 if tab.groups.indices.contains(Int(group)), let form = tab.groups[Int(group)].form {
                     for field in form.visibleFields {
@@ -144,6 +151,19 @@ final class LinuxModel {
                 }
                 tab.manage(group: Int(group), action: Int(action), values: values)
             }
+        }
+        callbacks.runner_choice = { ctx, key, id in
+            guard let ctx, let key, let id else { return }
+            let (k, v) = (String(cString: key), String(cString: id))
+            MainActor.assumeIsolated {
+                guard let tab = LinuxModel.from(ctx).runnerTab else { return }
+                if k == "model" { tab.chooseModel(v) } else if k == "context" { tab.chooseContext(v) }
+            }
+        }
+        callbacks.runner_card_action = { ctx, id in
+            guard let ctx, let id else { return }
+            let v = String(cString: id)
+            MainActor.assumeIsolated { LinuxModel.from(ctx).runnerTab?.localAction(v) }
         }
         callbacks.runner_status_open = { ctx in
             guard let ctx else { return }
@@ -282,7 +302,7 @@ final class LinuxModel {
         plan.addWorkerButton { [weak self] in
             MainActor.assumeIsolated { self?.startWorker() }
         }
-        dojo_app_set_plan(app, plan.bar, plan.content, plan.mark(size: 12))
+        dojo_app_set_plan(app, plan.bar, plan.content, plan.mark(size: 24))
     }
 
     /// The Runner tab, for the control program beside this program. Where there is none the window
@@ -293,8 +313,16 @@ final class LinuxModel {
         runnerTab = tab
         // GTK can map the window before the activation callback creates the tab.
         syncRunnerStatusVisibility()
+        tab.onLocalChange = { [weak self, weak tab] in
+            guard let self, let app = self.app, let tab else { return }
+            self.drawCard(app, tab.localView)
+        }
         tab.onChange = { [weak self, weak tab] in
-            guard let app = self?.app, let tab else { return }
+            guard let self, let app = self.app, let tab else { return }
+            self.drawCard(app, tab.localView)
+            // What a press below brought back is shown: the advanced controls open for it.
+            if !tab.groups.isEmpty && self.drawnGroupCount == 0 { dojo_app_runner_advanced(app, 1) }
+            self.drawnGroupCount = tab.groups.count
             dojo_app_runner_clear(app)
             if tab.canManage && !tab.looking {
                 dojo_app_runner_action(app, tab.groups.isEmpty ? "Manage" : "Update controls", -1, -1)
@@ -316,10 +344,149 @@ final class LinuxModel {
                 }
             }
             for row in tab.rows { dojo_app_runner_line(app, row.text, row.warns ? 1 : 0) }
-            // Runner panes on SSH hosts open here, on the status view, where nothing redraws while a host is typed.
-            if tab.groups.isEmpty && !tab.looking, let self { self.drawHostRunner(app) }
         }
         dojo_app_set_runner(app)
+        // The card's parts are there now: drawn first here, and again when they change.
+        drawCard(app, tab.localView)
+    }
+
+    // MARK: the Runner tab's card
+
+    /// The card's two parts as last drawn: each is drawn again only when it changed, so that a reading leaves an
+    /// open list as it is. The first is Primary's header and the meters, the second the model setup and the list.
+    private struct CardMemory: Equatable {
+        let header: RunnerLocalView.Studio.Header
+        let meters: [RunnerLocalView.Studio.Meter]
+        let note: RunnerLocalView.Line?
+    }
+    private struct CardControls: Equatable {
+        let setup: RunnerLocalView.Studio.Setup
+        let list: [RunnerLocalView.Studio.Model]
+        let count: String
+        let modelsNote: RunnerLocalView.Line?
+        let models, contexts: [RunnerLocalView.Option]
+        let model: String?
+        let context: String
+        let preview: [RunnerLocalView.Line]
+        let note: String?
+        let receipt: [String]
+    }
+    private var drawnMemory: CardMemory?
+    private var drawnControls: CardControls?
+    private var drawnGroupCount = 0
+
+    private static func tone(_ tone: RunnerLocalView.Line.Tone, small: Bool = false) -> Int32 {
+        switch tone {
+        case .plain: return small ? 7 : 0
+        case .muted: return 1
+        case .warn: return 2
+        }
+    }
+
+    private static func tone(_ mood: RunnerLocalView.Studio.Mood) -> Int32 {
+        switch mood {
+        case .good: return 4
+        case .plain: return 0
+        case .muted: return 1
+        case .warn: return 2
+        }
+    }
+
+    /// The Studio layout of the card: the core says every word and fraction; this places them.
+    private func drawCard(_ app: OpaquePointer, _ view: RunnerLocalView) {
+        let studio = view.studio
+        let memory = CardMemory(header: studio.header, meters: studio.meters, note: view.readingsNote)
+        if memory != drawnMemory {
+            drawnMemory = memory
+            dojo_app_runner_card_begin(app, 0)
+            dojo_app_runner_card_push(app, 0)
+            let mood: Int32 = studio.header.mood == .muted ? 1 : studio.header.mood == .warn ? 2 : 0
+            dojo_app_runner_card_title(app, studio.header.title, studio.header.state ?? "", mood)
+            dojo_app_runner_card_line(app, studio.header.detail, 1)
+            dojo_app_runner_card_pop(app)
+            dojo_app_runner_card_push(app, 1)
+            for meter in studio.meters {
+                dojo_app_runner_card_push(app, 0)
+                dojo_app_runner_card_heading(app, meter.title, meter.total ?? "", 3, 1)
+                dojo_app_runner_card_figure(app, meter.figure ?? "–", meter.figure == nil ? "not available" : meter.unit)
+                var parts = meter.segments.map { segment -> Int32 in
+                    switch segment.part {
+                    case .runner: return 0
+                    case .other: return 1
+                    case .used: return 2
+                    }
+                }
+                var fractions = meter.segments.map(\.fraction)
+                dojo_app_runner_card_meter(app, &parts, &fractions, Int32(parts.count), meter.estimate ?? -1, meter.estimateFits ? 1 : 0,
+                                           meter.segments.isEmpty ? 0 : 1)
+                for item in meter.legend {
+                    dojo_app_runner_card_legend(app, item.part == .runner ? 0 : item.part == .other ? 1 : 2, item.text)
+                }
+                for note in meter.notes { dojo_app_runner_card_line(app, note.text, Self.tone(note.tone, small: true)) }
+                dojo_app_runner_card_pop(app)
+            }
+            dojo_app_runner_card_pop(app)
+            if let note = view.readingsNote { dojo_app_runner_card_line(app, note.text, Self.tone(note.tone)) }
+        }
+        let controls = CardControls(setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
+                                    models: view.models, contexts: view.contexts, model: view.model, context: view.context,
+                                    preview: view.preview, note: view.note, receipt: view.receipt)
+        guard controls != drawnControls else { return }
+        drawnControls = controls
+        dojo_app_runner_card_begin(app, 1)
+        func choice(_ key: String, _ options: [RunnerLocalView.Option], _ selected: String?) {
+            guard !options.isEmpty else { return }
+            var ids = options.map { strdup($0.id) }, titles = options.map { strdup($0.title) }
+            defer { (ids + titles).forEach { free($0) } }
+            let at = Int32(options.firstIndex { $0.id == selected } ?? -1)
+            ids.withUnsafeMutableBufferPointer { idp in
+                titles.withUnsafeMutableBufferPointer { tp in
+                    idp.baseAddress!.withMemoryRebound(to: UnsafePointer<CChar>?.self, capacity: options.count) { i in
+                        tp.baseAddress!.withMemoryRebound(to: UnsafePointer<CChar>?.self, capacity: options.count) { t in
+                            dojo_app_runner_card_choice(app, key, "", i, t, Int32(options.count), at)
+                        }
+                    }
+                }
+            }
+        }
+        let setup = studio.setup
+        dojo_app_runner_card_push(app, 1)
+        dojo_app_runner_card_push(app, 0)
+        dojo_app_runner_card_heading(app, "MODEL SETUP", "", 5, 1)
+        if !view.models.isEmpty {
+            dojo_app_runner_card_heading(app, "Model", setup.modelHint, 3, Self.tone(setup.modelMood))
+            choice("model", view.models, view.model)
+            dojo_app_runner_card_heading(app, "Context", setup.contextHint, 3, 1)
+            choice("context", view.contexts, view.context)
+            dojo_app_runner_card_line(app, setup.explanation, 1)
+            dojo_app_runner_card_heading(app, "Estimated load", setup.tilesNote, 3, 1)
+            for tile in setup.tiles { dojo_app_runner_card_tile(app, tile.title, tile.figure) }
+        } else if let note = view.modelsNote {
+            dojo_app_runner_card_line(app, note.text, Self.tone(note.tone))
+        }
+        // What must not be missed stays in sight; Runner's answer in full is folded.
+        for warning in setup.warnings { dojo_app_runner_card_line(app, warning.text, Self.tone(warning.tone)) }
+        dojo_app_runner_card_push(app, 3)
+        dojo_app_runner_card_line(app, setup.status, Self.tone(setup.statusMood))
+        if let main = setup.primary { dojo_app_runner_card_action(app, main.id, main.title, main.enabled ? 1 : 0) }
+        dojo_app_runner_card_pop(app)
+        if !setup.details.isEmpty {
+            dojo_app_runner_card_disclosure(app, "Fit details")
+            for line in setup.details { dojo_app_runner_card_line(app, line.text, Self.tone(line.tone, small: true)) }
+            dojo_app_runner_card_pop(app)
+        }
+        for action in setup.more { dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0) }
+        if let note = view.note { dojo_app_runner_card_line(app, note, 1) }
+        for line in view.receipt { dojo_app_runner_card_line(app, line, 0) }
+        dojo_app_runner_card_pop(app)
+        dojo_app_runner_card_push(app, 0)
+        dojo_app_runner_card_heading(app, "LOCAL MODELS", studio.modelsCount, 5, 1)
+        for model in studio.models {
+            dojo_app_runner_card_model(app, model.id, model.title, model.detail, model.size, model.selected ? 1 : 0, model.mood == .warn ? 2 : 0)
+        }
+        if studio.models.isEmpty { dojo_app_runner_card_line(app, "Listed when you press List models.", 1) }
+        dojo_app_runner_card_pop(app)
+        dojo_app_runner_card_pop(app)
     }
 
     /// The window is up: the tools, the lists, the bus and its server, as `AppModel.init` on the Mac.
@@ -382,7 +549,6 @@ final class LinuxModel {
                 self.ticks += 1
                 if self.problem == LinuxModel.unsavedPlanEdit, self.plan?.unsavedEdits == nil { self.problem = "" }
                 if self.ticks % 5 == 0 {
-                    self.launcher.fillRunnerHeaders()
                     self.refreshOutside()
                 }
             }
@@ -392,11 +558,15 @@ final class LinuxModel {
         if driven { runDriven() } else if smoke { runSmoke() }
     }
 
-    /// One shell pane, and the window's state written ten times a second for the check that drives it.
+    /// One shell, or two rows of three for the resizing check. The driver reads the window ten times a second.
     private func runDriven() {
-        if let trouble = addPane(kind: .shell, host: "", name: "driven") {
-            print("DOJO_SMOKE failed: \(trouble)")
-            exit(1)
+        let grid = ProcessInfo.processInfo.environment["DOJO_TEST_GRID"] == "1"
+        for index in 1...(grid ? 6 : 1) {
+            let name = grid ? "shell-\(index)" : "driven"
+            if let trouble = addPane(kind: .shell, host: "", name: name) {
+                print("DOJO_SMOKE failed: \(trouble)")
+                exit(1)
+            }
         }
         guard drivenState != nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
@@ -409,7 +579,10 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerHost", "runnerHostOpen", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["panesTab", "appearance", "themeSystem", "themeLight", "themeDark", "planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "visibleTab", "pane", "focusPane", "restoreGrid", "paneClose", "close", "issue", "runnerAdvanced",
+                     "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
+                     "runnerCard:start", "runnerCard:model", "runnerCard:context", "runnerCard:row0", "runnerCard:row1",
+                     "runnerCard:row2", "runnerCard:row3", "runnerCard:details"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
@@ -432,14 +605,49 @@ final class LinuxModel {
             statusLineObject = NSNull()
         }
         let state: [String: Any] = [
+            "dark": dojo_app_is_dark(app) != 0,
             "shown": dojo_app_shows_plan(app) != 0 ? "plan" : dojo_app_shows_runner(app) != 0 ? "runner" : "panes",
             "runnerRows": runnerTab?.rows.map(\.text) ?? [],
             "runnerGroups": runnerTab?.groups.map(\.title) ?? [],
             "runnerLooking": runnerTab?.looking ?? false,
             "runnerStatusLine": statusLineObject,
+            "runnerBadge": String(cString: dojo_app_test_runner_badge(app)),
+            "runnerAdvancedOpen": dojo_app_runner_advanced_open(app) != 0,
+            "runnerCard": runnerTab.map { tab -> [String: Any] in
+                let card = tab.localView
+                return [
+                    "status": card.status.text,
+                    "bars": card.bars.map { bar -> [String: Any] in
+                        ["title": bar.title, "runner": bar.runner ?? -1, "other": bar.other, "estimate": bar.estimate ?? -1,
+                         "fits": bar.estimateFits, "drawn": bar.drawn, "lines": bar.lines.map(\.text)]
+                    },
+                    "readings": card.readingsNote?.text ?? "",
+                    "disk": card.disk?.text ?? "",
+                    "modelsNote": card.modelsNote?.text ?? "",
+                    "models": card.models.map(\.title),
+                    "model": card.model ?? "",
+                    "contexts": card.contexts.map(\.title),
+                    "context": card.context,
+                    "preview": card.preview.map(\.text),
+                    "actions": card.actions.map { ["id": $0.id, "title": $0.title, "enabled": $0.enabled] },
+                    "note": card.note ?? "",
+                    "receipt": card.receipt,
+                    "studio": [
+                        "header": [card.studio.header.title, card.studio.header.state ?? "", card.studio.header.detail],
+                        "meters": card.studio.meters.map { m -> [String: Any] in
+                            ["title": m.title, "figure": m.figure ?? "", "total": m.total ?? "", "legend": m.legend.map(\.text),
+                             "estimate": m.estimate ?? -1, "notes": m.notes.map(\.text)]
+                        },
+                        "tiles": card.studio.setup.tiles.map { $0.title + " " + $0.figure },
+                        "warnings": card.studio.setup.warnings.map(\.text),
+                        "details": card.studio.setup.details.map(\.text),
+                        "status": card.studio.setup.status,
+                        "primary": card.studio.setup.primary.map { ["id": $0.id, "enabled": $0.enabled] } ?? NSNull(),
+                        "models": card.studio.models.map { [$0.title, $0.detail, $0.size, $0.selected ? "selected" : ""] },
+                    ] as [String: Any],
+                ]
+            } ?? NSNull(),
             "panes": items.count,
-            "hostRunnerProblem": hostRunnerProblem,
-            "runnerHosts": items.filter { $0.kind == .runner }.map { bus.info($0.name)?.host ?? "" },
             "live": livePanes,
             "problem": problem,
             "windows": Int(dojo_app_test_windows()),
@@ -469,9 +677,10 @@ final class LinuxModel {
     }
 
     /// The Mac's tones that read as text: coral ink for what the owner should notice, teal ink for the coordinator.
-    private static let coralInk = "#8C3A21", tealInk = "#0B5E54"
+    private static func warningInk(dark: Bool) -> String { dark ? "#FFA081" : "#8C3A21" }
 
-    static func permissionBadge(_ kind: HarnessKind, unrestricted: Bool, unattended: Bool) -> String? {
+    static func permissionBadge(_ kind: HarnessKind, unrestricted: Bool, unattended: Bool, dark: Bool = false) -> String? {
+        let coralInk = warningInk(dark: dark)
         if unattended { return toned("unattended", coralInk) }
         return Permissions.unrestricted(kind, ticked: unrestricted) ? toned("unrestricted", coralInk) : nil
     }
@@ -479,28 +688,31 @@ final class LinuxModel {
     /// The words after the name, as the Mac's header has them: what the pane is and where, its role, whether
     /// it acts without asking, its folder and its model. Its label is a capsule of its own (`showLabel`).
     private func words(_ item: Item, _ info: Bus.Info?) -> String {
+        let dark = app.map { dojo_app_is_dark($0) != 0 } ?? false
+        let coralInk = Self.warningInk(dark: dark)
+        let tealInk = dark ? "#51D5BA" : "#0B5E54"
         var parts: [String] = []
         parts.append(LinuxModel.escaped(item.kind.title))
         parts.append(LinuxModel.escaped(info?.host.isEmpty == false ? info!.host : "local"))
         if info?.role == "coordinator" {
-            parts.append(LinuxModel.toned("coordinator", LinuxModel.tealInk))
+            parts.append(LinuxModel.toned("coordinator", tealInk))
         } else if let reads = info?.reads, !reads.isEmpty {
             parts.append(LinuxModel.escaped(reads.count == 1 ? "reads \(reads[0])" : "reads \(reads.count) panes"))
         }
-        if let badge = LinuxModel.permissionBadge(item.kind, unrestricted: item.unrestricted, unattended: item.unattended) {
+        if let badge = LinuxModel.permissionBadge(item.kind, unrestricted: item.unrestricted, unattended: item.unattended, dark: dark) {
             parts.append(badge)
         }
         if let warning = item.runnerTarget?.contextWarning(for: item.kind) {
-            parts.append(LinuxModel.toned(warning, LinuxModel.coralInk))
+            parts.append(LinuxModel.toned(warning, coralInk))
         }
-        if item.startedFresh { parts.append(LinuxModel.toned("started fresh", LinuxModel.coralInk)) }
+        if item.startedFresh { parts.append(LinuxModel.toned("started fresh", coralInk)) }
         if !item.directory.isEmpty { parts.append(LinuxModel.escaped((item.directory as NSString).lastPathComponent)) }
         if let model = info?.model, !model.isEmpty { parts.append(LinuxModel.escaped(model)) }
         if let notice = info?.activity?.notice, bus.approval(item.name) == nil {
-            parts.append(LinuxModel.toned(notice, LinuxModel.coralInk))
+            parts.append(LinuxModel.toned(notice, coralInk))
         }
         if let progress = info?.progress {
-            parts.append(LinuxModel.toned(progress.summary(maxActive: 40), LinuxModel.tealInk))
+            parts.append(LinuxModel.toned(progress.summary(maxActive: 40), tealInk))
         }
         return parts.joined(separator: "   ")
     }
@@ -687,6 +899,12 @@ final class LinuxModel {
 
     private func renderRunnerStatus() {
         guard let app else { return }
+        let badge = runnerRoles.statusBadge
+        if displayedBadge != badge {
+            displayedBadge = badge
+            dojo_app_runner_badge(app, badge?.label ?? "", Int32(badge?.tone.rawValue ?? 0),
+                                  badge?.detail ?? "Local Runner status and controls")
+        }
         let line = runnerRoles.statusLine
         let busy = runnerRoles.statusActionBusy
         guard displayedStatusLine != line || displayedStatusBusy != busy else { return }
@@ -769,38 +987,13 @@ final class LinuxModel {
         info.ticked = Permissions.remembered(state.unrestrictedFile).contains(kind) ? 1 : 0
         info.recent_hosts = strdup(RecentHosts.load(state.hostsFile).joined(separator: "\n"))
         info.recent_folders = strdup(RecentHosts.load(state.foldersFile, valid: RecentHosts.isFolder).joined(separator: "\n"))
-        let hostPane = host.isEmpty ? nil : roster.runnerPane(host: host)?.name
-        info.runner_line = strdup(LocalRunner.pickerLine(kind: kind, host: host, hostPane: hostPane, controller: runnerTab != nil))
+        info.runner_line = strdup(LocalRunner.pickerLine(kind: kind, host: host, controller: runnerTab != nil))
     }
 
     // MARK: Runner on SSH hosts
 
     /// The Runner tab's own controls, told apart from the Manage rows by their group.
     static let startPrimaryGroup: Int32 = -2
-    static let hostRunnerGroup: Int32 = -3
-    static let hostRunnerField = "ssh-host"
-
-    /// The section for Runner panes on SSH hosts, at the end of the status view: the host, the button and what
-    /// the last try said. Such a pane runs Dojo's start script on that host, as before; Runner on this computer
-    /// is the controller's.
-    private func drawHostRunner(_ app: OpaquePointer) {
-        dojo_app_runner_line(app, "Runner on SSH hosts", 0)
-        dojo_app_runner_line(app, "A Runner pane on a host runs Dojo's start script there. It picks a model that fits that host, "
-                             + "serves it on port 18080 there and brings it here through the pane's connection, with its strip "
-                             + "at the bottom of the window.", 0)
-        let typed = hostRunnerHost.isEmpty ? (RecentHosts.load(state.hostsFile).first ?? "") : hostRunnerHost
-        dojo_app_runner_field(app, LinuxModel.hostRunnerField, "Host", typed, 0, 1)
-        dojo_app_runner_action(app, "Open Runner pane", LinuxModel.hostRunnerGroup, 0)
-        if !hostRunnerProblem.isEmpty { dojo_app_runner_line(app, hostRunnerProblem, 1) }
-    }
-
-    /// The Runner tab's Open Runner pane, for an SSH host.
-    func openHostRunner(_ rawHost: String) {
-        let host = rawHost.trimmingCharacters(in: .whitespaces)
-        hostRunnerHost = host
-        hostRunnerProblem = host.isEmpty ? "Type the SSH host, such as box or user@box." : addPane(kind: .runner, host: host, name: "") ?? ""
-        runnerTab?.onChange?()
-    }
 
     /// Adds a pane and starts its harness. Returns a message for the picker when the input is not usable.
     /// `directory` is the start folder: here it must exist (~ is expanded); on a host it is passed as typed.
@@ -814,7 +1007,6 @@ final class LinuxModel {
             opening = try roster.opening(kind, host: rawHost, name: rawName, directory: rawDirectory, claiming: saved, issue: issue)
         } catch { return error.reason }
         let (host, name, directory, linked) = (opening.host, opening.name, opening.directory, opening.issue)
-        for name in opening.replacing { close(name) }
         let pane = LinuxPane(app: app, name: name, kind: kind, local: host.isEmpty)
         pane.onExit = { [weak self, weak pane] _ in if let pane { self?.bus.setState(pane.paneName, .exited) } }
         pane.onClose = { [weak self, weak pane] in if let pane { self?.close(pane.paneName) } }
@@ -913,7 +1105,7 @@ final class LinuxModel {
         guard let item = items.first(where: { $0.pane === terminal }) else { return }
         let preview = smoke && item.kind != .shell
         let plan = await launcher.prepare(terminal, pane: roster.saved(item), token: token, reopened: reopened,
-                                          previewOnly: preview) { update in
+                                          previewOnly: preview, dark: app.map { dojo_app_is_dark($0) != 0 } ?? false) { update in
             guard let index = items.firstIndex(where: { $0.pane === terminal }) else { return }
             switch update {
             case .session: savePanes()
@@ -993,6 +1185,9 @@ final class LinuxModel {
 
     /// Quitting, and the end of a smoke. The list stays: this is what the next launch offers to reopen.
     private func closeAll() {
+        // The driven check reads widget positions. Stop before GTK destroys those widgets.
+        drivenTimer?.cancel()
+        drivenTimer = nil
         runnerRoles.quit()
         // The plan remembers the last look, and what the owner changed in the last seconds still goes out.
         plan?.leave()
@@ -1110,7 +1305,7 @@ final class LinuxModel {
 
     /// One shell pane waits for a line and answers `ok` and the line. The line is written to it as the bus
     /// writes; its screen must show the answer, as text the bus can read, and the pane must be seen to end.
-    /// Then more panes open, and tabs, a rename, a swap and a Runner strip must hold (`proveTabs`). With
+    /// Then more panes open, and tabs, a rename, a swap and Runner pane refusal must hold (`proveTabs`). With
     /// SHOT=file.png a picture of the window is written at that point. Then the app quits: status 0 when
     /// all of it held.
     private func runSmoke() {
@@ -1138,7 +1333,7 @@ final class LinuxModel {
     }
 
     /// More panes, and what the owner does with them: a tab shows its pane alone and All brings the grid
-    /// back, a pane takes a new name on the bus, two panes swap places, and a Runner pane is a strip.
+    /// back, a pane takes a new name on the bus, two panes swap places, and Runner panes stay unavailable.
     private func proveTabs() {
         func fail(_ why: String) -> Never {
             print("DOJO_SMOKE failed: \(why)")
@@ -1166,17 +1361,15 @@ final class LinuxModel {
         markCoordinator("friend")
         guard bus.coordinatorName == nil, !problem.isEmpty else { fail("a shell was made the coordinator") }
         problem = ""
-        // Runner on this computer is never a pane: the Runner tab starts it. A Runner pane is for an SSH host,
-        // and has its strip (a smoke starts no ssh).
-        guard addPane(kind: .runner, host: "", name: "") == LocalRunner.refusal, items.last?.kind != .runner else {
-            fail("a Runner pane opened on this computer")
+        for host in ["", "smoke-host"] {
+            guard addPane(kind: .runner, host: host, name: "") == LocalRunner.refusal, items.last?.kind != .runner else {
+                fail("a Runner pane opened outside Runner control")
+            }
         }
-        if let trouble = addPane(kind: .runner, host: "smoke-host", name: "") { fail(trouble) }
-        guard items.last?.kind == .runner else { fail("no Runner strip") }
         // once the window has laid it all out and the new panes' shells are up
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [self] in
             // A line with a white background, as a harness paints behind a user's message, and the colours
-            // that read worst on paper: the pane's shell says them back, for the picture.
+            // with the least contrast: the pane's shell says them back, for the picture.
             items.first { $0.name == "friend" }?.pane.write(Array("\u{1b}[48;2;255;255;255m a white band \u{1b}[0m and \u{1b}[32mgreen\u{1b}[0m \u{1b}[33myellow\u{1b}[0m \u{1b}[36mcyan\u{1b}[0m\n".utf8))
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [self] in
@@ -1201,7 +1394,7 @@ final class LinuxModel {
                         guard Set(sizes).count == 1 else { fail("the picker changed size as a host was typed: \(sizes)") }
                         dojo_app_close_picker(app)
                         proveScreenOff { [self] in
-                            print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap, the Runner strip, the picker and the screen going off held, the bus on 127.0.0.1:\(port)")
+                            print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap, Runner pane refusal, the picker and the screen going off held, the bus on 127.0.0.1:\(port)")
                             finish(0)
                         }
                     }

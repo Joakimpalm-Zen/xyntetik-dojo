@@ -71,7 +71,10 @@ final class AppModel: NSObject, ObservableObject {
     @Published var runnerValues: [String: String] = [:]
     @Published private(set) var runnerGroups: [RunnerRoles.Group] = []
     @Published private(set) var runnerLooking = false
+    /// The card at the top of the Runner tab, as the core made it.
+    @Published private(set) var runnerLocal: RunnerLocalView?
     @Published private(set) var runnerStatusLine: RunnerStatusLine?
+    @Published private(set) var runnerBadge: RunnerStatusLine.Badge?
     @Published private(set) var runnerStatusBusy = false
     /// The tabs before the panes' own: the plan's when there is a plan, the Runner's when there is a control
     /// program, then All.
@@ -101,8 +104,6 @@ final class AppModel: NSObject, ObservableObject {
     /// The harnesses the owner last opened with "Skip permission prompts" ticked (~/.dojo/unrestricted):
     /// the picker starts each that way. None on a fresh install (D21.1).
     @Published private(set) var unrestrictedKinds: Set<HarnessKind> = []
-    /// What the Runner tab's Open Runner pane said last, for an SSH host. Empty when it opened.
-    @Published var hostRunnerProblem = ""
 
     /// Panes with a prompt or a finished turn the owner has not viewed. The Dock badge counts them.
     @Published private(set) var unseen: Set<ObjectIdentifier> = [] {
@@ -131,6 +132,26 @@ final class AppModel: NSObject, ObservableObject {
     let bus = Bus()
     let port: Int
     let smoke: Bool
+    @Published private(set) var appearance: DojoAppearance = .system
+
+    func selectAppearance(_ choice: DojoAppearance) {
+        do {
+            try choice.save(to: state)
+            appearance = choice
+            applyAppearance()
+        } catch {
+            problem = "Could not save the theme. " + error.localizedDescription
+        }
+    }
+
+    func applyAppearance() {
+        switch appearance {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
     let state: StatePaths
     private let policy: ServicePolicy
     private let loginShell: String
@@ -165,13 +186,24 @@ final class AppModel: NSObject, ObservableObject {
         // Making it asks nothing: see `show`.
         runnerTab = RunnerTab(beside: program, roles: policy == .app && !smoke ? runnerRoles : nil)
         super.init()
+        appearance = DojoAppearance.load(from: state)
         runnerTab?.onChange = { [weak self] in
             guard let self, let tab = self.runnerTab else { return }
             self.runnerRows = tab.rows
-            self.runnerValues = [:]
-            self.runnerGroups = tab.groups
+            // What is typed in a form is kept until the rows themselves change.
+            if self.runnerGroups != tab.groups {
+                self.runnerValues = [:]
+                self.runnerGroups = tab.groups
+            }
             self.runnerLooking = tab.looking
+            self.runnerLocal = tab.localView
         }
+        // The card changes with each reading: it alone is published then.
+        runnerTab?.onLocalChange = { [weak self] in
+            guard let self, let card = self.runnerTab?.localView, card != self.runnerLocal else { return }
+            self.runnerLocal = card
+        }
+        runnerLocal = runnerTab?.localView
         if let wanted, wanted != port { problem = "DOJO_PORT is \(wanted); a port is 1 to 65535. Using \(port)." }
         // The tools (and the move from ~/.xhs) come first, so the recent lists are read from the right folder.
         if policy == .app, !smoke, let trouble = tools.copy() {
@@ -190,6 +222,9 @@ final class AppModel: NSObject, ObservableObject {
             runnerRoles.onStatusLine = { [weak self] line in
                 guard let self else { return }
                 self.runnerStatusLine = line
+                if self.runnerBadge != self.runnerRoles.statusBadge {
+                    self.runnerBadge = self.runnerRoles.statusBadge
+                }
                 self.runnerStatusBusy = self.runnerRoles.statusActionBusy
             }
         }
@@ -234,7 +269,6 @@ final class AppModel: NSObject, ObservableObject {
                 self.bus.tick()
                 self.ticks += 1
                 if self.ticks % 5 == 0 {
-                    self.launcher.fillRunnerHeaders()
                     self.refreshOutside()
                 }
             }
@@ -437,14 +471,7 @@ final class AppModel: NSObject, ObservableObject {
     /// The (+) sheet's line for Pi and Deshi: which Runner the pane will use.
     func pickerRunnerLine(kind: HarnessKind, host rawHost: String) -> String {
         let host = rawHost.trimmingCharacters(in: .whitespaces)
-        return LocalRunner.pickerLine(kind: kind, host: host, hostPane: host.isEmpty ? nil : roster.runnerPane(host: host)?.name,
-                                      controller: runnerTab != nil)
-    }
-
-    /// The Runner tab's Open Runner pane, for an SSH host. Runner on this Mac is the controller's.
-    func openHostRunner(_ rawHost: String) {
-        let host = rawHost.trimmingCharacters(in: .whitespaces)
-        hostRunnerProblem = host.isEmpty ? "Type the SSH host, such as box or user@box." : addPane(kind: .runner, host: host, name: "") ?? ""
+        return LocalRunner.pickerLine(kind: kind, host: host, controller: runnerTab != nil)
     }
 
     // MARK: panes
@@ -510,7 +537,6 @@ final class AppModel: NSObject, ObservableObject {
             opening = try roster.opening(kind, host: rawHost, name: rawName, directory: rawDirectory, claiming: saved, issue: issue)
         } catch { return error.reason }
         let (host, name, directory, linked) = (opening.host, opening.name, opening.directory, opening.issue)
-        for name in opening.replacing { close(name) }
         let view = TerminalPane(name: name)
         if fontSize != TerminalPane.defaultFont.pointSize { view.setTextSize(fontSize) }
         view.onExit = { [weak self, weak view] _ in if let view { self?.bus.setState(view.paneName, .exited) } }
@@ -567,7 +593,7 @@ final class AppModel: NSObject, ObservableObject {
         guard let item = items.first(where: { $0.view === terminal }) else { return }
         let preview = smoke && HarnessKind.pickable.contains(item.kind)
         let plan = await launcher.prepare(terminal, pane: roster.saved(item), token: token, reopened: reopened,
-                                          previewOnly: preview) { update in
+                                          previewOnly: preview, dark: terminal.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua) { update in
             guard let index = items.firstIndex(where: { $0.view === terminal }) else { return }
             switch update {
             case .session: savePanes()

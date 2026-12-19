@@ -26,6 +26,10 @@ typedef struct {
 
 typedef struct {
     void *ctx;
+    // 0 follows the desktop, 1 is light and 2 is dark.
+    int appearance;
+    void (*palette_changed)(void *ctx);
+    void (*appearance_changed)(void *ctx, int choice);
     // The window is up.
     void (*activate)(void *ctx, DojoApp *app);
     // The picker's Open: kind is a harness's raw name. Returns NULL when the pane opened, or a message
@@ -54,6 +58,10 @@ typedef struct {
     void (*runner_hidden)(void *ctx);
     void (*runner_asked)(void *ctx);
     void (*runner_manage)(void *ctx, int group, int action);
+    // The card at the top of the Runner tab: a choice in one of its lists (`key` "model" or "context", the
+    // option's id), or a press on one of its buttons (by its id). Called once the list has closed.
+    void (*runner_choice)(void *ctx, const char *key, const char *id);
+    void (*runner_card_action)(void *ctx, const char *id);
     void (*runner_status_open)(void *ctx);
     void (*runner_status_action)(void *ctx);
     void (*shown_changed)(void *ctx);
@@ -131,6 +139,8 @@ int dojo_app_shows_plan(DojoApp *app);
 // The Runner control plane: a tab of its own between the plan's and All, which only shows rows of text and
 // has one button, Refresh. Without this call the window has no such tab.
 void dojo_app_set_runner(DojoApp *app);
+void dojo_app_runner_badge(DojoApp *app, const char *label, int tone, const char *detail);
+const char *dojo_app_test_runner_badge(DojoApp *app);
 void dojo_app_show_runner(DojoApp *app);
 int dojo_app_shows_runner(DojoApp *app);
 // The tab's rows: none, then one after the other. `warns` is for a row the owner should not miss.
@@ -141,10 +151,49 @@ const char *dojo_app_runner_value(DojoApp *app, const char *key);
 void dojo_app_runner_action(DojoApp *app, const char *title, int group, int action);
 void dojo_app_runner_comparison(DojoApp *app, const char *label, const char *requested, const char *loaded, int heading);
 void dojo_app_runner_line(DojoApp *app, const char *text, int warns);
+// The card above the rows, in two parts that are drawn again apart, so that a reading does not close a list
+// that is open: 0 the memory, 1 the models, the context, Runner's fit and the buttons. Begin empties the part
+// and has the calls after it add to it. All text is plain: no markup is read.
+void dojo_app_runner_card_begin(DojoApp *app, int part);
+// tone: 0 plain, 1 muted, 2 a warning, 3 a heading.
+void dojo_app_runner_card_line(DojoApp *app, const char *text, int tone);
+// One memory pool: fractions of its total. runner < 0 is a share not known; estimate < 0 is none; drawn 0 is a
+// pool with no numbers, an empty track.
+void dojo_app_runner_card_bar(DojoApp *app, double runner, double other, double estimate, int estimate_fits, int drawn);
+void dojo_app_runner_card_choice(DojoApp *app, const char *key, const char *label, const char *const *ids,
+                                 const char *const *titles, int count, int selected);
+void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title, int enabled);
+// The Studio layout's pieces. Containers: kind 0 a card, 1 a row of equal columns, 2 a column, 3 a row; pop
+// goes back to the one before. Line tones as above, and 4 good, 5 a caption, 6 a title, 7 small.
+void dojo_app_runner_card_push(DojoApp *app, int kind);
+void dojo_app_runner_card_pop(DojoApp *app);
+// A part that opens and closes, with a title: what is added next goes into it, until pop. It stays open or closed
+// as the owner left it when the card is drawn again.
+void dojo_app_runner_card_disclosure(DojoApp *app, const char *title);
+// A heading with words at its right, such as a pool's size or a hint.
+void dojo_app_runner_card_heading(DojoApp *app, const char *text, const char *aside, int tone, int aside_tone);
+// A title with a state beside it: mood 0 plain or good, 1 muted, 2 a warning.
+void dojo_app_runner_card_title(DojoApp *app, const char *title, const char *state, int mood);
+// A large figure and its unit, such as "41.4" "GiB free".
+void dojo_app_runner_card_figure(DojoApp *app, const char *figure, const char *unit);
+// A meter: `count` segments of the total from the left (part 0 Runner, 1 other, 2 used), and Runner's estimate for
+// the choice from where they end (-1 none; fits 0 draws it as a warning). drawn 0: a pool with no numbers.
+void dojo_app_runner_card_meter(DojoApp *app, const int *parts, const double *fractions, int count, double estimate, int fits, int drawn);
+// Under a meter: one item of its legend, part 0 Runner, 1 other, 2 used. Items in a row share one line.
+void dojo_app_runner_card_legend(DojoApp *app, int part, const char *text);
+// One tile of a row of tiles: a title and a figure.
+void dojo_app_runner_card_tile(DojoApp *app, const char *title, const char *figure);
+// One local model, as a row that chooses it when pressed. mood 2 says its detail as a warning.
+void dojo_app_runner_card_model(DojoApp *app, const char *id, const char *title, const char *detail, const char *size,
+                                int selected, int mood);
+// The rows below the card are the advanced controls, in a part that opens and closes.
+void dojo_app_runner_advanced(DojoApp *app, int open);
+int dojo_app_runner_advanced_open(DojoApp *app);
 // For a check that drives the real window with clicks and keys (DOJO_SMOKE_DRIVEN). The middle of one
 // of the window's own things, in the coordinates of the window's surface, which are the screen's in
 // an X server with no window manager: "planTab", "runnerTab", "runnerRefresh", "allTab", "pane" (the first pane's terminal) or
 // "close" (the window's close button). Returns 0 when it is not on the screen.
+int dojo_app_is_dark(DojoApp *app);
 int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y);
 // How many of the app's windows are up: more than one while a question is asked.
 int dojo_app_test_windows(void);

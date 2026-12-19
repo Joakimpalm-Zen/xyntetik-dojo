@@ -70,6 +70,9 @@ public enum RunnerControl {
         public let instances: [Instance]
         public let endpoints: [Endpoint]
         public var roleLines: [String] = []
+        /// Where the running supervisor listens, when the program said: an absolute path, for its readings only. A
+        /// supervisor that has ended leaves nobody there, so nothing that connects there can start one.
+        public var socket: String? = nil
     }
 
     /// What a look found. Each is its own case, so that no shell has to guess which of them an empty list is.
@@ -183,7 +186,7 @@ public enum RunnerControl {
                          runnerVersion: e.runner_version.map(shown), model: e.resident_model.map(shown))
             }, roleLines: (result.local_override?.lines ?? []) + (result.roles?.lines ?? []).map {
                 (result.local_override?.takesPrimary == true && $0.hasPrefix("Primary:") ? "Saved roles · " : "") + shown($0)
-            }))
+            }, socket: result.socket.flatMap(socketPath)))
     }
 
     // The answer as the control plane writes it. Its names are the contract's, and what this Dojo does not
@@ -206,9 +209,10 @@ public enum RunnerControl {
             let endpoints: [Endpoint]?
             let local_override: RunnerOverride?
             let roles: Choices?
+            let socket: String?
 
             enum Keys: String, CodingKey {
-                case supervisor, instances, endpoints, roles, local_override
+                case supervisor, instances, endpoints, roles, local_override, socket
             }
 
             init(from decoder: Decoder) throws {
@@ -219,6 +223,7 @@ public enum RunnerControl {
                 endpoints = try fields.decodeIfPresent([Endpoint].self, forKey: .endpoints)
                 local_override = try fields.decodeIfPresent(RunnerOverride.self, forKey: .local_override)
                 roles = try fields.decodeIfPresent(Choices.self, forKey: .roles)
+                socket = try? fields.decodeIfPresent(String.self, forKey: .socket)
             }
         }
 
@@ -280,6 +285,13 @@ public enum RunnerControl {
             let runner_version: String?
             let resident_model: String?
         }
+    }
+
+    /// A socket path as the look gave it, when it can be one: absolute, short enough for a socket address, with no
+    /// control character.
+    static func socketPath(_ path: String) -> String? {
+        guard path.hasPrefix("/"), path.utf8.count < 104, path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        return path
     }
 
     // MARK: what may be shown
@@ -377,6 +389,9 @@ public final class RunnerTab {
     public private(set) var looking = false
     /// Called after `rows` or `looking` changed, for a shell to draw them.
     public var onChange: (() -> Void)?
+    /// Called after the card at the top changed (`localView`): often, with each reading, so a shell redraws the card
+    /// alone and leaves the rows below, and what is typed there, as they are. Without it, `onChange` is called.
+    public var onLocalChange: (() -> Void)?
 
     /// The program the control program stands beside: this app's own.
     private let program: URL
@@ -386,6 +401,15 @@ public final class RunnerTab {
     public var canManage: Bool { roles != nil }
     private let timeout: TimeInterval
     private var task: Task<Void, Never>?
+    /// The card at the top of the tab: memory, models, context and preview.
+    var local = RunnerLocal()
+    /// The card as a shell draws it. Without a controller to manage, it has no buttons.
+    public var localView: RunnerLocalView { local.view(controls: roles != nil) }
+
+    private func localChanged() { (onLocalChange ?? onChange)?() }
+    private var localReadings: Task<Void, Never>?
+    private var localTask: Task<Void, Never>?
+    private var checkTask: Task<Void, Never>?
 
     /// The tab for the control program beside `program`. Nil where nothing has its name: then a window has no
     /// such tab. `timeout` is for a test.
@@ -413,6 +437,7 @@ public final class RunnerTab {
             set(RunnerControl.lines(.notUsed(why)), looking: false)
         case .success(let helper)?:
             set([RunnerControl.Line("Asking the Runner control program.")], looking: true)
+            stopLocalReadings()
             task = Task { [weak self, timeout] in
                 let seen = await RunnerControl.look(helper: helper, timeout: timeout)
                 guard let self else { return }
@@ -420,6 +445,7 @@ public final class RunnerTab {
                 if Task.isCancelled {
                     self.looking = false
                 } else {
+                    self.readMemory(after: seen, helper: helper)
                     self.set(RunnerControl.lines(seen), looking: false)
                 }
             }
@@ -490,6 +516,7 @@ public final class RunnerTab {
             let groups = await roles.startPrimary()
             guard let self, !Task.isCancelled else { return }
             self.groups = groups
+            if self.local.primary != nil, let primary = await roles.localPrimary() { self.local.primary = primary }
             self.set([], looking: false)
         }
     }
@@ -499,9 +526,245 @@ public final class RunnerTab {
         stopMonitoring()
         task?.cancel()
         task = nil
+        localTask?.cancel()
+        checkTask?.cancel()
+        local.checkingAll = nil
+    }
+
+    // MARK: the card
+
+    /// After a look, the memory figures, asking nothing that could start anything: with a supervisor, its readings
+    /// on the socket the look named; with none, one reading by the control program, which starts nothing.
+    private func readMemory(after seen: RunnerControl.Seen, helper: URL) {
+        switch seen {
+        case .status(let status):
+            local.controllerRunning = true
+            guard let socket = status.socket, let roles else {
+                local.readings = .failed("the control program beside this Dojo does not say where its supervisor listens")
+                return
+            }
+            local.readings = .asking
+            let stream = roles.passiveReadings(socket: socket)
+            localReadings = Task { [weak self] in
+                do {
+                    for try await snapshot in stream {
+                        guard !Task.isCancelled, let self else { return }
+                        self.local.readings = .live(snapshot)
+                        self.localChanged()
+                        try await Task.sleep(nanoseconds: 250_000_000)
+                    }
+                } catch {}
+                guard !Task.isCancelled, let self else { return }
+                self.local.readings = .failed("the supervisor's readings stopped. Refresh reads again")
+                self.localChanged()
+            }
+        case .noSupervisor:
+            local.controllerRunning = false
+            local.readings = .asking
+            localReadings = Task { [weak self, timeout] in
+                let reply = await Launcher.invoke(helper: helper, words: ["machine", "--json"], timeout: timeout, answerMax: RunnerControl.answerMax)
+                guard !Task.isCancelled, let self else { return }
+                switch reply {
+                case .response(let data, let exit):
+                    switch RunnerLocal.machine(data, exit: exit) {
+                    case .success(let machine): self.local.readings = .once(machine)
+                    case .failure(let problem): self.local.readings = .failed(problem.why)
+                    }
+                case .silent(let seconds): self.local.readings = .failed("the control program did not answer in \(seconds) seconds")
+                default: self.local.readings = .failed("the control program could not read the memory")
+                }
+                self.localChanged()
+            }
+        default:
+            local.controllerRunning = nil
+            local.readings = .none
+        }
+    }
+
+    private func stopLocalReadings() {
+        localReadings?.cancel()
+        localReadings = nil
+    }
+
+    /// A press on one of the card's buttons, by its id.
+    public func localAction(_ id: String) {
+        guard roles != nil else { return }
+        switch id {
+        case "list": listModels()
+        case "check": checkChoice()
+        case "checkAll": checkAll()
+        case "stopChecks": stopChecks()
+        case "save": saveAsPrimary()
+        case "start": startChoice()
+        default: break
+        }
+    }
+
+    /// The owner chose a model in the list: Runner's fit is asked about it at the context shown.
+    public func chooseModel(_ path: String) {
+        guard local.choices?.models.contains(where: { $0.path == path }) == true, local.model != path else { return }
+        local.model = path
+        local.receipt = []
+        checkChoice()
+    }
+
+    /// The owner chose a context: Runner's fit is asked about the model at it.
+    public func chooseContext(_ id: String) {
+        guard let context = RunnerLocal.Context(id: id), context != local.context else { return }
+        local.context = context
+        local.receipt = []
+        checkChoice()
+    }
+
+    private func listModels() {
+        guard let roles, !local.listing else { return }
+        stopChecks()
+        checkTask?.cancel()
+        local.listing = true
+        local.listProblem = nil
+        localChanged()
+        localTask = Task { [weak self] in
+            let listed = await roles.listLocal()
+            guard let self, !Task.isCancelled else { return }
+            self.local.listing = false
+            switch listed {
+            case .success(let answer):
+                guard let choices = RunnerLocal.decodeChoices(answer.choices) else {
+                    self.local.listProblem = "The local controller's model list is not in the form this Dojo reads."
+                    break
+                }
+                self.local.choices = choices
+                self.local.primary = answer.primary
+                self.local.verdicts = self.local.verdicts.filter { path, _ in choices.models.contains { $0.path == path } }
+                if !choices.models.contains(where: { $0.path == self.local.model }) {
+                    // Primary's model is shown first; then the first complete one. No fit is asked for it.
+                    let primary = answer.primary.profile.flatMap { id in choices.profiles.first { $0.profile_id == id } }
+                    let path = primary?.path.flatMap { p in choices.models.first { $0.path == p }?.path }
+                    self.local.model = path ?? choices.models.first { $0.complete }?.path ?? choices.models.first?.path
+                    self.local.context = path != nil ? (primary?.context ?? .auto) : .auto
+                    self.local.check = .none
+                }
+            case .failure(let why):
+                self.local.listProblem = why
+            }
+            self.localChanged()
+        }
+    }
+
+    private func checkChoice() {
+        guard let roles, let path = local.model, local.selectedModel?.complete == true else { localChanged(); return }
+        stopChecks()
+        checkTask?.cancel()
+        let asked = RunnerLocal.Asked(path: path, context: local.context)
+        let question = local.question(path: path, context: local.context)
+        local.check = .checking(asked)
+        localChanged()
+        checkTask = Task { [weak self] in
+            let answer = await roles.previewLocal(question)
+            guard let self, !Task.isCancelled else { return }
+            switch answer {
+            case .success(let data):
+                if let preview = RunnerLocal.decodePreview(data) {
+                    self.local.check = .answer(asked, preview)
+                    if asked.context == .auto { self.local.verdicts[path] = preview }
+                } else {
+                    self.local.check = .failed(asked, "its answer is not in the form this Dojo reads")
+                }
+            case .failure(let why):
+                self.local.check = .failed(asked, why)
+            }
+            self.localChanged()
+        }
+    }
+
+    /// Check fits: every complete model at Auto, one after another, until done or stopped.
+    private func checkAll() {
+        guard let roles, let models = local.choices?.models.filter(\.complete), !models.isEmpty, local.checkingAll == nil else { return }
+        checkTask?.cancel()
+        if case .checking = local.check { local.check = .none }
+        local.checkingAll = (0, models.count)
+        localChanged()
+        localTask = Task { [weak self] in
+            for (n, model) in models.enumerated() {
+                guard let question = self?.local.question(path: model.path, context: .auto) else { return }
+                let answer = await roles.previewLocal(question)
+                guard let self, !Task.isCancelled else { return }
+                if case .success(let data) = answer, let preview = RunnerLocal.decodePreview(data) {
+                    self.local.verdicts[model.path] = preview
+                }
+                self.local.checkingAll = (n + 1, models.count)
+                self.localChanged()
+            }
+            self?.local.checkingAll = nil
+            self?.localChanged()
+        }
+    }
+
+    private func stopChecks() {
+        guard local.checkingAll != nil else { return }
+        localTask?.cancel()
+        local.checkingAll = nil
+        localChanged()
+    }
+
+    private func saveAsPrimary() {
+        guard let roles, let model = local.selectedModel, model.complete, let revision = local.primary?.revision,
+              local.primary?.elsewhere == nil else { return }
+        // What is saved is the choice whose fit was checked, as it was checked.
+        guard local.saveRefusal() == nil else { return }
+        let reuse = local.reusableProfile()
+        let checked = local.checkedRevision
+        let name = reuse == nil ? local.newProfileName() : nil
+        guard reuse != nil || name != nil else { return }
+        let context = local.context
+        local.receipt = ["Saving…"]
+        localChanged()
+        localTask = Task { [weak self] in
+            let saved = await roles.saveLocal(reuse: reuse, checked: checked, newName: name, path: model.path, context: context,
+                                              revision: revision)
+            guard let self, !Task.isCancelled else { return }
+            switch saved {
+            case .success(let id):
+                self.local.receipt = [(reuse == nil ? "Saved profile " + id + " and made it Primary" : "Made profile " + id + " Primary")
+                                      + " for new panes. Nothing was started."]
+                if case .success(let answer) = await roles.listLocal(), let choices = RunnerLocal.decodeChoices(answer.choices) {
+                    guard !Task.isCancelled else { return }
+                    self.local.choices = choices
+                    self.local.primary = answer.primary
+                    // A file preview has no saved revision. Check the new profile before offering Start.
+                    if reuse == nil, self.local.model == model.path, self.local.context == context,
+                       self.local.choiceIsPrimary, self.local.reusableProfile() == id {
+                        self.checkChoice()
+                        return
+                    }
+                }
+            case .failure(let why):
+                self.local.receipt = ["Not saved: " + why]
+            }
+            self.localChanged()
+        }
+    }
+
+    /// The card's Start Primary: the checked choice, which is Primary's own profile, and nothing else.
+    private func startChoice() {
+        guard let roles, local.choiceIsPrimary, local.saveRefusal() == nil, let profile = local.reusableProfile() else { return }
+        let checked = local.checkedRevision
+        local.receipt = ["Starting…"]
+        localChanged()
+        localTask = Task { [weak self] in
+            let started = await roles.startLocal(profile: profile, checked: checked)
+            guard let self, !Task.isCancelled else { return }
+            switch started {
+            case .success(let words): self.local.receipt = [words]
+            case .failure(let why): self.local.receipt = ["Not started: " + why]
+            }
+            if let primary = await roles.localPrimary() { self.local.primary = primary }
+            self.localChanged()
+        }
     }
 
     public func stopMonitoring() {
+        stopLocalReadings()
         guard let monitoring else { return }
         self.monitoring = nil
         monitoring.cancel()

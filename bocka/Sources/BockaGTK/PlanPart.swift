@@ -29,6 +29,7 @@ final class PlanPart {
 
     // Main layout containers
     private var mainHost: UnsafeMutablePointer<GtkWidget>!
+    private var planScroll: UnsafeMutablePointer<GtkWidget>!
     private var outerPaned: UnsafeMutablePointer<GtkWidget>!
     private var innerPaned: UnsafeMutablePointer<GtkWidget>!
     private var sidebarWrap: UnsafeMutablePointer<GtkWidget>!
@@ -211,7 +212,10 @@ final class PlanPart {
         mainHost = Gtk.vbox(spacing: 0)
         gtk_widget_set_hexpand(mainHost, 1)
         gtk_widget_set_vexpand(mainHost, 1)
-        Gtk.append(rootCol, mainHost)
+        // The columns have their own vertical scrolling. Keep the detail controls reachable
+        // horizontally when a narrow window cannot accommodate all three columns.
+        planScroll = Gtk.scrolled(mainHost, hPolicy: GTK_POLICY_AUTOMATIC, vPolicy: GTK_POLICY_NEVER)
+        Gtk.append(rootCol, planScroll)
 
         // Pre-build 3-pane plan structure (attached when hasStore == true)
         buildPlanPanes()
@@ -255,6 +259,7 @@ final class PlanPart {
         gtk_paned_set_position(op, 220)
         gtk_paned_set_resize_start_child(op, 0)
         gtk_paned_set_shrink_start_child(op, 0)
+        gtk_paned_set_shrink_end_child(op, 0)
 
         // Sidebar column
         sidebarWrap = Gtk.vbox(spacing: 0)
@@ -445,6 +450,10 @@ final class PlanPart {
         lastDetailEditor = editingNow
 
         DetailBuilder.build(into: detailHost, model: model, parentWindow: wPtr)
+
+        if !sameDetail, let adjust = gtk_scrolled_window_get_hadjustment(OpaquePointer(planScroll)) {
+            gtk_adjustment_set_value(adjust, model.selectedItem == nil ? 0 : gtk_adjustment_get_upper(adjust))
+        }
 
         if savedScroll > 0, let sc = gtk_widget_get_first_child(detailHost) {
             g_object_ref(sc)

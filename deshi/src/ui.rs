@@ -111,12 +111,13 @@ pub fn truncate_ansi(s: &str, max_cols: usize) -> String {
             out.push(ch);
             continue;
         }
-        if visible + 1 >= max_cols {
+        let cells = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
+        if visible + cells >= max_cols {
             truncated = true;
             break;
         }
         out.push(ch);
-        visible += 1;
+        visible += cells;
     }
     if truncated {
         out.push('…');
@@ -329,15 +330,9 @@ impl Theme {
     }
 }
 
-/// Echoes a user prompt into the conversation stream in unmistakable bold blue so
-/// user turns are easy to spot when scanning through tool output and assistant prose.
-pub fn print_user_prompt(theme: Theme, prompt: &str) {
-    println!();
-    for (idx, line) in prompt.lines().enumerate() {
-        let prefix = if idx == 0 { "❯ " } else { "  " };
-        println!("{}", theme.bold_blue(&format!("{prefix}{line}")));
-    }
-}
+mod transcript;
+pub use transcript::{print_user_prompt, print_tool_call, print_tool_result_preview};
+pub(crate) use transcript::print_shell_output;
 
 /// Manages inline encapsulation of a model's streaming thinking/reasoning channel.
 pub struct ThinkingRenderer {
@@ -349,6 +344,7 @@ pub struct ThinkingRenderer {
     chars: usize,
     tick: usize,
     last_render: Option<Instant>,
+    pub(crate) transient: bool,
 }
 
 impl ThinkingRenderer {
@@ -362,6 +358,7 @@ impl ThinkingRenderer {
             chars: 0,
             tick: 0,
             last_render: None,
+            transient: false,
         }
     }
 
@@ -423,6 +420,10 @@ impl ThinkingRenderer {
 
         match self.display {
             ThinkingDisplay::Hidden => {}
+            ThinkingDisplay::Collapsed if self.transient => {
+                print!("\r\x1b[2K");
+                let _ = io::stdout().flush();
+            }
             ThinkingDisplay::Collapsed => {
                 let summary = format!("Thought for {secs:.1}s (~{tok} tok)");
                 println!(
@@ -560,16 +561,25 @@ impl MarkdownStreamer {
                 self.ended_with_newline = false;
                 return;
             }
-            // Check for markdown headings: `# `, `## `, `### `
-            if trimmed == "# " || trimmed == "## " || trimmed == "### " {
-                let buf = std::mem::take(&mut self.prefix_buf);
+            // Delay only the possible marker. A literal "#define" or
+            // a comparison at the start of a line must still stream intact.
+            let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+            if ((1..=6).contains(&hashes) && hashes == trimmed.len()) || trimmed == ">" {
+                return;
+            }
+            if (1..=6).contains(&hashes) && &trimmed[hashes..] == " " {
+                self.prefix_buf.clear();
                 self.at_line_start = false;
                 self.in_heading = true;
-                print!("\x1b[1;36m{buf}");
+                print!("\x1b[1;36m");
                 self.ended_with_newline = false;
                 return;
             }
-            if !trimmed.is_empty() && trimmed.chars().all(|c| c == '#') && trimmed.len() <= 3 {
+            if trimmed == "> " {
+                self.prefix_buf.clear();
+                self.at_line_start = false;
+                print!("{} ", self.theme.dim("│"));
+                self.ended_with_newline = false;
                 return;
             }
             // Leading spaces alone: keep buffering up to 3 spaces in case of indented fence
@@ -729,28 +739,32 @@ pub struct BannerInfo<'a> {
 }
 
 pub fn print_banner(theme: Theme, info: &BannerInfo<'_>) {
-    let backend = if info.is_runner {
-        theme.green("Xyntetik Runner")
+    if info.dojo_bus {
+        println!("{}", theme.dim("/help  commands    /stats  session details    @  attach a file"));
     } else {
-        theme.cyan("OpenAI/vLLM")
-    };
-    println!(
-        "{} {} {}",
-        theme.bold_blue("deshi"),
-        theme.dim(&format!("v{}", env!("CARGO_PKG_VERSION"))),
-        theme.dim(&format!("({backend})"))
-    );
-    println!(
-        "{}",
-        theme.dim(&format!(
-            "model: {}  ctx: {}  mode: {}  thinking: {}  session: {}",
-            info.model,
-            info.ctx_window,
-            info.mode.as_str(),
-            info.think.as_str(),
-            info.session_id
-        ))
-    );
+        let backend = if info.is_runner {
+            theme.green("Xyntetik Runner")
+        } else {
+            theme.cyan("OpenAI/vLLM")
+        };
+        println!(
+            "{} {} {}",
+            theme.bold_blue("deshi"),
+            theme.dim(&format!("v{}", env!("CARGO_PKG_VERSION"))),
+            theme.dim(&format!("({backend})"))
+        );
+        println!(
+            "{}",
+            theme.dim(&format!(
+                "model: {}  ctx: {}  mode: {}  thinking: {}  session: {}",
+                info.model,
+                info.ctx_window,
+                info.mode.as_str(),
+                info.think.as_str(),
+                info.session_id
+            ))
+        );
+    }
 
     let mut extras = Vec::new();
     if !info.context_files.is_empty() {
@@ -758,9 +772,6 @@ pub fn print_banner(theme: Theme, info: &BannerInfo<'_>) {
     }
     if let Some(tok) = info.pinned_tokens {
         extras.push(format!("kv-pinned: {tok} tok"));
-    }
-    if info.dojo_bus {
-        extras.push("dojo-bus: connected".into());
     }
     if info.hooks_count > 0 {
         extras.push(format!("hooks: {}", info.hooks_count));
@@ -784,35 +795,30 @@ pub fn print_banner(theme: Theme, info: &BannerInfo<'_>) {
         println!("{}", theme.dim(&format!("extra dirs: {dirs_str}")));
     }
 
-    println!(
-        "{}",
-        theme.dim(&format!(
-            "server: {}  (/help for commands, /stats for telemetry, @file to attach, Ctrl+D to exit)",
-            info.base_url
-        ))
-    );
-    println!();
+    if !info.dojo_bus {
+        println!(
+            "{}",
+            theme.dim(&format!(
+                "server: {}  (/help for commands, /stats for telemetry, @file to attach, Ctrl+D to exit)",
+                info.base_url
+            ))
+        );
+        println!();
+    }
 }
 
-pub fn print_tool_call(theme: Theme, name: &str, summary: &str) {
-    println!(
-        "{} {} {}",
-        theme.cyan("●"),
-        theme.bold_cyan(name),
-        theme.dim(summary)
-    );
+// The persistent shell prefixes the captured output with its exit status.
+// Keep it in the session and model input, and show it only once on screen.
+fn expanded_body<'a>(name: &str, summary: &str, output: &'a str) -> &'a str {
+    if name == "bash" && summary.starts_with("exit ") {
+        let (line, rest) = output.split_once('\n').unwrap_or((output, ""));
+        if line == summary { return rest; }
+    }
+    output
 }
 
-pub fn print_tool_result_preview(theme: Theme, ok: bool, summary: &str) {
-    let badge = if ok {
-        theme.bold_green("✓")
-    } else {
-        theme.bold_red("✗")
-    };
-    println!("  {badge} {}", theme.dim(summary));
-}
-
-pub fn print_tool_result_expanded(theme: Theme, output: &str) {
+pub fn print_tool_result_expanded(theme: Theme, name: &str, summary: &str, output: &str) {
+    let output = expanded_body(name, summary, output);
     const MAX_EXPANDED_LINES: usize = 80;
     let lines: Vec<&str> = output.lines().collect();
     for line in lines.iter().take(MAX_EXPANDED_LINES) {
@@ -854,6 +860,33 @@ pub fn render_unified_diff(theme: Theme, path: &str, old: &str, new: &str) -> St
         }
     }
     out
+}
+
+pub(crate) fn turn_warnings(t: &TurnMetrics) -> String {
+    let mut warns = Vec::new();
+    if t.paging_detected {
+        warns.push("paging!");
+    }
+    if t.reasoning_forced_close {
+        warns.push("reasoning-budget-closed");
+    }
+    if t.loop_guard_interventions > 0 {
+        warns.push("loop-guard");
+    }
+    if t.closure_synthesized {
+        warns.push("closure-synthesized");
+    }
+    if t.repeated_tool_calls {
+        warns.push("repeated-tool-call");
+    }
+    match t.prompt_reuse.as_deref() {
+        Some("mismatch") => warns.push("kv-prefix-mismatch"),
+        Some("recurrent_reset") => warns.push("recurrent-reset"),
+        Some("rope_set") => warns.push("rope-reset"),
+        _ => {}
+    }
+
+    warns.join(", ")
 }
 
 pub fn format_turn_footer(
@@ -919,40 +952,13 @@ pub fn format_turn_footer_with_width(
 
     let stats_plain = parts.join(" · ");
 
-    let mut warns = Vec::new();
-    if t.paging_detected {
-        warns.push("paging!");
-    }
-    if t.reasoning_forced_close {
-        warns.push("reasoning-budget-closed");
-    }
-    if t.loop_guard_interventions > 0 {
-        warns.push("loop-guard");
-    }
-    if t.closure_synthesized {
-        warns.push("closure-synthesized");
-    }
-    if t.repeated_tool_calls {
-        warns.push("repeated-tool-call");
-    }
-    match t.prompt_reuse.as_deref() {
-        Some("mismatch") => warns.push("kv-prefix-mismatch"),
-        Some("recurrent_reset") => warns.push("recurrent-reset"),
-        Some("rope_set") => warns.push("rope-reset"),
-        _ => {}
-    }
-
-    let warn_plain = if warns.is_empty() {
-        String::new()
-    } else {
-        format!(" [{}]", warns.join(", "))
-    };
+    let warnings = turn_warnings(t);
+    let warn_plain = if warnings.is_empty() { String::new() } else { format!(" [{warnings}]") };
     let content_width = stats_plain.chars().count() + warn_plain.chars().count();
 
     let mut inner_styled = theme.dim(&stats_plain);
     if !warn_plain.is_empty() {
-        inner_styled.push(' ');
-        inner_styled.push_str(&theme.yellow(&format!("[{}]", warns.join(", "))));
+        inner_styled.push_str(&theme.yellow(&warn_plain));
     }
 
     // Box geometry: `│ ` (2) + inner_w + ` │` (2) = inner_w + 4 total columns.
@@ -989,9 +995,18 @@ pub struct StatusLineInfo<'a> {
     pub mcp_active: usize,
 }
 
-/// Compact inline statusline printed above the interactive prompt so CTX, speed,
-/// cache hit %, thinking tokens, mode, and KV-pin state are always visible at a glance.
+/// Standalone terminals show the model name and usage in the status line.
 pub fn format_statusline(theme: Theme, info: &StatusLineInfo<'_>) -> String {
+    format_statusline_for(theme, info, false)
+}
+
+pub(crate) fn format_statusline_for(theme: Theme, info: &StatusLineInfo<'_>, in_pane: bool) -> String {
+    let width = if stdout_is_tty() { terminal_columns() } else { usize::MAX };
+    status_at_width(theme, info, in_pane, width)
+}
+
+fn status_at_width(theme: Theme, info: &StatusLineInfo<'_>, in_pane: bool, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
     let win = info.ctx_window.max(1) as f64;
     let pct = (info.ctx_tokens as f64 / win) * 100.0;
     let ctx_raw = if info.soft_ctx < ((info.ctx_window as f64) * 0.80) as u32 {
@@ -1018,18 +1033,6 @@ pub fn format_statusline(theme: Theme, info: &StatusLineInfo<'_>) -> String {
         theme.dim(&ctx_raw)
     };
 
-    let mut segs = vec![theme.bold_cyan(info.model), ctx_colored];
-    if info.avg_decode_tok_s > 0.0 {
-        segs.push(theme.dim(&format!("{:.1} tok/s", info.avg_decode_tok_s)));
-    }
-    if info.total_tokens > 0 {
-        segs.push(theme.dim(&format!(
-            "{} tok ({} think · {:.0}% cached)",
-            fmt_k(info.total_tokens),
-            fmt_k(info.thinking_tokens),
-            info.cache_hit_pct
-        )));
-    }
     let mode_label = format!("mode:{}", info.mode.as_str());
     let mode_colored = match info.mode {
         PermissionMode::Plan => theme.blue(&mode_label),
@@ -1037,7 +1040,36 @@ pub fn format_statusline(theme: Theme, info: &StatusLineInfo<'_>) -> String {
         PermissionMode::AcceptEdits | PermissionMode::AutoReview => theme.cyan(&mode_label),
         PermissionMode::Auto => theme.green(&mode_label),
     };
-    segs.push(mode_colored);
+    // The pane header already identifies the model. Put permissions and
+    // context first so they survive a narrow split. Full usage is in /stats.
+    let mut room = width.saturating_sub(2 + mode_label.len() + 3 + ctx_raw.len());
+    let mut segs = Vec::new();
+    if !in_pane {
+        // The agent adds "Deshi · " ahead of this line. Reserve space for
+        // permissions and context before assigning columns to the model.
+        room = room.saturating_sub(8 + 3);
+        if room >= 6 {
+            let model = if info.model.width() > room {
+                truncate_ansi(info.model, room)
+            } else {
+                info.model.to_string()
+            };
+            room -= model.width().min(room);
+            segs.push(theme.bold_cyan(&model));
+        }
+    }
+    segs.extend([mode_colored, ctx_colored]);
+    let mut optional = |label: &str, styled: String| {
+        let needed = 3 + label.width();
+        if needed <= room {
+            room -= needed;
+            segs.push(styled);
+        }
+    };
+    if info.avg_decode_tok_s > 0.0 {
+        let label = format!("{:.1} tok/s", info.avg_decode_tok_s);
+        optional(&label, theme.dim(&label));
+    }
     if let Some(level) = info.thinking_level {
         let label = format!("thinking:{}", level.as_str());
         let colored = match level {
@@ -1045,14 +1077,23 @@ pub fn format_statusline(theme: Theme, info: &StatusLineInfo<'_>) -> String {
             ThinkingLevel::Low | ThinkingLevel::Medium => theme.cyan(&label),
             ThinkingLevel::High | ThinkingLevel::Xhigh | ThinkingLevel::Max => theme.yellow(&label),
         };
-        segs.push(colored);
+        optional(&label, colored);
     }
-    segs.push(theme.dim(&format!("think:{}", info.think.as_str())));
+    if !in_pane || info.think != ThinkingDisplay::Collapsed {
+        let label = format!("think:{}", info.think.as_str());
+        optional(&label, theme.dim(&label));
+    }
     if info.pinned {
-        segs.push(theme.green("kv-pin"));
+        optional("kv-pin", theme.green("kv-pin"));
     }
     if info.mcp_active > 0 {
-        segs.push(theme.dim(&format!("mcp:{}", info.mcp_active)));
+        let label = format!("mcp:{}", info.mcp_active);
+        optional(&label, theme.dim(&label));
+    }
+    if !in_pane && info.total_tokens > 0 {
+        let label = format!("{} tok ({} think · {:.0}% cached)",
+            fmt_k(info.total_tokens), fmt_k(info.thinking_tokens), info.cache_hit_pct);
+        optional(&label, theme.dim(&label));
     }
     segs.join(&theme.dim(" · "))
 }
@@ -1198,6 +1239,23 @@ pub fn prompt_permission_with(
     desk: Option<(&crate::decide::Desk, crate::decide::Offer)>,
 ) -> (Approval, crate::decide::AnsweredBy) {
     use crate::decide::AnsweredBy;
+    // Bracketed paste on while the terminal prompt is up, so a paste reaches it marked as one.
+    // The paused composer has turned it off. It goes on before the prompt is printed, so the
+    // prompt and its answer stay one run of text, and off again however the prompt ends.
+    #[cfg(unix)]
+    struct PasteMarks;
+    #[cfg(unix)]
+    impl Drop for PasteMarks {
+        fn drop(&mut self) {
+            print!("\x1b[?2004l");
+            let _ = io::stdout().flush();
+        }
+    }
+    #[cfg(unix)]
+    let _paste_marks = stdin_is_tty().then(|| {
+        print!("\x1b[?2004h");
+        PasteMarks
+    });
     if closure_warning {
         println!(
             "  {}",
@@ -1341,69 +1399,261 @@ fn read_permission_key_tty(
     }
 }
 
-/// Reads one key once stdin has one. The answer it gives, or None for a key that answers nothing.
-#[cfg(unix)]
-fn read_permission_key(theme: Theme, allow_scope: bool) -> Option<Approval> {
-    unsafe {
-        let mut b: u8 = 0;
-        let n = libc::read(libc::STDIN_FILENO, &mut b as *mut u8 as *mut libc::c_void, 1);
-        if n <= 0 {
-            println!("{}", theme.red("no"));
-            return Some(Approval::Deny);
-        }
-        match b {
-            b'y' | b'Y' => {
-                println!("{}", theme.bold_green("yes"));
-                Some(Approval::AllowOnce)
+/// What the next read of the keyboard found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyRead {
+    Byte(u8),
+    /// Nothing arrived within the wait.
+    Quiet,
+    /// The terminal is gone.
+    Closed,
+}
+
+/// How long the keyboard must stay quiet after an answer key for the key to count. A person
+/// presses one key; text typed or pasted into the prompt arrives as a burst.
+const ANSWER_QUIET_MS: i32 = 40;
+
+/// Decides an approval from the keys at the prompt. `next(ms)` reads one byte, waiting at most
+/// `ms` milliseconds (`0` when a byte is known to be there). Returns the answer and the word
+/// shown after the prompt, or None for a key that answers nothing (an arrow key, Backspace).
+///
+/// Only a lone answer key approves. A printable key that is not an answer, a paste, or an
+/// answer key followed at once by more input is text meant for somewhere else, and denies.
+fn decide_permission_key(
+    next: &mut dyn FnMut(i32) -> KeyRead,
+    allow_scope: bool,
+) -> Option<(Approval, &'static str)> {
+    const TYPED: &str = "no (typed text is not an answer)";
+    const PASTED: &str = "no (pasted text is not an answer)";
+    let b = match next(0) {
+        KeyRead::Byte(b) => b,
+        KeyRead::Quiet => return None,
+        KeyRead::Closed => return Some((Approval::Deny, "no")),
+    };
+    let answer = match b {
+        b'y' | b'Y' => (Approval::AllowOnce, "yes"),
+        b's' | b'S' if allow_scope => (Approval::AllowScope, "scope"),
+        b'a' | b'A' => (Approval::AllowSession, "always"),
+        b'n' | b'N' | b'\r' | b'\n' | 0x03 | 0x04 => return Some((Approval::Deny, "no")),
+        0x1b => {
+            let first = match next(30) {
+                KeyRead::Byte(c) => c,
+                // A lone Escape denies.
+                KeyRead::Quiet | KeyRead::Closed => return Some((Approval::Deny, "no")),
+            };
+            if first != b'[' && first != b'O' {
+                // Alt with a key: typed, not answered.
+                return Some((Approval::Deny, TYPED));
             }
-            b's' | b'S' if allow_scope => {
-                println!("{}", theme.bold_green("scope"));
-                Some(Approval::AllowScope)
-            }
-            b'a' | b'A' => {
-                println!("{}", theme.bold_green("always"));
-                Some(Approval::AllowSession)
-            }
-            b'n' | b'N' | b'\r' | b'\n' | 0x03 | 0x04 => {
-                println!("{}", theme.bold_red("no"));
-                Some(Approval::Deny)
-            }
-            0x1b => {
-                // Check if an ANSI escape sequence (e.g. arrow key `\x1b[A`) follows within 30ms.
-                let mut pfd = libc::pollfd {
-                    fd: libc::STDIN_FILENO,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                if libc::poll(&mut pfd, 1, 30) > 0 && (pfd.revents & libc::POLLIN) != 0 {
-                    // Drain remaining bytes of the escape sequence silently.
-                    let mut junk = [0u8; 16];
-                    while libc::poll(&mut pfd, 1, 10) > 0 && (pfd.revents & libc::POLLIN) != 0 {
-                        let r = libc::read(
-                            libc::STDIN_FILENO,
-                            junk.as_mut_ptr() as *mut libc::c_void,
-                            junk.len(),
-                        );
-                        if r <= 0 {
+            let mut seq = vec![first];
+            loop {
+                match next(30) {
+                    KeyRead::Byte(c) => {
+                        seq.push(c);
+                        if (0x40..=0x7e).contains(&c) && (first == b'O' || seq.len() > 1) {
+                            break;
+                        }
+                        if seq.len() > 16 {
                             break;
                         }
                     }
-                    None
-                } else {
-                    // Standalone Escape key cancels/denies.
-                    println!("{}", theme.red("no"));
-                    Some(Approval::Deny)
+                    KeyRead::Quiet | KeyRead::Closed => break,
                 }
             }
-            // Ignore Backspace (`0x08`/`0x7f`) and unrelated keys cleanly.
-            _ => None,
+            if seq == b"[200~" {
+                // Read the paste through to its end so none of it is left as keys. Only the
+                // last six bytes are kept, to see the end mark.
+                let mut tail = [0u8; 6];
+                while &tail != b"\x1b[201~" {
+                    match next(200) {
+                        KeyRead::Byte(c) => {
+                            tail.rotate_left(1);
+                            tail[5] = c;
+                        }
+                        KeyRead::Quiet | KeyRead::Closed => break,
+                    }
+                }
+                return Some((Approval::Deny, PASTED));
+            }
+            // Arrow keys and other sequences answer nothing.
+            return None;
         }
+        // Backspace and other control keys answer nothing.
+        b if b < 0x20 || b == 0x7f => return None,
+        _ => return Some((Approval::Deny, TYPED)),
+    };
+    match next(ANSWER_QUIET_MS) {
+        KeyRead::Byte(_) => Some((Approval::Deny, TYPED)),
+        KeyRead::Quiet | KeyRead::Closed => Some(answer),
     }
+}
+
+/// Reads one key once stdin has one. The answer it gives, or None for a key that answers nothing.
+/// After an answer, whatever else is waiting on the keyboard is dropped, so it is neither read
+/// as a later answer nor sent on to the model.
+#[cfg(unix)]
+fn read_permission_key(theme: Theme, allow_scope: bool) -> Option<Approval> {
+    let mut next = |ms: i32| -> KeyRead {
+        unsafe {
+            let mut pfd = libc::pollfd {
+                fd: libc::STDIN_FILENO,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            if ms > 0 && !(libc::poll(&mut pfd, 1, ms) > 0 && pfd.revents != 0) {
+                return KeyRead::Quiet;
+            }
+            let mut b: u8 = 0;
+            match libc::read(
+                libc::STDIN_FILENO,
+                &mut b as *mut u8 as *mut libc::c_void,
+                1,
+            ) {
+                1 => KeyRead::Byte(b),
+                _ => KeyRead::Closed,
+            }
+        }
+    };
+    let (choice, word) = decide_permission_key(&mut next, allow_scope)?;
+    unsafe {
+        let _ = libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+    }
+    if choice == Approval::Deny {
+        println!("{}", theme.bold_red(word));
+    } else {
+        println!("{}", theme.bold_green(word));
+    }
+    Some(choice)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs the decider over scripted reads; past the script the keyboard is quiet.
+    /// Returns the decision and how many reads it made.
+    fn decide(script: &[KeyRead], allow_scope: bool) -> (Option<(Approval, &'static str)>, usize) {
+        let mut reads = 0;
+        let decision = {
+            let mut next = |_ms: i32| {
+                let read = script.get(reads).copied().unwrap_or(KeyRead::Quiet);
+                reads += 1;
+                read
+            };
+            decide_permission_key(&mut next, allow_scope)
+        };
+        (decision, reads)
+    }
+
+    fn typed(text: &[u8]) -> Vec<KeyRead> {
+        text.iter().map(|&b| KeyRead::Byte(b)).collect()
+    }
+
+    #[test]
+    fn a_lone_answer_key_decides_the_permission_prompt() {
+        let lone = |b: u8, scope: bool| decide(&[KeyRead::Byte(b)], scope).0;
+        assert_eq!(lone(b'y', false), Some((Approval::AllowOnce, "yes")));
+        assert_eq!(lone(b'Y', false), Some((Approval::AllowOnce, "yes")));
+        assert_eq!(lone(b'a', false), Some((Approval::AllowSession, "always")));
+        assert_eq!(lone(b's', true), Some((Approval::AllowScope, "scope")));
+        for deny in [b'n', b'N', b'\r', b'\n', 0x03, 0x04] {
+            assert_eq!(lone(deny, true), Some((Approval::Deny, "no")), "{deny:#x}");
+        }
+        assert_eq!(
+            decide(&[KeyRead::Closed], true).0,
+            Some((Approval::Deny, "no"))
+        );
+        assert_eq!(decide(&[KeyRead::Quiet], true).0, None);
+    }
+
+    #[test]
+    fn typed_text_at_the_permission_prompt_denies_instead_of_approving() {
+        let typed_no = Some((Approval::Deny, "no (typed text is not an answer)"));
+        // The first key of a sentence decides, so its later 'a' never reaches the prompt.
+        assert_eq!(
+            decide(&typed(b"please run the listing\r"), true),
+            (typed_no, 1)
+        );
+        // An answer key with more text right behind it is typeahead, not an answer.
+        assert_eq!(decide(&typed(b"also check"), true).0, typed_no);
+        assert_eq!(decide(&typed(b"yes"), true).0, typed_no);
+        assert_eq!(decide(&typed(b"scope"), true).0, typed_no);
+        // Scope is no answer where the prompt offers none.
+        assert_eq!(decide(&typed(b"s"), false).0, typed_no);
+        // Typed letters outside ASCII and Alt with a key are typing too.
+        assert_eq!(decide(&typed("\u{e5}".as_bytes()), true).0, typed_no);
+        assert_eq!(decide(&typed(b"\x1ba"), true).0, typed_no);
+    }
+
+    #[test]
+    fn a_paste_at_the_permission_prompt_denies_and_is_read_to_its_end() {
+        let paste = typed(b"\x1b[200~y\nalways\x1b[201~");
+        let (decision, reads) = decide(&paste, true);
+        assert_eq!(
+            decision,
+            Some((Approval::Deny, "no (pasted text is not an answer)"))
+        );
+        assert_eq!(
+            reads,
+            paste.len(),
+            "the paste is consumed, none of it left as keys"
+        );
+        for start in [&b"a"[..], b"y", b"s"] {
+            let mut paste = typed(b"\x1b[200~");
+            paste.extend(typed(start));
+            paste.extend(typed(b"\x1b[201~"));
+            assert_eq!(
+                decide(&paste, true).0,
+                Some((Approval::Deny, "no (pasted text is not an answer)")),
+                "a paste of {:?} alone",
+                String::from_utf8_lossy(start)
+            );
+        }
+        // Without paste marks a paste is a burst, and a burst never approves.
+        for burst in [&b"always"[..], b"a\n", b"y\r", b"sy"] {
+            assert_eq!(
+                decide(&typed(burst), true).0,
+                Some((Approval::Deny, "no (typed text is not an answer)")),
+                "{:?}",
+                String::from_utf8_lossy(burst)
+            );
+        }
+        // A long paste is read to its end mark.
+        let mut long = typed(b"\x1b[200~");
+        long.extend(std::iter::repeat_n(KeyRead::Byte(b'a'), 100_000));
+        long.extend(typed(b"\x1b[201~"));
+        long.push(KeyRead::Byte(b'y'));
+        let (decision, reads) = decide(&long, true);
+        assert_eq!(
+            decision,
+            Some((Approval::Deny, "no (pasted text is not an answer)"))
+        );
+        assert_eq!(reads, long.len() - 1, "stops at the end mark");
+    }
+
+    #[test]
+    fn keys_that_answer_nothing_leave_the_permission_prompt_open() {
+        assert_eq!(decide(&typed(b"\x1b[A"), true).0, None);
+        assert_eq!(decide(&typed(b"\x1bOB"), true).0, None);
+        assert_eq!(decide(&typed(b"\x1b[1;5D"), true).0, None);
+        assert_eq!(decide(&[KeyRead::Byte(0x7f)], true).0, None);
+        assert_eq!(decide(&[KeyRead::Byte(0x08)], true).0, None);
+        // A lone Escape denies.
+        assert_eq!(
+            decide(&[KeyRead::Byte(0x1b)], true).0,
+            Some((Approval::Deny, "no"))
+        );
+    }
+
+    #[test]
+    fn expanded_shell_output_skips_only_one_matching_status_line() {
+        let captured = "exit 0\nexit 0\nhello";
+        assert_eq!(expanded_body("bash", "exit 0", captured), "exit 0\nhello");
+        assert_eq!(expanded_body("bash", "exit 1", captured), captured);
+        assert_eq!(expanded_body("read", "exit 0", captured), captured);
+        assert_eq!(expanded_body("bash", "exit 0", "exit 0"), "");
+        assert_eq!(expanded_body("bash", "exit 0", "hello"), "hello");
+    }
 
     #[test]
     fn truncate_ansi_preserves_escapes_and_limits_visible_width() {

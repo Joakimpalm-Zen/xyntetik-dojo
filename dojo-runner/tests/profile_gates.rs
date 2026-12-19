@@ -42,9 +42,11 @@ fn start(s: &Arc<Supervisor>, name: &str) -> Operation {
 #[test]
 fn an_automatic_context_takes_the_first_size_that_fits_whole_on_the_card() {
     let h = Home::new();
-    // 262144 is above the trained context and is not judged; 131072 leaves layers on the CPU; 65536 fits with q8.
+    // 262144 is above the trained context and is not judged; the trained 200000 and 131072 leave layers on the CPU;
+    // 65536 fits with q8.
     let how = json!({"fit_at": {
         "262144": fit("qwen3", "fits", "f16", 40, 200_000),
+        "200000": fit("qwen3", "fits", "f16", 20, 200_000),
         "131072": fit("qwen3", "fits", "f16", 30, 200_000),
         "65536": fit("qwen3", "fits_with_kv", "q8", 40, 200_000),
         "32768": fit("qwen3", "fits", "f16", 40, 200_000),
@@ -236,21 +238,22 @@ fn a_cancel_ends_a_fit_that_does_not_answer() {
 #[test]
 fn preview_and_options_use_the_context_and_cache_of_an_automatic_start() {
     let h = Home::new();
+    // The trained context, between two presets, is asked after the largest and fits with q8.
     let mut chosen = fit("qwen3", "fits_with_kv", "q8", 40, 40960);
-    chosen["context"]["effective"] = json!(32768);
-    chosen["context"]["requested"] = json!(32768);
+    chosen["context"]["effective"] = json!(40960);
+    chosen["context"]["requested"] = json!(40960);
     let how = json!({
         "fit": fit("qwen3", "fits", "f16", 40, 40960),
         "fit_at": {
             "262144": fit("qwen3", "pages", "f16", 40, 40960),
-            "32768": chosen
+            "40960": chosen
         }
     });
     let model = h.profile("small", how, json!({"context": {"mode": "auto"}, "kv": "auto"}));
     let s = h.supervisor();
     let preview = s.fit_check("small").unwrap();
-    assert_eq!(preview["context"], 32768);
-    assert_eq!(preview["question"]["context"], 32768);
+    assert_eq!(preview["context"], 40960);
+    assert_eq!(preview["question"]["context"], 40960);
     assert_eq!(preview["question"]["context_mode"], "auto");
     assert_eq!(preview["kv_format"], "q8");
     assert_eq!(preview["question"]["kv"], "q8");

@@ -387,6 +387,16 @@ impl HostProbe {
     }
 }
 
+/// One reading of this computer's memory, outside any supervisor: what `machine --json` says, for a window
+/// whose supervisor is not running. The OS once and the GPU driver once, each within `driver_timeout`. It
+/// starts nothing and writes nothing.
+pub fn machine_once(host: &HostProbe, driver_timeout: Duration) -> MachineView {
+    let query = HostQuery { full_gpu: false, poll_gpu: true, pids: Vec::new(), driver_timeout };
+    let mut tracker = MachineTracker::default();
+    tracker.apply(host.read(&query), false, Instant::now(), 1, Duration::ZERO);
+    tracker.machine_view(&[])
+}
+
 pub fn parse_proc_meminfo(text: &str) -> (FieldReading<u64>, FieldReading<u64>) {
     let mut total = None;
     let mut avail = None;
@@ -2612,6 +2622,51 @@ pub fn describe_events(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_machine_reading_outside_a_supervisor_asks_the_driver_once_for_memory_only() {
+        let asked = Arc::new(std::sync::Mutex::new(vec![]));
+        let seen = asked.clone();
+        let probe = HostProbe::from_fn(move |q| {
+            seen.lock().unwrap().push((q.full_gpu, q.poll_gpu, q.pids.clone(), q.driver_timeout));
+            HostSample {
+                at: "2026-12-19T10:00:00Z".into(),
+                gpu: GpuDriverSample::Cards(vec![GpuCardSample {
+                    index: 0,
+                    uuid: None,
+                    name: "Test GPU".into(),
+                    vram_total_bytes: FieldReading::Measured(32 << 30),
+                    vram_used_bytes: FieldReading::Measured(2 << 30),
+                    utilization_pct: None,
+                    memory_activity_pct: None,
+                    power_w: None,
+                    power_limit_w: None,
+                    temperature_c: None,
+                    per_process_bytes: None,
+                }]),
+                ram_total_bytes: FieldReading::Measured(64 << 30),
+                ram_available_bytes: FieldReading::Measured(40 << 30),
+                load_1m: FieldReading::Measured(0.5),
+                cores: FieldReading::Measured(16),
+                processes: BTreeMap::new(),
+            }
+        });
+        let view = machine_once(&probe, Duration::from_millis(700));
+        assert_eq!(*asked.lock().unwrap(), vec![(false, true, vec![], Duration::from_millis(700))]);
+        assert_eq!((view.ram_total_bytes.value, view.ram_available_bytes.value), (Some(64 << 30), Some(40 << 30)));
+        assert_eq!(view.ram_available_bytes.state, MeasurementState::Measured);
+        assert_eq!(view.gpus.len(), 1);
+        assert_eq!((view.gpus[0].vram_total_bytes.value, view.gpus[0].vram_used_bytes.value), (Some(32 << 30), Some(2 << 30)));
+        assert_eq!(view.gpus[0].name.as_deref(), Some("Test GPU"));
+        // A computer without a card Runner can use: the GPU row says why, with no number.
+        let none = HostProbe::from_fn(|_| HostSample {
+            gpu: GpuDriverSample::CpuOnly { reason: "nvidia-smi was not found".into() },
+            ..HostSample::unavailable("not read")
+        });
+        let view = machine_once(&none, Duration::from_millis(700));
+        assert_eq!(view.gpus[0].vram_total_bytes.value, None);
+        assert_eq!(view.gpus[0].vram_total_bytes.reason.as_deref(), Some("nvidia-smi was not found"));
+    }
     use serde_json::json;
 
     #[test]
