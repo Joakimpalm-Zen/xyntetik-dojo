@@ -5,18 +5,13 @@ import XHSCore
 // The Runner tab of the Mac window: the card at the top, and the advanced controls below it. Every word and
 // fraction is the core's (`RunnerTab`, `RunnerLocalView`); this file only draws them.
 
-/// Whether the advanced controls are open, owned by the view. StateObject also works with the Command Line Tools SDK.
-private final class RunnerOpen: ObservableObject {
-    @Published var value = false
-}
-
 /// What the Runner tab shows: Refresh above the rows the core made. The rows are plain text, drawn as
 /// they are: nothing in them is read as markup, whatever the control program said. Nothing here asks by
 /// itself: the tab asks when it is opened (`AppModel.show`) and when Refresh is pressed.
 struct RunnerRows: View {
     @EnvironmentObject private var model: AppModel
     /// The advanced controls are open: they open by themselves when a press there brings rows back.
-    @StateObject private var advanced = RunnerOpen()
+    @StateObject private var advanced = ViewValue(false)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -130,7 +125,7 @@ struct RunnerCard: View {
     @EnvironmentObject private var model: AppModel
     let card: RunnerLocalView
     /// Runner's answer in full is folded until opened.
-    @State private var details = false
+    @StateObject private var details = ViewValue(false)
 
     private typealias Studio = RunnerLocalView.Studio
 
@@ -271,7 +266,7 @@ struct RunnerCard: View {
                 }
             }
             if !setup.details.isEmpty {
-                DisclosureGroup(isExpanded: $details) {
+                DisclosureGroup(isExpanded: $details.value) {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(setup.details.enumerated()), id: \.offset) { _, detail in line(detail, small: true) }
                     }

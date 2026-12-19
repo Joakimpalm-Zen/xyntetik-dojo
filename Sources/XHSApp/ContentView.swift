@@ -447,7 +447,7 @@ private struct RunnerStatusRowLayout: Layout {
 }
 
 /// A single value owned by a view. StateObject also works with the Command Line Tools SDK.
-private final class ViewValue<Value>: ObservableObject {
+final class ViewValue<Value>: ObservableObject {
     @Published var value: Value
     init(_ initial: Value) { value = initial }
 }
