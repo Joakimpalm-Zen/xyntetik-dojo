@@ -69,7 +69,9 @@ public struct DeshiActivity: Equatable, Sendable {
             self = Self(mode: mode ?? self.mode, unattended: unattended, run: run)
         case "Stop":
             pending = nil
-            stop = (event["stop_kind"] as? String).flatMap(Stop.init(rawValue:))
+            // Shutdown sends a second Stop after the turn has reported its outcome.
+            if let raw = event["stop_kind"] as? String, let outcome = Stop(rawValue: raw),
+               outcome != .exit || stop == nil { stop = outcome }
         default:
             guard let run, run == self.run, stop == nil else { return }
             observeTool(name, event, tokens: tokens)

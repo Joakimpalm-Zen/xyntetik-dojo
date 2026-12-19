@@ -56,9 +56,9 @@ enum SuitePrograms {
         }
     }
 
-    /// A few lines that stand in for a model server: they list one model and answer every chat with
-    /// one streamed word. Each chat request's body is added as a line to the file named as the first
-    /// argument. Python, since the `dojo` command already needs it. Prints its port first.
+    /// A few lines that stand in for a model server: they list one model and answer with one streamed
+    /// word, optionally asking for a write on the first request. The first argument names the file
+    /// that records each request. Prints its port first.
     static let modelServer = #"""
     import http.server, json, os, sys, threading, time
 
@@ -89,8 +89,14 @@ enum SuitePrograms {
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             if self.path.startswith("/v1/chat/completions"):
                 with open(sys.argv[1], "ab") as record:
+                    first = record.tell() == 0
                     record.write(body.replace(b"\n", b" ") + b"\n")
                 reply = {"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]}
+                if first and sys.argv[3] == "write":
+                    args = json.dumps({"path": "result.txt", "content": "ready"})
+                    call = {"index": 0, "id": "call_1", "type": "function",
+                            "function": {"name": "write", "arguments": args}}
+                    reply = {"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}
                 self.answer("text/event-stream", "data: " + json.dumps(reply) + "\n\ndata: [DONE]\n\n")
             else:
                 self.answer("application/json", "{}")
@@ -104,13 +110,13 @@ enum SuitePrograms {
     /// Starts the stand-in server in `folder`. The caller stops it; if the caller's whole process ends
     /// before it can, the server ends by itself within a second. `requests` is the file its chat
     /// requests are written to, a line each.
-    static func startModelServer(in folder: URL, path: String) async throws -> (server: Launcher.Detached, port: Int, requests: URL) {
+    static func startModelServer(in folder: URL, path: String, requestWrite: Bool = false) async throws -> (server: Launcher.Detached, port: Int, requests: URL) {
         let script = folder.appendingPathComponent("model-server.py")
         try modelServer.write(to: script, atomically: true, encoding: .utf8)
         let requests = folder.appendingPathComponent("model-requests.jsonl")
         FileManager.default.createFile(atPath: requests.path, contents: nil)
         let server = try Launcher.Detached(spawning: "/usr/bin/env", ["python3", script.path, requests.path,
-                                                                    "\(ProcessInfo.processInfo.processIdentifier)"],
+                                                                    "\(ProcessInfo.processInfo.processIdentifier)", requestWrite ? "write" : "reply"],
                                            environment: ["PATH": path])
         let first: String = await withCheckedContinuation { continuation in
             Thread.detachNewThread {

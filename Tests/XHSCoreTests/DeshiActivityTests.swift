@@ -70,6 +70,18 @@ import Testing
         #expect(w.activity == nil)
     }
 
+    @Test func shutdownPreservesTheTurnOutcome() {
+        for outcome in [DeshiActivity.Stop.cancelled, .error, .incomplete, .blocked, .turnEnded] {
+            var activity = DeshiActivity()
+            activity.observe("Stop", ["stop_kind": outcome.rawValue], tokens: [])
+            activity.observe("Stop", ["stop_kind": "exit"], tokens: [])
+            #expect(activity.stop == outcome)
+        }
+        var interrupted = DeshiActivity()
+        interrupted.observe("Stop", ["stop_kind": "exit"], tokens: [])
+        #expect(interrupted.stop == .exit)
+    }
+
     @Test func changedPathsAreBoundedPrivateAndRelative() throws {
         let w = Worker()
         let paths = ["Sources/one", "Sources/one", "../bad", "sub/../bad", "/absolute", "a\nb", "a//b",

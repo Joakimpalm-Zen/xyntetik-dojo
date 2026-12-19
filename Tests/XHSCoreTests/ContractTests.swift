@@ -175,7 +175,7 @@ import Testing
     }
 
     /// 4. Deshi runs one turn as a pane of the bus against a stand-in model server. The bus must hear
-    ///    of it as it hears of any harness: the session starting, the turn running, the turn ending.
+    ///    the assigned worker starting, changing a file and ending its turn, even after shutdown.
     @Test func deshiTellsTheBusOfItsTurn() async {
         await #expect(processExitsWith: .success) { try await ContractTests().deshiTellsTheBusOfItsTurnApart() }
     }
@@ -189,13 +189,14 @@ import Testing
         try fm.createDirectory(at: root.appendingPathComponent("work"), withIntermediateDirectories: true)
         let path = Self.environment["PATH"] ?? "/usr/bin:/bin"
 
-        let model = try await SuitePrograms.startModelServer(in: root, path: path)
+        let model = try await SuitePrograms.startModelServer(in: root, path: path, requestWrite: true)
         defer { model.server.stop() }
         let modelPort = model.port
 
         let bus = Bus()
         bus.submitDelay = 0
-        let token = bus.add(name: "agent", kind: .deshi, io: MockIO())
+        let assignment = UUID()
+        let token = bus.add(name: "agent", kind: .deshi, assignment: assignment, io: MockIO())
         #expect(bus.info("agent")?.state == .starting)
         let hooks = Hooks()
         let server = try BusServer(port: 0) { path, token, body in
@@ -211,8 +212,10 @@ import Testing
         defer { server.stop() }
         let port = try #require(server.port)
 
-        let turn = try await SuitePrograms.run(deshi, ["--url", "http://127.0.0.1:\(modelPort)/v1", "--model", "test", "--no-session", "-p", "Say done."],
-                                 ["PATH": path, "HOME": root.path, "DOJO_TOKEN": token, "DOJO_PORT": String(port), "DOJO_PANE": "agent"],
+        let turn = try await SuitePrograms.run(deshi, ["--url", "http://127.0.0.1:\(modelPort)/v1", "--model", "test", "--no-session",
+                                  "--permission-mode", "accept-edits", "-p", "Write the result."],
+                                 ["PATH": path, "HOME": root.path, "DOJO_TOKEN": token, "DOJO_PORT": String(port), "DOJO_PANE": "agent",
+                                  "DOJO_ASSIGNMENT": assignment.uuidString.lowercased()],
                                  in: root.appendingPathComponent("work"))
         #expect(turn.code == 0, "\(turn.all)")
         #expect(turn.out.contains("Done."), "\(turn.all)")
@@ -222,7 +225,15 @@ import Testing
         let start = try #require(names.firstIndex(of: "SessionStart"), "\(names)")
         let running = try #require(names.firstIndex(of: "UserPromptSubmit"), "\(names)")
         let stop = try #require(names.lastIndex(of: "Stop"), "\(names)")
-        #expect(start < running && running < stop, "\(names)")
+        let tool = try #require(names.firstIndex(of: "PostToolUse"), "\(names)")
+        #expect(start < running && running < tool && tool < stop, "\(names)")
+        #expect(try String(contentsOf: root.appendingPathComponent("work/result.txt"), encoding: .utf8) == "ready")
+        let activity = try #require(bus.info("agent")?.activity)
+        #expect(activity.mode == .acceptEdits)
+        #expect(activity.run != nil)
+        #expect(activity.status == .changed)
+        #expect(activity.changedPaths == ["result.txt"])
+        #expect(activity.stop == .turnEnded)
         // The session started and the turn ended: the pane is idle, and no longer starting.
         #expect(bus.info("agent")?.state == .idle)
     }
