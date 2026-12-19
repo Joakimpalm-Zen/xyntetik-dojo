@@ -4370,7 +4370,7 @@ Suggest a short session title.")),
                     && self.tool_output_expanded
                     && !outcome.output.trim().is_empty()
                 {
-                    print_tool_result_expanded(self.theme, &outcome.output);
+                    print_tool_result_expanded(self.theme, &tc.function.name, &outcome.ui_summary, &outcome.output);
                 }
 
                 let hook_notes = if self.permission_mode == PermissionMode::Plan {
@@ -9648,7 +9648,7 @@ Suggest a short session title.")),
                     print_tool_call(self.theme, name, call);
                     print_tool_result_preview(self.theme, *ok, summary);
                     if !output.trim().is_empty() {
-                        print_tool_result_expanded(self.theme, output);
+                        print_tool_result_expanded(self.theme, name, summary, output);
                     }
                 }
             }

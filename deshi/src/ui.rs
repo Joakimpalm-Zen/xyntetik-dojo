@@ -807,7 +807,19 @@ pub fn print_banner(theme: Theme, info: &BannerInfo<'_>) {
     }
 }
 
-pub fn print_tool_result_expanded(theme: Theme, output: &str) {
+// The persistent shell prefixes the captured output with its exit status.
+// Keep it in the session and model input, and show it only once on screen.
+fn expanded_body<'a>(name: &str, summary: &str, output: &'a str) -> &'a str {
+    if name == "bash" && summary.starts_with("exit ") {
+        if let Some((line, rest)) = output.split_once('\n') {
+            if line == summary { return rest; }
+        }
+    }
+    output
+}
+
+pub fn print_tool_result_expanded(theme: Theme, name: &str, summary: &str, output: &str) {
+    let output = expanded_body(name, summary, output);
     const MAX_EXPANDED_LINES: usize = 80;
     let lines: Vec<&str> = output.lines().collect();
     for line in lines.iter().take(MAX_EXPANDED_LINES) {
@@ -1632,6 +1644,15 @@ mod tests {
             decide(&[KeyRead::Byte(0x1b)], true).0,
             Some((Approval::Deny, "no"))
         );
+    }
+
+    #[test]
+    fn expanded_shell_output_skips_only_one_matching_status_line() {
+        let captured = "exit 0\nexit 0\nhello";
+        assert_eq!(expanded_body("bash", "exit 0", captured), "exit 0\nhello");
+        assert_eq!(expanded_body("bash", "exit 1", captured), captured);
+        assert_eq!(expanded_body("read", "exit 0", captured), captured);
+        assert_eq!(expanded_body("bash", "exit 0", "hello"), "hello");
     }
 
     #[test]
