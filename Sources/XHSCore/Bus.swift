@@ -1520,7 +1520,7 @@ public final class Bus {
                                 read: @escaping @Sendable (IssueLink) async -> LinkedItemLookup = {
                                     issue in
                                     await withCheckedContinuation { reply in
-                                        DispatchQueue.global(qos: .utility).async {
+                                        Thread.detachNewThread {
                                             reply.resume(returning: LinkedItemLookup.read(store: issue.store, id: issue.id))
                                         }
                                     }
