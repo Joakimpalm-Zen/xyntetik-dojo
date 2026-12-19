@@ -42,7 +42,10 @@ Runner can leave partial files in its cache. A digest match checks the download.
 separately.
 
 A start uses the newest installed Runner, else `runner` on the login shell's PATH; `version select` chooses another.
-Runner 1.25.0 is the oldest it works with.
+Runner 1.25.0 is the oldest it works with. With none chosen, none installed and none on the PATH, a start, a fit or
+a cache listing copies in the Runner that Dojo's earlier Runner pane kept in `~/.dojo/runner/runner`, but only when
+its bytes match a digest in `releases.json`. The copy goes into `versions/` and only the copy runs. A link, another
+user's file or an unknown digest is never run, and `version list` says why.
 
 An installed file has to match the `SHA256SUMS` of its release. For the versions in `releases.json` it has to match
 the digest there as well. `version list` shows which of the two a binary passed. `SHA256SUMS` alone shows a damaged

@@ -574,6 +574,16 @@ fn describe(op: &str, v: &Value) -> String {
                 v["versions"].as_array().into_iter().flatten().map(|i| format!("{:<10} {}\n", word(&i["version"]), checks(i))).collect();
             t += &format!("selected: {}\n", v["selected"].as_str().unwrap_or("newest"));
             t += &format!("the next start uses: {}\n", v["next_start"].as_str().or(v["error"]["message"].as_str()).unwrap_or("-"));
+            let e = &v["earlier"];
+            if e["usable"] == json!(true) {
+                t += &format!(
+                    "earlier Runner {} at {}: copied in by the next start, by its built-in digest\n",
+                    word(&e["version"]),
+                    word(&e["path"])
+                );
+            } else if let Some(why) = e["reason"].as_str() {
+                t += &format!("earlier Runner at {}: not used, {why}\n", word(&e["path"]));
+            }
             return t;
         }
         _ => {}
@@ -812,6 +822,18 @@ mod tests {
             events_txt.contains("document_closed") && events_txt.contains("low_confidence") && events_txt.contains("budget_closed"),
             "{events_txt}"
         );
+    }
+
+    #[test]
+    fn the_version_list_says_what_becomes_of_the_earlier_runner() {
+        let mut v = json!({"versions": [], "selected": null, "error": {"message": "no Runner is installed"},
+            "earlier": {"path": "/home/me/.dojo/runner/runner", "version": "1.26.0", "usable": true, "reason": null}});
+        let text = describe("version.list", &v);
+        assert!(text.contains("earlier Runner 1.26.0 at /home/me/.dojo/runner/runner: copied in by the next start"), "{text}");
+        v["earlier"] = json!({"path": "/home/me/.dojo/runner/runner", "version": null, "usable": false, "reason": "it is a link"});
+        assert!(describe("version.list", &v).contains("not used, it is a link"));
+        v["earlier"] = json!(null);
+        assert!(!describe("version.list", &v).contains("earlier"));
     }
 
     #[test]

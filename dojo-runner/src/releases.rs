@@ -451,9 +451,8 @@ pub fn clean(paths: &Paths) {
     for e in std::fs::read_dir(paths.versions()).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         // It makes a folder. A file or a link with that name is somebody's.
-        if e.file_type().is_ok_and(|t| t.is_dir())
-            && name.strip_prefix('.').and_then(|n| n.strip_suffix(".part")).is_some_and(|v| parse_version(v).is_some())
-        {
+        let part = name.strip_prefix('.').and_then(|n| n.strip_suffix(".part"));
+        if e.file_type().is_ok_and(|t| t.is_dir()) && (name == EARLIER_STAGING || part.is_some_and(|v| parse_version(v).is_some())) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
@@ -470,6 +469,148 @@ pub fn installed(paths: &Paths) -> Vec<(String, PathBuf)> {
         .collect();
     all.sort_by_key(|(v, _)| parse_version(v));
     all
+}
+
+/// Where Dojo's earlier Runner pane kept the Runner it fetched (`tools/runner-start.sh`): `~/.dojo/runner/runner`.
+pub fn earlier_place(paths: &Paths) -> PathBuf {
+    paths.local_folder().join("runner")
+}
+
+/// What the earlier Runner is, as a start with nothing installed or chosen would take it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Earlier {
+    pub path: PathBuf,
+    /// The release whose built-in digest its bytes have.
+    pub version: Option<String>,
+    /// Such a start copies it in and uses the copy.
+    pub usable: bool,
+    pub reason: Option<String>,
+}
+
+const EARLIER_STAGING: &str = ".earlier.part";
+/// What the earlier file looks like without reading it: to know when it has to be read again.
+pub fn earlier_stamp(paths: &Paths) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = earlier_place(paths).symlink_metadata().ok()?;
+    Some(format!("{:o} {} {} {} {}.{} {}.{}", m.mode(), m.uid(), m.len(), m.ino(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()))
+}
+
+/// The earlier file, opened to be read: a file of this user's under that very name, never one a link leads to.
+/// Its folder is often open to the user's group. That is why only the bytes read here count, and only a copy of
+/// them is ever run.
+fn open_earlier(at: &Path) -> Result<Option<std::fs::File>, String> {
+    use nix::fcntl::OFlag;
+    use std::os::unix::fs::MetadataExt;
+    let only = (OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits();
+    let f = match std::fs::File::options().read(true).custom_flags(only).open(at) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) if at.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) => {
+            return Err(format!("{} is a link, which is not followed", at.display()));
+        }
+        Err(e) => return Err(format!("{}: {e}", at.display())),
+    };
+    let m = f.metadata().map_err(|e| format!("{}: {e}", at.display()))?;
+    if !m.is_file() {
+        return Err(format!("{} is no regular file", at.display()));
+    }
+    if m.uid() != nix::unistd::geteuid().as_raw() {
+        return Err(format!("{} belongs to another user", at.display()));
+    }
+    if m.len() > ASSET_MAX {
+        return Err(format!("{} is larger than any Runner release", at.display()));
+    }
+    Ok(Some(f))
+}
+
+/// The newest release whose built-in digest for this machine's file is `digest`.
+fn pinned_version(source: &Source, digest: &str) -> Option<String> {
+    let asset = asset()?;
+    let known = source.digests.iter().filter(|(_, files)| files.get(asset).is_some_and(|d| d.eq_ignore_ascii_case(digest)));
+    known.map(|(v, _)| v.clone()).max_by_key(|v| parse_version(v))
+}
+
+fn unknown_earlier(at: &Path) -> String {
+    format!("{} is no Runner release whose digest this Dojo has built in, so it is not run", at.display())
+}
+
+/// The earlier Runner as it is now, read and hashed and never run or copied. None when there is no such file.
+pub fn look_earlier(source: &Source, paths: &Paths) -> Option<Earlier> {
+    let path = earlier_place(paths);
+    let said = |version: Option<String>, why: String| Earlier { path: path.clone(), version, usable: false, reason: Some(why) };
+    let mut f = match open_earlier(&path) {
+        Ok(None) => return None,
+        Ok(Some(f)) => f,
+        Err(why) => return Some(said(None, why)),
+    };
+    let mut h = Sha256::new();
+    if let Err(e) = io::copy(&mut (&mut f).take(ASSET_MAX), &mut h) {
+        return Some(said(None, format!("{}: {e}", path.display())));
+    }
+    let Some(version) = pinned_version(source, &hex(&h.finalize())) else { return Some(said(None, unknown_earlier(&path))) };
+    match check(&version) {
+        Ok(()) => Some(Earlier { path, version: Some(version), usable: true, reason: None }),
+        Err(e) => Some(said(Some(version), e.message)),
+    }
+}
+
+/// Copy the earlier Runner into `versions/`, when its bytes are a release whose digest this program has built in.
+/// The bytes that are hashed are the ones written into a folder of this user's alone, so a file that changes while
+/// it is read is no risk, and the copy has to say that it is that version before it is kept. The file itself is
+/// never run, written or moved. `Ok(None)`: there is no such file. The caller holds the lock for this, and has
+/// found no version chosen or installed and none on the PATH.
+pub fn adopt_earlier(source: &Source, paths: &Paths, env: &Env, limits: &Limits) -> Result<Option<String>, String> {
+    let at = earlier_place(paths);
+    let Some(mut from) = open_earlier(&at)? else { return Ok(None) };
+    if asset().is_none() {
+        return Err(format!("Runner has no release for {} on {}", std::env::consts::OS, std::env::consts::ARCH));
+    }
+    let staging = paths.versions().join(EARLIER_STAGING);
+    let io = |e: io::Error| format!("{}: {e}", staging.display());
+    make_staging(&staging).map_err(io)?;
+    let result = (|| {
+        let file = staging.join("runner");
+        let mut to = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&file).map_err(io)?;
+        let mut h = Sha256::new();
+        let mut buf = vec![0; 64 << 10];
+        let mut have = 0;
+        loop {
+            let n = match from.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("{}: {e}", at.display())),
+            };
+            have += n as u64;
+            if have > ASSET_MAX {
+                return Err(format!("{} is larger than any Runner release", at.display()));
+            }
+            h.update(&buf[..n]);
+            to.write_all(&buf[..n]).map_err(io)?;
+        }
+        to.sync_all().map_err(io)?;
+        drop(to);
+        let digest = hex(&h.finalize());
+        let version = pinned_version(source, &digest).ok_or_else(|| unknown_earlier(&at))?;
+        check(&version).map_err(|e| e.message)?;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
+        let says = check_version(&file, None, env, limits.version_timeout).map_err(|e| e.message)?;
+        if says != version {
+            return Err(format!("{} says that it is Runner {says}, and has the digest of {version}, so it is not used", at.display()));
+        }
+        record(&staging, &version, &digest, &[Check::BuiltInDigest]).map_err(io)?;
+        let place = paths.versions().join(&version);
+        match std::fs::rename(&staging, &place) {
+            Ok(()) => Ok(Some(version)),
+            // An install of the same version came first, and keeps its place.
+            Err(_) if place.join("runner").is_file() => Ok(Some(version)),
+            Err(e) => Err(format!("{}: {e}", place.display())),
+        }
+    })();
+    if staging.symlink_metadata().is_ok() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    result
 }
 
 /// The newest release. The address that names it answers with where that is, and needs no account or quota.
