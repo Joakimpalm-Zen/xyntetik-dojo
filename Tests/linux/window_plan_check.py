@@ -140,6 +140,14 @@ def resize_grid(dojo, env, display, plan, folder, hands):
             resize(hands, width, height)
             wait_for(ours, lambda s: width - 60 < s["where"]["close"][0] < width and s["live"] == 6
                      and width / 2 > s["where"]["focusPane"][0], "grid did not fit %dx%d" % (width, height), seconds=4)
+        hands.press("7", held="Alt_L")
+        place(ours, "visibleTab", "the last tab was not in view")
+        resize(hands, 700, 520)
+        wait_for(ours, lambda s: s["where"]["close"][0] < 700 and "visibleTab" in s["where"],
+                 "shrinking hid the active tab", seconds=3)
+        hands.press("1", held="Alt_L")
+        wait_for(ours, lambda s: "focusPane" in s["where"] and "visibleTab" in s["where"],
+                 "returning to the grid left All out of view", seconds=3)
         hands.click(place(ours, "focusPane", "cannot focus the first shell"))
         place(ours, "restoreGrid", "the terminal did not expand")
         hands.press("equal", held="Control_L")

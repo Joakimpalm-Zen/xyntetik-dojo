@@ -651,6 +651,27 @@ static void count_panes(DojoApp *app) {
     g_ptr_array_free(list, TRUE);
 }
 
+// A keyboard shortcut can select a tab outside the viewport. Keep it in view as
+// the strip shrinks too, without taking keyboard focus from the terminal.
+static gboolean reveal_tab(GtkWidget *tabs, GdkFrameClock *clock, gpointer data) {
+    DojoApp *app = data;
+    if (app->shown.kind != DOJO_SHOWN_ALL && !solo(app)) return G_SOURCE_REMOVE;
+    GtkWidget *tab = solo(app) ? solo(app)->tab : app->all_tab;
+    GtkAdjustment *scroll = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(app->tabs_view));
+    graphene_rect_t bounds;
+    if (gtk_widget_compute_bounds(tab, tabs, &bounds)) {
+        // Leave the strip's padding visible alongside the button.
+        double left = bounds.origin.x;
+        gtk_adjustment_clamp_page(scroll, left, left + MIN(bounds.size.width + 6, gtk_adjustment_get_page_size(scroll)));
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void tabs_resized(GtkAdjustment *scroll, DojoApp *app) {
+    // During allocation GTK is still positioning the tab strip at its old offset.
+    gtk_widget_add_tick_callback(app->tabs, reveal_tab, app, NULL);
+}
+
 // Every pane back in its place, in the Mac's arrangement: as many columns as the square root of the count,
 // rounded up, and a row that is not full shares the whole width among its panes. With a pane's tab showing,
 // that pane alone fills the grid. The tabs follow: All, and one for each pane.
@@ -719,6 +740,7 @@ static void show_tab(DojoApp *app, DojoPane *pane) {
     DojoPane *before = solo(app);
     app->shown = pane ? (DojoShown){DOJO_SHOWN_PANE, pane} : (DojoShown){DOJO_SHOWN_ALL, NULL};
     reflow(app);
+    gtk_widget_add_tick_callback(app->tabs, reveal_tab, app, NULL);
     DojoPane *keys = pane ? pane : before ? before : app->key_pane;
     if (!keys || keys->strip) {
         GPtrArray *list = agents(app);
@@ -1453,6 +1475,12 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "runnerStatus") == 0 && app->status_bar && gtk_widget_get_visible(app->status_bar)) widget = app->status_scope;
     else if (g_strcmp0(what, "runnerStatusAction") == 0 && app->status_bar && gtk_widget_get_visible(app->status_bar)) widget = app->status_action;
     else if (g_strcmp0(what, "allTab") == 0) widget = app->all_tab;
+    else if (g_strcmp0(what, "visibleTab") == 0) {
+        widget = solo(app) ? solo(app)->tab : app->all_tab;
+        graphene_rect_t bounds;
+        if (!gtk_widget_compute_bounds(widget, app->tabs_view, &bounds) || bounds.origin.x < -1 ||
+            bounds.origin.x + bounds.size.width > gtk_widget_get_width(app->tabs_view) + 1) return 0;
+    }
     else if (g_strcmp0(what, "pane") == 0) {
         GPtrArray *list = app->panes;
         if (list && list->len > 0) widget = ((DojoPane *)g_ptr_array_index(list, 0))->term;
@@ -3443,6 +3471,8 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     app->tabs_view = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(app->tabs_view), GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(app->tabs_view), app->tabs);
+    g_signal_connect(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(app->tabs_view)),
+                     "changed", G_CALLBACK(tabs_resized), app);
     gtk_widget_set_visible(app->tabs_view, FALSE);
 
     // The grid: rows of panes, each a card with a gap to the next.
