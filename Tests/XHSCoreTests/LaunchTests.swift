@@ -406,6 +406,15 @@ import Testing
         #expect(!Permissions.unrestricted(.runner, ticked: true) && !Permissions.unrestricted(.shell, ticked: true))
     }
 
+    @Test func thePickerExplainsPermissionsOnlyForAgents() {
+        for kind in HarnessKind.allCases {
+            #expect(Permissions.note(kind).isEmpty == (kind == .runner || kind == .shell))
+        }
+        #expect(Permissions.note(.deshi).contains("Unattended"))
+        #expect(Permissions.note(.codex).contains("sandbox"))
+        #expect(Permissions.note(.pi).contains("without asking"))
+    }
+
     @Test func theTickIsRememberedPerHarnessAndNoneOnAFreshInstall() {
         let f = fixtureDirectory.appendingPathComponent("unrestricted-\(UUID().uuidString)")
         #expect(Permissions.remembered(f).isEmpty)

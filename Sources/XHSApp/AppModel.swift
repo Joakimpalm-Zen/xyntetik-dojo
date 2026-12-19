@@ -14,7 +14,7 @@ final class AppModel: NSObject, ObservableObject {
         /// D40, `make stage` (DOJO_STAGE=1): a visible copy for the README's pictures, beside an open Dojo. The
         /// bus server, the timer and notifications run as in the app, on a state root and a port of its own.
         /// Nothing of the owner's moves: no tool copy into ~/.dojo, no "dojo install" (so no Codex entries and
-        /// no agy plugin), and a Runner pane keeps its files under this root and raises no tray. Its panes run
+        /// no agy plugin). Its panes run
         /// with the owner's own home and logins, and the shim already in ~/.dojo, read only.
         case stage
     }

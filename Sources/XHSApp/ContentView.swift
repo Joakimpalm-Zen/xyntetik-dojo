@@ -29,7 +29,7 @@ struct ContentView: View {
                 }
                 .padding(8)
             }
-            // Agents fill the grid; Runner, the local model server, lives in a strip along the bottom.
+            // Agents fill the grid. An SSH Runner pane occupies the strip below.
             let agents = model.agents
             // With a plan or the Runner tab there are always two tabs to choose between; without, none until a pane opens.
             if !agents.isEmpty || model.plan != nil || model.runnerTab != nil { TabStrip(agents: agents) }
@@ -107,7 +107,7 @@ struct ContentView: View {
     }
 }
 
-/// The local model server along the bottom of the window: one line with its state, a chevron that opens
+/// The SSH Runner along the bottom of the window: one line with its state, a chevron that opens
 /// its log above the line (open while it starts, closed once it serves) and a close button that stops it.
 struct RunnerStrip: View {
     @EnvironmentObject private var model: AppModel
@@ -1331,7 +1331,7 @@ struct PickerSheet: View {
                     }
                 }
                 // what the tickbox does, in plain words; below the grid, where wrapped text measures right
-                Text(PickerSheet.permissionNote(form.kind))
+                Text(Permissions.note(form.kind))
                     .font(.caption).foregroundStyle(Color(Theme.muted))
                     .fixedSize(horizontal: false, vertical: true)
                 // For Pi and Deshi: which Runner the pane will use. Text, not a control: Runner is set up in its tab.
@@ -1374,28 +1374,6 @@ struct PickerSheet: View {
         } else {
             if Permissions.canAsk(kind) { model.rememberTick(kind, ticked, unattended: form.unattended) }
             model.picking = false
-        }
-    }
-
-    /// What the tickbox does, in plain words, for the agent chosen.
-    static func permissionNote(_ kind: HarnessKind) -> String {
-        switch kind {
-        case .claude:
-            return "Unticked, Claude asks before it runs a command or edits a file. Ticked, it acts without asking. "
-                + "Remembered for Claude."
-        case .codex:
-            return "Unticked, Codex keeps its approvals and its sandbox. Ticked, it acts without asking, outside the "
-                + "sandbox. Remembered for Codex."
-        case .pi:
-            return "pi has no permission prompts: it runs its tools without asking, ticked or not."
-        case .agy:
-            return "Unticked, Antigravity keeps its own permission prompts, and in its Auto mode runs shell commands in its "
-                + "sandbox. Ticked, it approves every tool request without asking and runs commands outside the sandbox. "
-                + "Remembered for Antigravity."
-        case .deshi:
-            return Permissions.deshiNote
-        case .runner, .shell:
-            return ""
         }
     }
 }

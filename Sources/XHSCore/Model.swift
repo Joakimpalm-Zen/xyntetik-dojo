@@ -6,8 +6,8 @@ import Glibc
 private let systemWrite = Glibc.write
 #endif
 
-/// The harness a pane runs. `runner` is the local model server the pi panes talk to, not a harness:
-/// messages are never sent to it. `shell` exists only for the launch smoke test.
+/// The harness a pane runs. A `runner` pane serves a model over SSH and never receives messages.
+/// `shell` exists only for the launch smoke test.
 public enum HarnessKind: String, Codable, CaseIterable, Sendable {
     case claude, codex, pi, agy, deshi, runner, shell
 
@@ -66,56 +66,6 @@ public enum SessionId {
         guard let first = id.unicodeScalars.first, id.count <= 128 else { return false }
         let word = CharacterSet.alphanumerics.intersection(CharacterSet(charactersIn: "\u{0}"..."\u{7F}"))
         return word.contains(first) && id.unicodeScalars.allSatisfy { word.contains($0) || $0 == "-" || $0 == "_" }
-    }
-}
-
-/// What a pane may do without asking (D21.1). Claude, Codex and agy have permission prompts of their own,
-/// which a pane keeps unless the owner ticks "Skip permission prompts" in the picker. pi has none: it
-/// runs its tools without asking, so a pi pane is unrestricted whatever the tick says. Runner and the
-/// shell are not agents.
-public enum Permissions {
-    /// The harness has permission prompts the tick can switch off.
-    public static func canAsk(_ kind: HarnessKind) -> Bool {
-        kind == .claude || kind == .codex || kind == .agy || kind == .deshi
-    }
-
-    /// An unattended worker refuses prompts. Never turn a disabled picker
-    /// tick into a permission bypass, including on reopen or downgrade.
-    public static func launchModes(_ kind: HarnessKind, unrestricted: Bool, unattended: Bool)
-        -> (unrestricted: Bool, unattended: Bool) {
-        let worker = kind == .deshi && unattended
-        return (unrestricted && !worker, worker)
-    }
-
-    public static let deshiNote = "Skip permission prompts lets Deshi act without asking except on truncated tool calls completed by Runner. This choice is remembered.\n"
-        + "Unattended runs tools automatically and refuses requests that need approval. It leaves the saved Skip choice alone."
-
-    /// The pane acts without the harness asking first; its header says so.
-    public static func unrestricted(_ kind: HarnessKind, ticked: Bool) -> Bool {
-        switch kind {
-        case .claude, .codex, .agy, .deshi: return ticked
-        case .pi: return true
-        case .runner, .shell: return false
-        }
-    }
-
-    /// The harnesses the owner last opened a pane of with the tick (one per line, in ~/.dojo/unrestricted),
-    /// so the picker starts each the way it was last chosen. None on a fresh install.
-    public static func remembered(_ file: URL) -> Set<HarnessKind> {
-        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return [] }
-        return Set(text.split(separator: "\n").compactMap { HarnessKind.fromSaved(String($0)) }.filter(canAsk))
-    }
-
-    /// Records the tick a pane of `kind` was opened with, and returns the harnesses now remembered.
-    @discardableResult
-    public static func remember(_ kind: HarnessKind, ticked: Bool, unattended: Bool = false, in file: URL) -> Set<HarnessKind> {
-        var kinds = remembered(file)
-        guard canAsk(kind), !unattended else { return kinds }
-        if ticked { kinds.insert(kind) } else { kinds.remove(kind) }
-        let text = kinds.map(\.rawValue).sorted().map { $0 + "\n" }.joined()
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? text.write(to: file, atomically: true, encoding: .utf8)
-        return kinds
     }
 }
 

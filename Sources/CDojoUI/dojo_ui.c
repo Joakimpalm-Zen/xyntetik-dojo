@@ -1945,8 +1945,7 @@ void dojo_pane_remove(DojoPane *pane) {
 
 // MARK: the picker
 
-// The plus button's sheet, as the Mac's PickerSheet: a card for the coding agent and where it runs, with
-// Open and Cancel in it, and a card for the local model server.
+// The plus button opens a terminal for the chosen agent, host and folder.
 struct Picker {
     DojoApp *app;
     GtkWidget *window;

@@ -764,35 +764,13 @@ final class LinuxModel {
     /// What the picker shows for the agent chosen and the host typed (`PickerSheet` on the Mac).
     private func fill(_ info: inout DojoPickerInfo, kind: HarnessKind, host rawHost: String, opening: Bool) {
         let host = rawHost.trimmingCharacters(in: .whitespaces)
-        info.note = strdup(LinuxModel.permissionNote(kind))
+        info.note = strdup(Permissions.note(kind))
         info.can_ask = Permissions.canAsk(kind) ? 1 : 0
         info.ticked = Permissions.remembered(state.unrestrictedFile).contains(kind) ? 1 : 0
         info.recent_hosts = strdup(RecentHosts.load(state.hostsFile).joined(separator: "\n"))
         info.recent_folders = strdup(RecentHosts.load(state.foldersFile, valid: RecentHosts.isFolder).joined(separator: "\n"))
         let hostPane = host.isEmpty ? nil : roster.runnerPane(host: host)?.name
         info.runner_line = strdup(LocalRunner.pickerLine(kind: kind, host: host, hostPane: hostPane, controller: runnerTab != nil))
-    }
-
-    /// What the tickbox does, in plain words, for the agent chosen.
-    private static func permissionNote(_ kind: HarnessKind) -> String {
-        switch kind {
-        case .claude:
-            return "Unticked, Claude asks before it runs a command or edits a file. Ticked, it acts without asking. "
-                + "Remembered for Claude."
-        case .codex:
-            return "Unticked, Codex keeps its approvals and its sandbox. Ticked, it acts without asking, outside the "
-                + "sandbox. Remembered for Codex."
-        case .pi:
-            return "pi has no permission prompts: it runs its tools without asking, ticked or not."
-        case .agy:
-            return "Unticked, Antigravity keeps its own permission prompts, and in its Auto mode runs shell commands in its "
-                + "sandbox. Ticked, it approves every tool request without asking and runs commands outside the sandbox. "
-                + "Remembered for Antigravity."
-        case .deshi:
-            return Permissions.deshiNote
-        case .runner, .shell:
-            return ""
-        }
     }
 
     // MARK: Runner on SSH hosts
