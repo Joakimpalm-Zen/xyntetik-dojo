@@ -12,6 +12,14 @@ use xyntetik_deshi::ui::Theme;
 async fn main() -> Result<()> {
     let mut cli = Cli::parse();
 
+    if let Some(search) = &cli.list_models {
+        let client = xyntetik_deshi::runner::RunnerClient::new(cli.base_url, cli.api_key);
+        for id in client.list_models(search).await? {
+            println!("{id}");
+        }
+        return Ok(());
+    }
+
     if let Some(suite_path) = &cli.eval_suite {
         let report = run_eval_suite(&cli, suite_path, cli.eval_out.as_deref()).await?;
         if report.passed_tasks < report.total_tasks {

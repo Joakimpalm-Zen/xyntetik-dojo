@@ -37,6 +37,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data.encode())
 
     def do_GET(self):
+        if hasattr(self.server, 'catalog'):
+            self.server.lookups.append(self.path)
+            self.send(*self.server.catalog)
+            return
         self.send({'features': {}, 'data': [{'id': MODEL, 'context_window': 16384, 'max_tokens': 2048}]})
 
     def do_POST(self):
@@ -339,6 +343,27 @@ class Worker(unittest.TestCase):
         self.assertNotIn(b'> Quote', screen)
         self.assertIn('│'.encode(), screen)
         self.assertIn(b'Quote', screen)
+
+    def test_list_models_reads_only_ids_from_the_configured_endpoint(self):
+        self.server.lookups = []
+        self.server.catalog = ({'data': [{'id': 'alpha'}, {'id': 'beta-2', 'secret': 'private'},
+                                         {'id': 'unsafe\nid'}, {'id': 'alpha'}]},)
+        def run(*args):
+            return subprocess.run(self.cmd + ['--api-key', 'private', '--list-models', *args],
+                                  env=self.env, cwd=self.root, capture_output=True, text=True, timeout=5)
+
+        both = run()
+        self.assertEqual(both.returncode, 0, both.stderr)
+        self.assertEqual(both.stdout.splitlines(), ['alpha', 'beta-2'])
+        self.assertEqual(run('BT2').stdout, 'beta-2\n')
+        self.assertEqual(run('other').stdout, '')
+        self.server.catalog = ({'error': 'private'}, False, 403)
+        refused = run()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertNotIn('private', both.stderr + refused.stdout + refused.stderr)
+        self.assertEqual(self.server.lookups, ['/v1/models'] * 4)
+        self.assertFalse(self.requests)
+        self.assertFalse((self.root / 'sessions').exists())
 
     def test_composer_survives_resize_and_keeps_a_live_draft(self):
         import fcntl

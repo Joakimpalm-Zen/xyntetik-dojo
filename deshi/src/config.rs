@@ -36,6 +36,10 @@ pub struct Cli {
     #[arg(long = "api-key", env = "DESHI_API_KEY", default_value = "runner")]
     pub api_key: String,
 
+    /// Print served model IDs, optionally filtered by a fuzzy search, and exit.
+    #[arg(long, value_name = "SEARCH", num_args = 0..=1, default_missing_value = "", conflicts_with = "prompt")]
+    pub list_models: Option<String>,
+
     /// Model ID to use (auto-discovered from GET /v1/models when omitted).
     #[arg(short = 'm', long = "model")]
     pub model: Option<String>,
