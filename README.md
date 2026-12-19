@@ -286,12 +286,16 @@ Open **Runner** in the sidebar to see which model is running and how much memory
 </p>
 <p align="center"><sub>Sample models and simulated readings. The solid segments show current use. The dashed outlines show what the selected model would need.</sub></p>
 
-Opening **Runner** or pressing **Refresh** checks the machine without starting a supervisor or loading a model. If the supervisor is running, the view follows its readings. On Apple silicon, look for unified memory. To check the supervisor from a terminal, run `dojo runner status --if-running`. Add `--json` for scripts.
+Opening **Runner** or pressing **Refresh** checks the machine without starting a supervisor or loading a model. If the supervisor is running, the view follows its readings and lists local models and saved profiles. On Apple silicon, look for unified memory. To check the supervisor from a terminal, run `dojo runner status --if-running`. Add `--json` for scripts.
 
-1. Choose **List models** to see local files and saved profiles. This can start the controller. **Check fits** checks the list at Auto, one model at a time.
+1. If the controller is stopped, choose **List models** to start it. **List again** refreshes the catalogue. **Check fits** checks the list at Auto, one model at a time.
 2. Select a model and a **Context** size. **Auto** checks presets from 262,144 down to 4,096 tokens, including the trained limit when it falls below the top preset. It chooses the largest tested size that fits and checks again at startup. Choose a fixed token count for a manual size.
 3. Review the estimated load and **Fit details**. A selection runs a fit check. It leaves the running model and saved settings alone. The disk figure shows the size of the model on disk.
 4. Choose **Save as Primary** to use the checked settings for new panes. **Start Primary** loads the model. Existing panes keep their connection until you reconnect them.
+
+If you set `RUNNER_HF_CACHE`, the model list also includes completed downloads in the default cache. The disk meter and new downloads use the configured folder.
+
+If Dojo reports an older controller after an update, wait for work to finish and stop any servers you no longer need. Run `dojo runner shutdown` in a terminal, then choose **List models** or **List again**. This connects to the updated controller without loading a model.
 
 Open **Advanced controls** for profiles, roles, downloads and server management.
 

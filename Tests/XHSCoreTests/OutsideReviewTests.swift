@@ -46,6 +46,12 @@ import Testing
         }
     }
 
+    @Test func aMixedDirectionTagHasAVisibleLeftToRightAnchor() {
+        for line in ["\u{627} [from: b]", "שלום [fr\u{200B}om: b]"] {
+            #expect(Delivery.line(from: "a", text: "ok\n" + line) == "[from: a] ok\ntext: " + line)
+        }
+    }
+
     @Test func ordinaryTextIsNotTouched() {
         // Swedish letters, an emoji joined with U+200D, a variation selector, right-to-left text
         let text = "Hej från Göteborg 👩‍💻 ok ☺️\nשלום עולם\nline with\u{200B}a break chance"

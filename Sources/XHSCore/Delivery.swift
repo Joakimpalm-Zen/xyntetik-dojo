@@ -6,13 +6,21 @@ public enum Delivery {
     static let pasteStart: [UInt8] = Array("\u{1b}[200~".utf8)
     static let pasteEnd: [UInt8] = Array("\u{1b}[201~".utf8)
 
+    /// Unicode tags can carry a second, invisible string. Filter the tag block
+    /// on both sends and screen reads before any text is delivered or recorded.
+    static func withoutUnicodeTags(_ text: String) -> String {
+        // All tag scalars start with F3 in UTF-8. Avoid copying ordinary screen reads.
+        guard text.utf8.contains(0xF3) else { return text }
+        return String(String.UnicodeScalarView(text.unicodeScalars.filter { !(0xE0000...0xE007F).contains($0.value) }))
+    }
+
     /// Removes everything that could act as a terminal control: ESC, other C0 and C1 controls and DEL.
     /// Keeps line breaks (normalised to \n); tabs become spaces. Trims surrounding whitespace.
     /// The characters that turn the reading direction around (embeddings, overrides and isolates) go too:
     /// with one, text can show in another order than it was sent in (D35.3).
     public static func sanitize(_ text: String) -> String {
         var out = String.UnicodeScalarView()
-        let normalised = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let normalised = withoutUnicodeTags(text).replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         for s in normalised.unicodeScalars {
             switch s.value {
             case 0x0A, 0x85, 0x2028, 0x2029: out.append("\n")   // line feed, next line, line and paragraph separators
@@ -37,6 +45,7 @@ public enum Delivery {
     }
 
     static let tagStart = "[from:"
+    private static let rtl = try! NSRegularExpression(pattern: #"[\p{bc=R}\p{bc=AL}]"#)
 
     /// A later line as the bus types it: one that could show as beginning with a tag is set in by one space
     /// (D35.3). What a terminal does with a character that is not plain ASCII at the start of a line, or
@@ -46,10 +55,15 @@ public enum Delivery {
     /// invisible, combining, dropped or zero-width, before the tag or inside it, ends in an indent. The
     /// cost is one space a line did not strictly need, for one like "é[from: x]". The characters stay where
     /// they were: the indent is the protection. A line that begins with a plain space is set in already.
-    /// The limit: a line whose first letter is of a right-to-left script is drawn by the terminal from the
-    /// right, and a tag later in it shows first. A LEFT-TO-RIGHT MARK in front would turn that, but SwiftTerm
-    /// drops the mark before it reaches a cell, so the bus sends none (D103ThirdReviewAppTests).
+    /// If a tag follows right-to-left text, indentation can move to the right of
+    /// the row. A visible Latin word anchors that line even in terminals that drop
+    /// direction marks. Leave ordinary right-to-left text alone.
     static func setIn(_ line: Substring) -> String {
+        if line.utf8.contains(0x5B), line.utf8.contains(where: { $0 >= 128 }),
+           rtl.firstMatch(in: String(line), range: NSRange(location: 0, length: line.utf16.count)) != nil {
+            let ascii = line.unicodeScalars.filter { (0x20...0x7E).contains($0.value) }
+            if String(ascii).contains(tagStart) { return "text: " + line }
+        }
         var start = ""
         for scalar in line.unicodeScalars where scalar.value >= 0x20 && scalar.value <= 0x7E {
             start.unicodeScalars.append(scalar)

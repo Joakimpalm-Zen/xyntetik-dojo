@@ -24,6 +24,10 @@ import Foundation
         public let issue: IssueLink?
     }
 
+    public func suggestedName(for kind: HarnessKind) -> String {
+        PaneNames.next(for: kind, taken: Set(bus.names).union(waiting.map(\.name)))
+    }
+
     public func opening(_ kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String,
                         claiming saved: String? = nil, issue: IssueLink? = nil) throws(Refusal) -> Opening {
         let host = rawHost.trimmingCharacters(in: .whitespaces)
@@ -179,6 +183,8 @@ extension PaneRoster {
 
     public func canReconnect(_ name: String) -> Bool {
         guard let info = bus.info(name) else { return false }
+        // Remote pi starts fresh even if an extension reported a session ID.
+        guard info.kind.isAgent, info.kind != .pi else { return false }
         return info.state == .exited && !info.host.isEmpty && bus.sessionId(name) != nil
     }
 

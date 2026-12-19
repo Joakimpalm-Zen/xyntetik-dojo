@@ -22,6 +22,7 @@ typedef struct {
     char *recent_folders;
     // For Pi and Deshi: one line on which Runner the pane will use. Empty for the other agents.
     char *runner_line;
+    char *name_hint;
 } DojoPickerInfo;
 
 typedef struct {
@@ -108,7 +109,7 @@ typedef struct {
     void (*menu)(void *ctx, DojoPaneMenu *menu);
     void (*coordinator)(void *ctx, int make);
     void (*set_read)(void *ctx, const char *other, int allowed);
-    // A Runner strip's Reopen: connect again and resume the session.
+    // Reopen a disconnected remote agent and resume its session.
     void (*reopen)(void *ctx);
     void (*issue)(void *ctx);
     // Deshi activity. A negative value closes the review, zero requests a list, one adds diffs.
@@ -163,7 +164,8 @@ void dojo_app_runner_card_bar(DojoApp *app, double runner, double other, double 
 void dojo_app_runner_card_choice(DojoApp *app, const char *key, const char *label, const char *const *ids,
                                  const char *const *titles, int count, int selected);
 void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title, int enabled);
-// The Studio layout's pieces. Containers: kind 0 a card, 1 a row of equal columns, 2 a column, 3 a row; pop
+// The Studio layout's pieces. Containers: kind 0 a card, 1 a row of equal columns, 2 a column, 3 a row,
+// 4 paired controls in the setup card; pop
 // goes back to the one before. Line tones as above, and 4 good, 5 a caption, 6 a title, 7 small.
 void dojo_app_runner_card_push(DojoApp *app, int kind);
 void dojo_app_runner_card_pop(DojoApp *app);
@@ -173,7 +175,7 @@ void dojo_app_runner_card_disclosure(DojoApp *app, const char *title);
 // A heading with words at its right, such as a pool's size or a hint.
 void dojo_app_runner_card_heading(DojoApp *app, const char *text, const char *aside, int tone, int aside_tone);
 // A title with a state beside it: mood 0 plain or good, 1 muted, 2 a warning.
-void dojo_app_runner_card_title(DojoApp *app, const char *title, const char *state, int mood);
+void dojo_app_runner_card_title(DojoApp *app, const char *title, const char *state, int mood, const char *detail);
 // A large figure and its unit, such as "41.4" "GiB free".
 void dojo_app_runner_card_figure(DojoApp *app, const char *figure, const char *unit);
 // A meter: `count` segments of the total from the left (part 0 Runner, 1 other, 2 used), and Runner's estimate for
@@ -273,14 +275,13 @@ void dojo_pane_link(DojoPane *pane, const char *id);
 void dojo_pane_request(DojoPane *pane, const char *key, const char *workspace, const char *preview);
 void dojo_pane_activity(DojoPane *pane, const char *summary, const char *changes, int available);
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
-                          const char *state, const char *state_word, int unseen);
+                          const char *state, const char *state_word, int unseen, int can_reopen);
 // What the pane says it is working on (D15), in a capsule beside its name and, shorter, on its tab; empty
 // for none. `idle` is how long a labelled pane has been idle, said in coral, or empty; `tip` is what the
 // pointer shows.
 void dojo_pane_set_label(DojoPane *pane, const char *label, const char *tab_label, const char *idle, const char *tip);
-// A Runner strip's line: the phase word, the state's raw name, one phrase after it, and whether it can be
-// reopened (a remote one whose connection dropped), which shows its Reopen button.
-void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status, int can_reopen);
+// A Runner strip's line: the phase word, state and status.
+void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status);
 // A Runner strip's log, open above its line or closed.
 void dojo_pane_set_log_open(DojoPane *pane, int open);
 // The two panes swap places in the grid, and their tabs with them.

@@ -147,9 +147,6 @@ struct RunnerStrip: View {
                 Image(systemName: model.runnerLogOpen ? "chevron.down" : "chevron.up")
                     .foregroundStyle(Color(Theme.muted))
                     .help(model.runnerLogOpen ? "Hide Runner's log" : "Show Runner's log")
-                if model.canReopen(item) {
-                    Button("Reopen") { model.reopen(item) }.buttonStyle(.quiet).help("Connect again and resume this session")
-                }
                 Button { model.close(item.name) } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless)
                     .foregroundStyle(Color(Theme.muted))
@@ -889,6 +886,9 @@ struct PaneCell: View {
                 }
                 Text(model.finishedUnseen(item) ? "finished" : info?.state.rawValue ?? "").font(.caption).foregroundStyle(Color(PaneCell.tone(info?.state)))
                     .fixedSize()
+                if model.canReopen(item) {
+                    Button("Reopen") { model.reopen(item) }.buttonStyle(.quiet).fixedSize().help("Connect again and resume this session")
+                }
                 let expanded = model.shown == .pane(item.id)
                 Button { model.show(tab: expanded ? nil : item.id) } label: {
                     Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
@@ -1161,7 +1161,7 @@ final class TerminalInset: NSView {
     }
 }
 
-/// The plus button's picker: Claude, Codex, pi or Antigravity, an optional host and an optional name.
+/// The terminal picker offers an agent, an optional host and an optional name.
 final class PickerForm: ObservableObject {
     /// The agent chosen in the segmented control; Open starts it.
     @Published var kind: HarnessKind = .claude
@@ -1227,8 +1227,7 @@ struct PickerSheet: View {
                 EnsoMark().frame(width: 22, height: 22)
                 Text("New terminal").font(.headline).foregroundStyle(Color(Theme.ink))
             }
-            // The coding agent and where it runs, with Open and Cancel. Runner on this Mac and on SSH hosts is started
-            // from the Runner tab: this sheet only opens terminals.
+            // The Runner tab owns local models. This sheet only opens terminals.
             Card {
                 FlatSegments(options: HarnessKind.pickable.map { ($0, $0.title) }, selection: $form.kind)
                     .accessibilityLabel("Coding agent")
@@ -1251,7 +1250,7 @@ struct PickerSheet: View {
                     }
                     GridRow {
                         label("Name")
-                        TextField("\(form.kind.rawValue)-1", text: $form.name).textFieldStyle(.roundedBorder)
+                        TextField(model.suggestedName(for: form.kind), text: $form.name).textFieldStyle(.roundedBorder)
                     }
                     GridRow {
                         Color.clear.frame(width: 1, height: 1).gridCellUnsizedAxes(.vertical)

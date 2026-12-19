@@ -117,6 +117,8 @@ final class AppModel: NSObject, ObservableObject {
         return notifier
     }()
     private lazy var roster = PaneRoster(bus: bus) { [weak self] in self?.objectWillChange.send() }
+    func suggestedName(for kind: HarnessKind) -> String { roster.suggestedName(for: kind) }
+
     var lastPanes: [SavedPane] { roster.waiting }
     private var reopenProblem = ""
     /// The pane that has the keys, nil when none has.

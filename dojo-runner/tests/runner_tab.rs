@@ -314,3 +314,33 @@ fn the_sizes_of_an_automatic_context() {
     assert_eq!(auto_sizes(Some(32_768)), [32_768, 16_384, 8_192, 4_096]);
     assert_eq!(auto_sizes(Some(2_048)), [2_048]);
 }
+
+#[test]
+fn the_model_picker_includes_the_default_cache_without_redirecting_downloads() {
+    let h = Home::new();
+    let local = h.dir.path().join("old/ink.gguf");
+    file(&h, &local, "model");
+    let primary = h.dir.path().join("chosen");
+    let saved = h.dir.path().join("old");
+    let item = json!({"path":local,"complete":true,"size_bytes":5});
+    for (name, root, models) in
+        [("chosen.json", &primary, json!([])), ("old.json", &saved, json!([item.clone(), item, {"path":"/partial.gguf","complete":false}]))]
+    {
+        let doc = json!({"schema_version":"xyntetik.runner.cached.v1","cache_root":root,"errors":[],"models":models});
+        file(&h, &h.dir.path().join(name), &doc.to_string());
+    }
+    install_script(
+        &h,
+        "1.25.2",
+        r#"if [ "$1" = "--version" ]; then echo "runner 1.25.2"; exit 0; fi
+if [ -n "$RUNNER_HF_CACHE" ]; then cat "$HOME/chosen.json"; else cat "$HOME/old.json"; fi"#,
+    );
+    let mut env = h.outside().around;
+    env.insert("RUNNER_HF_CACHE".into(), primary.clone().into_os_string());
+    let choices = dojo_runner::fit::choices(&h.paths, &env, &h.limits);
+    assert_eq!(choices["cache_root"], json!(primary));
+    assert_eq!(choices["models"].as_array().unwrap().len(), 1, "{choices}");
+    assert!(listed(&choices, &local).is_some());
+    let inventory = dojo_runner::fit::inventory(&h.paths, &env, &h.limits, false).unwrap();
+    assert_eq!(inventory["models"], json!([]));
+}

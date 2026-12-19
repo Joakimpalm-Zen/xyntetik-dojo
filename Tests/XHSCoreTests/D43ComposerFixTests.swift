@@ -34,6 +34,21 @@ import Testing
         }
     }
 
+    @Test func aHiddenFirstRowCannotDisproveADraftSeenBeforeThePaste() {
+        let tail = "a message long enough to wrap"
+        for top in [[], ["─── ↑ 2 more ───"]] {
+            let lines = top + ["  " + tail, Self.rule60, Self.claudeFoot60]
+            func holding(_ before: String) -> Composer.Look? {
+                Composer.holding(kind: .claude, lines: lines, cursorLine: nil, pasted: "[from: peer] " + tail,
+                                 before: Composer.Look(composer: before, under: []), alternate: false)
+            }
+            #expect(holding("draft") == nil)
+            #expect(holding("")?.headHidden == true)
+            #expect(holding("Try \"a suggestion\"")?.headHidden == true)
+            #expect(holding("Press up to edit queued messages")?.headHidden == true)
+        }
+    }
+
     @Test func claudePrimaryScreenRejectsDialogsOrMissingFooter() {
         let paste = "[from: probe] single line message text for composer sweep check; "
             + "single line message text for composer sweep check; single line"

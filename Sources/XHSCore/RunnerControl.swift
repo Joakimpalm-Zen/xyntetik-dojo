@@ -527,6 +527,7 @@ public final class RunnerTab {
         task?.cancel()
         task = nil
         localTask?.cancel()
+        local.listing = false
         checkTask?.cancel()
         local.checkingAll = nil
     }
@@ -544,6 +545,7 @@ public final class RunnerTab {
                 return
             }
             local.readings = .asking
+            if local.choices == nil { listModels(runningSocket: socket) }
             let stream = roles.passiveReadings(socket: socket)
             localReadings = Task { [weak self] in
                 do {
@@ -616,7 +618,7 @@ public final class RunnerTab {
         checkChoice()
     }
 
-    private func listModels() {
+    private func listModels(runningSocket: String? = nil) {
         guard let roles, !local.listing else { return }
         stopChecks()
         checkTask?.cancel()
@@ -624,7 +626,7 @@ public final class RunnerTab {
         local.listProblem = nil
         localChanged()
         localTask = Task { [weak self] in
-            let listed = await roles.listLocal()
+            let listed = await roles.listLocal(runningSocket: runningSocket)
             guard let self, !Task.isCancelled else { return }
             self.local.listing = false
             switch listed {
@@ -639,7 +641,7 @@ public final class RunnerTab {
                 if !choices.models.contains(where: { $0.path == self.local.model }) {
                     // Primary's model is shown first; then the first complete one. No fit is asked for it.
                     let primary = answer.primary.profile.flatMap { id in choices.profiles.first { $0.profile_id == id } }
-                    let path = primary?.path.flatMap { p in choices.models.first { $0.path == p }?.path }
+                    let path = (answer.primary.localFile ?? primary?.path).flatMap { p in choices.models.first { $0.path == p }?.path }
                     self.local.model = path ?? choices.models.first { $0.complete }?.path ?? choices.models.first?.path
                     self.local.context = path != nil ? (primary?.context ?? .auto) : .auto
                     self.local.check = .none

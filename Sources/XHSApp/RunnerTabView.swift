@@ -5,7 +5,7 @@ import XHSCore
 // The Runner tab of the Mac window: the card at the top, and the advanced controls below it. Every word and
 // fraction is the core's (`RunnerTab`, `RunnerLocalView`); this file only draws them.
 
-/// What the Runner tab shows: Refresh above the rows the core made. The rows are plain text, drawn as
+/// What the Runner tab shows: Refresh beside the status and the rows the core made. The rows are plain text, drawn as
 /// they are: nothing in them is read as markup, whatever the control program said. Nothing here asks by
 /// itself: the tab asks when it is opened (`AppModel.show`) and when Refresh is pressed.
 struct RunnerRows: View {
@@ -14,14 +14,10 @@ struct RunnerRows: View {
     @StateObject private var advanced = ViewValue(false)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button("Refresh") { model.runnerTab?.look() }
-                .help("Look again. It starts nothing")
-                .buttonStyle(.quiet)
-                .disabled(model.runnerLooking)
+        GeometryReader { bounds in
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if let card = model.runnerLocal { RunnerCard(card: card) }
+                    if let card = model.runnerLocal { RunnerCard(card: card, width: bounds.size.width) }
                     DisclosureGroup(isExpanded: $advanced.value) { advancedRows } label: { Text("Advanced controls").bold() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -124,6 +120,7 @@ struct RunnerRows: View {
 struct RunnerCard: View {
     @EnvironmentObject private var model: AppModel
     let card: RunnerLocalView
+    let width: CGFloat
     /// Runner's answer in full is folded until opened.
     @StateObject private var details = ViewValue(false)
 
@@ -179,27 +176,36 @@ struct RunnerCard: View {
         let studio = card.studio
         VStack(alignment: .leading, spacing: 12) {
             panel {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 10) {
-                        Text(verbatim: studio.header.title).font(.title2).bold()
-                        if let state = studio.header.state {
-                            Text(verbatim: state).font(.caption).bold()
-                                .padding(.horizontal, 8).padding(.vertical, 2)
-                                .background(Capsule().fill(ink(studio.header.mood).opacity(0.14)))
-                                .foregroundStyle(ink(studio.header.mood))
+                HStack(spacing: 12) {
+                    cube(selected: false).font(.title2)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 10) {
+                            Text(verbatim: studio.header.title).font(.title2).bold()
+                            if let state = studio.header.state {
+                                Text(verbatim: state).font(.caption).bold()
+                                    .padding(.horizontal, 8).padding(.vertical, 2)
+                                    .background(Capsule().fill(ink(studio.header.mood).opacity(0.14)))
+                                    .foregroundStyle(ink(studio.header.mood))
+                            }
                         }
+                        Text(verbatim: studio.header.detail).foregroundStyle(Color(Theme.muted))
                     }
-                    Text(verbatim: studio.header.detail).foregroundStyle(Color(Theme.muted))
+                    Spacer()
+                    Button("Refresh") { model.runnerTab?.look() }
+                        .help("Look again. It starts nothing")
+                        .buttonStyle(.quiet)
+                        .disabled(model.runnerLooking)
                 }
             }
-            HStack(alignment: .top, spacing: 14) {
+            let columns = width >= 740 ? AnyLayout(HStackLayout(alignment: .top, spacing: 14)) : AnyLayout(VStackLayout(spacing: 10))
+            columns {
                 ForEach(Array(studio.meters.enumerated()), id: \.offset) { _, meter in
                     panel { meterCard(meter) }
                 }
             }
             if let note = card.readingsNote { line(note) }
-            HStack(alignment: .top, spacing: 14) {
-                panel { setup(studio.setup) }
+            columns {
+                panel { setup(studio.setup, wide: width >= 1080) }
                 panel { models(studio) }
             }
         }
@@ -207,7 +213,11 @@ struct RunnerCard: View {
 
     private func meterCard(_ meter: Studio.Meter) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            heading(meter.title, aside: meter.total ?? "")
+            HStack {
+                Image(systemName: meter.title == "Disk" ? "internaldrive" : meter.title.hasPrefix("VRAM") ? "memorychip" : "cpu")
+                    .foregroundStyle(Color(Theme.muted))
+                heading(meter.title, aside: meter.total ?? "")
+            }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(verbatim: meter.figure ?? "–").font(.system(size: 26, weight: .semibold))
                 Text(verbatim: meter.figure == nil ? "not available" : meter.unit).foregroundStyle(Color(Theme.muted))
@@ -225,22 +235,29 @@ struct RunnerCard: View {
         }
     }
 
-    private func setup(_ setup: Studio.Setup) -> some View {
+    private func setup(_ setup: Studio.Setup, wide: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            caption("MODEL SETUP")
+            HStack { Image(systemName: "slider.horizontal.3"); caption("MODEL SETUP") }
             if !card.models.isEmpty {
-                heading("Model", aside: setup.modelHint, mood: setup.modelMood)
-                Picker("Model", selection: Binding(get: { card.model ?? "" }, set: { model.runnerTab?.chooseModel($0) })) {
-                    ForEach(card.models, id: \.id) { option in Text(verbatim: option.title).tag(option.id) }
+                let fields = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 14)) : AnyLayout(VStackLayout(spacing: 8))
+                fields {
+                    VStack(alignment: .leading, spacing: 6) {
+                        heading("Model", aside: setup.modelHint, mood: setup.modelMood)
+                        Picker("Model", selection: Binding(get: { card.model ?? "" }, set: { model.runnerTab?.chooseModel($0) })) {
+                            ForEach(card.models, id: \.id) { option in Text(verbatim: option.title).tag(option.id) }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                    }.frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 6) {
+                        heading("Context", aside: setup.contextHint)
+                        Picker("Context", selection: Binding(get: { card.context }, set: { model.runnerTab?.chooseContext($0) })) {
+                            ForEach(card.contexts, id: \.id) { option in Text(verbatim: option.title).tag(option.id) }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                    }.frame(maxWidth: .infinity)
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                heading("Context", aside: setup.contextHint)
-                Picker("Context", selection: Binding(get: { card.context }, set: { model.runnerTab?.chooseContext($0) })) {
-                    ForEach(card.contexts, id: \.id) { option in Text(verbatim: option.title).tag(option.id) }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
                 Text(verbatim: setup.explanation).font(.callout).foregroundStyle(Color(Theme.muted))
                 heading("Estimated load", aside: setup.tilesNote)
                 HStack(spacing: 10) {
@@ -254,8 +271,6 @@ struct RunnerCard: View {
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.paper)))
                     }
                 }
-            } else if let note = card.modelsNote {
-                line(note)
             }
             ForEach(Array(setup.warnings.enumerated()), id: \.offset) { _, warning in line(warning) }
             HStack {
@@ -285,9 +300,18 @@ struct RunnerCard: View {
         }
     }
 
+    private func cube(selected: Bool) -> some View {
+        Image(systemName: "cube")
+            .foregroundStyle(selected ? Color.white : Color(Theme.tealInk))
+            .frame(width: 36, height: 36)
+            .background(RoundedRectangle(cornerRadius: 9).fill(selected ? Color(Theme.tealInk) : Color(Theme.tealInk).opacity(0.1)))
+            .accessibilityHidden(true)
+    }
+
     private func models(_ studio: Studio) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
+                Image(systemName: "list.bullet")
                 caption("LOCAL MODELS")
                 Spacer()
                 Text(verbatim: studio.modelsCount).font(.caption).foregroundStyle(Color(Theme.muted))
@@ -295,6 +319,7 @@ struct RunnerCard: View {
             ForEach(studio.models, id: \.id) { item in
                 Button { model.runnerTab?.chooseModel(item.id) } label: {
                     HStack(spacing: 10) {
+                        cube(selected: item.selected)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: item.title).bold().foregroundStyle(item.selected ? Color(Theme.tealInk) : Color(Theme.ink))
                             Text(verbatim: item.detail).font(.caption)
@@ -311,8 +336,8 @@ struct RunnerCard: View {
                 }
                 .buttonStyle(.plain)
             }
-            if studio.models.isEmpty {
-                Text("Listed when you press List models.").foregroundStyle(Color(Theme.muted))
+            if studio.models.isEmpty, let note = card.modelsNote {
+                line(note)
             }
         }
     }

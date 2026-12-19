@@ -1271,7 +1271,7 @@ public final class Bus {
         // the terminal gives no row's cells past its width (see `PaneIO.usedCells`). Redact counts a row by
         // the larger of that and its characters, so output between the two calls can only join more rows.
         let picked = Bus.lastRows(target.io?.screenText() ?? "", cells: target.io?.usedCells(last: lines), lines)
-        let screen = picked.text
+        let screen = Delivery.withoutUnicodeTags(picked.text)
         // D21.2: secrets are taken out of what leaves the bus, always; the pane's own screen is untouched.
         let clean = Redact.apply(screen, tokens: secretTokens, width: target.io?.columns ?? 0, cells: picked.cells)
         line["lines"] = screen.isEmpty ? 0 : screen.components(separatedBy: "\n").count

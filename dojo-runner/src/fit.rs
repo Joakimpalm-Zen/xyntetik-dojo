@@ -1298,6 +1298,17 @@ pub fn choices(paths: &Paths, env: &Env, limits: &Limits) -> Value {
     let cached = inventory(paths, env, limits, false)
         .map_err(|e| errors.push(json!(format!("Runner's download cache could not be read: {}", e.message))))
         .ok();
+    // A custom download folder does not move previously downloaded files.
+    // Ask Runner for its default inventory too, only for the local picker.
+    // Keep download paths, disk figures and cache management on the configured root.
+    let previous = env.get(OsStr::new("RUNNER_HF_CACHE")).filter(|v| !v.is_empty()).and_then(|_| {
+        let mut defaults = env.clone();
+        defaults.remove(OsStr::new("RUNNER_HF_CACHE"));
+        inventory(paths, &defaults, limits, false)
+            .map_err(|e| errors.push(json!(format!("Runner's default cache could not be read: {}", e.message))))
+            .ok()
+    });
+    let caches = || cached.iter().chain(previous.iter());
     let mut models: Vec<Value> = vec![];
     let mut seen: BTreeMap<PathBuf, usize> = BTreeMap::new();
     let used_by = |path: &Path| -> Vec<Value> {
@@ -1308,13 +1319,17 @@ pub fn choices(paths: &Paths, env: &Env, limits: &Limits) -> Value {
             .map(|p| p["profile_id"].clone())
             .collect()
     };
-    for m in cached.as_ref().and_then(|c| c["models"].as_array()).into_iter().flatten() {
+    for m in caches().filter_map(|c| c["models"].as_array()).flatten() {
         let Some(path) = m["path"].as_str().filter(|p| p.starts_with('/')) else { continue };
         if m["complete"] != json!(true) || m["auxiliary"] == json!(true) {
             continue;
         }
         let path = Path::new(path);
-        seen.insert(normalized_path(path), models.len());
+        let key = normalized_path(path);
+        if seen.contains_key(&key) {
+            continue;
+        }
+        seen.insert(key, models.len());
         models.push(json!({
             "path": path,
             "name": path.file_name().and_then(OsStr::to_str),
@@ -1344,7 +1359,7 @@ pub fn choices(paths: &Paths, env: &Env, limits: &Limits) -> Value {
             "profiles": used_by(path),
         }));
     }
-    for e in cached.as_ref().and_then(|c| c["errors"].as_array()).into_iter().flatten() {
+    for e in caches().filter_map(|c| c["errors"].as_array()).flatten() {
         errors.push(e["error"].as_str().map_or_else(|| e.clone(), |s| json!(s)));
     }
     json!({

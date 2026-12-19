@@ -402,6 +402,23 @@ import Testing
         #expect(card.view().studio.setup.explanation == "A fixed size starts as asked, whatever the fit says.")
     }
 
+    @Test func pauseAndStopAreNotShownAsRunningOrLoaded() throws {
+        for code in ["paused", "stopped"] {
+            var card = try Self.listed(.init(profile: "coder", elsewhere: nil, revision: 1, serving: "primary"))
+            let server = try Self.server("primary", code: code, ram: Self.measure(0), vram: nil)
+            card.readings = .live(RunnerReadings(telemetry: [server], machine: try Self.machine()))
+            #expect(card.view().studio.header.state == code.capitalized)
+            #expect(card.view().studio.setup.primary?.id != "loaded")
+        }
+    }
+
+    @Test func aFailedListStaysVisibleAfterAPreviousSuccess() throws {
+        var card = try Self.listed()
+        card.listProblem = "The catalogue changed."
+        #expect(card.view().studio.setup.warnings.contains { $0.text.contains("catalogue changed") })
+        #expect(!card.view().actions.contains { $0.enabled && ["save", "start"].contains($0.id) })
+    }
+
     @Test func studioHeaderAndModelsList() throws {
         var card = RunnerLocal(unified: false)
         card.controllerRunning = false

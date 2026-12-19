@@ -11,7 +11,10 @@ import Testing
     @Test func aSavedNameCanOnlyBeTakenByItsOwnRetry() throws {
         let bus = Bus(), roster = PaneRoster(bus: bus)
         _ = bus.add(name: "codex-1", kind: .codex)
+        #expect(roster.suggestedName(for: .codex) == "codex-2")
         roster.waiting = [saved("codex-2")]
+        #expect(roster.suggestedName(for: .codex) == "codex-3")
+        #expect(roster.suggestedName(for: .deshi) == "deshi-1")
         #expect(try roster.opening(.codex, host: "", name: "", directory: "").name == "codex-3")
         #expect(roster.nameProblem("codex-2", excluding: "codex-1") != nil)
         #expect(throws: PaneRoster.Refusal.self) {
@@ -124,6 +127,22 @@ extension PaneRosterTests {
         #expect(bus.info("before")?.reads == [])
         #expect(bus.info("after")?.reads == ["before"])
         #expect(roster.snapshot([before, middle, after]).map(\.name) == ["before", "new", "after"])
+    }
+
+    @Test func onlyAnExitedRemoteAgentWithASessionCanReconnect() {
+        for kind in HarnessKind.allCases {
+            for host in ["", "box"] {
+                let bus = Bus(), roster = PaneRoster(bus: bus)
+                _ = bus.add(name: "worker", kind: kind, host: host)
+                bus.setState("worker", .exited)
+                #expect(!roster.canReconnect("worker"))
+                bus.setSession("worker", "resume-me")
+                let resumable = [HarnessKind.claude, .codex, .deshi, .agy].contains(kind)
+                #expect(roster.canReconnect("worker") == (resumable && !host.isEmpty), "\(kind)")
+                bus.setState("worker", .starting)
+                #expect(!roster.canReconnect("worker"))
+            }
+        }
     }
 
     @Test func aReconnectRestoresTheSessionAndBothGrants() {

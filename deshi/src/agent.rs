@@ -1640,15 +1640,11 @@ Suggest a short session title.")),
     /// Loads a session by index, file path, ID prefix, or display name and switches to it.
     /// Under `--no-session`, detaches the backing file path so the resumed session stays ephemeral.
     pub async fn resume_session(&mut self, selector: &str) -> Result<String> {
-        let (store, msgs) = if let Ok(idx) = selector.parse::<usize>() {
-            SessionStore::list_sessions_in(&self.cwd, self.session_dir.as_deref()).and_then(
-                |list| {
-                    let item = list
-                        .get(idx.saturating_sub(1))
-                        .ok_or_else(|| anyhow!("No session #{idx}"))?;
-                    SessionStore::load_from_path(item.path.clone())
-                },
-            )?
+        let (store, msgs) = if selector.parse::<usize>().is_ok() {
+            let list = SessionStore::list_sessions_in(&self.cwd, self.session_dir.as_deref())?;
+            let item = resolve_picker_item(&list, selector)
+                .ok_or_else(|| anyhow!("No session matching '{selector}'"))?;
+            SessionStore::load_from_path(item.path.clone())?
         } else {
             SessionStore::load_by_path_or_id_in(&self.cwd, self.session_dir.as_deref(), selector)?
         };
@@ -10000,6 +9996,14 @@ fn resolve_picker_item<'a>(
     selector: &str,
 ) -> Option<&'a crate::session::SessionSummaryInfo> {
     let trimmed = selector.trim();
+    // A generated hexadecimal ID can contain only digits. An exact ID,
+    // including its leading zeroes, takes precedence over a list position.
+    if let Some(item) = list.iter().find(|item| item.id == trimmed) {
+        return Some(item);
+    }
+    if trimmed.is_empty() || trimmed == "0" {
+        return None;
+    }
     if let Ok(idx) = trimmed.parse::<usize>() {
         if !trimmed.starts_with('0') {
             if let Some(item) = idx.checked_sub(1).and_then(|i| list.get(i)) {

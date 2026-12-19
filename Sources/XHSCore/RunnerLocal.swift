@@ -124,6 +124,7 @@ public struct RunnerLocal: Sendable {
         let serving: String?
         /// That server's state: `serving` (its model loaded), `loading`, or `unloaded` (it loads on the next request).
         var state = "serving"
+        var localFile: String? = nil
 
         var loaded: Bool { serving != nil && state == "serving" }
         var loading: Bool { serving != nil && ["loading", "starting"].contains(state) }
@@ -211,7 +212,20 @@ public struct RunnerLocal: Sendable {
     var choices: Choices?
     var listing = false
     var listProblem: String?
-    var primary: Primary?
+    private var listedPrimary: Primary?
+    /// The catalogue is a snapshot. A pause or stop can arrive on the watch long after it was read.
+    var primary: Primary? {
+        get {
+            guard var current = listedPrimary, let code = primaryServer()?.condition.code else { return listedPrimary }
+            switch code {
+            case "idle", "working", "memory_low", "waiting_for_slot", "rebuilding_prefix", "slow_decode": current.state = "serving"
+            case "paused", "stopped", "unloaded", "loading", "failed", "draining", "not_answering": current.state = code
+            default: break
+            }
+            return current
+        }
+        set { listedPrimary = newValue }
+    }
     /// The model chosen, by its path, and the context. A choice made by the list arriving is no choice of the owner's.
     var model: String?
     var context: Context = .auto
@@ -338,6 +352,9 @@ public struct RunnerLocal: Sendable {
             if let elsewhere = primary.elsewhere { return .init("Primary · " + RunnerControl.shown(elsewhere)) }
             if let profile = primary.profile {
                 let name = RunnerControl.shown(profile)
+                if let serving = primary.serving, !primary.loaded {
+                    return .init("Primary · " + name + " · " + RunnerControl.shown(serving) + " " + RunnerControl.shown(primary.state))
+                }
                 if let serving = primary.serving { return .init("Primary · " + name + " · serving as " + RunnerControl.shown(serving)) }
                 return .init("Primary · " + name + " · not running", tone: .muted)
             }
@@ -506,7 +523,7 @@ public struct RunnerLocal: Sendable {
                          + "if it is not running. No model is loaded.", tone: .muted)
         }
         var lines: [String] = []
-        if choices.models.isEmpty { lines.append("No model on this computer yet. Download one in Advanced controls, Check before download.") }
+        if choices.models.isEmpty { lines.append("No local models found. Use Advanced controls to add a GGUF file or check a download.") }
         lines += choices.errors.map(RunnerControl.shown)
         if let at = Self.clock(choices.checked_at) { lines.append("Listed at " + at + ". Downloaded means the files are complete; it says nothing of fit.") }
         return lines.isEmpty ? nil : .init(lines.joined(separator: " "), tone: choices.errors.isEmpty ? .muted : .warn)
@@ -659,35 +676,39 @@ public struct RunnerLocal: Sendable {
 
     /// The server running Primary's profile, as the readings have it.
     private func primaryServer() -> RunnerReadings.Server? {
-        guard let name = primary?.serving, case .live(let r) = readings else { return nil }
+        guard let name = listedPrimary?.serving, case .live(let r) = readings else { return nil }
         return r.telemetry.first { $0.name == name }
     }
 
     func studioHeader() -> Studio.Header {
         if let primary {
-            if let elsewhere = primary.elsewhere {
+            let title, source: String
+            if let file = primary.localFile {
+                title = RunnerControl.shown(URL(fileURLWithPath: file).deletingPathExtension().lastPathComponent)
+                source = "Local override"
+            } else if let elsewhere = primary.elsewhere {
                 return .init(title: "Primary", state: nil, mood: .plain, detail: "Primary is " + RunnerControl.shown(elsewhere))
-            }
-            guard let profile = primary.profile else {
+            } else if let profile = primary.profile {
+                let path = choices?.profiles.first { $0.profile_id == profile }?.path
+                title = path.flatMap { p in choices?.models.first { $0.path == p } }.map(Self.name) ?? RunnerControl.shown(profile)
+                source = "Profile " + RunnerControl.shown(profile)
+            } else {
                 return .init(title: "Primary is not set", state: nil, mood: .muted,
                              detail: "Choose a model below and save it as Primary.")
             }
-            let path = choices?.profiles.first { $0.profile_id == profile }?.path
-            let title = path.flatMap { p in choices?.models.first { $0.path == p } }.map(Self.name) ?? RunnerControl.shown(profile)
             guard let serving = primary.serving else {
-                return .init(title: title, state: "Not running", mood: .muted, detail: "Profile " + RunnerControl.shown(profile) + " · saved as Primary")
+                return .init(title: title, state: "Not running", mood: .muted, detail: source + " · Primary")
             }
-            var detail = ["Profile " + RunnerControl.shown(profile), "server " + RunnerControl.shown(serving)]
-            var state = "Running", mood = Studio.Mood.good
-            if primary.loading { state = "Loading"; mood = .plain }
-            if primary.state == "unloaded" { state = "Unloaded"; mood = .muted; detail.append("its model loads on the next request") }
+            var detail = [source, "server " + RunnerControl.shown(serving)]
+            let state: String, mood: Studio.Mood
+            switch primary.state {
+            case "serving": state = "Running"; mood = .good
+            case "loading", "starting": state = "Loading"; mood = .plain
+            case "unloaded": state = "Unloaded"; mood = .muted; detail.append("its model loads on the next request")
+            case "failed", "not_answering": state = primary.state == "failed" ? "Failed" : "Not answering"; mood = .warn
+            default: state = RunnerControl.shown(primary.state.capitalized); mood = .muted
+            }
             if let server = primaryServer() {
-                switch server.condition.code {
-                case "paused": state = "Paused"; mood = .muted
-                case "loading": state = "Loading"; mood = .plain
-                case "failed", "not_answering": state = RunnerControl.shown(server.condition.message); mood = .warn
-                default: break
-                }
                 if let busy = server.slots.busy.value, server.slots.busy.state == "measured" {
                     detail.append(String(format: "%.0f", busy) + (busy == 1 ? " active request" : " active requests"))
                 }
@@ -814,7 +835,8 @@ public struct RunnerLocal: Sendable {
         let (status, mood) = studioStatus(p)
         // The first line of an answer is the status's, said again: the rest is warnings, shown, or details, folded.
         let lines = Array(previewLines().dropFirst(p == nil ? 0 : 1))
-        let warnings = lines.filter { $0.tone == .warn }
+        var warnings = lines.filter { $0.tone == .warn }
+        if choices?.models.isEmpty == false, let note = modelsNote(), note.tone == .warn { warnings.append(note) }
         let details = p == nil ? [] : previewLines().filter { $0.tone != .warn || $0 == previewLines().first }
         let all = controls ? actions() : []
         let save = all.first { $0.id == "save" }
@@ -826,7 +848,7 @@ public struct RunnerLocal: Sendable {
         return .init(modelHint: modelHint, modelMood: modelMood, contextHint: auto ? "Largest fit" : "Fixed size",
                      explanation: explanation, tiles: tiles, tilesNote: tilesNote, status: status, statusMood: mood,
                      warnings: warnings, details: details,
-                     primary: choices == nil ? nil : primaryAction,
+                     primary: selectedModel == nil ? nil : primaryAction,
                      more: all.filter { !["save", "start"].contains($0.id) })
     }
 
@@ -837,7 +859,7 @@ public struct RunnerLocal: Sendable {
     }
 
     private func studioStatus(_ p: Preview?) -> (String, Studio.Mood) {
-        guard choices != nil, let m = selectedModel else { return ("Models are listed on a press", .muted) }
+        guard choices != nil, let m = selectedModel else { return ("", .muted) }
         if choiceIsPrimary, primary?.loaded == true { return ("Already loaded", .good) }
         if choiceIsPrimary, primary?.loading == true { return ("Primary is loading", .muted) }
         if !m.complete { return ("Files missing on disk", .warn) }
@@ -949,6 +971,8 @@ public struct RunnerLocal: Sendable {
     /// fixed size some layers on the CPU (said in the preview). Paging, a failure to fit and an incomplete estimate
     /// are each said in their own words.
     func saveRefusal() -> String? {
+        if listing || listProblem != nil { return "Refresh the model list first." }
+        if choiceIsPrimary && primary?.state == "paused" { return "Resume Primary in Advanced controls." }
         guard let p = answer else { return "Check fit first: Save as Primary needs Runner's answer for this choice." }
         if p.chosen?.may_page == true {
             return "No preset size fits in memory now, so Save as Primary is off here. A profile that may page can be saved in Advanced controls."

@@ -132,7 +132,7 @@ def resize_grid(dojo, env, display, plan, folder, hands):
     ours, plans = os.path.join(folder, "grid.json"), os.path.join(folder, "grid-plan.json")
     shown = start(dojo, env, display, plan, ours, plans, dict(DOJO_TEST_GRID="1", G_DEBUG="fatal-criticals"))
     try:
-        wait_for(ours, lambda s: s["live"] == 6 and "pane" in s["where"], "the six shells did not open")
+        wait_for(ours, lambda s: s["live"] == 6 and s["started"] == 6 and "pane" in s["where"], "the six shells did not start")
         hands.click(place(ours, "pane", "no first terminal"))
         hands.type("before")
         wait_for(ours, lambda s: "before" in s["paneText"], "the first pane did not take the draft")

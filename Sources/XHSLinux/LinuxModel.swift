@@ -399,11 +399,8 @@ final class LinuxModel {
         if memory != drawnMemory {
             drawnMemory = memory
             dojo_app_runner_card_begin(app, 0)
-            dojo_app_runner_card_push(app, 0)
             let mood: Int32 = studio.header.mood == .muted ? 1 : studio.header.mood == .warn ? 2 : 0
-            dojo_app_runner_card_title(app, studio.header.title, studio.header.state ?? "", mood)
-            dojo_app_runner_card_line(app, studio.header.detail, 1)
-            dojo_app_runner_card_pop(app)
+            dojo_app_runner_card_title(app, studio.header.title, studio.header.state ?? "", mood, studio.header.detail)
             dojo_app_runner_card_push(app, 1)
             for meter in studio.meters {
                 dojo_app_runner_card_push(app, 0)
@@ -454,15 +451,19 @@ final class LinuxModel {
         dojo_app_runner_card_push(app, 0)
         dojo_app_runner_card_heading(app, "MODEL SETUP", "", 5, 1)
         if !view.models.isEmpty {
+            dojo_app_runner_card_push(app, 4)
+            dojo_app_runner_card_push(app, 2)
             dojo_app_runner_card_heading(app, "Model", setup.modelHint, 3, Self.tone(setup.modelMood))
             choice("model", view.models, view.model)
+            dojo_app_runner_card_pop(app)
+            dojo_app_runner_card_push(app, 2)
             dojo_app_runner_card_heading(app, "Context", setup.contextHint, 3, 1)
             choice("context", view.contexts, view.context)
+            dojo_app_runner_card_pop(app)
+            dojo_app_runner_card_pop(app)
             dojo_app_runner_card_line(app, setup.explanation, 1)
             dojo_app_runner_card_heading(app, "Estimated load", setup.tilesNote, 3, 1)
             for tile in setup.tiles { dojo_app_runner_card_tile(app, tile.title, tile.figure) }
-        } else if let note = view.modelsNote {
-            dojo_app_runner_card_line(app, note.text, Self.tone(note.tone))
         }
         // What must not be missed stays in sight; Runner's answer in full is folded.
         for warning in setup.warnings { dojo_app_runner_card_line(app, warning.text, Self.tone(warning.tone)) }
@@ -484,7 +485,9 @@ final class LinuxModel {
         for model in studio.models {
             dojo_app_runner_card_model(app, model.id, model.title, model.detail, model.size, model.selected ? 1 : 0, model.mood == .warn ? 2 : 0)
         }
-        if studio.models.isEmpty { dojo_app_runner_card_line(app, "Listed when you press List models.", 1) }
+        if studio.models.isEmpty, let note = view.modelsNote {
+            dojo_app_runner_card_line(app, note.text, Self.tone(note.tone))
+        }
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_pop(app)
     }
@@ -649,6 +652,7 @@ final class LinuxModel {
             } ?? NSNull(),
             "panes": items.count,
             "live": livePanes,
+            "started": items.filter { $0.pane.processID > 0 }.count,
             "problem": problem,
             "windows": Int(dojo_app_test_windows()),
             "unsavedInThePlan": plan?.unsavedEdits ?? "",
@@ -803,8 +807,7 @@ final class LinuxModel {
             let info = bus.info(item.name)
             let state = info?.state ?? .starting
             if item.kind == .runner {
-                item.pane.setStrip(phase: LinuxModel.phase(info?.state), state: state, status: LinuxModel.status(info),
-                                   canReopen: canReopen(item))
+                item.pane.setStrip(phase: LinuxModel.phase(info?.state), state: state, status: LinuxModel.status(info))
                 // The log is open while Runner starts and closes once it serves; the owner's own click stands
                 // until the state next changes.
                 if item.logFor != state {
@@ -814,7 +817,7 @@ final class LinuxModel {
             } else {
                 item.pane.setHeader(name: item.name, words: words(item, info), note: note(info), state: state,
                                     stateWord: finishedUnseen(item) ? "finished" : state.rawValue,
-                                    unseen: finishedUnseen(item))
+                                    unseen: finishedUnseen(item), canReopen: canReopen(item))
                 if item.kind == .deshi {
                     item.pane.showRequest(bus.approval(item.name), workspace: item.directory)
                 }
@@ -982,6 +985,7 @@ final class LinuxModel {
     /// What the picker shows for the agent chosen and the host typed (`PickerSheet` on the Mac).
     private func fill(_ info: inout DojoPickerInfo, kind: HarnessKind, host rawHost: String, opening: Bool) {
         let host = rawHost.trimmingCharacters(in: .whitespaces)
+        info.name_hint = strdup(roster.suggestedName(for: kind))
         info.note = strdup(Permissions.note(kind))
         info.can_ask = Permissions.canAsk(kind) ? 1 : 0
         info.ticked = Permissions.remembered(state.unrestrictedFile).contains(kind) ? 1 : 0
@@ -990,7 +994,7 @@ final class LinuxModel {
         info.runner_line = strdup(LocalRunner.pickerLine(kind: kind, host: host, controller: runnerTab != nil))
     }
 
-    // MARK: Runner on SSH hosts
+    // MARK: Runner tab
 
     /// The Runner tab's own controls, told apart from the Manage rows by their group.
     static let startPrimaryGroup: Int32 = -2
@@ -1066,7 +1070,7 @@ final class LinuxModel {
         showSaved()
         refreshHeaders()
         // After the window has laid the pane out, so the program starts on a terminal of the pane's own size.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak pane] in
+        pane.whenSized { [weak self, weak pane] in
             guard let self, let pane else { return }
             Task { await self.launch(pane, token: token, reopened: reopened) }
         }

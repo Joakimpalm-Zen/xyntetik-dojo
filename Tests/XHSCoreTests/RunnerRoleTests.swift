@@ -109,6 +109,64 @@ import Testing
         #expect(!report.args[1].contains(text))
     }
 
+    @Test func onlyAnExplicitListReplacesADeadController() async {
+        await #expect(processExitsWith: .success) { try await RunnerRoleTests().reconnectApart() }
+    }
+
+    @MainActor private func reconnectApart() async throws {
+        let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (program, _) = try RunnerControlTests.standIn("""
+        test "$*" = "ensure --json" || exit 2
+        echo ensure >> "\(dir.path)/calls"
+        echo '{"schema":"dojo.runner.v1","ok":true,"result":{"socket":"\(dir.path)/test"}}'
+        """)
+        let home = program.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let arguments = ["python3", "-I", "-c", #"""
+        import socket, sys, json, signal
+        signal.alarm(12)
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(sys.argv[1])
+        server.listen()
+        print('ready', flush=True)
+        def exchange(*steps):
+            with server.accept()[0] as s, s.makefile('rb') as f:
+                for op, value in steps:
+                    m = json.loads(f.readline())
+                    assert m['op'] == op
+                    error = dict(message=value) if isinstance(value, str) else None
+                    answer = dict(schema=m['schema'], id=m['id'], ok=not error,
+                                  result=None if error else value, error=error)
+                    s.sendall((json.dumps(answer)+'\n').encode())
+        catalogue = [('status', {}), ('model.choices', dict(models=[], profiles=[], errors=[]))]
+        exchange(*catalogue)
+        exchange(('desktop.hello', {}), ('status', 'controller refused the request'))
+        exchange(*catalogue)
+        """#, dir.appendingPathComponent("test").path]
+        let mock = try TestProgram.start("/usr/bin/env", arguments, environment: ["PATH": "/usr/bin:/bin"])
+        defer { mock.stop() }
+        try #require(mock.output.availableData == Data("ready\n".utf8))
+        let roles = RunnerRoles(program: program, home: home.path)
+        defer { roles.quit() }
+        func ensures() throws -> String { try String(contentsOf: dir.appendingPathComponent("calls"), encoding: .utf8) }
+        guard case .success = await roles.listLocal() else { Issue.record("Initial list failed"); return }
+        let refusal = await roles.listLocal()
+        #expect(refusal == .failure("controller refused the request"))
+        #expect(try ensures() == "ensure\n")
+        guard case .failure = await roles.listLocal(runningSocket: dir.appendingPathComponent("gone").path) else {
+            Issue.record("A passive look started a controller")
+            return
+        }
+        #expect(try ensures() == "ensure\n")
+        guard case .success = await roles.listLocal() else { Issue.record("List after shutdown failed"); return }
+        #expect(try ensures() == "ensure\nensure\n")
+        _ = mock.output.readDataToEndOfFile()
+        mock.outputEnded()
+        #expect(mock.exitCode(timeout: .now() + 5) == 0)
+    }
+
     @Test func theWindowOwnsOneConnectionAndWaitsForTheLoadedModel() async {
         // The socket stand-in has a deadline. An unrelated test can keep the
         // main actor busy longer than the entire lifetime of this server.
