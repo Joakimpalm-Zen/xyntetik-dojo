@@ -16,6 +16,8 @@ def main():
     for name in list(env):
         if name.startswith(("DOJO_", "DESHI_", "XDG_")):
             del env[name]
+    # Apple's Python caches imported modules under HOME. Keep the empty-home check strict.
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     with tempfile.TemporaryDirectory(prefix="deshi-test-home-") as home:
         env["HOME"] = home
         result = subprocess.run(["cargo", "test", "--locked", *sys.argv[1:]], env=env)
