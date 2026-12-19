@@ -941,6 +941,11 @@ final class LinuxModel {
             guard let self, let pane else { return }
             self.setRead(pane.paneName, of: other, allowed: allowed)
         }
+        pane.review = { [weak self, weak pane] in
+            guard let self, let pane, let item = self.items.first(where: { $0.pane === pane }),
+                  let review = self.bus.deshiReview(item.name, issue: item.issue, target: item.runnerTarget) else { return nil }
+            return (self.bus, review, item.directory)
+        }
         if let issue { pane.link(issue.id) { [weak self] in self?.revealIssue(issue) } }
         pane.onReopen = { [weak self, weak pane] in
             guard let self, let pane, let item = self.items.first(where: { $0.pane === pane }) else { return }

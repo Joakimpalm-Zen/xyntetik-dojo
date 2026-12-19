@@ -33,8 +33,11 @@ final class LinuxPane: PaneIO {
     /// The menu's choices: this pane is the coordinator or no pane is; this worker may read another or not.
     var onCoordinator: ((Bool) -> Void)?
     var onSetRead: ((String, Bool) -> Void)?
-    /// A Runner strip's Reopen.
+    /// A local Deshi pane and the workspace it was opened in.
+    var review: (() -> (Bus, DeshiReview, String)?)?
+    private var reading: Task<Void, Never>?
     private var onIssue: (() -> Void)?
+    /// A Runner strip's Reopen.
     var onReopen: (() -> Void)?
     /// The program in the pane put text on the clipboard (OSC 52).
     var onClipboard: ((String) -> Void)?
@@ -109,6 +112,10 @@ final class LinuxPane: PaneIO {
             let name = String(cString: other)
             MainActor.assumeIsolated { LinuxPane.from(ctx).onSetRead?(name, allowed != 0) }
         }
+        callbacks.activity = { ctx, diffs in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).activity(diffs) }
+        }
         callbacks.issue = { ctx in
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxPane.from(ctx).onIssue?() }
@@ -129,9 +136,30 @@ final class LinuxPane: PaneIO {
     /// Out of the window, and its process ended.
     func remove() {
         onExit = nil
+        reading?.cancel()
         process.terminate()
         if let ui { dojo_pane_remove(ui) }
         ui = nil
+    }
+
+    private func activity(_ diffs: Int32) {
+        reading?.cancel()
+        reading = nil
+        guard diffs >= 0, let ui else { return }
+        guard let (bus, review, directory) = review?() else {
+            dojo_pane_activity(ui, "", "Activity unavailable.", 0)
+            return
+        }
+        guard review.hasSession else {
+            dojo_pane_activity(ui, review.summary, "No saved session yet.", 0)
+            return
+        }
+        dojo_pane_activity(ui, review.summary, "Reading saved changes…", 1)
+        reading = Task { [weak self] in
+            let result = await bus.changes(for: review, directory: directory, diff: diffs == 1)
+            guard !Task.isCancelled, let ui = self?.ui else { return }
+            dojo_pane_activity(ui, review.summary, result.text, 1)
+        }
     }
 
     func link(_ id: String, action: @escaping () -> Void) {

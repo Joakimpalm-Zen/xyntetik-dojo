@@ -740,6 +740,68 @@ final class RenameForm: ObservableObject {
     @Published var error = ""
 }
 
+private final class ActivityForm: ObservableObject {
+    @Published var open = false
+    @Published var diffs = false
+    @Published var summary = ""
+    @Published var changes = ""
+    @Published var hasSession = false
+    @Published var refresh = 0
+}
+
+private struct DeshiActivityButton: View {
+    @StateObject private var form = ActivityForm()
+    let bus: Bus
+    let item: AppModel.Item
+
+    var body: some View {
+        Button("Activity") { form.open = true }
+            .buttonStyle(.borderless)
+            .help("Review this Deshi session and its saved file changes")
+            .popover(isPresented: $form.open) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(verbatim: form.summary).lineLimit(9)
+                    HStack {
+                        Text("Saved file changes").bold()
+                        Spacer()
+                        Toggle("Show diffs", isOn: $form.diffs).disabled(!form.hasSession)
+                        Button("Refresh") { form.refresh += 1 }
+                    }
+                    ScrollView {
+                        Text(verbatim: form.changes)
+                            .font(.system(.callout, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: 220)
+                }
+                .lineLimit(nil)
+                .padding()
+                .frame(width: 500)
+                .onChange(of: form.diffs) { _, _ in form.refresh += 1 }
+                .task(id: form.refresh) {
+                    guard let review = bus.deshiReview(item.name, issue: item.issue, target: item.runnerTarget) else {
+                        form.summary = ""
+                        form.changes = "Activity unavailable."
+                        form.hasSession = false
+                        return
+                    }
+                    form.summary = review.summary
+                    form.hasSession = review.hasSession
+                    guard review.hasSession else { form.changes = "No saved session yet."; return }
+                    form.changes = "Reading saved changes…"
+                    let result = await bus.changes(for: review, directory: item.directory, diff: form.diffs)
+                    if !Task.isCancelled { form.changes = result.text }
+                }
+                .onDisappear {
+                    form.diffs = false
+                    form.changes = ""
+                    form.summary = ""
+                    form.hasSession = false
+                }
+            }
+    }
+}
+
 struct PaneCell: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var rename = RenameForm()
@@ -847,6 +909,9 @@ struct PaneCell: View {
                     Text(note).font(.caption).foregroundStyle(Color(Theme.coralInk))
                 }
                 if model.finishedUnseen(item) { UnseenMark() }
+                if item.kind == .deshi, info?.host.isEmpty == true {
+                    DeshiActivityButton(bus: model.bus, item: item)
+                }
                 Text(model.finishedUnseen(item) ? "finished" : info?.state.rawValue ?? "").font(.caption).foregroundStyle(Color(PaneCell.tone(info?.state)))
                     .fixedSize()
                 Button { model.close(item.name) } label: { Image(systemName: "xmark") }
