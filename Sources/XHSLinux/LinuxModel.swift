@@ -1185,6 +1185,9 @@ final class LinuxModel {
 
     /// Quitting, and the end of a smoke. The list stays: this is what the next launch offers to reopen.
     private func closeAll() {
+        // The driven check reads widget positions. Stop before GTK destroys those widgets.
+        drivenTimer?.cancel()
+        drivenTimer = nil
         runnerRoles.quit()
         // The plan remembers the last look, and what the owner changed in the last seconds still goes out.
         plan?.leave()
