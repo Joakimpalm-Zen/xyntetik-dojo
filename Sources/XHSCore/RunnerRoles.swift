@@ -50,10 +50,21 @@ public final class RunnerRoles {
         }
     }
     public enum Choice: Equatable, Sendable {
+        /// No controller beside the app: the pane looks for a Runner as before the controller.
         case legacy
+        /// The controller is there and no role is set up yet. Nothing on this computer is used by itself: the
+        /// owner sets up Primary in the Runner tab. Runner panes on SSH hosts still serve such a pane.
+        case unset
         case selected(Target)
         case blocked(String)
     }
+
+    /// What to do when no model is set up for Primary: the same words in a pane and in the Runner tab.
+    nonisolated public static let setupSteps = "No model is set up for Primary yet. In the Runner tab, choose Start Primary: "
+        + "it restores the model that the previous local picker used when Runner has it cached. "
+        + "Otherwise choose Manage, then List cached models or New profile, and Use for Primary."
+    /// The same in a pane, which has to be opened again afterwards.
+    nonisolated public static let paneSetupSteps = setupSteps + " Then open this pane again."
 
     private let program: URL?
     private let record: URL?
@@ -611,7 +622,7 @@ public final class RunnerRoles {
             guard let local = previousFile?.deletingLastPathComponent().appendingPathComponent("local"),
                   let program, RunnerControl.helper(beside: program) != nil else { return .legacy }
             if lstat(local.path, &info) != 0 {
-                return errno == ENOENT ? .legacy : .blocked("Cannot read the local override.")
+                return errno == ENOENT ? .unset : .blocked("Cannot read the local override.")
             }
         } else if info.st_mode & S_IFMT != S_IFREG || info.st_uid != getuid() || info.st_nlink != 1 {
             return .blocked("Check the local Runner roles file.")
@@ -663,10 +674,61 @@ public final class RunnerRoles {
             }
             return .blocked(active() ? "Runner took too long to start." : "Launch cancelled.")
         } catch Failure.refused(let message) {
-            return .blocked(RunnerControl.shown(message))
+            return .blocked(message == Self.setupSteps ? Self.paneSetupSteps : RunnerControl.shown(message))
         } catch {
             if wire === connection { connection = nil }
             return .blocked("Cannot reach the configured Runner role. Check the Runner tab.")
+        }
+    }
+
+    /// The Runner tab's Start Primary, one explicit click and the only start of a Runner on this computer that
+    /// the window offers outside Manage. With no role set up, the previous picker's model is restored first, as
+    /// the first Manage does. With still no Primary, it says how to set one up, above the Manage controls.
+    func startPrimary() async -> [Group] {
+        history = nil
+        proposed = nil
+        guard let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
+            return [Group("The local controller is unavailable.")]
+        }
+        var wire: RunnerConnection?
+        var receipt: [Group] = []
+        statusWatchEndedPath = nil
+        defer { syncStatusWatch() }
+        do {
+            let client = try await channel(using: helper)
+            wire = client
+            if let record, let previousFile, !FileManager.default.fileExists(atPath: record.path),
+               FileManager.default.fileExists(atPath: previousFile.path) {
+                checkedPrevious = true
+                do {
+                    receipt = try await client.ask("profile.import", [:]).previousRows()
+                } catch Failure.refused(let why) {
+                    receipt = [Group("Previous model unavailable · " + RunnerControl.shown(why))]
+                }
+            }
+            let status = try await client.ask("status", [:])
+            let primary = status.roles?.roles?.primary
+            let local = status.local_override
+            let ready = local?.takesPrimary == true ? local?.state == "active" : (primary?.profile_id ?? primary?.endpoint_id) != nil
+            guard ready, let revision = status.roles?.revision else {
+                let list = try await client.ask("profile.list", [:])
+                let why = local?.takesPrimary == true ? [] : [Group(Self.setupSteps)]
+                return receipt + why + Self.controls(status, profiles: list.profiles ?? [])
+            }
+            let started = try await client.ask("role.resolve", ["role": "primary"], revision: revision)
+            if let id = started.wait, !id.isEmpty {
+                receipt.append(Group("Starting Primary. Operation " + RunnerControl.shown(id) + " requested. Check progress below."))
+            } else {
+                receipt.append(Group("Primary is serving" + (started.url.map { " at " + RunnerControl.shown($0) } ?? "") + "."))
+            }
+            let after = try await client.ask("status", [:])
+            let list = try await client.ask("profile.list", [:])
+            return receipt + Self.controls(after, profiles: list.profiles ?? []) + reconnectRows()
+        } catch Failure.refused(let why) {
+            return receipt + [Group(RunnerControl.shown(why))]
+        } catch {
+            if wire === connection { connection = nil }
+            return [Group("Cannot confirm controller status. Refresh before trying again.")]
         }
     }
 
@@ -796,7 +858,7 @@ public final class RunnerRoles {
             return [Group("The pane changed. Review it again.")]
         }
         switch choice {
-        case .legacy: return [Group("No local role is configured. The pane stays on its server.")]
+        case .legacy, .unset: return [Group("No local role is configured. The pane stays on its server.")]
         case .blocked(let why): return [Group(why)]
         case .selected(let next):
             if next.tools == "none" { return [Group("This model does not support tools. The pane stays on its server.")] }
@@ -983,6 +1045,13 @@ private enum Failure: Error {
     case refused(String)
 }
 
+extension RunnerRoles {
+    /// The Versions rows for a `version.list` answer, for a test.
+    nonisolated static func versionRows(_ answer: Data) throws -> [Group] {
+        try JSONDecoder().decode(Reply.Result.self, from: answer).versionRows()
+    }
+}
+
 private struct Reply: Decodable {
     struct Problem: Decodable {
         let message: String
@@ -1095,6 +1164,9 @@ private struct Reply: Decodable {
 
         let versions: [Installed]?
         let offers: [Offer]?
+        /// The Runner that Dojo's earlier Runner pane kept, where a start would take it.
+        struct Earlier: Decodable { let path: String; let version: String?; let usable: Bool }
+        let earlier: Earlier?
         let version, selected, next_start: String?
         let installed, built_in_digest: Bool?
         let size_bytes: UInt64?
@@ -1117,13 +1189,19 @@ private struct Reply: Decodable {
             var rows = [RunnerRoles.Group("Selected " + show(selected ?? "newest") + " for future starts.",
                 [.init("Use newest", "version.select", ["version": "newest"]),
                  .init("Use PATH", "version.select", ["version": "path"])])]
-            if let next_start { rows.append(.init("Next start · " + show(next_start))) }
+            if let next_start {
+                rows.append(.init("Next start · " + show(next_start)))
+            } else if let earlier, earlier.usable, let v = earlier.version {
+                // The controller copies the earlier Runner in first: the one answer the CLI gives too.
+                rows.append(.init("Next start · the earlier Runner " + show(v) + " at " + show(earlier.path)
+                                  + ", copied into the versions first, by its built-in digest"))
+            }
             if let error { rows.append(.init(show(error.message))) }
             for item in versions {
                 let v = show(item.version)
-                let checks = item.binary_checks.contains("release_sums")
-                    ? (item.binary_checks.contains("built_in_digest") ? "release checksum and built-in digest" : "release checksum only")
-                    : "no verification record"
+                let sums = item.binary_checks.contains("release_sums"), pinned = item.binary_checks.contains("built_in_digest")
+                let checks = sums ? (pinned ? "release checksum and built-in digest" : "release checksum only")
+                    : pinned ? "built-in digest only" : "no verification record"
                 rows.append(.init("Installed " + v + " · " + checks,
                     [.init("Use " + v, "version.select", ["version": item.version])]))
             }
@@ -1228,7 +1306,8 @@ private struct Reply: Decodable {
 
     func checked() throws -> Result {
         guard schema == RunnerControl.schema else { throw Failure.invalid }
-        if !ok, let message = error?.message { throw Failure.refused(message) }
+        // A role that is not set gets the steps that set it up, wherever it was asked for.
+        if !ok, let message = error?.message { throw Failure.refused(error?.code == "role_not_set" ? RunnerRoles.setupSteps : message) }
         guard ok, let result else { throw Failure.invalid }
         return result
     }

@@ -20,20 +20,8 @@ typedef struct {
     // Hosts and start folders used before, latest first.
     char *recent_hosts;
     char *recent_folders;
-    // The Local model card: one line on Runner and whether it is a warning, the button's words and
-    // whether it can be pressed.
-    char *runner_status;
-    int runner_warns;
-    char *runner_button;
-    int runner_enabled;
-    // The models found to fit, a line each: what to serve, a tab, what the list shows. Then the one
-    // chosen (as what to serve) and a line about it.
-    char *fits;
-    char *chosen;
-    char *fit_note;
-    // Context choices (value, tab, label, one per line) and the label shown on the Context button.
-    char *contexts;
-    char *context_label;
+    // For Pi and Deshi: one line on which Runner the pane will use. Empty for the other agents.
+    char *runner_line;
 } DojoPickerInfo;
 
 typedef struct {
@@ -57,10 +45,6 @@ typedef struct {
     // The picker asks what to show. `opening` is 1 as it opens: the time to ask Runner what it serves, and
     // to call dojo_app_refresh_picker once that is known.
     void (*picker)(void *ctx, const char *kind, const char *host, int opening, DojoPickerInfo *info);
-    // The Local model card's list: select this model (or "local" for the local override).
-    void (*choose_model)(void *ctx, const char *spelling);
-    // The Local model card's Context list: select this context length (empty means Auto).
-    void (*choose_context)(void *ctx, const char *context);
     // The text size keys: 1 bigger, -1 smaller, 0 the default size.
     void (*zoom)(void *ctx, int step);
     // The plan's tab came to show: the time to give the plan the keys.
@@ -134,8 +118,9 @@ void dojo_app_quit(DojoApp *app);
 // below are: this header names no GTK type, and the plan's package reaches GTK by a way of its own.
 void *dojo_app_window(DojoApp *app);
 // The plan: Bocka's part of the window, on a tab of its own before All. `bar` is its controls and
-// `content` everything else, two GtkWidgets made by Bocka's package; they are the window's from here on.
-void dojo_app_set_plan(DojoApp *app, void *bar, void *content);
+// `content` everything else, two GtkWidgets made by Bocka's package, and `mark` Bocka's mark for the tab (or
+// NULL); they are the window's from here on.
+void dojo_app_set_plan(DojoApp *app, void *bar, void *content, void *mark);
 // Shows the plan's tab, and whether it is the one that shows.
 void dojo_app_show_plan(DojoApp *app);
 int dojo_app_shows_plan(DojoApp *app);

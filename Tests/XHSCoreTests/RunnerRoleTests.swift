@@ -736,4 +736,24 @@ import Testing
         next.context = nil
         #expect(next.contextWarning(for: .pi) == nil)
     }
+
+    @Test func theVersionsSayOneThingAboutTheEarlierRunner() throws {
+        func rows(_ json: String) throws -> [String] { try RunnerRoles.versionRows(Data(json.utf8)).map(\.title) }
+        // Only the earlier Runner: the next start copies it in, and nothing says that none is installed.
+        let earlier = #"{"path":"/home/me/.dojo/runner/runner","version":"1.26.0","usable":true,"reason":null}"#
+        let copied = try rows(#"{"versions":[],"offers":[],"selected":null,"next_start":null,"error":null,"earlier":"# + earlier + "}")
+        #expect(copied.contains("Next start · the earlier Runner 1.26.0 at /home/me/.dojo/runner/runner, copied into the versions first, by its built-in digest"))
+        #expect(!copied.contains { $0.contains("no Runner is installed") })
+        // Then it is installed by that digest alone, which is a verification record of its own.
+        let installed = try rows(#"{"versions":[{"version":"1.26.0","binary_checks":["built_in_digest"]}],"offers":[],"#
+                                 + #""next_start":"/home/me/.dojo/runner-control/versions/1.26.0/runner","earlier":null}"#)
+        #expect(installed.contains("Installed 1.26.0 · built-in digest only"))
+        #expect(installed.filter { $0.hasPrefix("Next start") } == ["Next start · /home/me/.dojo/runner-control/versions/1.26.0/runner"])
+        let none = try rows(#"{"versions":[{"version":"1.25.0","binary_checks":[]}],"offers":[]}"#)
+        #expect(none.contains("Installed 1.25.0 · no verification record"))
+        // Refused: one row says what is missing and why.
+        let refused = try rows(#"{"versions":[],"offers":[],"error":{"message":"no Runner is installed. It is a link"},"#
+                               + #""earlier":{"path":"/x","version":null,"usable":false}}"#)
+        #expect(refused.filter { $0.contains("Next start") || $0.contains("no Runner") } == ["no Runner is installed. It is a link"])
+    }
 }

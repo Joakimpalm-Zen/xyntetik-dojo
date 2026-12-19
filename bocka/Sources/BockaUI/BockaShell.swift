@@ -43,6 +43,13 @@ public struct BockaPlanView: View {
 /// `BockaDelegate`). None of that is right in an app that is not Bocka's, so a host uses these instead,
 /// with a model made by `AppModel(plan:select:)`.
 public enum BockaHost {
+    /// Bocka's mark, for the host's tab of the plan: the same drawing as Bocka's own window.
+    public struct Mark: View {
+        public init() {}
+
+        public var body: some View { BockaMark() }
+    }
+
     /// The plan's content, in Bocka's own type and colours, and nothing outside its own frame: the
     /// app's appearance, its windows and their title bars stay as the app has them. Its controls (the
     /// sidebar's switch, the search field, the new-item button) are a bar of its own at its top, and

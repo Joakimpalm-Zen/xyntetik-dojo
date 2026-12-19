@@ -53,6 +53,8 @@ import Testing
         let root: URL
         let localHome: URL
         let remoteHome: URL
+        // The simulated host may have no dojo even when the test machine has one in /usr/bin.
+        let systemBin: URL
         let sshStandIn: URL
         /// A login shell that reads no profile: sh, whatever it is started with.
         let plainLogin: URL
@@ -64,10 +66,19 @@ import Testing
             root = fixtureDirectory.appendingPathComponent("dojo-host-\(UUID().uuidString)")
             localHome = root.appendingPathComponent("local")
             remoteHome = root.appendingPathComponent("remote")
+            systemBin = root.appendingPathComponent("system-bin")
             sshStandIn = root.appendingPathComponent("ssh-stand-in")
             plainLogin = root.appendingPathComponent("login-plain")
             seen = root.appendingPathComponent("seen")
             try fm.createDirectory(at: localHome, withIntermediateDirectories: true)
+            try fm.createDirectory(at: systemBin, withIntermediateDirectories: true)
+            for tool in ["sh", "env", "id", "sleep", "run-parts"] {
+                if let path = ["/bin/", "/usr/bin/"].map({ $0 + tool }).first(where: fm.isExecutableFile(atPath:)) {
+                    try fm.createSymbolicLink(atPath: systemBin.appendingPathComponent(tool).path, withDestinationPath: path)
+                }
+            }
+            // The check asks only whether Python exists.
+            try script(systemBin.appendingPathComponent("python3"), "exit 0")
             for name in Host.folderNames {
                 try fm.createDirectory(at: remoteHome.appendingPathComponent(name), withIntermediateDirectories: true)
             }
@@ -128,13 +139,13 @@ import Testing
 
         /// Runs the command as the app does: `local` reads it as a login shell, the stand-in ssh hands the
         /// remote command to `remote`, the host's login shell. Nil when the stand-in harness never started.
-        func run(_ command: String, local: String, remote: String, remotePath: String = "/usr/bin:/bin",
+        func run(_ command: String, local: String, remote: String, remotePath: String? = nil,
                  extra: [String: String] = [:]) throws -> Seen? {
             for part in ["folder", "argv", "env"] { try? fm.removeItem(atPath: seen.path + "." + part) }
             guard command.hasPrefix("exec ssh ") else { return nil }
             var environment = ["HOME": localHome.path, "PATH": "/usr/bin:/bin", "SHELL": local, "LANG": "en_US.UTF-8",
                                "DOJO_TEST_REMOTE_HOME": remoteHome.path, "DOJO_TEST_REMOTE_SHELL": remote,
-                               "DOJO_TEST_REMOTE_PATH": remotePath, "DOJO_TEST_SEEN": seen.path]
+                               "DOJO_TEST_REMOTE_PATH": remotePath ?? systemBin.path, "DOJO_TEST_SEEN": seen.path]
             for (key, value) in extra { environment[key] = value }
             let errors = root.appendingPathComponent("errors-\(UUID().uuidString)")
             fm.createFile(atPath: errors.path, contents: nil)

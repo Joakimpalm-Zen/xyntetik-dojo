@@ -397,3 +397,224 @@ fn a_file_that_is_named_twice_with_two_digests_is_refused() {
     assert_eq!(install(&s, "1.25.1").phase, Phase::Done);
     s.shutdown(true).unwrap();
 }
+
+/// Where Dojo's earlier Runner pane kept its Runner (`tools/runner-start.sh`): `~/.dojo/runner/runner`.
+fn earlier(h: &Home) -> std::path::PathBuf {
+    h.paths.local_folder().join("runner")
+}
+
+/// The earlier Runner, as the start script left it: open to its group, as the usual umask leaves a file.
+fn put_earlier(h: &Home, bytes: &[u8]) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let at = earlier(h);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(&at, bytes).unwrap();
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o775)).unwrap();
+    h.made(&at);
+    at
+}
+
+/// A Runner that leaves a word in `marker` each time it is run at all.
+fn marking(version: &str, marker: &Path) -> Vec<u8> {
+    let mut b = format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()).into_bytes();
+    b.extend(program(version));
+    b
+}
+
+fn pinned(h: &mut Home, version: &str, bytes: &[u8]) {
+    h.source.digests.insert(version.into(), BTreeMap::from([(asset().into(), sha(bytes))]));
+}
+
+#[test]
+fn the_earlier_runner_is_copied_in_when_this_program_knows_its_bytes() {
+    use Check::*;
+    let (mut h, _m) = empty();
+    let bytes = program("1.25.1");
+    let at = put_earlier(&h, &bytes);
+    pinned(&mut h, "1.25.1", &bytes);
+    h.profile("a", json!({}), json!({}));
+    let s = h.supervisor();
+    let listed = s.versions();
+    assert_eq!(listed["earlier"]["version"], json!("1.25.1"), "{listed}");
+    assert_eq!(listed["earlier"]["usable"], json!(true));
+    assert!(left(&h).is_empty(), "a look copies nothing");
+
+    let i = serving(&s, "a");
+    assert!(i.binary.unwrap().ends_with("versions/1.25.1/runner"));
+    assert_eq!(i.binary_checks, [BuiltInDigest]);
+    assert_eq!(left(&h), ["1.25.1"]);
+    // The copy is private, and what was there is left as it was.
+    use std::os::unix::fs::PermissionsExt;
+    let copy = h.paths.versions().join("1.25.1/runner");
+    assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o077, 0);
+    assert_eq!((std::fs::read(&at).unwrap(), std::fs::metadata(&at).unwrap().permissions().mode() & 0o777), (bytes, 0o775));
+    assert_eq!(s.versions()["next_start"], json!(copy.canonicalize().unwrap()));
+    s.shutdown(true).unwrap();
+}
+
+#[test]
+fn an_earlier_runner_that_this_program_does_not_know_is_never_run() {
+    let (h, _m) = empty();
+    let marker = h.dir.path().join("ran");
+    put_earlier(&h, &marking("1.25.1", &marker));
+    h.profile("a", json!({}), json!({}));
+    let s = h.supervisor();
+    let e = done(&s, &s.start("a", Some("a"), None, StartedBy::Cli).unwrap()).error.unwrap();
+    assert_eq!(e.code, Code::NoBinary);
+    assert!(e.message.contains("no Runner is installed") && e.message.contains("digest"), "{e}");
+    assert_eq!(s.versions()["earlier"]["usable"], json!(false));
+    assert!(left(&h).is_empty(), "{:?}", left(&h));
+    assert!(!marker.exists(), "it was run");
+    s.shutdown(true).unwrap();
+}
+
+#[test]
+fn a_link_or_a_strangers_file_at_the_earlier_place_is_not_taken() {
+    let (mut h, _m) = empty();
+    let bytes = program("1.25.1");
+    pinned(&mut h, "1.25.1", &bytes);
+    let real = h.dir.path().join("elsewhere");
+    std::fs::write(&real, &bytes).unwrap();
+    h.made(&real);
+    let at = earlier(&h);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real, &at).unwrap();
+    h.made(&at);
+    h.profile("a", json!({}), json!({}));
+    let s = h.supervisor();
+    let e = done(&s, &s.start("a", Some("a"), None, StartedBy::Cli).unwrap()).error.unwrap();
+    assert!(e.code == Code::NoBinary && e.message.contains("link"), "{e}");
+    assert!(left(&h).is_empty());
+    s.shutdown(true).unwrap();
+}
+
+#[test]
+fn a_chosen_or_installed_runner_comes_before_the_earlier_one() {
+    let (mut h, m) = empty();
+    let marker = h.dir.path().join("ran");
+    let bytes = marking("1.25.2", &marker);
+    put_earlier(&h, &bytes);
+    pinned(&mut h, "1.25.2", &bytes);
+    h.profile("a", json!({}), json!({}));
+    // The PATH, chosen and empty, stays the choice.
+    std::fs::write(h.paths.selected(), "path").unwrap();
+    h.made(&h.paths.selected());
+    let s = h.supervisor();
+    let e = done(&s, &s.start("a", Some("a"), None, StartedBy::Cli).unwrap()).error.unwrap();
+    assert!(e.code == Code::NoBinary && e.message.contains("PATH"), "{e}");
+    assert!(left(&h).is_empty() && !marker.exists());
+    s.version_select("newest").unwrap();
+    // An installed version is used as it is.
+    release(&m, "1.25.1", &program("1.25.1"));
+    install(&s, "1.25.1");
+    assert!(serving(&s, "a").binary.unwrap().ends_with("versions/1.25.1/runner"));
+    assert_eq!(left(&h), ["1.25.1"]);
+    assert!(!marker.exists());
+    s.shutdown(true).unwrap();
+}
+
+#[test]
+fn the_earlier_runner_and_the_remembered_model_come_back_before_any_start() {
+    let (mut h, _m) = empty();
+    let name = "model-Q8_0.gguf";
+    let model = h.dir.path().join(name);
+    std::fs::write(&model, "model").unwrap();
+    h.made(&model);
+    let cached = json!({"schema_version": "xyntetik.runner.cached.v1", "models": [{"repo": "org/base", "path": model,
+        "complete": true, "auxiliary": false, "files": [{"path": model, "relative_path": name}]}], "errors": []});
+    // The picker's Runner, which knows its cache, and the picker's choice beside it.
+    let bytes = format!(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'runner 1.25.1'; exit; fi\nif [ \"$1\" = cached ]; then echo '{cached}'; exit; fi\nexec '{}' \"$@\"\n",
+        fake_runner().display()
+    );
+    put_earlier(&h, bytes.as_bytes());
+    pinned(&mut h, "1.25.1", bytes.as_bytes());
+    for (file, text) in [("model", "org/base:Q8_0\n"), ("context", "32768\n")] {
+        let at = h.paths.local_folder().join(file);
+        std::fs::write(&at, text).unwrap();
+        h.made(&at);
+    }
+    let s = h.supervisor();
+    let got = s.import_previous().unwrap();
+    assert_eq!(got["imported"], json!(true), "{got}");
+    assert_eq!(left(&h), ["1.25.1"]);
+    let roles = s.status().unwrap();
+    assert_eq!(serde_json::to_value(&roles).unwrap()["roles"]["roles"]["primary"]["profile_id"], json!("previous"));
+    assert_eq!(std::fs::read_to_string(h.paths.local_folder().join("model")).unwrap(), "org/base:Q8_0\n", "the old files stay");
+    s.shutdown(true).unwrap();
+}
+
+#[test]
+fn the_version_list_tells_one_story_about_the_earlier_runner() {
+    let (mut h, m) = empty();
+    let bytes = program("1.25.1");
+    put_earlier(&h, &bytes);
+    pinned(&mut h, "1.25.1", &bytes);
+    let s = h.supervisor();
+    // Only the earlier one: the next start copies it in, and nothing is wrong.
+    let v = s.versions();
+    assert_eq!((&v["next_start"], &v["error"], &v["earlier"]["usable"]), (&json!(null), &json!(null), &json!(true)), "{v}");
+    // A choice comes first, and then the earlier one is no part of the answer.
+    s.version_select("path").unwrap();
+    let v = s.versions();
+    assert!(v["error"]["message"].as_str().unwrap().contains("PATH") && v["earlier"].is_null(), "{v}");
+    s.version_select("newest").unwrap();
+    // So does an installed version.
+    release(&m, "1.25.2", &program("1.25.2"));
+    install(&s, "1.25.2");
+    let v = s.versions();
+    assert!(v["next_start"].as_str().unwrap().ends_with("1.25.2/runner") && v["earlier"].is_null() && v["error"].is_null(), "{v}");
+    s.shutdown(true).unwrap();
+
+    // One that is not known: the refusal says both what is missing and why the earlier one is not used.
+    let (h, _m) = empty();
+    put_earlier(&h, &program("1.25.1"));
+    let s = h.supervisor();
+    let v = s.versions();
+    let said = v["error"]["message"].as_str().unwrap();
+    assert!(said.contains("no Runner is installed") && said.contains("digest") && v["next_start"].is_null(), "{v}");
+    assert_eq!(v["earlier"]["usable"], json!(false));
+    s.shutdown(true).unwrap();
+}
+
+#[test]
+fn the_earlier_runner_is_not_read_through_a_linked_folder() {
+    let (mut h, _m) = empty();
+    let bytes = program("1.25.1");
+    pinned(&mut h, "1.25.1", &bytes);
+    let real = h.dir.path().join("elsewhere");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("runner"), &bytes).unwrap();
+    h.made(&real.join("runner"));
+    let folder = h.paths.local_folder();
+    std::os::unix::fs::symlink(&real, &folder).unwrap();
+    h.made(&folder);
+    h.profile("a", json!({}), json!({}));
+    let s = h.supervisor();
+    let v = s.versions();
+    assert!(v["earlier"]["reason"].as_str().unwrap().contains("link"), "{v}");
+    let e = done(&s, &s.start("a", Some("a"), None, StartedBy::Cli).unwrap()).error.unwrap();
+    assert!(e.code == Code::NoBinary && e.message.contains("link"), "{e}");
+    assert!(left(&h).is_empty());
+    s.shutdown(true).unwrap();
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_to_itself_is_seen_at_the_next_look() {
+    let (mut h, _m) = empty();
+    let bytes = program("1.25.1");
+    put_earlier(&h, &bytes);
+    pinned(&mut h, "1.25.1", &bytes);
+    let s = h.supervisor();
+    assert_eq!(s.versions()["earlier"]["usable"], json!(true));
+    // The same folder, the same file and its inode, now behind a link in the folder's place.
+    let folder = h.paths.local_folder();
+    let moved = h.dir.path().join("moved");
+    std::fs::rename(&folder, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &folder).unwrap();
+    h.made(&moved.join("runner"));
+    let v = s.versions();
+    assert_eq!(v["earlier"]["usable"], json!(false), "{v}");
+    assert!(v["earlier"]["reason"].as_str().unwrap().contains("link"), "{v}");
+    s.shutdown(true).unwrap();
+}

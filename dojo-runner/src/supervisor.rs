@@ -195,6 +195,10 @@ pub struct Supervisor {
     /// The local override as it was last read, for status and the watch.
     local_seen: crate::local::Cache,
     events: Events,
+    /// Held while the earlier Runner is copied in: one copy at a time.
+    adopting: Mutex<()>,
+    /// The earlier Runner as it was last read, and what the file looked like then.
+    earlier_seen: Mutex<Option<(String, Option<releases::Earlier>)>>,
     info: SupervisorInfo,
     /// Stands in front of every id, so that none comes back after this process is gone.
     epoch: String,
@@ -1023,6 +1027,8 @@ impl Supervisor {
             outside,
             env: OnceLock::new(),
             local_seen: Default::default(),
+            adopting: Mutex::new(()),
+            earlier_seen: Mutex::new(None),
             info: SupervisorInfo {
                 version: env!("CARGO_PKG_VERSION").into(),
                 pid: std::process::id(),
@@ -2439,7 +2445,7 @@ impl Supervisor {
         }
         process::cpu_runs_runner()?;
         let env = self.env();
-        let binary = setup::select_binary(&self.paths, env.get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str()))?;
+        let binary = self.start_binary(env)?;
         let checks = releases::checks_of(&self.paths, &binary);
         let version = setup::check_version(&binary, min_runner.as_deref(), env, self.limits.version_timeout)?;
         // An automatic context, and the fields Runner would do without in silence, are asked of this binary in this
@@ -4328,12 +4334,14 @@ impl Supervisor {
             }
             _ => return Err(ApiError::new(Code::InvalidRequest, "give profile_id of a saved profile, or profile, a draft of one")),
         };
+        self.take_earlier(self.env());
         crate::fit::options(&self.paths, self.env(), &self.limits, &profile, revision, &|| cancel() || self.is_over())
     }
 
     /// List cached models via the selected Runner without holding the supervisor lock while waiting.
     pub fn inventory_list(&self, digests: bool) -> Result<Value, ApiError> {
         self.lock().open()?;
+        self.take_earlier(self.env());
         crate::fit::inventory(&self.paths, self.env(), &self.limits, digests)
     }
 
@@ -4349,6 +4357,7 @@ impl Supervisor {
             st.instances.iter().filter(|i| i.running()).map(|i| i.p.instance_id.clone()).collect()
         };
         let profile = Profile::load(&self.paths.profiles(), profile_id)?;
+        self.take_earlier(self.env());
         crate::fit::check_profile(&self.paths, self.env(), &self.limits, &profile, running, &|| cancel() || self.is_over())
     }
 
@@ -4361,6 +4370,7 @@ impl Supervisor {
             st.instances.iter().filter(|i| i.running()).map(|i| i.p.instance_id.clone()).collect()
         };
         let over = || cancel() || self.is_over();
+        self.take_earlier(self.env());
         crate::fit::check_model(&self.paths, self.env(), &self.limits, &self.outside.hub, ask, running, &over)
     }
 
@@ -5566,6 +5576,64 @@ impl Supervisor {
         Ok(result)
     }
 
+    /// The earlier Runner, for a look: read only while no version is installed, since only then would a start take
+    /// it, and read again only when the file looks different.
+    fn earlier_seen(&self) -> Option<releases::Earlier> {
+        if !releases::installed(&self.paths).is_empty() {
+            return None;
+        }
+        let stamp = releases::earlier_stamp(&self.paths)?;
+        let mut seen = self.earlier_seen.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((had, earlier)) = seen.as_ref()
+            && *had == stamp
+        {
+            return earlier.clone();
+        }
+        let earlier = releases::look_earlier(&self.outside.runner, &self.paths);
+        *seen = Some((stamp, earlier.clone()));
+        earlier
+    }
+
+    /// Before a start, a fit or a look at the cache asks which Runner it uses: with no version chosen or installed and
+    /// none on the PATH, the earlier Runner is copied in when this program knows its bytes. What was chosen, installed
+    /// or put on the PATH always comes first. Why it was not copied, when there is such a file.
+    fn take_earlier(&self, env: &Env) -> Option<String> {
+        let path = env.get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str());
+        let open = || {
+            std::fs::read_to_string(self.paths.selected()).unwrap_or_default().trim().is_empty()
+                && releases::installed(&self.paths).is_empty()
+                && setup::select_binary(&self.paths, path).is_err()
+        };
+        if !open() {
+            return None;
+        }
+        let _one = self.adopting.lock().unwrap_or_else(|e| e.into_inner());
+        if !open() {
+            return None;
+        }
+        match releases::adopt_earlier(&self.outside.runner, &self.paths, env, &self.limits) {
+            Ok(None) => None,
+            Ok(Some(version)) => {
+                let from = releases::earlier_place(&self.paths);
+                self.events.write("earlier_runner_copied", json!({"version": version, "from": from}));
+                self.changed.notify_all();
+                None
+            }
+            Err(why) => Some(why),
+        }
+    }
+
+    /// The Runner a start uses, after `take_earlier`, with its reason in a refusal.
+    fn start_binary(&self, env: &Env) -> Result<PathBuf, ApiError> {
+        let why = self.take_earlier(env);
+        setup::select_binary(&self.paths, env.get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str())).map_err(|mut e| {
+            if let Some(why) = why {
+                e.message = format!("{}. {why}", e.message);
+            }
+            e
+        })
+    }
+
     fn next_start(&self) -> Result<PathBuf, ApiError> {
         setup::select_binary(&self.paths, self.env().get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str()))
     }
@@ -5577,12 +5645,23 @@ impl Supervisor {
             .map(|(version, binary)| json!({"version": version, "binary": binary, "binary_checks": releases::checks_of(&self.paths, &binary)}))
             .collect();
         let next = self.next_start();
+        // The earlier Runner counts only where a start would take it: nothing chosen, installed or on the PATH.
+        let earlier = (selected.is_empty() && versions.is_empty() && next.is_err()).then(|| self.earlier_seen()).flatten();
+        let error = match (next.as_ref().err(), &earlier) {
+            // That start copies it in, and nothing is wrong yet.
+            (Some(_), Some(e)) if e.usable => None,
+            (Some(no), Some(e)) => {
+                Some(ApiError { message: format!("{}. {}", no.message, e.reason.as_deref().unwrap_or("")), ..no.clone() })
+            }
+            (no, _) => no.cloned(),
+        };
         json!({
             "versions": versions,
             "offers": releases::asset().map(|file| self.outside.runner.offers(file)).unwrap_or_default(),
             "selected": Some(selected).filter(|s| !s.is_empty()),
             "next_start": next.as_ref().ok(),
-            "error": next.as_ref().err(),
+            "error": error,
+            "earlier": earlier,
         })
     }
 

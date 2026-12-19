@@ -89,6 +89,11 @@ public final class BockaPlanPart {
         gtk_widget_grab_focus(part.content)
     }
 
+    /// Bocka's mark, `size` pixels square, for the app's tab of the plan: a new widget each time.
+    public func mark(size: Int32) -> UnsafeMutableRawPointer? {
+        bocka_mark_new(size, 1.0).map { UnsafeMutableRawPointer($0) }
+    }
+
     /// The plan's controls: the sidebar switch, the menu, the search field, the new-item button.
     public var bar: UnsafeMutableRawPointer { UnsafeMutableRawPointer(part.bar) }
 

@@ -522,6 +522,22 @@ public final class RunnerTab {
         }
     }
 
+    /// The tab's Start Primary: one explicit click, through the controller. What it did, or how to set Primary up,
+    /// comes back as the Manage rows.
+    public func startPrimary() {
+        guard !looking, let roles else { return }
+        task?.cancel()
+        stopMonitoring()
+        groups = []
+        set([RunnerControl.Line("Starting Primary through the local supervisor…")], looking: true)
+        task = Task { [weak self] in
+            let groups = await roles.startPrimary()
+            guard let self, !Task.isCancelled else { return }
+            self.groups = groups
+            self.set([], looking: false)
+        }
+    }
+
     /// The window closes: a look that is under way is given up, and the program it asked is ended.
     public func giveUp() {
         stopMonitoring()

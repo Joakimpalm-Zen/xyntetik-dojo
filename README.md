@@ -164,10 +164,10 @@ To test a source build, `make test-all` runs the four components and their inter
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Add a pane
 
 <p align="center">
-  <img src="packaging/readme/picker.png" alt="The picker: Claude, Codex, pi and Antigravity with host, folder and name and an Open button, the Skip permission prompts box with what it does; under them the local model card with Runner's state and a Start Runner button" width="540">
+  <img src="packaging/readme/picker.png" alt="The New terminal sheet: Claude, Codex, pi, Antigravity and Deshi with host, folder and name, the Skip permission prompts box with what it does, and the Open button" width="540">
 </p>
 
-Press plus, pick Claude, Codex, pi, Antigravity or [Deshi](#deshi), and press Open. Fill in a host to run it on another machine, a folder to start in, or a name if `claude-1` is not it. A pane keeps its harness's own permission prompts unless you tick **Skip permission prompts**, and the picker remembers that per agent. With no roles configured, use the Runner card below to start a local model for Pi and Deshi.
+Press plus, pick Claude, Codex, pi, Antigravity or [Deshi](#deshi), and press Open. Fill in a host to run it on another machine, a folder to start in, or a name if `claude-1` is not it. A pane keeps its harness's own permission prompts unless you tick **Skip permission prompts**, and the picker remembers that per agent. For Pi and Deshi the sheet says which Runner the pane will use: set it up and start it in the [Runner tab](#local-runner-controller).
 
 <a id="how-harnesses-talk"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> How they talk
@@ -271,7 +271,11 @@ deshi doctor                                           # checks the server and i
 <a id="local-runner-controller"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Local models with Runner
 
+Runner on this computer starts from the **Runner** tab, through the controller, never from the plus sign: that only opens terminals. Pi and Deshi share the one model set up for Primary, unless you give one of them Helper.
+
 The **Runner** tab shows the local supervisor, its instances and any servers you attached for monitoring. Opening the tab or pressing **Refresh** checks status once. Neither action starts a supervisor or loads a model. From a terminal, use `dojo runner status --if-running` for the same check. Add `--json` for scripts.
+
+**Start Primary** loads the model set up for Primary, or says that it is serving. The first time, with no role set up, it restores the model and context the previous local picker remembered when Runner has that model cached, as **Manage** does. With still no Primary it says how to set one up: under **Manage**, choose **List cached models** or **New profile**, then **Use for Primary**. A Pi or Deshi pane opened before that says the same and starts nothing.
 
 Choose **Manage** to connect to the supervisor or start it. Assign a saved profile or an attached endpoint to Primary or Helper. Choose which role Pi and Deshi use for new panes. **Start** loads the role's model if needed. For a managed server, you can pause when idle, resume, stop or restart it. **Update controls** shows current progress and any panes a pause is waiting for. **Refresh** returns to the status view. Attached servers stay under their original owner's control.
 
@@ -282,6 +286,8 @@ If you keep a local model in `~/.dojo/runner/local`, it takes precedence for Pri
 Under **Manage → Versions**, review the download size and verification checks before selecting **Install**. Use **Update controls** to see progress or cancel a download. **Check latest** asks GitHub for the current release and caches the result for a day. Every installation checks the release checksum and the binary's reported version. For bundled release records Dojo also compares an independent copy of the expected digest. A newer release without that record has no protection against replacement of both the download and its published checksum.
 
 Choose an installed version, **Use newest** or **Use PATH** for future starts. The default uses the newest installed version and falls back to the program on PATH. An existing server keeps running its current binary.
+
+With none chosen, none installed and none on PATH, the controller uses the Runner an earlier Runner pane kept in `~/.dojo/runner/runner`. It copies the file into its own versions only when its SHA-256 is one this Dojo has built in, and runs only the copy. A link, another user's file or an unknown digest is not run, and **Versions** says why.
 
 The controller is bundled with Dojo. The inference engine and model files are separate. To use a compatible `runner` already on your PATH, run `dojo runner version select path`. Other options are listed by `dojo runner --help`. Commands that manage instances start a per-user supervisor as needed.
 
@@ -356,7 +362,7 @@ Once you configure roles, opening a local Pi or Deshi pane connects it to the se
 
 While a managed server is paused, messages to its panes wait in Dojo. If the pause begins after a paste, Dojo also waits to press Enter. Delivery resumes when the same server accepts requests at the pane's address. If the server moves, reconnect the session first. A lost status connection holds messages until Dojo can check the server again. Attached servers and SSH panes keep their existing delivery behavior.
 
-With no roles configured, Dojo continues to look for an existing Runner. Panes on SSH hosts always use the Runner on that host.
+With no role set up, a local Pi or Deshi pane uses a Runner pane on an SSH host when one serves, and otherwise says how to set up Primary. Dojo no longer uses port 8080 on this computer. Panes on SSH hosts always use the Runner on that host.
 
 ### Checking a local model
 
@@ -370,7 +376,11 @@ Use `dojo runner pause coding --no-wait` to block new role connections, wait for
 
 Status shows whether memory release could be measured. Use `dojo runner resume coding` to reload the profile. The controller tries the previous port first. If that port is in use, check the new address before reconnecting. A failed reload leaves the instance paused. If Runner reports insufficient memory, resume stops before loading. Use `dojo runner resume coding --force` to override that memory check. An incomplete estimate does not block a reload.
 
-A normal stop waits for work in progress. To attach an existing local server, use `dojo runner endpoint add URL --name NAME`. The local supervisor keeps its files in `~/.dojo/runner-control`. Existing Runner panes, including those on SSH hosts, keep their current setup.
+A normal stop waits for work in progress. To attach an existing local server, use `dojo runner endpoint add URL --name NAME`. The local supervisor keeps its files in `~/.dojo/runner-control`.
+
+### Runner on SSH hosts
+
+A model too big for this computer can run on a host where it fits. In the Runner tab, under **Runner on SSH hosts**, type the host and choose **Open Runner pane**. The pane runs Dojo's start script on that host, which picks a model that fits there and serves it on the host's port 18080. The pane's connection brings that port here, and its strip at the bottom of the window shows the model and its log. A Pi pane on that host uses it. Closing the strip stops it. The host needs the [setup for remote panes](docs/guide.md#remote-panes). A Runner pane for this computer is not offered, and one saved by an earlier Dojo is not reopened.
 
 <a id="details-and-limits"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Details and limits

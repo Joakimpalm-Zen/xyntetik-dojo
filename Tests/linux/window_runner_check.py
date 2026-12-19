@@ -22,6 +22,8 @@ silent. No supervisor, no Runner and no model is started by anything here.
   The stand-in is replaced by a link to itself while the window is up: the tab and Refresh say that it
   is not run, and it is not.
   Where dojo-runner is a link to a program, the tab says that it is not used, and nothing was called.
+  Open Runner pane with no host says why; with a host it opens that host's strip (a driven window starts no ssh).
+  Start Primary with nothing set up says how to set Primary up; with Primary set it asks the controller to start it.
 
     window_runner_check.py <xyntetik-dojo> [--required]
 
@@ -238,6 +240,71 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
         print("%s: a program replaced by a link while the window was up is not run" % NAME)
     finally:
         RUNNING[:] = []
+        end(shown)
+
+
+def starting(dojo, env, display, folder, hands, port):
+    """Runner starts from the Runner tab: Start Primary through the controller, and a Runner pane on an SSH host."""
+    copy, helper = a_copy(dojo, folder, "starting")
+    with open(helper, "w") as f:
+        f.write(STAND_IN)
+    os.chmod(helper, 0o755)
+    shutil.copy(os.path.join(CONTRACT, "look-none.json"), helper + ".answer")
+    ours = os.path.join(folder, "starting.json")
+    shown = start(copy, env, display, ours, port)
+    try:
+        up(ours)
+        hands.click(place(ours, "runnerTab", "Runner missing"))
+        # An SSH host: nothing typed is refused with a reason, a host gets its strip. No Runner pane is made for
+        # this computer, and a driven window starts no ssh.
+        hands.click(place(ours, "runnerHostOpen", "no Open Runner pane for an SSH host"))
+        wait_for(ours, lambda s: s["hostRunnerProblem"].startswith("Type the SSH host"), "an empty host was not refused")
+        hands.click(place(ours, "runnerHost", "no host field"))
+        hands.type("gpubox")
+        hands.click(place(ours, "runnerHostOpen", "no Open Runner pane after the host was typed"))
+        wait_for(ours, lambda s: s["runnerHosts"] == ["gpubox"] and s["hostRunnerProblem"] == "",
+                 "the host's Runner pane did not open from the tab")
+        print("%s: a Runner pane on an SSH host opened from the Runner tab, and an empty host was refused" % NAME)
+        with socket.socket(socket.AF_UNIX) as server:
+            path = os.path.join(folder, "start.sock")
+            server.bind(path)
+            server.settimeout(8)
+            server.listen()
+            with open(helper + ".answer", "w") as f:
+                f.write(answer({"socket": path, "protocol": 1}))
+            hands.click(place(ours, "runnerStartPrimary", "no Start Primary"))
+            client, _ = server.accept()
+            client.settimeout(8)
+            with client, client.makefile("rb") as stream:
+                def reply(op, params, value):
+                    msg = json.loads(stream.readline())
+                    if (msg["schema"], msg["op"], msg["params"]) != ("dojo.runner.v1", op, params):
+                        failed("unexpected request %s" % msg)
+                    out = dict(schema=msg["schema"], id=msg["id"], ok=True, result=value)
+                    client.sendall((json.dumps(out) + "\n").encode())
+
+                def status(revision, primary, operations=()):
+                    roles = dict(revision=revision, roles=dict(primary=primary, helper=None))
+                    reply("status", {}, dict(roles=roles, instances=[], endpoints=[], operations=list(operations)))
+
+                reply("desktop.hello", {}, {})
+                # Nothing set up: the steps, and nothing started.
+                status(0, None)
+                reply("profile.list", {}, {"profiles": []})
+                wait_for(ours, lambda s: any(row.startswith("No model is set up for Primary yet") for row in s["runnerGroups"]),
+                         "Start Primary with no Primary did not say how to set one up")
+                print("%s: Start Primary with nothing set up explained the first setup and started nothing" % NAME)
+                # Set up: one explicit start, on the same connection.
+                ready = wait_for(ours, lambda s: not s["runnerLooking"] and "runnerStartPrimary" in s["where"], "Start Primary gone")
+                hands.click(ready["where"]["runnerStartPrimary"])
+                status(3, dict(profile_id="small"))
+                reply("role.resolve", dict(role="primary", base_revision=3), dict(wait="load-1"))
+                status(3, dict(profile_id="small"), [dict(kind="start", operation_id="load-1", phase="loading")])
+                reply("profile.list", {}, {"profiles": [{"profile_id": "small", "revision": 1}]})
+                wait_for(ours, lambda s: any("Operation load-1 requested" in row for row in s["runnerGroups"]),
+                         "Start Primary did not start the role through the controller")
+                print("%s: Start Primary started the role through the controller" % NAME)
+    finally:
         end(shown)
 
 
@@ -637,6 +704,7 @@ def main():
         without_the_program(dojo, env, display, folder, port)
         with_a_stand_in(dojo, env, display, folder, hands, port)
         with_a_link(dojo, env, display, folder, hands, port)
+        starting(dojo, env, display, folder, hands, port)
         managing(dojo, env, display, folder, hands, port)
         # The previous selection is our own fixture. Only remove it after
         # confirming that the window left it and its folder unchanged.

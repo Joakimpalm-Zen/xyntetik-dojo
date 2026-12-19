@@ -404,6 +404,62 @@ static void draw_mark(GtkDrawingArea *area, cairo_t *cr, int width, int height, 
     }
 }
 
+// The Runner mark (RunnerMark on the Mac): the same Enso, three amber speed lines fading in from the left and the
+// one coral dot, as Runner's own marks draw it.
+static void draw_runner_mark(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data) {
+    double side = MIN(width, height), scale = side / 100.0;
+    cairo_translate(cr, (width - side) / 2, (height - side) / 2);
+    cairo_scale(cr, scale, scale);
+
+    cairo_pattern_t *teal = cairo_pattern_create_linear(10, 0, 90, 0);
+    cairo_pattern_add_color_stop_rgb(teal, 0, 0x15 / 255.0, 0x9A / 255.0, 0x89 / 255.0);
+    cairo_pattern_add_color_stop_rgb(teal, 1, 0x2F / 255.0, 0xD0 / 255.0, 0xB9 / 255.0);
+    cairo_set_source(cr, teal);
+    cairo_set_line_width(cr, 9);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    for (int degrees = 245; degrees >= -60; degrees--) {
+        double a = degrees * G_PI / 180.0, x = 50 + 40 * cos(a), y = 50 + 40 * sin(a);
+        if (degrees == 245) cairo_move_to(cr, x, y); else cairo_line_to(cr, x, y);
+    }
+    cairo_stroke(cr);
+    cairo_pattern_destroy(teal);
+
+    // Each line: left x, right x, top and bottom y at the left, top and bottom y at the right (a round end).
+    static const double lines[3][6] = { { 27, 63, 38, 39, 35.9, 41.1 }, { 21, 72, 49.5, 50.5, 46.7, 53.3 },
+                                        { 29, 59, 61, 62, 58.9, 64.1 } };
+    for (int i = 0; i < 3; i++) {
+        const double *l = lines[i];
+        double radius = (l[5] - l[4]) / 2;
+        cairo_pattern_t *amber = cairo_pattern_create_linear(l[0], 0, l[1], 0);
+        cairo_pattern_add_color_stop_rgba(amber, 0, 1, 0xA2 / 255.0, 0x3A / 255.0, 0);
+        cairo_pattern_add_color_stop_rgba(amber, 0.6, 1, 0xA2 / 255.0, 0x3A / 255.0, 0.9);
+        cairo_pattern_add_color_stop_rgba(amber, 1, 1, 0xA2 / 255.0, 0x3A / 255.0, 1);
+        cairo_move_to(cr, l[0], l[2]);
+        cairo_line_to(cr, l[1], l[4]);
+        cairo_arc(cr, l[1], l[4] + radius, radius, -G_PI / 2, G_PI / 2);
+        cairo_line_to(cr, l[0], l[3]);
+        cairo_close_path(cr);
+        cairo_set_source(cr, amber);
+        cairo_fill(cr);
+        cairo_pattern_destroy(amber);
+    }
+
+    GdkRGBA c = rgb(0xFF7A5C);
+    cairo_set_source_rgb(cr, c.red, c.green, c.blue);
+    cairo_arc(cr, 70.5, 14.9, 5.4, 0, 2 * G_PI);
+    cairo_fill(cr);
+}
+
+static GtkWidget *runner_mark_new(int size) {
+    GtkWidget *area = gtk_drawing_area_new();
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), size);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), size);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), draw_runner_mark, NULL, NULL);
+    gtk_widget_set_valign(area, GTK_ALIGN_CENTER);
+    return area;
+}
+
 static GtkWidget *mark_new(int size) {
     GtkWidget *area = gtk_drawing_area_new();
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), size);
@@ -743,6 +799,10 @@ void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, con
     if (g_str_equal(key, "server.cpu_moe")) gtk_widget_add_css_class(entry, "runner-cpu");
     if (g_str_equal(key, "context")) gtk_widget_add_css_class(entry, "runner-context");
     if (g_str_equal(key, "model")) gtk_widget_add_css_class(entry, "runner-model");
+    if (g_str_equal(key, "ssh-host")) {
+        gtk_widget_add_css_class(entry, "runner-host");
+        gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "user@box");
+    }
     gtk_box_append(GTK_BOX(row), name);
     gtk_box_append(GTK_BOX(row), entry);
     g_object_set_data_full(G_OBJECT(row), "field", g_strdup(key), g_free);
@@ -782,7 +842,9 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     }
     if (!app->runner_actions) return;
     GtkWidget *button = gtk_button_new_with_label(title);
-    gtk_widget_add_css_class(button, group < 0 ? "runner-manage" : "runner-choice");
+    // The tab's own buttons: Manage (-1), Start Primary (-2) and a Runner pane on an SSH host (-3).
+    gtk_widget_add_css_class(button, group == -1 ? "runner-manage" : group == -2 ? "runner-start-primary"
+                                     : group == -3 ? "runner-host-open" : "runner-choice");
     if (g_str_equal(title, "Review switch")) gtk_widget_add_css_class(button, "runner-switch");
     if (g_str_equal(title, "Review")) gtk_widget_add_css_class(button, "runner-review");
     if (g_str_equal(title, "Switch when they are idle")) gtk_widget_add_css_class(button, "runner-switch-confirm");
@@ -800,7 +862,9 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     if (g_str_equal(title, "Back")) gtk_widget_add_css_class(button, "runner-back");
     if (g_str_equal(title, "Check options")) gtk_widget_add_css_class(button, "runner-options");
     if (g_str_equal(title, "Save profile")) gtk_widget_add_css_class(button, "runner-save");
-    if (group < 0) gtk_widget_set_tooltip_text(button, "Connect to the local supervisor, starting it if needed");
+    if (group == -1) gtk_widget_set_tooltip_text(button, "Connect to the local supervisor, starting it if needed");
+    if (group == -2) gtk_widget_set_tooltip_text(button, "Start the model set up for Primary, through the local supervisor");
+    if (group == -3) gtk_widget_set_tooltip_text(button, "Open a Runner pane on this SSH host");
     g_object_set_data(G_OBJECT(button), "group", GINT_TO_POINTER(group));
     g_object_set_data(G_OBJECT(button), "action", GINT_TO_POINTER(action));
     g_signal_connect(button, "clicked", G_CALLBACK(runner_action_clicked), app);
@@ -846,6 +910,9 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "runnerSave") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-save");
     else if (g_strcmp0(what, "runnerChoice") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-choice");
     else if (g_strcmp0(what, "runnerRefresh") == 0) widget = app->runner_refresh;
+    else if (g_strcmp0(what, "runnerStartPrimary") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-start-primary");
+    else if (g_strcmp0(what, "runnerHost") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-host");
+    else if (g_strcmp0(what, "runnerHostOpen") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-host-open");
     else if (g_strcmp0(what, "runnerStatus") == 0 && app->status_bar && gtk_widget_get_visible(app->status_bar)) widget = app->status_scope;
     else if (g_strcmp0(what, "runnerStatusAction") == 0 && app->status_bar && gtk_widget_get_visible(app->status_bar)) widget = app->status_action;
     else if (g_strcmp0(what, "allTab") == 0) widget = app->all_tab;
@@ -908,16 +975,22 @@ void *dojo_app_window(DojoApp *app) {
     return app->window;
 }
 
-void dojo_app_set_plan(DojoApp *app, void *plan_bar, void *plan_content) {
+void dojo_app_set_plan(DojoApp *app, void *plan_bar, void *plan_content, void *plan_mark) {
     if (app->plan_tab || !plan_bar || !plan_content) return;
     GtkWidget *bar = GTK_WIDGET(plan_bar), *content = GTK_WIDGET(plan_content);
-    // The tab, first in the strip.
+    // The tab, first in the strip, with Bocka's own mark when the plan gave one.
     app->plan_tab = gtk_toggle_button_new();
     gtk_widget_set_focusable(app->plan_tab, FALSE);
     gtk_widget_set_focus_on_click(app->plan_tab, FALSE);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    if (plan_mark) {
+        gtk_widget_set_valign(GTK_WIDGET(plan_mark), GTK_ALIGN_CENTER);
+        gtk_box_append(GTK_BOX(row), GTK_WIDGET(plan_mark));
+    }
     GtkWidget *name = gtk_label_new("Bocka");
     gtk_widget_add_css_class(name, "dojo-count");
-    gtk_button_set_child(GTK_BUTTON(app->plan_tab), name);
+    gtk_box_append(GTK_BOX(row), name);
+    gtk_button_set_child(GTK_BUTTON(app->plan_tab), row);
     gtk_widget_set_tooltip_text(app->plan_tab, "The plan (Alt+B)");
     g_signal_connect(app->plan_tab, "clicked", G_CALLBACK(on_plan_tab_clicked), app);
     gtk_box_prepend(GTK_BOX(app->tabs), app->plan_tab);
@@ -964,9 +1037,12 @@ void dojo_app_set_runner(DojoApp *app) {
     app->runner_tab = gtk_toggle_button_new();
     gtk_widget_set_focusable(app->runner_tab, FALSE);
     gtk_widget_set_focus_on_click(app->runner_tab, FALSE);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+    gtk_box_append(GTK_BOX(row), runner_mark_new(12));
     GtkWidget *name = gtk_label_new("Runner");
     gtk_widget_add_css_class(name, "dojo-count");
-    gtk_button_set_child(GTK_BUTTON(app->runner_tab), name);
+    gtk_box_append(GTK_BOX(row), name);
+    gtk_button_set_child(GTK_BUTTON(app->runner_tab), row);
     gtk_widget_set_tooltip_text(app->runner_tab, "Local Runner status and controls");
     g_signal_connect(app->runner_tab, "clicked", G_CALLBACK(on_runner_tab_clicked), app);
     gtk_box_insert_child_after(GTK_BOX(app->tabs), app->runner_tab, app->plan_tab);
@@ -1747,18 +1823,9 @@ struct Picker {
     GtkWidget *unattended;
     gboolean skip_before_worker;
     GtkWidget *note;
+    // For Pi and Deshi: which Runner the pane will use. Text, not a control: Runner is set up in its tab.
+    GtkWidget *runner_line;
     GtkWidget *error;
-    GtkWidget *runner_status;
-    GtkWidget *runner_button;
-    GtkWidget *serve_label;
-    GtkWidget *serve;
-    GtkWidget *serve_text;
-    GtkWidget *context_label;
-    GtkWidget *context;
-    GtkWidget *context_text;
-    GtkWidget *fit_note;
-    char *fits_key;
-    char *contexts_key;
 };
 
 static const char *KIND_TITLES[5] = { "Claude", "Codex", "pi", "Antigravity", "Deshi" };
@@ -1811,28 +1878,6 @@ static void on_recent_clicked(GtkButton *button, gpointer data) {
 }
 
 static void picker_sync(Picker *picker, gboolean opening, gboolean tick);
-
-static void on_model_clicked(GtkButton *button, gpointer data) {
-    Recent *recent = data;
-    Picker *picker = recent->picker;
-    DojoApp *app = picker->app;
-    gtk_popover_popdown(GTK_POPOVER(recent->popover));
-    char *spelling = g_strdup(recent->value);
-    if (app->cb.choose_model) app->cb.choose_model(app->cb.ctx, spelling);
-    g_free(spelling);
-    picker_sync(picker, FALSE, FALSE);
-}
-
-static void on_context_clicked(GtkButton *button, gpointer data) {
-    Recent *recent = data;
-    Picker *picker = recent->picker;
-    DojoApp *app = picker->app;
-    gtk_popover_popdown(GTK_POPOVER(recent->popover));
-    char *ctx_val = g_strdup(recent->value);
-    if (app->cb.choose_context) app->cb.choose_context(app->cb.ctx, ctx_val);
-    g_free(ctx_val);
-    picker_sync(picker, FALSE, FALSE);
-}
 
 // A menu button's list: one flat row for each line inside a bounded scrolled window so long model lists
 // stay within the display on Wayland and remain clickable. Returns how many rows there are.
@@ -1925,49 +1970,13 @@ static void picker_sync(Picker *picker, gboolean opening, gboolean tick) {
     int folders = fill_list(picker, picker->folder_recent, picker->folder, info.recent_folders, TRUE, G_CALLBACK(on_recent_clicked), NULL);
     gtk_widget_set_visible(picker->folder_recent, folders > 0 && !remote);
 
-    gtk_label_set_text(GTK_LABEL(picker->runner_status), info.runner_status ? info.runner_status : "");
-    if (info.runner_warns) gtk_widget_add_css_class(picker->runner_status, "dojo-error");
-    else gtk_widget_remove_css_class(picker->runner_status, "dojo-error");
-    // The label's own text is set, not the button's: a new label would lose its way of shortening.
-    const char *runner_label = info.runner_button && *info.runner_button ? info.runner_button : "Start Runner";
-    gtk_label_set_text(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(picker->runner_button))), runner_label);
-    gtk_widget_set_tooltip_text(picker->runner_button, runner_label);
-    gtk_widget_set_sensitive(picker->runner_button, info.runner_enabled);
-
-    int fits = fill_list(picker, picker->serve, NULL, info.fits, FALSE, G_CALLBACK(on_model_clicked), &picker->fits_key);
-    gtk_widget_set_visible(picker->serve_label, fits > 0);
-    gtk_widget_set_visible(picker->serve, fits > 0);
-    // The button reads as the model chosen: its line in the list.
-    char *chosen = NULL;
-    char **each = g_strsplit(info.fits ? info.fits : "", "\n", -1);
-    for (char **line = each; *line && !chosen; line++) {
-        char **fields = g_strsplit(*line, "\t", 2);
-        if (fields[0] && fields[1] && g_strcmp0(fields[0], info.chosen) == 0) chosen = g_strdup(fields[1]);
-        g_strfreev(fields);
-    }
-    g_strfreev(each);
-    gtk_label_set_text(GTK_LABEL(picker->serve_text), chosen ? chosen : "Choose a model");
-    gtk_widget_set_tooltip_text(picker->serve, chosen ? chosen : "Choose a model");
-    g_free(chosen);
-
-    int ctxs = fill_list(picker, picker->context, NULL, info.contexts, FALSE, G_CALLBACK(on_context_clicked), &picker->contexts_key);
-    gtk_widget_set_visible(picker->context_label, fits > 0 && ctxs > 0);
-    gtk_widget_set_visible(picker->context, fits > 0 && ctxs > 0);
-    gtk_label_set_text(GTK_LABEL(picker->context_text), info.context_label && *info.context_label ? info.context_label : "Auto");
-
-    gtk_label_set_text(GTK_LABEL(picker->fit_note), info.fit_note ? info.fit_note : "");
-    gtk_widget_set_visible(picker->fit_note, info.fit_note && *info.fit_note);
+    gtk_label_set_text(GTK_LABEL(picker->runner_line), info.runner_line ? info.runner_line : "");
+    gtk_widget_set_visible(picker->runner_line, info.runner_line && *info.runner_line);
 
     free(info.note);
     free(info.recent_hosts);
     free(info.recent_folders);
-    free(info.runner_status);
-    free(info.runner_button);
-    free(info.fits);
-    free(info.chosen);
-    free(info.fit_note);
-    free(info.contexts);
-    free(info.context_label);
+    free(info.runner_line);
 }
 
 // Opens a pane of `kind`, or says in the card why not.
@@ -1991,10 +2000,6 @@ static void picker_add(Picker *picker, const char *kind) {
 static void picker_open(GtkWidget *widget, gpointer data) {
     Picker *picker = data;
     picker_add(picker, picker_kind(picker));
-}
-
-static void picker_start_runner(GtkWidget *widget, gpointer data) {
-    picker_add(data, "runner");
 }
 
 static void picker_cancel(GtkWidget *widget, gpointer data) {
@@ -2039,26 +2044,7 @@ static gboolean picker_key(GtkEventControllerKey *controller, guint keyval, guin
 static void picker_gone(gpointer data) {
     Picker *picker = data;
     if (picker->app->picker == picker) picker->app->picker = NULL;
-    g_free(picker->fits_key);
-    g_free(picker->contexts_key);
     g_free(picker);
-}
-
-static GtkWidget *dropdown_button(const char *placeholder, GtkWidget **label_out, gboolean expand) {
-    GtkWidget *menu = gtk_menu_button_new();
-    gtk_widget_add_css_class(menu, "dojo-quiet");
-    if (expand) gtk_widget_set_hexpand(menu, TRUE);
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    GtkWidget *label = gtk_label_new(placeholder);
-    gtk_label_set_xalign(GTK_LABEL(label), 0);
-    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
-    if (expand) gtk_widget_set_hexpand(label, TRUE);
-    GtkWidget *arrow = gtk_image_new_from_icon_name("pan-down-symbolic");
-    gtk_box_append(GTK_BOX(box), label);
-    gtk_box_append(GTK_BOX(box), arrow);
-    gtk_menu_button_set_child(GTK_MENU_BUTTON(menu), box);
-    if (label_out) *label_out = label;
-    return menu;
 }
 
 static GtkWidget *field_label(const char *text) {
@@ -2147,7 +2133,8 @@ void dojo_app_open_picker(DojoApp *app) {
     gtk_box_append(GTK_BOX(heading), title);
     gtk_box_append(GTK_BOX(sheet), heading);
 
-    // The coding agent and where it runs, with Open and Cancel in the same card: they act on this, not on Runner.
+    // The coding agent and where it runs, with Open and Cancel. Runner on this computer and on SSH hosts is
+    // started from the Runner tab: this sheet only opens terminals.
     GtkWidget *agent = card_new();
     GtkWidget *segments = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_add_css_class(segments, "dojo-segments");
@@ -2196,6 +2183,8 @@ void dojo_app_open_picker(DojoApp *app) {
     // what the tickbox does, in plain words
     picker->note = wrapped_label("dojo-caption");
     gtk_box_append(GTK_BOX(agent), picker->note);
+    picker->runner_line = wrapped_label("dojo-caption");
+    gtk_box_append(GTK_BOX(agent), picker->runner_line);
     picker->error = wrapped_label("dojo-note");
     gtk_widget_set_visible(picker->error, FALSE);
     gtk_box_append(GTK_BOX(agent), picker->error);
@@ -2212,54 +2201,13 @@ void dojo_app_open_picker(DojoApp *app) {
     gtk_box_append(GTK_BOX(agent), buttons);
     gtk_box_append(GTK_BOX(sheet), agent);
 
-    // The local model server: its state, model and context selectors, and a button to start or restart it.
-    GtkWidget *local = card_new();
-    GtkWidget *local_title = gtk_label_new("Local model");
-    gtk_widget_add_css_class(local_title, "dojo-headline");
-    gtk_label_set_xalign(GTK_LABEL(local_title), 0);
-    picker->runner_status = wrapped_label("dojo-muted");
-    picker->runner_button = quiet_button("Start Runner");
-    // Its label can name a remote host: shorten in the middle only when longer than 28 chars.
-    GtkWidget *runner_lbl = gtk_button_get_child(GTK_BUTTON(picker->runner_button));
-    gtk_label_set_ellipsize(GTK_LABEL(runner_lbl), PANGO_ELLIPSIZE_MIDDLE);
-    gtk_label_set_max_width_chars(GTK_LABEL(runner_lbl), 28);
-    g_signal_connect(picker->runner_button, "clicked", G_CALLBACK(picker_start_runner), picker);
-
-    picker->serve_label = field_label("Model");
-    picker->serve = dropdown_button("Choose a model", &picker->serve_text, TRUE);
-    picker->context_label = field_label("Context");
-    picker->context = dropdown_button("Auto", &picker->context_text, FALSE);
-
-    GtkWidget *ctx_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-    gtk_widget_set_hexpand(ctx_row, TRUE);
-    gtk_box_append(GTK_BOX(ctx_row), picker->context);
-    GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_widget_set_hexpand(spacer, TRUE);
-    gtk_box_append(GTK_BOX(ctx_row), spacer);
-    gtk_box_append(GTK_BOX(ctx_row), picker->runner_button);
-
-    GtkWidget *local_grid = gtk_grid_new();
-    gtk_grid_set_row_spacing(GTK_GRID(local_grid), 8);
-    gtk_grid_set_column_spacing(GTK_GRID(local_grid), 10);
-    gtk_grid_attach(GTK_GRID(local_grid), picker->serve_label, 0, 0, 1, 1);
-    gtk_grid_attach(GTK_GRID(local_grid), picker->serve, 1, 0, 1, 1);
-    gtk_grid_attach(GTK_GRID(local_grid), picker->context_label, 0, 1, 1, 1);
-    gtk_grid_attach(GTK_GRID(local_grid), ctx_row, 1, 1, 1, 1);
-
-    picker->fit_note = wrapped_label("dojo-caption");
-    gtk_box_append(GTK_BOX(local), local_title);
-    gtk_box_append(GTK_BOX(local), picker->runner_status);
-    gtk_box_append(GTK_BOX(local), local_grid);
-    gtk_box_append(GTK_BOX(local), picker->fit_note);
-    gtk_box_append(GTK_BOX(sheet), local);
-
     GtkEventController *keys = gtk_event_controller_key_new();
     g_signal_connect(keys, "key-pressed", G_CALLBACK(picker_key), picker);
     gtk_widget_add_controller(picker->window, keys);
 
     // The sheet is as wide as the Mac's, whatever its rows hold: a row that would ask for more (the Runner
-    // button names the host as it is typed) is given the sheet's width and shortens its own text. Without
-    // this the window, which follows what it holds, changed its width with every character of a host.
+    // line names the host as it is typed) is given the sheet's width and wraps. Without this the window,
+    // which follows what it holds, changed its width with every character of a host.
     GtkWidget *fixed = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(fixed), GTK_POLICY_EXTERNAL, GTK_POLICY_NEVER);
     gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(fixed), FALSE);

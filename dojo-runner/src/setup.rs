@@ -272,6 +272,10 @@ pub fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
     parts.next().is_none().then_some(v)
 }
 
+/// What a start without any Runner says, and what to do about it.
+pub const NONE_INSTALLED: &str = "no Runner is installed. Install one in the Runner tab under Manage, then Versions, \
+     or from a terminal with dojo runner version list and dojo runner version install VERSION";
+
 /// The Runner that a start uses: what `~/.dojo/runner-control/selected` names (a version, or "path"), else the
 /// newest under `versions/`, else `runner` on the login shell's PATH.
 pub fn select_binary(paths: &Paths, path: Option<&OsStr>) -> Result<PathBuf, ApiError> {
@@ -286,7 +290,7 @@ pub fn select_binary(paths: &Paths, path: Option<&OsStr>) -> Result<PathBuf, Api
     let found = match selected.trim() {
         "" => {
             let newest = installed.last().map(|(_, p)| p.clone());
-            newest.or_else(on_path).ok_or_else(|| none("no Runner is installed".into()))?
+            newest.or_else(on_path).ok_or_else(|| none(NONE_INSTALLED.into()))?
         }
         "path" => on_path().ok_or_else(|| none("no runner on the PATH".into()))?,
         v if parse_version(v).is_some() => {

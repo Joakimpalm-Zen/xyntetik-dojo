@@ -92,21 +92,9 @@ final class LinuxModel {
     private let live: LiveState
     private lazy var outside = OutsideRoute(switchFile: state.outsideSwitch, tokenFile: state.outsideTokenFile, port: port)
     private var problem = "" { didSet { showProblem() } }
-    /// What Runner serves on this machine, empty when it does not answer; asked when the picker opens.
-    private var runnerModel = ""
-    /// Who answers on Runner's port: Runner, or another server of the owner's (llama-server, for one), which
-    /// the pi panes use as it is and a Runner pane steps aside for. Empty when nothing answers.
-    private var servedBy = ""
-    /// Another server than Runner holds Runner's port.
-    private var foreignServer: Bool { !runnerModel.isEmpty && servedBy != "Runner" }
-    /// The models the last Runner pane found to fit this machine (~/.dojo/runner/fits), largest first.
-    private var runnerFits: [RunnerFit] = []
-    /// Optional local GGUF override (~/.dojo/runner/local or ~/.dojo/runner/local.saved).
-    private var runnerLocal: RunnerLocalOverride?
-    /// The model the owner chose for Runner panes (~/.dojo/runner/model), empty for the largest that fits.
-    private var runnerChoice = ""
-    /// Optional context override (~/.dojo/runner/context), empty for Auto.
-    private var runnerContext = ""
+    /// The SSH host typed in the Runner tab for a Runner pane there, and what the last try said.
+    private var hostRunnerHost = ""
+    private var hostRunnerProblem = ""
     /// Panes with a prompt or a finished turn the owner has not viewed. Their tabs are marked.
     private var unseen: Set<ObjectIdentifier> = []
     /// Panes with a desktop notification out, by name. Viewing, renaming or closing the pane takes it back:
@@ -168,6 +156,11 @@ final class LinuxModel {
             MainActor.assumeIsolated {
                 let model = LinuxModel.from(ctx)
                 guard let tab = model.runnerTab, let app = model.app else { return }
+                if group == LinuxModel.startPrimaryGroup { return tab.startPrimary() }
+                if group == LinuxModel.hostRunnerGroup {
+                    let host = dojo_app_runner_value(app, LinuxModel.hostRunnerField).map { String(cString: $0) } ?? ""
+                    return model.openHostRunner(host)
+                }
                 var values: [String: String] = [:]
                 if tab.groups.indices.contains(Int(group)), let form = tab.groups[Int(group)].form {
                     for field in form.visibleFields {
@@ -242,16 +235,6 @@ final class LinuxModel {
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxModel.from(ctx).screenChanged(powerSaveMode: mode, shielded: shielded != 0) }
         }
-        callbacks.choose_model = { ctx, spelling in
-            guard let ctx, let spelling else { return }
-            let model = String(cString: spelling)
-            MainActor.assumeIsolated { LinuxModel.from(ctx).chooseRunnerModel(model) }
-        }
-        callbacks.choose_context = { ctx, value in
-            guard let ctx, let value else { return }
-            let context = String(cString: value)
-            MainActor.assumeIsolated { LinuxModel.from(ctx).chooseRunnerContext(context) }
-        }
         // A launch proof runs beside a Dojo that is open; the app itself is one a machine.
         // The window opens at the size it had: three numbers in ~/.dojo/window, as the Mac keeps its frame.
         let saved = ((try? String(contentsOf: state.windowFile, encoding: .utf8)) ?? "").split(separator: " ").compactMap { Int32($0) }
@@ -310,7 +293,7 @@ final class LinuxModel {
         plan.addWorkerButton { [weak self] in
             MainActor.assumeIsolated { self?.startWorker() }
         }
-        dojo_app_set_plan(app, plan.bar, plan.content)
+        dojo_app_set_plan(app, plan.bar, plan.content, plan.mark(size: 12))
     }
 
     /// The Runner tab, for the control program beside this program. Where there is none the window
@@ -326,6 +309,7 @@ final class LinuxModel {
             dojo_app_runner_clear(app)
             if tab.canManage && !tab.looking {
                 dojo_app_runner_action(app, tab.groups.isEmpty ? "Manage" : "Update controls", -1, -1)
+                dojo_app_runner_action(app, "Start Primary", LinuxModel.startPrimaryGroup, 1)
             }
             for (index, group) in tab.groups.enumerated() {
                 if let fields = group.comparison {
@@ -343,6 +327,8 @@ final class LinuxModel {
                 }
             }
             for row in tab.rows { dojo_app_runner_line(app, row.text, row.warns ? 1 : 0) }
+            // Runner panes on SSH hosts open here, on the status view, where nothing redraws while a host is typed.
+            if tab.groups.isEmpty && !tab.looking, let self { self.drawHostRunner(app) }
         }
         dojo_app_set_runner(app)
     }
@@ -429,7 +415,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerHost", "runnerHostOpen", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
@@ -458,6 +444,8 @@ final class LinuxModel {
             "runnerLooking": runnerTab?.looking ?? false,
             "runnerStatusLine": statusLineObject,
             "panes": items.count,
+            "hostRunnerProblem": hostRunnerProblem,
+            "runnerHosts": items.filter { $0.kind == .runner }.map { bus.info($0.name)?.host ?? "" },
             "live": livePanes,
             "problem": problem,
             "windows": Int(dojo_app_test_windows()),
@@ -779,10 +767,6 @@ final class LinuxModel {
             Task {
                 guard let served = await Launcher.fetchServed(at: url) else { return }
                 bus.setModel(pane.name, served.model)
-                if pane.host.isEmpty {
-                    runnerModel = served.model
-                    servedBy = served.serverName
-                }
             }
         }
     }
@@ -791,6 +775,12 @@ final class LinuxModel {
     /// serves, through its forward (D12). nil: no Runner answers.
     private func runnerForLocalPi() async -> (url: String, model: String)? {
         if let model = await Launcher.fetchRunnerModel() { return (Launcher.runnerURL, model) }
+        return await runnerOnHostForLocalPi()
+    }
+
+    /// A Runner pane on an SSH host that serves, through its forward: what a pane here uses while no role is set
+    /// up on this computer. Port 8080 here is not asked.
+    private func runnerOnHostForLocalPi() async -> (url: String, model: String)? {
         for pane in bus.all.reversed() where pane.kind == .runner && !pane.host.isEmpty && pane.state == .running {
             guard let url = runnerURL(of: pane), let model = await Launcher.fetchRunnerModel(at: url) else { continue }
             return (url, model)
@@ -813,65 +803,28 @@ final class LinuxModel {
             : "Reopen or dismiss the saved pane named \(name) first."
     }
 
-    /// The picker's Open, and its Start/Restart Runner. The tick is remembered for the agent, as on the Mac (D21.1).
+    /// The picker's Open: terminals only. The tick is remembered for the agent, as on the Mac (D21.1).
     private func picked(kind: HarnessKind, host: String, name: String, directory: String, unrestricted: Bool, unattended: Bool) -> String? {
         let ticked = Permissions.canAsk(kind) && unrestricted && !unattended
-        if kind == .runner, host.trimmingCharacters(in: .whitespaces).isEmpty, let existing = runnerPane(host: "") {
-            close(existing.name)
-        }
-        // Runner takes its own name and the home folder; the fields are the agent's.
-        let trouble = kind == .runner ? addPane(kind: .runner, host: host, name: "")
-                                      : addPane(kind: kind, host: host, name: name, directory: directory, unrestricted: ticked, unattended: kind == .deshi && unattended)
+        // Runner starts from the Runner tab, on this computer and on an SSH host.
+        guard kind != .runner else { return LocalRunner.refusal }
+        let trouble = addPane(kind: kind, host: host, name: name, directory: directory, unrestricted: ticked, unattended: kind == .deshi && unattended)
         if trouble == nil, Permissions.canAsk(kind) { _ = Permissions.remember(kind, ticked: ticked, unattended: unattended, in: state.unrestrictedFile) }
         return trouble
     }
 
     // MARK: the picker
 
-    private var allRunnerModels: [RunnerFit] {
-        if let local = runnerLocal { return [local.asFit] + runnerFits }
-        return runnerFits
-    }
-
     /// What the picker shows for the agent chosen and the host typed (`PickerSheet` on the Mac).
     private func fill(_ info: inout DojoPickerInfo, kind: HarnessKind, host rawHost: String, opening: Bool) {
-        if opening { refreshRunner() }
         let host = rawHost.trimmingCharacters(in: .whitespaces)
         info.note = strdup(LinuxModel.permissionNote(kind))
         info.can_ask = Permissions.canAsk(kind) ? 1 : 0
         info.ticked = Permissions.remembered(state.unrestrictedFile).contains(kind) ? 1 : 0
         info.recent_hosts = strdup(RecentHosts.load(state.hostsFile).joined(separator: "\n"))
         info.recent_folders = strdup(RecentHosts.load(state.foldersFile, valid: RecentHosts.isFolder).joined(separator: "\n"))
-        let pane = runnerPane(host: "")
-        info.runner_status = strdup(runnerStatus(pane))
-        info.runner_warns = foreignServer || pane?.state == .exited ? 1 : 0
-        // With a host in the form, the button starts Runner there (D12); the card is about this machine.
-        if host.isEmpty {
-            info.runner_button = strdup(pane == nil ? "Start Runner" : "Restart Runner")
-            info.runner_enabled = !foreignServer ? 1 : 0
-        } else {
-            info.runner_button = strdup("Start Runner on \(host)")
-            info.runner_enabled = runnerPane(host: host) == nil ? 1 : 0
-        }
-        let models = allRunnerModels
-        info.fits = strdup(models.map { fit in
-            let suffix = fit.spelling == RunnerLocalOverride.spelling ? "  \(fit.resident) GiB (local)" : "  \(fit.resident) GiB"
-            return "\(fit.spelling)\t\(fit.id)\(suffix)"
-        }.joined(separator: "\n"))
-        let chosen = chosenSpelling
-        info.chosen = strdup(chosen)
-        let selectedFit = models.first { $0.spelling == chosen }
-        let autoFlags = selectedFit?.flags ?? ""
-        info.contexts = strdup(RunnerContext.presets.map { preset in
-            "\(preset.value)\t\(RunnerContext.displayLabel(for: preset.value, autoFlags: autoFlags))"
-        }.joined(separator: "\n"))
-        info.context_label = strdup(RunnerContext.displayLabel(for: runnerContext, autoFlags: autoFlags))
-        // D78: an override in place is explained first; with one Runner cannot use, that is all there is to say.
-        let override = RunnerLocalOverride.note(in: state.runnerHome)
-        let fitted = override?.warns == true ? nil : selectedFit.map {
-            "\($0.resident) GiB resident, \(RunnerContext.effectiveFlags($0.flags, context: runnerContext))"
-        }
-        info.fit_note = strdup([override?.text, fitted].compactMap { $0 }.joined(separator: "\n"))
+        let hostPane = host.isEmpty ? nil : runnerPane(host: host)?.name
+        info.runner_line = strdup(LocalRunner.pickerLine(kind: kind, host: host, hostPane: hostPane, controller: runnerTab != nil))
     }
 
     /// What the tickbox does, in plain words, for the agent chosen.
@@ -896,71 +849,33 @@ final class LinuxModel {
         }
     }
 
-    /// The list's selection: active local override, else chosen roster model, else serving, else largest that fits.
-    private var chosenSpelling: String {
-        if runnerLocal?.active == true { return RunnerLocalOverride.spelling }
-        // D78: an override Runner cannot read stands in the way of every model, so none is shown as chosen
-        if RunnerLocalOverride.note(in: state.runnerHome)?.warns == true { return "" }
-        if runnerFits.contains(where: { $0.spelling == runnerChoice }) { return runnerChoice }
-        if !runnerModel.isEmpty, let serving = runnerFits.first(where: { runnerModel.contains($0.stem) }) { return serving.spelling }
-        return allRunnerModels.first?.spelling ?? ""
+    // MARK: Runner on SSH hosts
+
+    /// The Runner tab's own controls, told apart from the Manage rows by their group.
+    static let startPrimaryGroup: Int32 = -2
+    static let hostRunnerGroup: Int32 = -3
+    static let hostRunnerField = "ssh-host"
+
+    /// The section for Runner panes on SSH hosts, at the end of the status view: the host, the button and what
+    /// the last try said. Such a pane runs Dojo's start script on that host, as before; Runner on this computer
+    /// is the controller's.
+    private func drawHostRunner(_ app: OpaquePointer) {
+        dojo_app_runner_line(app, "Runner on SSH hosts", 0)
+        dojo_app_runner_line(app, "A Runner pane on a host runs Dojo's start script there. It picks a model that fits that host, "
+                             + "serves it on port 18080 there and brings it here through the pane's connection, with its strip "
+                             + "at the bottom of the window.", 0)
+        let typed = hostRunnerHost.isEmpty ? (RecentHosts.load(state.hostsFile).first ?? "") : hostRunnerHost
+        dojo_app_runner_field(app, LinuxModel.hostRunnerField, "Host", typed, 0, 1)
+        dojo_app_runner_action(app, "Open Runner pane", LinuxModel.hostRunnerGroup, 0)
+        if !hostRunnerProblem.isEmpty { dojo_app_runner_line(app, hostRunnerProblem, 1) }
     }
 
-    /// One line on Runner: starting in a pane, serving (in a pane or started outside), or not running.
-    private func runnerStatus(_ pane: Bus.Info?) -> String {
-        if let pane, pane.state == .exited {
-            return "Runner stopped in \(pane.name); its log says why."
-        }
-        if let pane, pane.state != .running {
-            let what = pane.model.isEmpty ? "picking a model that fits" : pane.model
-            return "Starting in \(pane.name): \(what). Deshi and pi panes can use it once it listens."
-        }
-        if foreignServer {
-            return "\(servedBy) is serving \(runnerModel) on 127.0.0.1:8080, started outside the app; Deshi and pi panes use it as it is. Stop it to let Runner serve."
-        }
-        if !runnerModel.isEmpty {
-            let whereFrom = pane.map { " in \($0.name)" } ?? ", started outside the app"
-            return "Serving \(runnerModel)\(whereFrom), for Deshi and pi panes."
-        }
-        if let pane { return "Up in \(pane.name), waiting for it to answer." }
-        return "Not running. A Runner pane fetches Runner if needed and serves a model that fits this machine, for Deshi and pi panes."
-    }
-
-    /// Asks Runner what it serves and reads what the start script found to fit, for the picker, which is
-    /// told once the answer is in.
-    private func refreshRunner() {
-        runnerFits = RunnerFit.parse((try? String(contentsOf: state.runnerHome.appendingPathComponent("fits"), encoding: .utf8)) ?? "")
-        runnerLocal = RunnerLocalOverride.load(in: state.runnerHome)
-        runnerChoice = ((try? String(contentsOf: state.runnerHome.appendingPathComponent("model"), encoding: .utf8)) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        runnerContext = RunnerContext.load(state.runnerHome.appendingPathComponent("context"))
-        // A launch proof asks no server of the owner's.
-        guard !smoke else { return }
-        Task {
-            let served = await Launcher.fetchServed()
-            runnerModel = served?.model ?? ""
-            servedBy = served?.serverName ?? ""
-            if let app { dojo_app_refresh_picker(app) }
-        }
-    }
-
-    /// Selects `spelling` in the picker (remembers it for Start/Restart Runner; parks or restores local override).
-    private func chooseRunnerModel(_ spelling: String) {
-        try? FileManager.default.createDirectory(at: state.runnerHome, withIntermediateDirectories: true)
-        if spelling == RunnerLocalOverride.spelling {
-            RunnerLocalOverride.setActive(true, in: state.runnerHome)
-        } else {
-            RunnerLocalOverride.setActive(false, in: state.runnerHome)
-            try? (spelling + "\n").write(to: state.runnerHome.appendingPathComponent("model"), atomically: true, encoding: .utf8)
-            runnerChoice = spelling
-        }
-        runnerLocal = RunnerLocalOverride.load(in: state.runnerHome)
-    }
-
-    /// Selects a Runner context override (empty string restores Auto).
-    private func chooseRunnerContext(_ context: String) {
-        RunnerContext.save(context, to: state.runnerHome.appendingPathComponent("context"))
-        runnerContext = RunnerContext.load(state.runnerHome.appendingPathComponent("context"))
+    /// The Runner tab's Open Runner pane, for an SSH host.
+    func openHostRunner(_ rawHost: String) {
+        let host = rawHost.trimmingCharacters(in: .whitespaces)
+        hostRunnerHost = host
+        hostRunnerProblem = host.isEmpty ? "Type the SSH host, such as box or user@box." : addPane(kind: .runner, host: host, name: "") ?? ""
+        runnerTab?.onChange?()
     }
 
     /// Adds a pane and starts its harness. Returns a message for the picker when the input is not usable.
@@ -975,12 +890,10 @@ final class LinuxModel {
         if !host.isEmpty, !Hosts.isValid(host) {
             return "Host is an ssh destination such as box or user@box."
         }
+        // Runner on this computer is the controller's, started from the Runner tab, never a pane.
+        if kind == .runner, host.isEmpty { return LocalRunner.refusal }
         if kind == .runner, let pane = runnerPane(host: host) {
-            return "Runner is already \(pane.state == .running ? "serving" : "starting") in \(pane.name)"
-                + (host.isEmpty ? "." : " on \(host).")
-        }
-        if kind == .runner, host.isEmpty, foreignServer {
-            return "\(servedBy) is serving \(runnerModel) on 127.0.0.1:8080; the pi panes use it. Stop it to let Runner serve."
+            return "Runner is already \(pane.state == .running ? "serving" : "starting") in \(pane.name) on \(host)."
         }
         // Plan a stopped Runner's replacement, but validate before closing anything.
         let replacing = kind == .runner ? items.filter {
@@ -1132,6 +1045,18 @@ final class LinuxModel {
                 }
                 model = runner.model
                 if runner.url != Launcher.runnerURL { piRunnerURL = runner.url }
+                bus.setModel(pane.paneName, runner.model)
+            case .unset:
+                // No role on this computer: only a Runner pane on an SSH host serves such a pane.
+                let runner = await runnerOnHostForLocalPi()
+                guard open() else { return }
+                guard let runner else {
+                    bus.setModel(pane.paneName, "Runner not set up")
+                    start(pane, Launcher.runnerRoleError(RunnerRoles.paneSetupSteps))
+                    return
+                }
+                model = runner.model
+                piRunnerURL = runner.url
                 bus.setModel(pane.paneName, runner.model)
             case .blocked(let why):
                 bus.setModel(pane.paneName, "Runner unavailable")
@@ -1311,9 +1236,11 @@ final class LinuxModel {
     /// The saved-pane button. Nothing reopens by itself. The coordinator mark and the read grants come back
     /// once every pane is open, since a grant names another pane.
     private func reopenLast() {
+        guard !lastPanes.isEmpty else { return }
+        // A Runner pane of this computer is not opened again: the Runner tab starts Runner here now.
+        var errors = lastPanes.filter(\.isLocalRunner).map { LocalRunner.notReopened($0.name) }
+        lastPanes.removeAll(where: \.isLocalRunner)
         let panes = lastPanes
-        guard !panes.isEmpty else { return }
-        var errors: [String] = []
         var restored: [SavedPane] = []
         keepingList = true
         for pane in panes {
@@ -1545,7 +1472,12 @@ final class LinuxModel {
         markCoordinator("friend")
         guard bus.coordinatorName == nil, !problem.isEmpty else { fail("a shell was made the coordinator") }
         problem = ""
-        if let trouble = addPane(kind: .runner, host: "", name: "") { fail(trouble) }
+        // Runner on this computer is never a pane: the Runner tab starts it. A Runner pane is for an SSH host,
+        // and has its strip (a smoke starts no ssh).
+        guard addPane(kind: .runner, host: "", name: "") == LocalRunner.refusal, items.last?.kind != .runner else {
+            fail("a Runner pane opened on this computer")
+        }
+        if let trouble = addPane(kind: .runner, host: "smoke-host", name: "") { fail(trouble) }
         guard items.last?.kind == .runner else { fail("no Runner strip") }
         // once the window has laid it all out and the new panes' shells are up
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [self] in
@@ -1564,8 +1496,8 @@ final class LinuxModel {
                 dojo_app_open_picker(app)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
                     picture(env["PICKER"], of: "picker") { dojo_app_screenshot_picker(app, $0) == 1 } then: { [self] in
-                        // The picker keeps its size while a host is typed: the Runner button, which names
-                        // the host, once grew with every character and the sheet with it.
+                        // The picker keeps its size while a host is typed: a line that names the host once
+                        // grew with every character and the sheet with it.
                         var sizes: [[Int32]] = []
                         for host in ["", "b", "box", "user@a-rather-long-host-name.example.org"] {
                             var width: Int32 = 0, height: Int32 = 0

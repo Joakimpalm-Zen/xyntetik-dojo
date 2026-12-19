@@ -179,6 +179,50 @@ struct EnsoMark: View {
     }
 }
 
+/// The Runner mark: the Ensō with the brand gradient, three amber speed lines fading in from the left and the
+/// one coral dot, as Runner's own marks draw it. The same 100 by 100 box, y down, as `EnsoMark`.
+struct RunnerMark: View {
+    /// Each line: its left end, its right end, the top and bottom y at each end, as the mark's file has them.
+    static let lines: [(left: CGFloat, right: CGFloat, leftTop: CGFloat, leftBottom: CGFloat, rightTop: CGFloat, rightBottom: CGFloat)] = [
+        (27, 63, 38, 39, 35.9, 41.1), (21, 72, 49.5, 50.5, 46.7, 53.3), (29, 59, 61, 62, 58.9, 64.1),
+    ]
+    static let amber = Theme.color(0xFFA23A)
+
+    var body: some View {
+        GeometryReader { geo in
+            let rect = CGRect(origin: .zero, size: geo.size)
+            let scale = min(rect.width, rect.height) / 100
+            ZStack {
+                Theme.Enso.path(in: rect)
+                    .stroke(LinearGradient(colors: [Color(Theme.markTealStart), Color(Theme.markTealEnd)],
+                                           startPoint: .leading, endPoint: .trailing),
+                            style: StrokeStyle(lineWidth: Theme.Enso.strokeWidth * scale, lineCap: .round))
+                ForEach(Array(Self.lines.enumerated()), id: \.offset) { _, line in
+                    let radius = (line.rightBottom - line.rightTop) / 2
+                    Path { p in
+                        p.move(to: CGPoint(x: line.left * scale, y: line.leftTop * scale))
+                        p.addLine(to: CGPoint(x: line.right * scale, y: line.rightTop * scale))
+                        p.addArc(center: CGPoint(x: line.right * scale, y: (line.rightTop + radius) * scale), radius: radius * scale,
+                                 startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+                        p.addLine(to: CGPoint(x: line.left * scale, y: line.leftBottom * scale))
+                        p.closeSubpath()
+                    }
+                    .fill(LinearGradient(stops: [.init(color: Color(Self.amber).opacity(0), location: 0),
+                                                 .init(color: Color(Self.amber).opacity(0.9), location: 0.6),
+                                                 .init(color: Color(Self.amber), location: 1)],
+                                         startPoint: UnitPoint(x: line.left / 100, y: 0), endPoint: UnitPoint(x: line.right / 100, y: 0)))
+                }
+                let dot = Theme.Enso.dots[0]
+                Circle()
+                    .fill(Color(Theme.markCoral))
+                    .frame(width: dot.r * 2 * scale, height: dot.r * 2 * scale)
+                    .position(x: dot.x * scale, y: dot.y * scale)
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+}
+
 /// The wordmark: "xyntetik" with a green x.
 struct Wordmark: View {
     var size: CGFloat = 22
