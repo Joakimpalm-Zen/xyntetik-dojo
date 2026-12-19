@@ -9604,39 +9604,7 @@ Suggest a short session title.")),
         }
         self.tools = crate::worker::tools(self.filter_session_tools(all_tools), self.mini, self.unattended);
 
-        let (system_prompt, sections) = self.build_current_system_prompt();
-        let sys_msg = ChatMessage::system(system_prompt);
-        self.context_files = sections.context_files.clone();
-        self.system_prompt_sections = sections;
-        if self
-            .messages
-            .first()
-            .map(|m| m.role == "system")
-            .unwrap_or(false)
-        {
-            self.messages[0] = sys_msg;
-        } else {
-            self.messages.insert(0, sys_msg);
-        }
-        self.last_measured_msg_count = 0;
-
-        if self.pin_context_enabled {
-            let cid = format!("dojo-{}", self.session.id);
-            match self
-                .client
-                .pin_context(&cid, &self.messages[0], &self.tools)
-                .await
-            {
-                Some(tokens) => {
-                    self.pinned_context_id = Some(cid);
-                    self.pinned_context_tokens = Some(tokens);
-                }
-                None => {
-                    self.pinned_context_id = None;
-                    self.pinned_context_tokens = None;
-                }
-            }
-        }
+        self.refresh_frozen_system_prompt().await;
 
         let hooks_n = self.hooks.total_rules();
         println!(
