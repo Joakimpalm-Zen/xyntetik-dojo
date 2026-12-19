@@ -23,6 +23,11 @@ class Changes(unittest.TestCase):
             self.assertEqual(self.jobs(path), {"ci", "linux", "deshi-linux", "contracts"})
             self.assertEqual(self.jobs(path, present=()), {"ci", "linux"})
 
+    def test_deshi_decision_fixtures_run_both_sides(self):
+        path = "Tests/contract/deshi-decide/offer-bash.json"
+        self.assertEqual(self.jobs(path), {"ci", "linux", "deshi-linux", "contracts"})
+        self.assertEqual(self.jobs(path, present=()), {"ci", "linux"})
+
     def test_deshi_turn_reports_also_run_the_controller(self):
         for step in ("sent", "ended"):
             path = f"Tests/contract/deshi-hooks/v1/runner-turn-{step}.json"

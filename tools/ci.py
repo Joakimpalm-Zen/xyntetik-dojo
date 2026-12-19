@@ -27,7 +27,7 @@ def select(paths, present, public, full):
             continue
         else:
             full = True
-        if "deshi" in present and path.startswith("Tests/contract/deshi-hooks/"):
+        if "deshi" in present and path.startswith(("Tests/contract/deshi-hooks/", "Tests/contract/deshi-decide/")):
             components.add("deshi")
         if "dojo-runner" in present and path.startswith("Tests/contract/deshi-hooks/") and name.startswith("runner-turn-"):
             components.add("dojo-runner")
