@@ -2,22 +2,20 @@ import Foundation
 import Testing
 @testable import XHSCore
 
-/// The reviewer's tests from the second read of #102, as written. One is marked as a known issue, which is
-/// said at it; nothing else is changed.
 @MainActor @Suite struct D102FullReviewTests {
-    /// The residue of D35.1, kept as the reviewer wrote it and marked as a known issue: a dialog whose own
-    /// shape reads as a composer and a footer (the mark in the first column between two ruled lines, plain
-    /// rows set in under it, no key hint), up before the bus has typed anything, with no hook reporting it.
-    /// Nothing on the screen tells it from a composer, and there is no look from before to hold it against.
-    /// The cursor would (it is on "No, quit"), once a real pane has shown where each harness keeps it.
+    /// The footer is the other answer, even when the harness has not reported its prompt.
     @Test func aPlainIndentedDialogIsNotAStatusFooter() {
         let rig=PromptHookLostTests.Rig(kind:.claude,submitDelay:0.15)
         rig.io.screen="Trust this folder?\n────────────────────\n❯ Yes, allow\n────────────────────\n  No, quit"
         rig.io.cursorLine=4
-        withKnownIssue("a dialog drawn like a composer with a footer, and no look from before it") {
-            #expect(rig.send("status?")["delivered"] as? Bool == false)
-            #expect(rig.io.written.isEmpty)
+        #expect(rig.send("status?")["delivered"] as? Bool == false)
+        #expect(rig.io.written.isEmpty)
+        for (choice, alternative) in [("NO", "Yes"), ("Allow once", "Deny"), ("Reject", "Accept")] {
+            let frame = "────────────────────"
+            let lines = [frame, "❯ " + choice, frame, "  " + alternative]
+            #expect(Composer.shown(kind: .claude, lines: lines, cursorLine: nil) == false)
         }
+        #expect(Composer.shown(kind: .claude, screen: ComposerShownTests.claude("❯ Yes, please")) == true)
         // with the cursor's line as evidence it is held
         let told=PromptHookLostTests.Rig(kind:.claude,submitDelay:0.15)
         told.bus.cursorEvidence=[.claude]

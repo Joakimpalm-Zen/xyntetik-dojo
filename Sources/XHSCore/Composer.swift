@@ -389,6 +389,10 @@ public enum Composer {
         block = max(block, at + 1)
         if let cursorLine, !(at..<block).contains(cursorLine - dropped) { return nil }
         let under = foot[min(end, foot.count)...].filter { !$0.text.isEmpty }
+        // Some dialogs put the selected answer between rules and the alternative below.
+        // Look for both answers together so a draft starting with "Yes" alone is harmless.
+        if kind == .claude, let answer = choice(first),
+           under.contains(where: { choice($0.text) == !answer }) { return nil }
         guard under.count <= footerRows, under.allSatisfy({ row in
             // set in as a footer is, not a choice, not the frame of a dialog, and without a dialog's key hints
             (row.setIn || !footerSetIn(kind)) && !isNumberedChoice(row.text) && !startsWithBoxDrawing(row.text) && !hasKeyHint(row.text)
@@ -613,6 +617,14 @@ public enum Composer {
     static func isRuledLine(_ row: String) -> Bool {
         let head = row.unicodeScalars.prefix(8)
         return head.count == 8 && head.allSatisfy { (0x2500...0x257F).contains($0.value) }
+    }
+
+    private static func choice(_ label: String) -> Bool? {
+        switch label.prefix(7).prefix(while: { $0.isLetter }).lowercased() {
+        case "yes", "allow", "accept": return true
+        case "no", "deny", "reject": return false
+        default: return nil
+        }
     }
 
     /// "1. Yes", "12. Chat about this", and "1." where a narrow pane cut the row after the number: how both
