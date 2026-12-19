@@ -1893,6 +1893,7 @@ Suggest a short session title.")),
             SlashAction::Exit => true,
             SlashAction::Handled => {
                 composer.set_keybindings(self.keybindings.clone());
+                composer.set_commands(crate::commands::completion_entries(&self.resources));
                 composer.update_tasks(self.render_task_panel());
                 composer.update_status(self.render_statusline(), false);
                 false
@@ -1963,6 +1964,7 @@ Suggest a short session title.")),
     pub async fn run_interactive(&mut self, initial_prompt: Option<String>) -> Result<()> {
         let mut composer = PinnedComposer::new_with_keybindings(self.theme, self.keybindings.clone());
         composer.set_cwd(self.cwd.clone());
+        composer.set_commands(crate::commands::completion_entries(&self.resources));
         let hooks_count = self.hooks.total_rules();
         print_banner(
             self.theme,
@@ -8259,59 +8261,9 @@ Suggest a short session title.")),
             }
             "/help" => {
                 println!("{}", self.theme.bold("Commands:"));
-                println!("  /stats                                 Show tok/s and cumulative token telemetry");
-                println!("  /context [N|json]                      Show token breakdown of what fills the context window");
-                println!("  /tasks [clear]                         Show or clear the active task checklist");
-                println!("  /goal [--verify CMD|--reviewer] [budgets] <objective> | pause|resume|clear|status");
-                println!("  /memory [list|show|delete|clear|path]  Inspect or manage persistent project memory");
-                println!("  /think [collapsed|expanded|hidden]     Control encapsulated thinking display");
-                println!("  /thinking [off..max|cycle|default]     Change reasoning level mid-session (also Shift+Tab)");
-                println!("  /mode [plan|manual|accept-edits|auto-review|auto]  Switch tool permission mode");
-                println!("  /permissions [project] [allow|deny|remove-allow|remove-deny RULE]  View or edit persistent rules");
-                println!("  /plan [show|approve|edit|clear]        Enter plan mode or inspect/approve/edit active plan");
-                println!("  /plan approve [mode] --goal [verifier and budget options]  Approve and start a verified goal");
-                println!("  /plan run [verifier and budget options]  Start a goal from the approved plan");
-                println!("  /model [primary|helper] [name|number]   List and select primary or helper models");
-                println!("  /settings [set|unset|project ...]      Inspect or persist ~/.dojo/deshi.json settings");
-                println!("  /trust [on|off|reset]                  Inspect or persist project trust decision");
-                println!("  /reload                                Reload settings, keybindings, hooks, and skills");
-                println!("  /init [--yes]                          Explore repo read-only and write AGENTS.md (diff approval)");
-                println!("  /doctor                                Check Runner, model, MCP servers, hooks, skills, and Dojo bus");
-                println!("  /review [base] [focus]                 Run read-only code review on working diff or branch");
-                println!("  /side [--profile P] [--model M] <question>  Run an isolated read-only side turn");
-                println!("  /btw [--model <id>] <question>         Ask an isolated side question (stays out of main history)");
-                println!("  /advisor [--profile P] [--model M] [focus]  Get a read-only second opinion (defaults to reviewer)");
-                println!("  /commit [instructions]                Draft and approve a commit from staged changes");
-                println!("  /add-dir [path]                        List or add extra workspace directories");
-                println!("  /hotkeys                               Show active composer keybindings");
-                println!("  /new [name]                            Start a fresh session (optional display name)");
-                println!("  {:<45}{}", "/name [name|--suggest]", "Show or set the current session display name (--suggest: suggested title)");
-                println!("  /session [pick]                        Show session details or open the session picker");
-                println!("  /tree [node-prefix] [--restore-files] [--summarize]  Inspect, branch, and optionally restore files/summarize");
-                println!("  /diff [worktree|turns|<N|id|last>|undo|checkpoints] [--full]  Inspect git working-tree diff and per-turn checkpoint diffs");
-                println!("  /diff staged                          Inspect the staged snapshot");
-                println!("  /diff review [worktree|branch REF|turn N|staged] [--commit] [-- focus]");
-                println!("  /undo [list]                           Revert last turn's file edits or list checkpoints");
-                println!("  /clone                                 Duplicate active branch into a new session");
-                println!("  /fork [number|node-prefix]             Fork a new session from an earlier user message");
-                println!("  /import <path>                         Import a JSONL session file and switch to it");
-                println!("  /resume [id|number|name]               Open session picker or resume by selector");
-                println!("  /copy                                  Copy last assistant answer (OSC 52; also Ctrl+X)");
-                println!("  /export [path|html|jsonl]              Export session transcript to HTML or JSONL");
-                println!("  /debug [path]                          Write rendered output and messages to a debug log");
-                println!("  /skills                                List discovered skills & prompt templates");
-                println!("  {:<45}{}", "/learn <file|folder|url>", "Learn a skill from a local source or URL (requires trusted project)");
-                println!("  /agents [name] [prompt]                List agent profiles or run a sub-agent turn");
-                println!("  /import-config <claude|codex>          Preview and import trusted MCP servers and hooks");
-                println!("  /mcp [list|tools|reconnect|enable|disable]  Inspect or manage MCP servers & tools");
-                println!("  /lsp                                 Show language-server availability (requires --lsp)");
-                println!("  {:<45}{}", "/arena --models A,B [--verify cmd] -- task", "Run models sequentially in linked worktrees");
-                println!("  {:<45}{}", "/arena merge N", "Fast-forward merge the chosen winner into the checkout");
-                println!("  /compact [instructions|prune]          Tier-2 six-section summary (optional focus) or batch prune");
-                println!("  /clear                                 Reset active branch to root system prompt");
-                println!("  /quit                                  Exit and print session summary");
-                println!("  !cmd / !!cmd                           Run shell and include output (!cmd) or run locally without context (!!cmd)");
-                println!("  @path / @fuzzy                         Attach file inline (Tab completes paths & @fuzzy; Shift+Enter newline; Ctrl+G $EDITOR; Ctrl+O tool output)");
+                for line in crate::commands::help_lines() {
+                    println!("{line}");
+                }
                 println!("  While running: Enter steers | Alt+Enter queues follow-up | Alt+Up recalls queued | Esc/Ctrl+C stops");
             }
             other => {
