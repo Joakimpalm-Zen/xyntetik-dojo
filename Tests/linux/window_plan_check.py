@@ -139,7 +139,13 @@ def on_this_machine(dojo, cli, env, display, plan, folder, hands):
             failed("the rail has no appearance menu or Panes button")
         if not (where["panesTab"][1] < where["planTab"][1] < where["appearance"][1]):
             failed("the appearance menu belongs below Panes and Bocka")
-        hands.click(where["planTab"])
+        system = state(ours)["dark"]
+        for name, dark in (("themeDark", True), ("themeLight", False), ("themeSystem", system)):
+            hands.click(place(ours, "appearance", "the theme menu is missing"))
+            hands.click(place(ours, name, "no " + name + " choice"))
+            wait_for(ours, lambda s: name not in s["where"] and s["dark"] == dark and s["live"] == 1,
+                     "the theme did not change with the terminal still running: " + name)
+        hands.click(place(ours, "planTab", "the plan is missing"))
         wait_for(ours, lambda s: s["shown"] == "plan", "the Bocka rail button did not open the plan")
         hands.click(place(ours, "panesTab", "the Panes button is missing"))
         wait_for(ours, lambda s: s["shown"] == "panes" and s["live"] == 1, "the terminal was lost")
@@ -336,7 +342,7 @@ def main():
         plan = small_plan(cli, folder, env)
 
         read_end, write_end = os.pipe()
-        server = subprocess.Popen([xvfb, "-displayfd", str(write_end), "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
+        server = subprocess.Popen([xvfb, "-displayfd", str(write_end), "-screen", "0", "1600x1000x24", "-nolisten", "tcp"],
                                   pass_fds=[write_end], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         os.close(write_end)
         number = b""

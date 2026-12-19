@@ -1353,6 +1353,9 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     if (!app->window) return 0;
     if (g_strcmp0(what, "panesTab") == 0) widget = app->panes_tab;
     else if (g_strcmp0(what, "appearance") == 0) widget = app->appearance;
+    else if (g_strcmp0(what, "themeSystem") == 0) widget = app->choices[0];
+    else if (g_strcmp0(what, "themeLight") == 0) widget = app->choices[1];
+    else if (g_strcmp0(what, "themeDark") == 0) widget = app->choices[2];
     else if (g_strcmp0(what, "issue") == 0) widget = test_find_class(app->tabs, "dojo-issue");
     else if (g_strcmp0(what, "planTab") == 0) widget = app->plan_tab;
     else if (g_strcmp0(what, "runnerTab") == 0) widget = app->runner_tab;
@@ -1414,6 +1417,13 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     gtk_native_get_surface_transform(native, &sx, &sy);
     *x = out.x + sx;
     *y = out.y + sy;
+    // A popover has a native surface of its own. Driven clicks use window coordinates.
+    GdkSurface *surface = gtk_native_get_surface(native);
+    while (GDK_IS_POPUP(surface)) {
+        *x += gdk_popup_get_position_x(GDK_POPUP(surface));
+        *y += gdk_popup_get_position_y(GDK_POPUP(surface));
+        surface = gdk_popup_get_parent(GDK_POPUP(surface));
+    }
     return 1;
 }
 
@@ -3204,6 +3214,7 @@ static void apply_appearance(DojoApp *app) {
     g_string_free(css, TRUE);
     g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", app->dark, NULL);
     light_panes(app);
+    if (app->window && app->cb.palette_changed) app->cb.palette_changed(app->cb.ctx);
 }
 
 static void desktop_changed(GObject *sender, gpointer property, gpointer data) {
@@ -3235,6 +3246,8 @@ static void choose_appearance(GtkCheckButton *item, gpointer data) {
         app->preference = i;
         apply_appearance(app);
         gtk_menu_button_popdown(GTK_MENU_BUTTON(app->appearance));
+        if ((app->shown.kind == DOJO_SHOWN_ALL || solo(app)) && app->key_pane)
+            gtk_widget_grab_focus(app->key_pane->term);
         if (app->cb.appearance_changed) app->cb.appearance_changed(app->cb.ctx, i);
     }
 }
@@ -3448,6 +3461,8 @@ int dojo_app_run(const char *application_id, int unique, int width, int height, 
     int status = g_application_run(G_APPLICATION(app->gtk), 0, NULL);
     g_signal_handlers_disconnect_by_data(gtk_settings_get_default(), app);
     g_clear_object(&app->desktop);
+    if (app->style && gdk_display_get_default())
+        gtk_style_context_remove_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(app->style));
     g_clear_object(&app->style);
     g_object_unref(app->gtk);
     return status;

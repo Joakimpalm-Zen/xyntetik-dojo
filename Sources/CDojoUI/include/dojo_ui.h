@@ -28,6 +28,7 @@ typedef struct {
     void *ctx;
     // 0 follows the desktop, 1 is light and 2 is dark.
     int appearance;
+    void (*palette_changed)(void *ctx);
     void (*appearance_changed)(void *ctx, int choice);
     // The window is up.
     void (*activate)(void *ctx, DojoApp *app);

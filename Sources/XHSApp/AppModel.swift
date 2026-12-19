@@ -593,7 +593,7 @@ final class AppModel: NSObject, ObservableObject {
         guard let item = items.first(where: { $0.view === terminal }) else { return }
         let preview = smoke && HarnessKind.pickable.contains(item.kind)
         let plan = await launcher.prepare(terminal, pane: roster.saved(item), token: token, reopened: reopened,
-                                          previewOnly: preview) { update in
+                                          previewOnly: preview, dark: terminal.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua) { update in
             guard let index = items.firstIndex(where: { $0.view === terminal }) else { return }
             switch update {
             case .session: savePanes()

@@ -304,9 +304,6 @@ final class LinuxPane: PaneIO {
     private var sequenceCarry: [UInt8] = []
     private var flush: DispatchWorkItem?
 
-    /// The Xyntetik green (`Theme.brand` on the Mac) as a terminal colour code.
-    private static let tagColor = Highlight.foreground(red: 0x0B, green: 0x5E, blue: 0x54)
-
     /// To both terminals.
     private func present(_ bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
@@ -323,13 +320,13 @@ final class LinuxPane: PaneIO {
         present(Array(text.utf8))
     }
 
-    /// On the way from the harness to the screen, a white background becomes the paper shade and every
+    /// On the way from the harness to the screen, a white background becomes the message band and every
     /// `[from: <name>]` tag is wrapped in the Xyntetik green, as on the Mac. The shade is a slot of the
     /// terminal's palette (Repaint.bandSlot), which the window sets for a lit pane and a dimmed one.
     fileprivate func show(_ bytes: [UInt8]) {
         flush?.cancel()
         let repainted = Repaint.apply(bytes, carry: &sequenceCarry)
-        present(Highlight.tagged(repainted, carry: &carry, color: LinuxPane.tagColor))
+        present(Highlight.tagged(repainted, carry: &carry, color: Highlight.tagColor))
         guard !carry.isEmpty || !sequenceCarry.isEmpty else { return }
         // A chunk ended inside a possible tag or sequence; if nothing follows at once, show the bytes as they are.
         let item = DispatchWorkItem { [weak self] in

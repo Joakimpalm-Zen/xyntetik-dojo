@@ -288,13 +288,10 @@ final class TerminalPane: TerminalView, PaneIO {
         if bandWaiting || Repaint.touchesPalette(seen) || (due && parser.isAtRest) { paintBand() }
     }
 
-    /// The tag uses a palette slot so existing tags also follow an appearance change.
-    private static let tagColor = Array("\u{1B}[36m".utf8)
-
     func show(_ bytes: [UInt8]) {
         flush?.cancel()
         let repainted = Repaint.apply(bytes, carry: &sequenceCarry)
-        let out = Highlight.tagged(repainted, carry: &carry, color: TerminalPane.tagColor)
+        let out = Highlight.tagged(repainted, carry: &carry, color: Highlight.tagColor)
         if !out.isEmpty { present(out) }
         if !carry.isEmpty || !sequenceCarry.isEmpty {
             // A chunk ended inside a possible tag or sequence; if nothing follows at once, show the bytes as they are.

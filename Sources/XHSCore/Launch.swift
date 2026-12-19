@@ -175,11 +175,11 @@ public enum Launcher {
     /// The shim as the harness runs it; $HOME is expanded on the host the harness runs on.
     public static let shimCommand = #"exec python3 "$HOME/.dojo/dojo-mcp.py""#
 
-    /// Claude Code settings passed with --settings: the light theme for the paper panes and bus hooks.
+    /// Claude Code settings passed with --settings: the initial terminal theme and bus hooks.
     /// The theme applies locally and over SSH without changing the host's saved preference.
     /// SessionStart is a command hook through the shim: Claude Code does not run http hooks for that event.
     /// PostModelSwitch (after /model) goes the same way and carries the new model name for the header.
-    public static func claudeSettings(port: Int) -> [String: Any] {
+    public static func claudeSettings(port: Int, dark: Bool = false) -> [String: Any] {
         let hook: [String: Any] = [
             "type": "http",
             "url": "http://127.0.0.1:\(port)/hook",
@@ -189,7 +189,7 @@ public enum Launcher {
         ]
         let group: [[String: Any]] = [["hooks": [hook]]]
         let command: [String: Any] = ["type": "command", "command": shimCommand.replacingOccurrences(of: "exec ", with: "") + " hook", "timeout": 5]
-        return ["theme": "light", "hooks": [
+        return ["theme": dark ? "dark" : "light", "hooks": [
             "SessionStart": [["hooks": [command]]],
             "PostModelSwitch": [["hooks": [command]]],
             "UserPromptSubmit": group,
@@ -246,13 +246,13 @@ public enum Launcher {
     /// keeps the harness's own permission prompts unless the owner ticks it. pi has no permission prompts
     /// to skip (see `Permissions`), so the tick changes nothing there.
     public static func harnessWords(kind: HarnessKind, paneName: String, port: Int, runnerModel: String?, unrestricted: Bool = false, unattended: Bool = false,
-                                    session: String? = nil, issue: IssueLink? = nil) -> [ShellWord] {
+                                    session: String? = nil, issue: IssueLink? = nil, dark: Bool = false) -> [ShellWord] {
         let prompt = PeerRule.launchPrompt(paneName: paneName)
         switch kind {
         case .claude:
             return [.literal("claude")] + (session.map { [.literal("--resume"), .literal($0)] } ?? []) +
                    (unrestricted ? [.literal("--dangerously-skip-permissions")] : []) +
-                   [.literal("--settings"), .literal(json(claudeSettings(port: port))),
+                   [.literal("--settings"), .literal(json(claudeSettings(port: port, dark: dark))),
                     .literal("--append-system-prompt"), .literal(prompt),
                     .literal("--mcp-config"), .literal(json(claudeMCP()))]
         case .codex:
@@ -336,7 +336,7 @@ public enum Launcher {
                             runnerModel: String?, loginShell: String, remoteShell: RemoteShell = .posix,
                             directory: String? = nil, unrestricted: Bool = false, unattended: Bool = false, remotePort: Int? = nil,
                             session: String? = nil, runnerURL: String? = nil, runnerRole: String? = nil,
-                            msysBash: String? = nil, issue: IssueLink? = nil) -> LaunchPlan {
+                            msysBash: String? = nil, issue: IssueLink? = nil, dark: Bool = false) -> LaunchPlan {
         let local = host?.isEmpty ?? true
         if kind == .runner { return runnerRoleError(LocalRunner.refusal) }
         // The port the harness calls: on a host, its end of this pane's forward.
@@ -356,7 +356,7 @@ public enum Launcher {
             env["BOCKA_ACTOR"] = paneName
             env["DOJO_ASSIGNMENT"] = link.assignment?.uuidString.lowercased()
         }
-        let harness = harnessWords(kind: kind, paneName: paneName, port: busPort, runnerModel: runnerModel, unrestricted: unrestricted, unattended: unattended, session: session, issue: link)
+        let harness = harnessWords(kind: kind, paneName: paneName, port: busPort, runnerModel: runnerModel, unrestricted: unrestricted, unattended: unattended, session: session, issue: link, dark: dark)
         let path: ShellWord = .raw(#"PATH="$HOME/.dojo/bin:$PATH""#)
         guard let host, !local else {
             let line = "exec " + Shell.line([.literal("env"), path] + harness)

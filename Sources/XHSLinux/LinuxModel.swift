@@ -95,6 +95,10 @@ final class LinuxModel {
         var callbacks = DojoAppCallbacks()
         callbacks.ctx = Unmanaged.passUnretained(self).toOpaque()
         callbacks.appearance = Int32(DojoAppearance.allCases.firstIndex(of: .load(from: state)) ?? 0)
+        callbacks.palette_changed = { ctx in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxModel.from(ctx).refreshHeaders() }
+        }
         callbacks.appearance_changed = { ctx, choice in
             guard let ctx, DojoAppearance.allCases.indices.contains(Int(choice)) else { return }
             MainActor.assumeIsolated {
@@ -566,7 +570,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["panesTab", "appearance", "planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue", "runnerAdvanced",
+        for what in ["panesTab", "appearance", "themeSystem", "themeLight", "themeDark", "planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue", "runnerAdvanced",
                      "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
                      "runnerCard:start", "runnerCard:model", "runnerCard:context", "runnerCard:row0", "runnerCard:row1",
                      "runnerCard:row2", "runnerCard:row3"] {
@@ -662,9 +666,10 @@ final class LinuxModel {
     }
 
     /// The Mac's tones that read as text: coral ink for what the owner should notice, teal ink for the coordinator.
-    private static let coralInk = "#8C3A21", tealInk = "#0B5E54"
+    private static func warningInk(dark: Bool) -> String { dark ? "#FFA081" : "#8C3A21" }
 
-    static func permissionBadge(_ kind: HarnessKind, unrestricted: Bool, unattended: Bool) -> String? {
+    static func permissionBadge(_ kind: HarnessKind, unrestricted: Bool, unattended: Bool, dark: Bool = false) -> String? {
+        let coralInk = warningInk(dark: dark)
         if unattended { return toned("unattended", coralInk) }
         return Permissions.unrestricted(kind, ticked: unrestricted) ? toned("unrestricted", coralInk) : nil
     }
@@ -672,28 +677,31 @@ final class LinuxModel {
     /// The words after the name, as the Mac's header has them: what the pane is and where, its role, whether
     /// it acts without asking, its folder and its model. Its label is a capsule of its own (`showLabel`).
     private func words(_ item: Item, _ info: Bus.Info?) -> String {
+        let dark = app.map { dojo_app_is_dark($0) != 0 } ?? false
+        let coralInk = Self.warningInk(dark: dark)
+        let tealInk = dark ? "#51D5BA" : "#0B5E54"
         var parts: [String] = []
         parts.append(LinuxModel.escaped(item.kind.title))
         parts.append(LinuxModel.escaped(info?.host.isEmpty == false ? info!.host : "local"))
         if info?.role == "coordinator" {
-            parts.append(LinuxModel.toned("coordinator", LinuxModel.tealInk))
+            parts.append(LinuxModel.toned("coordinator", tealInk))
         } else if let reads = info?.reads, !reads.isEmpty {
             parts.append(LinuxModel.escaped(reads.count == 1 ? "reads \(reads[0])" : "reads \(reads.count) panes"))
         }
-        if let badge = LinuxModel.permissionBadge(item.kind, unrestricted: item.unrestricted, unattended: item.unattended) {
+        if let badge = LinuxModel.permissionBadge(item.kind, unrestricted: item.unrestricted, unattended: item.unattended, dark: dark) {
             parts.append(badge)
         }
         if let warning = item.runnerTarget?.contextWarning(for: item.kind) {
-            parts.append(LinuxModel.toned(warning, LinuxModel.coralInk))
+            parts.append(LinuxModel.toned(warning, coralInk))
         }
-        if item.startedFresh { parts.append(LinuxModel.toned("started fresh", LinuxModel.coralInk)) }
+        if item.startedFresh { parts.append(LinuxModel.toned("started fresh", coralInk)) }
         if !item.directory.isEmpty { parts.append(LinuxModel.escaped((item.directory as NSString).lastPathComponent)) }
         if let model = info?.model, !model.isEmpty { parts.append(LinuxModel.escaped(model)) }
         if let notice = info?.activity?.notice, bus.approval(item.name) == nil {
-            parts.append(LinuxModel.toned(notice, LinuxModel.coralInk))
+            parts.append(LinuxModel.toned(notice, coralInk))
         }
         if let progress = info?.progress {
-            parts.append(LinuxModel.toned(progress.summary(maxActive: 40), LinuxModel.tealInk))
+            parts.append(LinuxModel.toned(progress.summary(maxActive: 40), tealInk))
         }
         return parts.joined(separator: "   ")
     }
@@ -1086,7 +1094,7 @@ final class LinuxModel {
         guard let item = items.first(where: { $0.pane === terminal }) else { return }
         let preview = smoke && item.kind != .shell
         let plan = await launcher.prepare(terminal, pane: roster.saved(item), token: token, reopened: reopened,
-                                          previewOnly: preview) { update in
+                                          previewOnly: preview, dark: app.map { dojo_app_is_dark($0) != 0 } ?? false) { update in
             guard let index = items.firstIndex(where: { $0.pane === terminal }) else { return }
             switch update {
             case .session: savePanes()

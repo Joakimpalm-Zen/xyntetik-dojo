@@ -40,7 +40,7 @@ import Foundation
     /// Keep a new session before waiting for a model. A smoke check can stop
     /// here and inspect the pane header without starting a program.
     public func prepare(_ terminal: PaneIO, pane: SavedPane, token: String, reopened: Bool,
-                        previewOnly: Bool = false, update: (Update) -> Void) async -> LaunchPlan? {
+                        previewOnly: Bool = false, dark: Bool = false, update: (Update) -> Void) async -> LaunchPlan? {
         let kind = pane.kind, host = pane.host
         guard kind != .runner, bus.name(of: terminal) != nil else { return nil }
         var session = pane.session
@@ -60,7 +60,7 @@ import Foundation
         }
         guard !previewOnly else { return nil }
         if !host.isEmpty {
-            return await remote(terminal, pane: pane, token: token, session: session, update: update)
+            return await remote(terminal, pane: pane, token: token, session: session, dark: dark, update: update)
         }
 
         var model: String?, url: String?, role: String?
@@ -85,10 +85,10 @@ import Foundation
         return Launcher.plan(kind: kind, paneName: name, host: nil, port: port, token: token,
                              runnerModel: model, loginShell: loginShell, directory: pane.directory,
                              unrestricted: pane.unrestricted, unattended: pane.unattended, session: session,
-                             runnerURL: url, runnerRole: role, issue: pane.issue)
+                             runnerURL: url, runnerRole: role, issue: pane.issue, dark: dark)
     }
 
-    private func remote(_ terminal: PaneIO, pane: SavedPane, token: String, session: String?,
+    private func remote(_ terminal: PaneIO, pane: SavedPane, token: String, session: String?, dark: Bool,
                         update: (Update) -> Void) async -> LaunchPlan? {
         let (shell, bash, note) = await probe(pane.host)
         guard let name = bus.name(of: terminal) else { return nil }
@@ -100,6 +100,6 @@ import Foundation
         return Launcher.plan(kind: pane.kind, paneName: name, host: pane.host, port: port, token: token,
                              runnerModel: nil, loginShell: loginShell, remoteShell: shell, directory: pane.directory,
                              unrestricted: pane.unrestricted, unattended: pane.unattended, remotePort: remotePort,
-                             session: session, msysBash: bash)
+                             session: session, msysBash: bash, dark: dark)
     }
 }
