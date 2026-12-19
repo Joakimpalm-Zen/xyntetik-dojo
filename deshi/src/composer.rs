@@ -575,6 +575,7 @@ pub struct PinnedComposer {
     dock: Dock,
     buffer: LineBuffer,
     keybindings: Keybindings,
+    commands: Vec<(String, String)>,
     cwd: PathBuf,
 }
 
@@ -691,6 +692,7 @@ impl PinnedComposer {
             dock: Dock { theme, rows, cols, statusline: String::new(), task_lines: Vec::new() },
             buffer: LineBuffer::new(),
             keybindings,
+            commands: Vec::new(),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         };
         if this.enabled {
@@ -701,6 +703,10 @@ impl PinnedComposer {
             this.init_viewport();
         }
         this
+    }
+
+    pub fn set_commands(&mut self, commands: Vec<(String, String)>) {
+        self.commands = commands;
     }
 
     pub fn set_keybindings(&mut self, keybindings: Keybindings) {
