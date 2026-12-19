@@ -1449,7 +1449,12 @@ public final class Bus {
     /// a question or a claim before its first session is available.
     public func activityDetails(for review: DeshiReview, directory: String, diff: Bool,
                                 read: @escaping @Sendable (IssueLink) async -> LinkedItemLookup = {
-                                    LinkedItemLookup.read(store: $0.store, id: $0.id)
+                                    issue in
+                                    await withCheckedContinuation { reply in
+                                        DispatchQueue.global(qos: .utility).async {
+                                            reply.resume(returning: LinkedItemLookup.read(store: issue.store, id: issue.id))
+                                        }
+                                    }
                                 }) async -> String {
         let stale = "Activity unavailable."
         guard stillCurrent(review) else { return stale }
@@ -1458,12 +1463,17 @@ public final class Bus {
         guard stillCurrent(review) else { return stale }
         guard let issue = review.issue else { return history }
         let answer: LinkedItemLookup
-        if let current = openItem?(issue) {
+        func inWindow() -> LinkedItemLookup? {
+            let item = openItem?(issue)
+            if case .unavailable? = item, issue.store.hasPrefix("/") { return nil }
+            return item
+        }
+        if let current = inWindow() {
             answer = current
         } else {
-            let fromFolder = await Task.detached(priority: .utility) { await read(issue) }.value
+            let fromFolder = await read(issue)
             guard stillCurrent(review) else { return stale }
-            answer = openItem?(issue) ?? fromFolder
+            answer = inWindow() ?? fromFolder
         }
         let tokens = secretTokens
         let task = await Task.detached { issue.reviewText(answer, tokens: tokens) }.value

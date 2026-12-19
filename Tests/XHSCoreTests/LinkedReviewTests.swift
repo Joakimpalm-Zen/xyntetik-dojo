@@ -72,6 +72,35 @@ import Testing
         #expect(!issue.reviewText(.missing, tokens: [secret]).contains(secret))
     }
 
+    @Test func aTitleEndsBetweenCharacters() {
+        let prefix = String(repeating: "a", count: 507)
+        let item = task(prefix + "👨‍👧 and family")
+        let text = link.reviewText(.item(LinkedItem(item), .plan), tokens: [])
+        #expect(text.contains(prefix + "…"))
+    }
+
+    @Test func aLocalPlanStillOpeningCanBeReadFromItsFolder() async throws {
+        let bus = Bus()
+        let review = try start(bus)
+        bus.openItem = { _ in .unavailable("loading") }
+        let answer = LinkedItemLookup.item(LinkedItem(task()), .plan)
+        let text = await bus.activityDetails(for: review, directory: "/", diff: false) { _ in answer }
+        #expect(text.contains("Work"))
+    }
+
+    @Test func aClosedRemotePlanWithoutACopyStaysUnavailable() async throws {
+        let cache = fixtureDirectory.appendingPathComponent(UUID().uuidString)
+        let remote = IssueLink(id: "M2", store: "ssh://example.org/plan").assigned()
+        let bus = Bus()
+        _ = bus.add(name: "worker", kind: .deshi, assignment: remote.assignment)
+        let review = try #require(bus.deshiReview("worker", issue: remote, target: nil))
+        let text = await bus.activityDetails(for: review, directory: "/", diff: false) { issue in
+            LinkedItemLookup.read(store: issue.store, id: issue.id, environment: ["BOCKA_CACHE_DIR": cache.path])
+        }
+        #expect(text.contains("unavailable") && !text.contains("example.org"))
+        #expect(!FileManager.default.fileExists(atPath: cache.path))
+    }
+
     @Test func anOpenPlanTakesPrecedenceOverAnEarlierReadOfTheFolder() async throws {
         let bus = Bus()
         let review = try start(bus)

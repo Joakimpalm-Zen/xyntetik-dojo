@@ -11,7 +11,12 @@ extension IssueLink {
             guard value.utf8.count <= 4096 else { return "(long field omitted)" }
             let safe = Redact.apply(value, tokens: tokens).text
             let flat = safe.components(separatedBy: DeshiActivity.unsafeText.union(.newlines)).joined(separator: " ")
-            return flat.utf8.count <= 512 ? flat : String(decoding: flat.utf8.prefix(508), as: UTF8.self) + "…"
+            guard flat.utf8.count > 512 else { return flat }
+            var budget = 509
+            return String(flat.prefix { character in
+                budget -= character.utf8.count
+                return budget >= 0
+            }) + "…"
         }
         let label = "Bocka " + display(id)
         let location = store.hasPrefix("ssh://") ? "local copy" : "plan"
