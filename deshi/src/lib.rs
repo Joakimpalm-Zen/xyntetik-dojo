@@ -7,6 +7,7 @@ mod commit;
 pub mod composer;
 pub mod config;
 pub mod context;
+pub mod decide;
 pub mod delegate;
 pub mod diff;
 pub mod doctor;

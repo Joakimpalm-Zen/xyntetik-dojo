@@ -1,4 +1,5 @@
 use crate::config::PermissionMode;
+use crate::decide::AnsweredBy;
 use crate::events::ToolStatus;
 use crate::tasks::TaskItem;
 use crate::turn_report::{MAX_TURN_REPORT_BYTES, OpenTurn, TurnEnd};
@@ -266,7 +267,7 @@ impl DojoBus {
         self.run.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn current_run(&self) -> Option<String> {
+    pub(crate) fn current_run(&self) -> Option<String> {
         self.run_lock().clone()
     }
 
@@ -385,8 +386,9 @@ impl DojoBus {
     }
 
     /// What the owner answered at the terminal for the prompt with this id.
-    pub fn permission_resolved(&self, approval_id: &str, tool: &str, decision: &str) {
-        let extra = json!({ "approval_id": approval_id, "tool": tool, "decision": decision, "by": "terminal" });
+    /// `by` is who answered. The desktop can only have allowed once or denied.
+    pub fn permission_resolved(&self, approval_id: &str, tool: &str, decision: &str, by: AnsweredBy) {
+        let extra = json!({ "approval_id": approval_id, "tool": tool, "decision": decision, "by": by.as_str() });
         self.report("PermissionResolved", self.with_run(extra));
     }
 
@@ -713,7 +715,7 @@ mod tests {
         bus.session_start("example-model", SESSION, PermissionMode::Manual, false);
         bus.agent_running(SESSION, "Fix the failing test.", PermissionMode::Manual);
         let approval = bus.permission_request(&PermissionAsk { tool: "write", tool_call_id: "call_1", paths: files.clone() });
-        bus.permission_resolved(&approval, "write", "allow_once");
+        bus.permission_resolved(&approval, "write", "allow_once", AnsweredBy::Terminal);
         bus.post_tool_use("write", &ToolUse { tool_call_id: "call_1", status: ToolStatus::Changed, paths: files });
         bus.task_progress(SESSION, 1, 2, Some("Run the tests"), &[]);
         bus.agent_stopped(SESSION, StopKind::TurnEnded);
@@ -753,6 +755,24 @@ mod tests {
         assert!(sent[1..].iter().filter(|b| b["hook_event_name"] != json!("TaskProgress")).all(|b| b["run_id"] == json!(run)));
         assert_eq!(sent[2]["approval_id"], sent[3]["approval_id"]);
         assert_ne!(sent[2]["approval_id"].as_str(), Some(run));
+    }
+
+    /// The desktop allowed or denied: the same hook, `by` naming it. Its fixture is with the decision wire.
+    #[tokio::test]
+    async fn a_desktop_answer_is_resolved_by_the_desktop() {
+        let (port, server) = taken(3).await;
+        let bus = DojoBus::new(Some("tok".into()), port).with_assignment(Some(ASSIGNMENT)).with_ids(fixture_ids());
+        bus.agent_running(SESSION, "Run the tests.", PermissionMode::Manual);
+        let none = WorkspacePaths::of(Path::new("/work"), &[], &[]);
+        let approval = bus.permission_request(&PermissionAsk { tool: "bash", tool_call_id: "call_1", paths: none });
+        bus.permission_resolved(&approval, "bash", "allow_once", AnsweredBy::Desktop);
+        let sent = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+        let name = "../deshi-decide/permission-resolved-desktop.json";
+        if std::env::var_os("DESHI_UPDATE_DECIDE_FIXTURES").is_some() {
+            std::fs::write(fixtures().join(name), serde_json::to_string_pretty(&sent[2]).unwrap() + "\n").unwrap();
+        }
+        assert_eq!(sent[2], fixture(name));
+        assert_eq!((sent[2]["by"].as_str(), sent[1]["approval_id"].as_str()), (Some("desktop"), Some(approval.as_str())));
     }
 
     #[tokio::test]

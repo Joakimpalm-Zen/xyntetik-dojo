@@ -1,0 +1,11 @@
+{
+  "approval_id": "00000000-0000-4000-8000-000000000002",
+  "assignment_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "by": "desktop",
+  "decision": "allow_once",
+  "hook_event_name": "PermissionResolved",
+  "run_id": "00000000-0000-4000-8000-000000000001",
+  "seq": 3,
+  "tool": "bash",
+  "v": 1
+}

@@ -1184,6 +1184,20 @@ pub fn prompt_permission(
     scope_label: Option<&str>,
     closure_warning: bool,
 ) -> Approval {
+    prompt_permission_with(theme, tool, detail, scope_label, closure_warning, None).0
+}
+
+/// The terminal prompt, with the desktop asked too when `desk` gives it an offer. The terminal reads keys
+/// throughout and decides when it answers first; the desktop can only allow once or deny.
+pub fn prompt_permission_with(
+    theme: Theme,
+    tool: &str,
+    detail: &str,
+    scope_label: Option<&str>,
+    closure_warning: bool,
+    desk: Option<(&crate::decide::Desk, crate::decide::Offer)>,
+) -> (Approval, crate::decide::AnsweredBy) {
+    use crate::decide::AnsweredBy;
     if closure_warning {
         println!(
             "  {}",
@@ -1215,23 +1229,32 @@ pub fn prompt_permission(
 
     #[cfg(unix)]
     if stdin_is_tty() {
-        return read_permission_key_tty(theme, allow_scope);
+        return read_permission_key_tty(theme, allow_scope, desk);
     }
+    let _ = desk;
 
     let mut input = String::new();
     if io::stdin().read_line(&mut input).is_err() {
-        return Approval::Deny;
+        return (Approval::Deny, AnsweredBy::Terminal);
     }
-    match input.trim().to_ascii_lowercase().as_str() {
+    let choice = match input.trim().to_ascii_lowercase().as_str() {
         "y" | "yes" => Approval::AllowOnce,
         "s" | "scope" if allow_scope => Approval::AllowScope,
         "a" | "always" => Approval::AllowSession,
         _ => Approval::Deny,
-    }
+    };
+    (choice, AnsweredBy::Terminal)
 }
 
 #[cfg(unix)]
-fn read_permission_key_tty(theme: Theme, allow_scope: bool) -> Approval {
+fn read_permission_key_tty(
+    theme: Theme,
+    allow_scope: bool,
+    desk: Option<(&crate::decide::Desk, crate::decide::Offer)>,
+) -> (Approval, crate::decide::AnsweredBy) {
+    use crate::decide::{AnsweredBy, DeskDecision};
+    use std::time::Instant;
+
     struct RawKeyGuard(libc::termios);
     impl Drop for RawKeyGuard {
         fn drop(&mut self) {
@@ -1241,12 +1264,13 @@ fn read_permission_key_tty(theme: Theme, allow_scope: bool) -> Approval {
         }
     }
 
+    let terminal = |choice| (choice, AnsweredBy::Terminal);
     unsafe {
         // Drop any stale typeahead typed while the model was generating.
         let _ = libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
         let mut orig: libc::termios = std::mem::zeroed();
         if libc::tcgetattr(libc::STDIN_FILENO, &mut orig) != 0 {
-            return Approval::Deny;
+            return terminal(Approval::Deny);
         }
         let mut raw = orig;
         raw.c_lflag &=
@@ -1254,64 +1278,125 @@ fn read_permission_key_tty(theme: Theme, allow_scope: bool) -> Approval {
         raw.c_cc[libc::VMIN] = 1;
         raw.c_cc[libc::VTIME] = 0;
         if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) != 0 {
-            return Approval::Deny;
+            return terminal(Approval::Deny);
         }
         let _guard = RawKeyGuard(orig);
 
+        // The prompt is shown and keys are read: only now is the desktop asked. Its connection ends when this
+        // function returns, however it returns.
+        let mut pending = desk.and_then(|(desk, offer)| desk.open(offer));
         loop {
-            let mut b: u8 = 0;
-            let n = libc::read(libc::STDIN_FILENO, &mut b as *mut u8 as *mut libc::c_void, 1);
-            if n <= 0 {
+            let now = Instant::now();
+            if let Some(p) = pending.as_mut() {
+                p.expire(now);
+            }
+            let keys = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+            let desk_fd = pending.as_ref().and_then(|p| p.poll_fd());
+            let mut fds = [keys, desk_fd.unwrap_or(keys)];
+            let count = if desk_fd.is_some() { 2 } else { 1 };
+            let timeout = pending
+                .as_ref()
+                .and_then(|p| p.timeout(now))
+                .map_or(-1, |t| t.as_millis().min(60_000) as libc::c_int + 1);
+            if libc::poll(fds.as_mut_ptr(), count, timeout) < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
                 println!("{}", theme.red("no"));
-                return Approval::Deny;
+                return terminal(Approval::Deny);
             }
-            match b {
-                b'y' | b'Y' => {
-                    println!("{}", theme.bold_green("yes"));
-                    return Approval::AllowOnce;
+            let (keys, desk_events) = (fds[0].revents, if desk_fd.is_some() { fds[1].revents } else { 0 });
+            // The terminal comes first.
+            if keys != 0 {
+                match read_permission_key(theme, allow_scope) {
+                    Some(choice) => return terminal(choice),
+                    None => continue,
                 }
-                b's' | b'S' if allow_scope => {
-                    println!("{}", theme.bold_green("scope"));
-                    return Approval::AllowScope;
+            }
+            if desk_events == 0 {
+                continue;
+            }
+            let Some(decision) = pending.as_mut().and_then(|p| p.ready(desk_events, Instant::now())) else {
+                continue;
+            };
+            // A key typed in the same moment still decides.
+            let mut key = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+            while libc::poll(&mut key, 1, 0) > 0 && key.revents != 0 {
+                if let Some(choice) = read_permission_key(theme, allow_scope) {
+                    return terminal(choice);
                 }
-                b'a' | b'A' => {
-                    println!("{}", theme.bold_green("always"));
-                    return Approval::AllowSession;
+                key.revents = 0;
+            }
+            return match decision {
+                DeskDecision::AllowOnce => {
+                    println!("{}", theme.bold_green("allowed once from Dojo"));
+                    (Approval::AllowOnce, AnsweredBy::Desktop)
                 }
-                b'n' | b'N' | b'\r' | b'\n' | 0x03 | 0x04 => {
-                    println!("{}", theme.bold_red("no"));
-                    return Approval::Deny;
+                DeskDecision::Deny => {
+                    println!("{}", theme.bold_red("denied from Dojo"));
+                    (Approval::Deny, AnsweredBy::Desktop)
                 }
-                0x1b => {
-                    // Check if an ANSI escape sequence (e.g. arrow key `\x1b[A`) follows within 30ms.
-                    let mut pfd = libc::pollfd {
-                        fd: libc::STDIN_FILENO,
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
-                    if libc::poll(&mut pfd, 1, 30) > 0 && (pfd.revents & libc::POLLIN) != 0 {
-                        // Drain remaining bytes of the escape sequence silently.
-                        let mut junk = [0u8; 16];
-                        while libc::poll(&mut pfd, 1, 10) > 0 && (pfd.revents & libc::POLLIN) != 0 {
-                            let r = libc::read(
-                                libc::STDIN_FILENO,
-                                junk.as_mut_ptr() as *mut libc::c_void,
-                                junk.len(),
-                            );
-                            if r <= 0 {
-                                break;
-                            }
+            };
+        }
+    }
+}
+
+/// Reads one key once stdin has one. The answer it gives, or None for a key that answers nothing.
+#[cfg(unix)]
+fn read_permission_key(theme: Theme, allow_scope: bool) -> Option<Approval> {
+    unsafe {
+        let mut b: u8 = 0;
+        let n = libc::read(libc::STDIN_FILENO, &mut b as *mut u8 as *mut libc::c_void, 1);
+        if n <= 0 {
+            println!("{}", theme.red("no"));
+            return Some(Approval::Deny);
+        }
+        match b {
+            b'y' | b'Y' => {
+                println!("{}", theme.bold_green("yes"));
+                Some(Approval::AllowOnce)
+            }
+            b's' | b'S' if allow_scope => {
+                println!("{}", theme.bold_green("scope"));
+                Some(Approval::AllowScope)
+            }
+            b'a' | b'A' => {
+                println!("{}", theme.bold_green("always"));
+                Some(Approval::AllowSession)
+            }
+            b'n' | b'N' | b'\r' | b'\n' | 0x03 | 0x04 => {
+                println!("{}", theme.bold_red("no"));
+                Some(Approval::Deny)
+            }
+            0x1b => {
+                // Check if an ANSI escape sequence (e.g. arrow key `\x1b[A`) follows within 30ms.
+                let mut pfd = libc::pollfd {
+                    fd: libc::STDIN_FILENO,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                if libc::poll(&mut pfd, 1, 30) > 0 && (pfd.revents & libc::POLLIN) != 0 {
+                    // Drain remaining bytes of the escape sequence silently.
+                    let mut junk = [0u8; 16];
+                    while libc::poll(&mut pfd, 1, 10) > 0 && (pfd.revents & libc::POLLIN) != 0 {
+                        let r = libc::read(
+                            libc::STDIN_FILENO,
+                            junk.as_mut_ptr() as *mut libc::c_void,
+                            junk.len(),
+                        );
+                        if r <= 0 {
+                            break;
                         }
-                    } else {
-                        // Standalone Escape key cancels/denies.
-                        println!("{}", theme.red("no"));
-                        return Approval::Deny;
                     }
-                }
-                _ => {
-                    // Ignore Backspace (`0x08`/`0x7f`) and unrelated keys cleanly.
+                    None
+                } else {
+                    // Standalone Escape key cancels/denies.
+                    println!("{}", theme.red("no"));
+                    Some(Approval::Deny)
                 }
             }
+            // Ignore Backspace (`0x08`/`0x7f`) and unrelated keys cleanly.
+            _ => None,
         }
     }
 }

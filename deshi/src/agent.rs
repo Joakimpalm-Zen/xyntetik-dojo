@@ -30,6 +30,7 @@ use crate::diff::{
     parse_diff_command, resolve_turn_selector,
 };
 use crate::doctor::{DoctorReport, LiveDoctorContext, format_doctor_report, run_doctor_for_session};
+use crate::decide::{AnsweredBy, Desk};
 use crate::dojo::{DojoBus, PermissionAsk, StopKind, ToolUse, WorkspacePaths};
 use crate::events::{HarnessEvent, emit_ndjson};
 use crate::export::{
@@ -99,7 +100,7 @@ use crate::ui::{
     Approval, BannerInfo, MarkdownStreamer, PhaseSpinner, StatusLineInfo, TerminalEchoGuard, Theme,
     ThinkingRenderer, format_session_summary, format_statusline, format_token_count,
     format_turn_footer, print_banner, print_tool_call, print_tool_result_expanded,
-    print_tool_result_preview, print_user_prompt, prompt_permission, stdin_is_tty,
+    print_tool_result_preview, print_user_prompt, prompt_permission, prompt_permission_with, stdin_is_tty,
 };
 use anyhow::{Result, Context, anyhow};
 use rustyline::DefaultEditor;
@@ -213,6 +214,9 @@ fn parse_learn_draft(content: &str) -> anyhow::Result<crate::learn::SkillDraft> 
 pub struct Agent {
     pub client: RunnerClient,
     pub dojo: DojoBus,
+    /// The Dojo desktop, asked beside the terminal about a plain bash call. Only in an interactive terminal session
+    /// that Dojo started directly with `DOJO_DECIDE_SOCKET`.
+    desk: Option<Desk>,
     pub hooks: HooksConfig,
     pub mcp: McpManager,
     pub resources: ResourcePack,
@@ -708,10 +712,18 @@ impl Agent {
         dojo.session_start(&model, &session.id, permission_mode, cli.unattended);
 
         let session_start_context = hooks.run_session_start(&cwd, &session.id, &model).await;
+        let interactive = !cli.unattended && !cli.print_mode && output_mode == OutputMode::Text
+            && cli.input_format != InputFormat::StreamJson && cli.json_schema.is_none() && dojo.is_enabled();
+        let desk = Desk::from_env(
+            std::env::var_os(crate::decide::SOCKET_ENV),
+            std::env::var_os(crate::jobs::CHILD_MARK).is_some_and(|v| v == "1"),
+            interactive,
+        );
 
         Ok(Self {
             client,
             dojo,
+            desk,
             hooks,
             mcp,
             resources,
@@ -3606,14 +3618,27 @@ Suggest a short session title.")),
                                     &format!("{} {}", tc.function.name, arg_summary),
                                 )
                                 .await;
-                            let choice = prompt_permission(
+                            // The desktop may be asked too, for a plain built-in bash call that runs in the workspace
+                            // the desktop names.
+                            let desk = self
+                                .desk
+                                .as_ref()
+                                .filter(|_| !self.mcp.is_mcp_tool(&tc.function.name))
+                                .filter(|_| crate::decide::shell_in_workspace(self.persistent_shell.cwd(), &self.cwd))
+                                .and_then(|desk| {
+                                    let run = self.dojo.current_run();
+                                    crate::decide::offer(&tc.function.name, &parsed_args, closure_synthesized, &approval, run.as_deref())
+                                        .map(|offer| (desk, offer))
+                                });
+                            let (choice, by) = prompt_permission_with(
                                 self.theme,
                                 &tc.function.name,
                                 &arg_summary,
                                 scope_key.as_deref(),
                                 closure_synthesized,
+                                desk,
                             );
-                            self.dojo.permission_resolved(&approval, &tc.function.name, choice.as_str());
+                            self.dojo.permission_resolved(&approval, &tc.function.name, choice.as_str(), by);
                             drop(_live_pause);
                             match choice {
                                 Approval::AllowOnce => true,
@@ -5353,7 +5378,7 @@ Suggest a short session title.")),
                                 scope.as_deref(),
                                 closure_synthesized,
                             );
-                            self.dojo.permission_resolved(&approval, &tc.function.name, choice.as_str());
+                            self.dojo.permission_resolved(&approval, &tc.function.name, choice.as_str(), AnsweredBy::Terminal);
                             match choice {
                                 Approval::AllowOnce => true,
                                 Approval::AllowScope => {
@@ -9468,7 +9493,7 @@ Suggest a short session title.")),
         let allowed = prompt_inline_choice(self.theme, &prompt)
             .is_some_and(|answer| answer.eq_ignore_ascii_case("yes"));
         let decision = if allowed { Approval::AllowOnce } else { Approval::Deny };
-        self.dojo.permission_resolved(&approval, tool, decision.as_str());
+        self.dojo.permission_resolved(&approval, tool, decision.as_str(), AnsweredBy::Terminal);
         allowed
     }
 

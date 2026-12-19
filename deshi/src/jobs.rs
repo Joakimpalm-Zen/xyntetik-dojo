@@ -234,10 +234,14 @@ pub(crate) fn shell_command(cwd: &Path, script: &str) -> Command {
 pub const CHILD_MARK: &str = "DOJO_DESHI_CHILD";
 
 /// What a command that a tool runs is given of this pane's Dojo identity. The pane's token, port and name stay, and so
-/// do `BOCKA_*`, so the `dojo` command and Bocka work there as in the pane. The assignment and the Runner role go: they
-/// belong to this Deshi alone. The mark tells a Deshi started there that it is a child (`DojoBus::as_tool_child`).
+/// do `BOCKA_*`, so the `dojo` command and Bocka work there as in the pane. The assignment, the Runner role and the
+/// desktop's decision socket go: they belong to this Deshi alone. The mark tells a Deshi started there that it is a child (`DojoBus::as_tool_child`).
 pub(crate) fn mark_tool_child(command: &mut Command) {
-    command.env_remove("DOJO_ASSIGNMENT").env_remove("DOJO_RUNNER_ROLE").env(CHILD_MARK, "1");
+    command
+        .env_remove("DOJO_ASSIGNMENT")
+        .env_remove("DOJO_RUNNER_ROLE")
+        .env_remove(crate::decide::SOCKET_ENV)
+        .env(CHILD_MARK, "1");
 }
 
 /// The shell every tool runs commands in: `bash`, the persistent shell, background jobs, goal checks and hooks.
@@ -399,6 +403,7 @@ mod tests {
         let set = |key: &str| envs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
         assert_eq!(set("DOJO_ASSIGNMENT"), Some(None), "removed");
         assert_eq!(set("DOJO_RUNNER_ROLE"), Some(None), "removed");
+        assert_eq!(set(crate::decide::SOCKET_ENV), Some(None), "removed");
         assert_eq!(set(CHILD_MARK), Some(Some("1".into())));
         for kept in ["DOJO_TOKEN", "DOJO_PORT", "DOJO_PANE", "BOCKA_STORE", "BOCKA_ITEM", "BOCKA_ACTOR"] {
             assert_eq!(set(kept), None, "{kept} is inherited as it is");

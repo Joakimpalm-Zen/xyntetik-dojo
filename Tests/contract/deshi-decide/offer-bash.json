@@ -1,0 +1,15 @@
+{
+  "approval_id": "00000000-0000-4000-8000-000000000002",
+  "choices": [
+    "allow_once",
+    "deny"
+  ],
+  "preview": {
+    "kind": "command",
+    "text": "cargo test --workspace\nprintf 'done\\n'"
+  },
+  "run_id": "00000000-0000-4000-8000-000000000001",
+  "tool": "bash",
+  "type": "offer",
+  "v": 1
+}
