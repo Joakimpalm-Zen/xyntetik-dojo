@@ -22,7 +22,6 @@ silent. No supervisor, no Runner and no model is started by anything here.
   The stand-in is replaced by a link to itself while the window is up: the tab and Refresh say that it
   is not run, and it is not.
   Where dojo-runner is a link to a program, the tab says that it is not used, and nothing was called.
-  Open Runner pane with no host says why; with a host it opens that host's strip (a driven window starts no ssh).
   Start Primary with nothing set up says how to set Primary up; with Primary set it asks the controller to start it.
 
     window_runner_check.py <xyntetik-dojo> [--required]
@@ -244,7 +243,7 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
 
 
 def starting(dojo, env, display, folder, hands, port):
-    """Runner starts from the Runner tab: Start Primary through the controller, and a Runner pane on an SSH host."""
+    """Runner starts from the Runner tab: Start Primary through the local controller."""
     copy, helper = a_copy(dojo, folder, "starting")
     with open(helper, "w") as f:
         f.write(STAND_IN)
@@ -255,16 +254,6 @@ def starting(dojo, env, display, folder, hands, port):
     try:
         up(ours)
         hands.click(place(ours, "runnerTab", "Runner missing"))
-        # An SSH host: nothing typed is refused with a reason, a host gets its strip. No Runner pane is made for
-        # this computer, and a driven window starts no ssh.
-        hands.click(place(ours, "runnerHostOpen", "no Open Runner pane for an SSH host"))
-        wait_for(ours, lambda s: s["hostRunnerProblem"].startswith("Type the SSH host"), "an empty host was not refused")
-        hands.click(place(ours, "runnerHost", "no host field"))
-        hands.type("gpubox")
-        hands.click(place(ours, "runnerHostOpen", "no Open Runner pane after the host was typed"))
-        wait_for(ours, lambda s: s["runnerHosts"] == ["gpubox"] and s["hostRunnerProblem"] == "",
-                 "the host's Runner pane did not open from the tab")
-        print("%s: a Runner pane on an SSH host opened from the Runner tab, and an empty host was refused" % NAME)
         with socket.socket(socket.AF_UNIX) as server:
             path = os.path.join(folder, "start.sock")
             server.bind(path)

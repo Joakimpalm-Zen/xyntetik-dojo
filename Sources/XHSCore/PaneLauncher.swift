@@ -17,8 +17,6 @@ import Foundation
     private let loginShell: String
     private var piFlagCheck: Task<Bool, Never>?
     private(set) var remotePorts: [ObjectIdentifier: Int] = [:]
-    private var runnerForwards: [ObjectIdentifier: Int] = [:]
-    var portIsFree: (Int) -> Bool = Launcher.portIsFree
     var probe: (String) async -> (RemoteShell, String?, String?) = { await Launcher.probeRemoteShell(host: $0) }
 
     public init(roster: PaneRoster, roles: RunnerRoles?, port: Int, loginShell: String) {
@@ -30,24 +28,6 @@ import Foundation
 
     public func closed(_ terminal: PaneIO) {
         remotePorts[ObjectIdentifier(terminal)] = nil
-        runnerForwards[ObjectIdentifier(terminal)] = nil
-    }
-
-    func runnerURL(for name: String) -> String? {
-        guard let terminal = bus.terminal(name), let port = runnerForwards[ObjectIdentifier(terminal)] else { return nil }
-        return Launcher.runnerURL(forward: port)
-    }
-
-    public func fillRunnerHeaders() {
-        for pane in bus.all where pane.kind == .runner && pane.state == .running &&
-            (pane.model.isEmpty || pane.model.hasPrefix("fetching ")) {
-            guard let terminal = bus.terminal(pane.name), let url = runnerURL(for: pane.name) else { continue }
-            Task {
-                guard let served = await Launcher.fetchServed(at: url), let name = bus.name(of: terminal),
-                      runnerURL(for: name) == url else { return }
-                bus.setModel(name, served.model)
-            }
-        }
     }
 
     private func piListsSession() async -> Bool {
@@ -62,7 +42,7 @@ import Foundation
     public func prepare(_ terminal: PaneIO, pane: SavedPane, token: String, reopened: Bool,
                         previewOnly: Bool = false, update: (Update) -> Void) async -> LaunchPlan? {
         let kind = pane.kind, host = pane.host
-        guard bus.name(of: terminal) != nil else { return nil }
+        guard kind != .runner, bus.name(of: terminal) != nil else { return nil }
         var session = pane.session
         if kind == .pi {
             let listed = host.isEmpty ? await piListsSession() : false
@@ -89,8 +69,7 @@ import Foundation
             let choice = await roles?.resolve(kind, stillOpen: open) { message in
                 if let name = self.bus.name(of: terminal) { self.bus.setModel(name, message) }
             } ?? .legacy
-            guard let route = await LocalRunner.route(kind, choice: choice, stillOpen: open, panes: { self.bus.all },
-                                                      forward: { self.runnerURL(for: $0.name) }),
+            guard let route = await LocalRunner.route(kind, choice: choice, stillOpen: open),
                   let name = bus.name(of: terminal) else { return nil }
             bus.setModel(name, route.header)
             switch route {
@@ -114,24 +93,13 @@ import Foundation
         let (shell, bash, note) = await probe(pane.host)
         guard let name = bus.name(of: terminal) else { return nil }
         let id = ObjectIdentifier(terminal)
-        var forward: Int?
-        if pane.kind == .runner {
-            guard let free = Launcher.runnerForwardPort(taken: Set(runnerForwards.values), isFree: portIsFree) else {
-                update(.note("No port in \(Launcher.runnerForwardPorts) is free here for this host's Runner.\r\n"))
-                return nil
-            }
-            forward = free
-            runnerForwards[id] = free
-        }
         let remotePort = Launcher.remotePort(taken: Set(remotePorts.values))
         remotePorts[id] = remotePort
-        let useHostRunner = pane.kind.usesRunner && roster.runnerPane(host: pane.host) != nil
         update(.remoteShell(shell))
         if let note { update(.note(note + "\r\n\r\n")) }
         return Launcher.plan(kind: pane.kind, paneName: name, host: pane.host, port: port, token: token,
                              runnerModel: nil, loginShell: loginShell, remoteShell: shell, directory: pane.directory,
                              unrestricted: pane.unrestricted, unattended: pane.unattended, remotePort: remotePort,
-                             session: session, runnerForward: forward, runnerURL: useHostRunner ? Launcher.hostRunnerURL : nil,
-                             msysBash: bash)
+                             session: session, msysBash: bash)
     }
 }

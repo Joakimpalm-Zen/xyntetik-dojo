@@ -19,15 +19,9 @@ import Foundation
 
     public struct Refusal: Error { public let reason: String }
 
-    /// The window can close the panes being replaced only after every check succeeds.
     public struct Opening {
         public let host, name, directory: String
-        public let replacing: [String]
         public let issue: IssueLink?
-    }
-
-    public func runnerPane(host: String) -> Bus.Info? {
-        bus.all.last { $0.kind == .runner && $0.host == host && $0.state != .exited }
     }
 
     public func opening(_ kind: HarnessKind, host rawHost: String, name rawName: String, directory rawDirectory: String,
@@ -39,15 +33,7 @@ import Foundation
         if !host.isEmpty, !Hosts.isValid(host) {
             throw Refusal(reason: "Host is an ssh destination such as box or user@box.")
         }
-        var replacing: [String] = []
-        if kind == .runner {
-            guard !host.isEmpty else { throw Refusal(reason: LocalRunner.refusal) }
-            if let pane = runnerPane(host: host) {
-                let state = pane.state == .running ? "serving" : "starting"
-                throw Refusal(reason: "Runner is already \(state) in \(pane.name) on \(host).")
-            }
-            replacing = bus.all.filter { $0.kind == .runner && $0.host == host && $0.state == .exited }.map(\.name)
-        }
+        guard kind != .runner else { throw Refusal(reason: LocalRunner.refusal) }
         var directory = rawDirectory.trimmingCharacters(in: .whitespaces)
         if host.isEmpty, !directory.isEmpty {
             directory = (directory as NSString).expandingTildeInPath
@@ -57,13 +43,13 @@ import Foundation
             }
         }
         var name = rawName.trimmingCharacters(in: .whitespaces).lowercased()
-        let live = Set(bus.names).subtracting(replacing)
+        let live = Set(bus.names)
         var reserved = waiting.map(\.name)
         // Release just this entry. A second saved pane with the same name still owns it.
         if let saved, let index = reserved.firstIndex(of: saved) { reserved.remove(at: index) }
         if name.isEmpty { name = PaneNames.next(for: kind, taken: live.union(reserved)) }
         if let reason = nameProblem(name, live: live, reserved: reserved) { throw Refusal(reason: reason) }
-        return Opening(host: host, name: name, directory: directory, replacing: replacing, issue: issue?.assigned())
+        return Opening(host: host, name: name, directory: directory, issue: issue?.assigned())
     }
 
     public func nameProblem(_ name: String, excluding current: String) -> String? {
@@ -166,10 +152,9 @@ extension PaneRoster {
     /// place in the saved list and can be retried after its folder returns.
     public func reopen(_ open: (SavedPane) -> String?) -> String {
         preservingList {
-            var errors = waiting.filter(\.isLocalRunner).map { LocalRunner.notReopened($0.name) }
-            waiting.removeAll(where: \.isLocalRunner)
-            // Replacing an exited Runner can revoke a grant on any saved pane,
-            // even one we already opened. Take the final grants after all opens.
+            var errors = waiting.filter { $0.kind == .runner }.map { LocalRunner.notReopened($0.name) }
+            waiting.removeAll { $0.kind == .runner }
+            // Take the final grants after all opens, including any revocations.
             var opened = Set<String>()
             for pane in waiting {
                 if let trouble = open(pane) {

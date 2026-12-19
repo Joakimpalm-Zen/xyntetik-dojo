@@ -67,9 +67,6 @@ final class LinuxModel {
     private let live: LiveState
     private lazy var outside = OutsideRoute(switchFile: state.outsideSwitch, tokenFile: state.outsideTokenFile, port: port)
     private var problem = "" { didSet { showProblem() } }
-    /// The SSH host typed in the Runner tab for a Runner pane there, and what the last try said.
-    private var hostRunnerHost = ""
-    private var hostRunnerProblem = ""
     /// Panes with a prompt or a finished turn the owner has not viewed. Their tabs are marked.
     private var unseen: Set<ObjectIdentifier> = []
     /// Panes with a desktop notification out, by name. Viewing, renaming or closing the pane takes it back:
@@ -132,10 +129,6 @@ final class LinuxModel {
                 let model = LinuxModel.from(ctx)
                 guard let tab = model.runnerTab, let app = model.app else { return }
                 if group == LinuxModel.startPrimaryGroup { return tab.startPrimary() }
-                if group == LinuxModel.hostRunnerGroup {
-                    let host = dojo_app_runner_value(app, LinuxModel.hostRunnerField).map { String(cString: $0) } ?? ""
-                    return model.openHostRunner(host)
-                }
                 var values: [String: String] = [:]
                 if tab.groups.indices.contains(Int(group)), let form = tab.groups[Int(group)].form {
                     for field in form.visibleFields {
@@ -317,8 +310,6 @@ final class LinuxModel {
                 }
             }
             for row in tab.rows { dojo_app_runner_line(app, row.text, row.warns ? 1 : 0) }
-            // Runner panes on SSH hosts open here, on the status view, where nothing redraws while a host is typed.
-            if tab.groups.isEmpty && !tab.looking, let self { self.drawHostRunner(app) }
         }
         dojo_app_set_runner(app)
     }
@@ -383,7 +374,6 @@ final class LinuxModel {
                 self.ticks += 1
                 if self.problem == LinuxModel.unsavedPlanEdit, self.plan?.unsavedEdits == nil { self.problem = "" }
                 if self.ticks % 5 == 0 {
-                    self.launcher.fillRunnerHeaders()
                     self.refreshOutside()
                 }
             }
@@ -410,7 +400,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerHost", "runnerHostOpen", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
+        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
@@ -440,8 +430,6 @@ final class LinuxModel {
             "runnerStatusLine": statusLineObject,
             "runnerBadge": String(cString: dojo_app_test_runner_badge(app)),
             "panes": items.count,
-            "hostRunnerProblem": hostRunnerProblem,
-            "runnerHosts": items.filter { $0.kind == .runner }.map { bus.info($0.name)?.host ?? "" },
             "live": livePanes,
             "problem": problem,
             "windows": Int(dojo_app_test_windows()),
@@ -777,38 +765,13 @@ final class LinuxModel {
         info.ticked = Permissions.remembered(state.unrestrictedFile).contains(kind) ? 1 : 0
         info.recent_hosts = strdup(RecentHosts.load(state.hostsFile).joined(separator: "\n"))
         info.recent_folders = strdup(RecentHosts.load(state.foldersFile, valid: RecentHosts.isFolder).joined(separator: "\n"))
-        let hostPane = host.isEmpty ? nil : roster.runnerPane(host: host)?.name
-        info.runner_line = strdup(LocalRunner.pickerLine(kind: kind, host: host, hostPane: hostPane, controller: runnerTab != nil))
+        info.runner_line = strdup(LocalRunner.pickerLine(kind: kind, host: host, controller: runnerTab != nil))
     }
 
     // MARK: Runner on SSH hosts
 
     /// The Runner tab's own controls, told apart from the Manage rows by their group.
     static let startPrimaryGroup: Int32 = -2
-    static let hostRunnerGroup: Int32 = -3
-    static let hostRunnerField = "ssh-host"
-
-    /// The section for Runner panes on SSH hosts, at the end of the status view: the host, the button and what
-    /// the last try said. Such a pane runs Dojo's start script on that host, as before; Runner on this computer
-    /// is the controller's.
-    private func drawHostRunner(_ app: OpaquePointer) {
-        dojo_app_runner_line(app, "Runner on SSH hosts", 0)
-        dojo_app_runner_line(app, "A Runner pane on a host runs Dojo's start script there. It picks a model that fits that host, "
-                             + "serves it on port 18080 there and brings it here through the pane's connection, with its strip "
-                             + "at the bottom of the window.", 0)
-        let typed = hostRunnerHost.isEmpty ? (RecentHosts.load(state.hostsFile).first ?? "") : hostRunnerHost
-        dojo_app_runner_field(app, LinuxModel.hostRunnerField, "Host", typed, 0, 1)
-        dojo_app_runner_action(app, "Open Runner pane", LinuxModel.hostRunnerGroup, 0)
-        if !hostRunnerProblem.isEmpty { dojo_app_runner_line(app, hostRunnerProblem, 1) }
-    }
-
-    /// The Runner tab's Open Runner pane, for an SSH host.
-    func openHostRunner(_ rawHost: String) {
-        let host = rawHost.trimmingCharacters(in: .whitespaces)
-        hostRunnerHost = host
-        hostRunnerProblem = host.isEmpty ? "Type the SSH host, such as box or user@box." : addPane(kind: .runner, host: host, name: "") ?? ""
-        runnerTab?.onChange?()
-    }
 
     /// Adds a pane and starts its harness. Returns a message for the picker when the input is not usable.
     /// `directory` is the start folder: here it must exist (~ is expanded); on a host it is passed as typed.
@@ -822,7 +785,6 @@ final class LinuxModel {
             opening = try roster.opening(kind, host: rawHost, name: rawName, directory: rawDirectory, claiming: saved, issue: issue)
         } catch { return error.reason }
         let (host, name, directory, linked) = (opening.host, opening.name, opening.directory, opening.issue)
-        for name in opening.replacing { close(name) }
         let pane = LinuxPane(app: app, name: name, kind: kind, local: host.isEmpty)
         pane.onExit = { [weak self, weak pane] _ in if let pane { self?.bus.setState(pane.paneName, .exited) } }
         pane.onClose = { [weak self, weak pane] in if let pane { self?.close(pane.paneName) } }

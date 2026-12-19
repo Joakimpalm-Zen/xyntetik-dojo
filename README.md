@@ -242,7 +242,7 @@ To work on a Bocka item, select it, choose **Start Deshi** and confirm the local
 
 Deshi reads code, runs commands and edits files with a model you choose. It runs as a single Rust program and connects to [Xyntetik Runner](https://github.com/Joakimpalm-Zen/xyntetik-runner), vLLM or another OpenAI-compatible server. With Runner, it reports generation speed and prompt reuse. As a session grows, Deshi prunes stale tool output in batches so later turns can reuse the prompt cache.
 
-**Open a Deshi pane** with **+ → Deshi → Open**. Dojo connects it to the server of the role chosen for Deshi under **Runner → Manage**, or to a serving SSH Runner pane when no roles are configured. Over the bus, `dojo_send` sends a message and `dojo_delegate` hands an assignment to another pane and can wait for its report. Picking an Inkling 2 Mini model selects the four-tool profile (read, bash, edit and write) and leaves permissions alone.
+**Open a Deshi pane** with **+ → Deshi → Open**. Dojo connects it to the server of the role chosen for Deshi under **Runner → Manage**. Over the bus, `dojo_send` sends a message and `dojo_delegate` hands an assignment to another pane and can wait for its report. Picking an Inkling 2 Mini model selects the four-tool profile (read, bash, edit and write) and leaves permissions alone.
 
 **Activity** in a local Deshi pane shows its linked Bocka item, model, permissions and latest turn. For a linked task it shows the status, claim, questions and evidence given in the original plan. A remote plan uses the local copy. Opening Activity makes no SSH connection. Choose **Refresh** to update the view. For a local Deshi shell command, **Review command** shows the command when a complete preview is available. **Allow once** applies to this request only. **Deny** refuses it. **Use terminal** leaves the prompt waiting for your keys. The terminal stays available throughout and handles all other prompts.
 
@@ -368,7 +368,7 @@ Once you configure roles, opening a local Pi or Deshi pane connects it to the se
 
 While a managed server is paused, messages to its panes wait in Dojo. If the pause begins after a paste, Dojo also waits to press Enter. Delivery resumes when the same server accepts requests at the pane's address. If the server moves, reconnect the session first. A lost status connection holds messages until Dojo can check the server again. Attached servers and SSH panes keep their existing delivery behavior.
 
-With no role set up, a local Pi or Deshi pane uses a Runner pane on an SSH host when one serves, and otherwise says how to set up Primary. Dojo no longer uses port 8080 on this computer. Panes on SSH hosts always use the Runner on that host.
+Without a configured role or local override, Dojo shows how to set up Primary. A remote agent uses the model server already running on its host.
 
 ### Checking a local model
 
@@ -383,10 +383,6 @@ Use `dojo runner pause coding --no-wait` to block new role connections, wait for
 Status shows whether memory release could be measured. Use `dojo runner resume coding` to reload the profile. The controller tries the previous port first. If that port is in use, check the new address before reconnecting. A failed reload leaves the instance paused. If Runner reports insufficient memory, resume stops before loading. Use `dojo runner resume coding --force` to override that memory check. An incomplete estimate does not block a reload.
 
 A normal stop waits for work in progress. To attach an existing local server, use `dojo runner endpoint add URL --name NAME`. The local supervisor keeps its files in `~/.dojo/runner-control`.
-
-### Runner on SSH hosts
-
-A model too big for this computer can run on a host where it fits. In the Runner tab, under **Runner on SSH hosts**, type the host and choose **Open Runner pane**. The pane runs Dojo's start script on that host, which picks a model that fits there and serves it on the host's port 18080. The pane's connection brings that port here, and its strip at the bottom of the window shows the model and its log. A Pi pane on that host uses it. Closing the strip stops it. The host needs the [setup for remote panes](docs/guide.md#remote-panes). A Runner pane for this computer is not offered, and one saved by an earlier Dojo is not reopened.
 
 <a id="details-and-limits"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Details and limits

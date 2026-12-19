@@ -800,10 +800,6 @@ void dojo_app_runner_field(DojoApp *app, const char *key, const char *label, con
     if (g_str_equal(key, "server.cpu_moe")) gtk_widget_add_css_class(entry, "runner-cpu");
     if (g_str_equal(key, "context")) gtk_widget_add_css_class(entry, "runner-context");
     if (g_str_equal(key, "model")) gtk_widget_add_css_class(entry, "runner-model");
-    if (g_str_equal(key, "ssh-host")) {
-        gtk_widget_add_css_class(entry, "runner-host");
-        gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "user@box");
-    }
     gtk_box_append(GTK_BOX(row), name);
     gtk_box_append(GTK_BOX(row), entry);
     g_object_set_data_full(G_OBJECT(row), "field", g_strdup(key), g_free);
@@ -843,9 +839,7 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     }
     if (!app->runner_actions) return;
     GtkWidget *button = gtk_button_new_with_label(title);
-    // The tab's own buttons: Manage (-1), Start Primary (-2) and a Runner pane on an SSH host (-3).
-    gtk_widget_add_css_class(button, group == -1 ? "runner-manage" : group == -2 ? "runner-start-primary"
-                                     : group == -3 ? "runner-host-open" : "runner-choice");
+    gtk_widget_add_css_class(button, group == -1 ? "runner-manage" : group == -2 ? "runner-start-primary" : "runner-choice");
     if (g_str_equal(title, "Review switch")) gtk_widget_add_css_class(button, "runner-switch");
     if (g_str_equal(title, "Review")) gtk_widget_add_css_class(button, "runner-review");
     if (g_str_equal(title, "Switch when they are idle")) gtk_widget_add_css_class(button, "runner-switch-confirm");
@@ -865,7 +859,6 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     if (g_str_equal(title, "Save profile")) gtk_widget_add_css_class(button, "runner-save");
     if (group == -1) gtk_widget_set_tooltip_text(button, "Connect to the local supervisor, starting it if needed");
     if (group == -2) gtk_widget_set_tooltip_text(button, "Start the model set up for Primary, through the local supervisor");
-    if (group == -3) gtk_widget_set_tooltip_text(button, "Open a Runner pane on this SSH host");
     g_object_set_data(G_OBJECT(button), "group", GINT_TO_POINTER(group));
     g_object_set_data(G_OBJECT(button), "action", GINT_TO_POINTER(action));
     g_signal_connect(button, "clicked", G_CALLBACK(runner_action_clicked), app);
@@ -912,8 +905,6 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "runnerChoice") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-choice");
     else if (g_strcmp0(what, "runnerRefresh") == 0) widget = app->runner_refresh;
     else if (g_strcmp0(what, "runnerStartPrimary") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-start-primary");
-    else if (g_strcmp0(what, "runnerHost") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-host");
-    else if (g_strcmp0(what, "runnerHostOpen") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-host-open");
     else if (g_strcmp0(what, "runnerStatus") == 0 && app->status_bar && gtk_widget_get_visible(app->status_bar)) widget = app->status_scope;
     else if (g_strcmp0(what, "runnerStatusAction") == 0 && app->status_bar && gtk_widget_get_visible(app->status_bar)) widget = app->status_action;
     else if (g_strcmp0(what, "allTab") == 0) widget = app->all_tab;

@@ -19,7 +19,6 @@ extension LocalRunner {
     /// ask the default local address. A closed pane needs no launch or error program.
     @MainActor public static func route(
         _ kind: HarnessKind, choice: RunnerRoles.Choice, stillOpen: () -> Bool,
-        panes: () -> [Bus.Info], forward: (Bus.Info) -> String?,
         fetch: (String) async -> String? = { await Launcher.fetchRunnerModel(at: $0) }
     ) async -> Route? {
         guard stillOpen() else { return nil }
@@ -32,18 +31,9 @@ extension LocalRunner {
             let model = await fetch(Launcher.runnerURL)
             guard stillOpen() else { return nil }
             if let model { return .ready(model: model, url: nil, target: nil) }
+            return .refused("Runner offline", Launcher.runnerOfflinePlan(kind: kind))
         case .unset:
-            break
+            return .refused("Runner not set up", Launcher.runnerRoleError(RunnerRoles.paneSetupSteps))
         }
-
-        // Try serving SSH panes newest first. Stop looking if the requesting pane closed.
-        for pane in panes().reversed() where pane.kind == .runner && !pane.host.isEmpty && pane.state == .running {
-            guard let url = forward(pane) else { continue }
-            let model = await fetch(url)
-            guard stillOpen() else { return nil }
-            if let model { return .ready(model: model, url: url, target: nil) }
-        }
-        if choice == .legacy { return .refused("Runner offline", Launcher.runnerOfflinePlan(kind: kind)) }
-        return .refused("Runner not set up", Launcher.runnerRoleError(RunnerRoles.paneSetupSteps))
     }
 }

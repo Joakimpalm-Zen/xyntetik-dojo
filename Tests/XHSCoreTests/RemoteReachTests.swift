@@ -208,19 +208,6 @@ import Testing
         #expect(Date().timeIntervalSince(began) >= 1.9)
     }
 
-    /// A Runner pane on a host reports no hooks: the shim is not asked, whatever it would say.
-    @Test func aRunnerPaneDoesNotAsk() async throws {
-        let host = try Host()
-        try Self.install(.refused, on: host)
-        let stage = RemoteLoginShellTests.Stage(local: "/bin/sh", remote: "/bin/sh")
-        let (main, new) = try await awayFromTheTests {
-            (try Self.run(host, kind: .runner, main: true, stage: stage), try Self.run(host, kind: .runner, stage: stage))
-        }
-        #expect(main.seen != nil)
-        #expect(new.seen == main.seen)
-        #expect(new.asked.isEmpty)
-    }
-
     /// A host whose login profile puts env and the harness on the PATH and leaves /bin off it: main starts
     /// there, and so must the pane with its check, which names sh by its full path.
     @Test func aHostWhosePathHasNoShStartsAsOnMain() async throws {

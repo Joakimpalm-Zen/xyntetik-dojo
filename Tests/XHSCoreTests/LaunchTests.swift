@@ -304,9 +304,9 @@ import Testing
         }
     }
 
-    @Test func aRunnerPaneRunsTheStartScript() {
+    @Test func legacyRunnerKindHasNoCommand() {
         let line = Shell.line(Launcher.harnessWords(kind: .runner, paneName: "runner-1", port: 7788, runnerModel: nil))
-        #expect(line == "/bin/sh \"$HOME/.dojo/runner-start.sh\"")
+        #expect(line.isEmpty)
         #expect(PaneNames.next(for: .runner, taken: []) == "runner-1")
     }
 

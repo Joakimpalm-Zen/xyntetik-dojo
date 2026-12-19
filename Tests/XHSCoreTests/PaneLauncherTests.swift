@@ -13,46 +13,43 @@ import Testing
 
     @Test func aReplacedPaneIsUnaffectedByTheOldHostProbe() async {
         let bus = Bus(), launch = launcher(bus), old = MockIO(), new = MockIO()
-        let token = bus.add(name: "worker", kind: .runner, host: "box", io: old)
+        let token = bus.add(name: "worker", kind: .claude, host: "box", io: old)
         launch.probe = { _ in
             bus.remove("worker")
-            _ = bus.add(name: "worker", kind: .runner, host: "box", io: new)
+            _ = bus.add(name: "worker", kind: .claude, host: "box", io: new)
             return (.windows, nil, "old warning")
         }
-        let plan = await launch.prepare(old, pane: pane(.runner, host: "box"), token: token, reopened: false) { _ in
+        let plan = await launch.prepare(old, pane: pane(.claude, host: "box"), token: token, reopened: false) { _ in
             Issue.record("late host result reached the replacement")
         }
         #expect(plan == nil)
-        #expect(launch.runnerURL(for: "worker") == nil)
+        #expect(launch.remotePorts.isEmpty)
     }
 
-    @Test func noFreeForwardLeavesBothPortsUnreserved() async {
+    @Test func savedRunnerDoesNotEvenProbeTheHost() async {
         let bus = Bus(), launch = launcher(bus), io = MockIO()
         let token = bus.add(name: "worker", kind: .runner, host: "box", io: io)
-        launch.probe = { _ in (.posix, nil, nil) }
-        launch.portIsFree = { _ in false }
-        var note = ""
-        let plan = await launch.prepare(io, pane: pane(.runner, host: "box"), token: token, reopened: false) {
-            if case .note(let text) = $0 { note = text }
+        launch.probe = { _ in
+            Issue.record("Unexpected SSH probe")
+            return (.posix, nil, nil)
         }
-        #expect(plan == nil && note.contains("No port"))
-        #expect(launch.runnerURL(for: "worker") == nil)
-        #expect(launch.remotePorts.isEmpty)
+        let plan = await launch.prepare(io, pane: pane(.runner, host: "box"), token: token, reopened: true) { _ in }
+        #expect(plan == nil && launch.remotePorts.isEmpty)
     }
 
     @Test func aHostProbeFollowsARenameAndReleasesItsForwardOnClose() async throws {
         let bus = Bus(), launch = launcher(bus), io = MockIO()
-        let token = bus.add(name: "worker", kind: .runner, host: "box", io: io)
+        let token = bus.add(name: "worker", kind: .claude, host: "box", io: io)
         launch.probe = { _ in
             #expect(bus.rename("worker", to: "other") == nil)
             return (.posix, nil, nil)
         }
-        let result = await launch.prepare(io, pane: pane(.runner, host: "box"), token: token, reopened: false) { _ in }
+        let result = await launch.prepare(io, pane: pane(.claude, host: "box"), token: token, reopened: false) { _ in }
         let plan = try #require(result)
         #expect(plan.environment["DOJO_PANE"] == "other")
-        #expect(launch.runnerURL(for: "other") != nil)
+        #expect(launch.remotePorts.count == 1)
         launch.closed(io)
-        #expect(launch.runnerURL(for: "other") == nil)
+        #expect(launch.remotePorts.isEmpty)
     }
 
     @Test func aPreviewRestoresTheSessionWithoutStartingAnAgent() async {

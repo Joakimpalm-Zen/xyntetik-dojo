@@ -102,8 +102,6 @@ final class AppModel: NSObject, ObservableObject {
     /// The harnesses the owner last opened with "Skip permission prompts" ticked (~/.dojo/unrestricted):
     /// the picker starts each that way. None on a fresh install (D21.1).
     @Published private(set) var unrestrictedKinds: Set<HarnessKind> = []
-    /// What the Runner tab's Open Runner pane said last, for an SSH host. Empty when it opened.
-    @Published var hostRunnerProblem = ""
 
     /// Panes with a prompt or a finished turn the owner has not viewed. The Dock badge counts them.
     @Published private(set) var unseen: Set<ObjectIdentifier> = [] {
@@ -238,7 +236,6 @@ final class AppModel: NSObject, ObservableObject {
                 self.bus.tick()
                 self.ticks += 1
                 if self.ticks % 5 == 0 {
-                    self.launcher.fillRunnerHeaders()
                     self.refreshOutside()
                 }
             }
@@ -441,14 +438,7 @@ final class AppModel: NSObject, ObservableObject {
     /// The (+) sheet's line for Pi and Deshi: which Runner the pane will use.
     func pickerRunnerLine(kind: HarnessKind, host rawHost: String) -> String {
         let host = rawHost.trimmingCharacters(in: .whitespaces)
-        return LocalRunner.pickerLine(kind: kind, host: host, hostPane: host.isEmpty ? nil : roster.runnerPane(host: host)?.name,
-                                      controller: runnerTab != nil)
-    }
-
-    /// The Runner tab's Open Runner pane, for an SSH host. Runner on this Mac is the controller's.
-    func openHostRunner(_ rawHost: String) {
-        let host = rawHost.trimmingCharacters(in: .whitespaces)
-        hostRunnerProblem = host.isEmpty ? "Type the SSH host, such as box or user@box." : addPane(kind: .runner, host: host, name: "") ?? ""
+        return LocalRunner.pickerLine(kind: kind, host: host, controller: runnerTab != nil)
     }
 
     // MARK: panes
@@ -514,7 +504,6 @@ final class AppModel: NSObject, ObservableObject {
             opening = try roster.opening(kind, host: rawHost, name: rawName, directory: rawDirectory, claiming: saved, issue: issue)
         } catch { return error.reason }
         let (host, name, directory, linked) = (opening.host, opening.name, opening.directory, opening.issue)
-        for name in opening.replacing { close(name) }
         let view = TerminalPane(name: name)
         if fontSize != TerminalPane.defaultFont.pointSize { view.setTextSize(fontSize) }
         view.onExit = { [weak self, weak view] _ in if let view { self?.bus.setState(view.paneName, .exited) } }

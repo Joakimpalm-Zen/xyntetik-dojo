@@ -449,8 +449,6 @@ private final class ViewValue<Value>: ObservableObject {
 /// itself: the tab asks when it is opened (`AppModel.show`) and when Refresh is pressed.
 struct RunnerRows: View {
     @EnvironmentObject private var model: AppModel
-    /// The SSH host typed for a Runner pane there.
-    @StateObject private var host = ViewValue("")
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -530,28 +528,9 @@ struct RunnerRows: View {
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    // Runner panes on SSH hosts open here, on the status view. Runner on this Mac is the controller's.
-                    if model.runnerGroups.isEmpty && !model.runnerLooking {
-                        Divider().padding(.vertical, 4)
-                        Text("Runner on SSH hosts").bold()
-                        Text("A Runner pane on a host runs Dojo's start script there. It picks a model that fits that host, "
-                             + "serves it on port 18080 there and brings it here through the pane's connection, with its strip "
-                             + "at the bottom of the window.")
-                            .foregroundStyle(Color(Theme.muted))
-                            .fixedSize(horizontal: false, vertical: true)
-                        HStack {
-                            Text("Host").foregroundStyle(Color(Theme.muted))
-                            TextField("user@box", text: $host.value).frame(maxWidth: 320)
-                            Button("Open Runner pane") { model.openHostRunner(host.value) }.buttonStyle(.quiet)
-                        }
-                        if !model.hostRunnerProblem.isEmpty {
-                            Text(verbatim: model.hostRunnerProblem).foregroundStyle(Color(Theme.coralInk))
-                        }
-                    }
                 }
             }
         }
-        .onAppear { if host.value.isEmpty { host.value = model.recentHosts.first ?? "" } }
         .onDisappear { model.runnerTab?.stopMonitoring() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in
             model.runnerTab?.stopMonitoring()

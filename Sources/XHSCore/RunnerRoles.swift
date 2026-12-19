@@ -53,7 +53,7 @@ public final class RunnerRoles {
         /// No controller beside the app: the pane looks for a Runner as before the controller.
         case legacy
         /// The controller is there and no role is set up yet. Nothing on this computer is used by itself: the
-        /// owner sets up Primary in the Runner tab. Runner panes on SSH hosts still serve such a pane.
+        /// owner sets up Primary in the Runner tab.
         case unset
         case selected(Target)
         case blocked(String)
