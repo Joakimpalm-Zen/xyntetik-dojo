@@ -34,9 +34,7 @@ import Testing
     private func selectors() throws -> [String] {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent("Sources/CDojoUI/dojo_ui.c"), encoding: .utf8)
-        // the sheet itself, and the lines that lay the paper's flecks over it
         let sheet = try string(in: source, from: "static const char *STYLE =", to: "\";\n")
-            + string(in: source, from: "char *style = g_strdup_printf(", to: ", full, thin);")
         var found: [String] = []
         var rest = Substring(sheet)
         while let open = rest.firstIndex(of: "{"), let close = rest[open...].firstIndex(of: "}") {

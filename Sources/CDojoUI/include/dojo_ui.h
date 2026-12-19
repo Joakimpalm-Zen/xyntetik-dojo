@@ -26,6 +26,9 @@ typedef struct {
 
 typedef struct {
     void *ctx;
+    // 0 follows the desktop, 1 is light and 2 is dark.
+    int appearance;
+    void (*appearance_changed)(void *ctx, int choice);
     // The window is up.
     void (*activate)(void *ctx, DojoApp *app);
     // The picker's Open: kind is a harness's raw name. Returns NULL when the pane opened, or a message
@@ -166,6 +169,7 @@ int dojo_app_runner_advanced_open(DojoApp *app);
 // of the window's own things, in the coordinates of the window's surface, which are the screen's in
 // an X server with no window manager: "planTab", "runnerTab", "runnerRefresh", "allTab", "pane" (the first pane's terminal) or
 // "close" (the window's close button). Returns 0 when it is not on the screen.
+int dojo_app_is_dark(DojoApp *app);
 int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y);
 // How many of the app's windows are up: more than one while a question is asked.
 int dojo_app_test_windows(void);

@@ -133,6 +133,16 @@ def on_this_machine(dojo, cli, env, display, plan, folder, hands):
                  "the window did not come up with its one running pane shown")
         wait_for(plans, lambda s: s["readsTaken"] >= 1 and s["items"] >= 5, "the plan in the window's tab was not opened")
 
+        # Theme and navigation live outside the terminal. Changing either keeps its session.
+        where = state(ours)["where"]
+        if "appearance" not in where or "panesTab" not in where:
+            failed("the rail has no appearance menu or Panes button")
+        if not (where["panesTab"][1] < where["planTab"][1] < where["appearance"][1]):
+            failed("the appearance menu belongs below Panes and Bocka")
+        hands.click(where["planTab"])
+        wait_for(ours, lambda s: s["shown"] == "plan", "the Bocka rail button did not open the plan")
+        hands.click(place(ours, "panesTab", "the Panes button is missing"))
+        wait_for(ours, lambda s: s["shown"] == "panes" and s["live"] == 1, "the terminal was lost")
         # Alt+B, by a real key: the plan is shown and has the keys.
         hands.click(place(ours, "pane", "the pane is not on the screen"))
         hands.press("b", held="Alt_L")

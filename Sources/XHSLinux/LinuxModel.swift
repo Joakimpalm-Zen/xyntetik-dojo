@@ -94,6 +94,15 @@ final class LinuxModel {
     func run() -> Int32 {
         var callbacks = DojoAppCallbacks()
         callbacks.ctx = Unmanaged.passUnretained(self).toOpaque()
+        callbacks.appearance = Int32(DojoAppearance.allCases.firstIndex(of: .load(from: state)) ?? 0)
+        callbacks.appearance_changed = { ctx, choice in
+            guard let ctx, DojoAppearance.allCases.indices.contains(Int(choice)) else { return }
+            MainActor.assumeIsolated {
+                let model = LinuxModel.from(ctx)
+                do { try DojoAppearance.allCases[Int(choice)].save(to: model.state) }
+                catch { model.problem = "Could not save appearance: \(error.localizedDescription)" }
+            }
+        }
         callbacks.activate = { ctx, app in
             guard let ctx, let app else { return }
             MainActor.assumeIsolated { LinuxModel.from(ctx).activated(app) }
@@ -289,7 +298,7 @@ final class LinuxModel {
         plan.addWorkerButton { [weak self] in
             MainActor.assumeIsolated { self?.startWorker() }
         }
-        dojo_app_set_plan(app, plan.bar, plan.content, plan.mark(size: 12))
+        dojo_app_set_plan(app, plan.bar, plan.content, plan.mark(size: 24))
     }
 
     /// The Runner tab, for the control program beside this program. Where there is none the window
@@ -497,7 +506,7 @@ final class LinuxModel {
     private func writeDrivenState() {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
-        for what in ["planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue", "runnerAdvanced",
+        for what in ["panesTab", "appearance", "planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue", "runnerAdvanced",
                      "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
                      "runnerCard:start", "runnerCard:model", "runnerCard:context"] {
             var x = 0.0, y = 0.0
@@ -522,6 +531,7 @@ final class LinuxModel {
             statusLineObject = NSNull()
         }
         let state: [String: Any] = [
+            "dark": dojo_app_is_dark(app) != 0,
             "shown": dojo_app_shows_plan(app) != 0 ? "plan" : dojo_app_shows_runner(app) != 0 ? "runner" : "panes",
             "runnerRows": runnerTab?.rows.map(\.text) ?? [],
             "runnerGroups": runnerTab?.groups.map(\.title) ?? [],
@@ -1201,7 +1211,7 @@ final class LinuxModel {
 
     /// One shell pane waits for a line and answers `ok` and the line. The line is written to it as the bus
     /// writes; its screen must show the answer, as text the bus can read, and the pane must be seen to end.
-    /// Then more panes open, and tabs, a rename, a swap and a Runner strip must hold (`proveTabs`). With
+    /// Then more panes open, and tabs, a rename, a swap and Runner pane refusal must hold (`proveTabs`). With
     /// SHOT=file.png a picture of the window is written at that point. Then the app quits: status 0 when
     /// all of it held.
     private func runSmoke() {
@@ -1229,7 +1239,7 @@ final class LinuxModel {
     }
 
     /// More panes, and what the owner does with them: a tab shows its pane alone and All brings the grid
-    /// back, a pane takes a new name on the bus, two panes swap places, and a Runner pane is a strip.
+    /// back, a pane takes a new name on the bus, two panes swap places, and Runner panes stay unavailable.
     private func proveTabs() {
         func fail(_ why: String) -> Never {
             print("DOJO_SMOKE failed: \(why)")
@@ -1257,13 +1267,11 @@ final class LinuxModel {
         markCoordinator("friend")
         guard bus.coordinatorName == nil, !problem.isEmpty else { fail("a shell was made the coordinator") }
         problem = ""
-        // Runner on this computer is never a pane: the Runner tab starts it. A Runner pane is for an SSH host,
-        // and has its strip (a smoke starts no ssh).
-        guard addPane(kind: .runner, host: "", name: "") == LocalRunner.refusal, items.last?.kind != .runner else {
-            fail("a Runner pane opened on this computer")
+        for host in ["", "smoke-host"] {
+            guard addPane(kind: .runner, host: host, name: "") == LocalRunner.refusal, items.last?.kind != .runner else {
+                fail("a Runner pane opened outside Runner control")
+            }
         }
-        if let trouble = addPane(kind: .runner, host: "smoke-host", name: "") { fail(trouble) }
-        guard items.last?.kind == .runner else { fail("no Runner strip") }
         // once the window has laid it all out and the new panes' shells are up
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [self] in
             // A line with a white background, as a harness paints behind a user's message, and the colours
@@ -1292,7 +1300,7 @@ final class LinuxModel {
                         guard Set(sizes).count == 1 else { fail("the picker changed size as a host was typed: \(sizes)") }
                         dojo_app_close_picker(app)
                         proveScreenOff { [self] in
-                            print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap, the Runner strip, the picker and the screen going off held, the bus on 127.0.0.1:\(port)")
+                            print("DOJO_SMOKE ok: a pane answered its line and ended, tabs, rename, swap, Runner pane refusal, the picker and the screen going off held, the bus on 127.0.0.1:\(port)")
                             finish(0)
                         }
                     }
