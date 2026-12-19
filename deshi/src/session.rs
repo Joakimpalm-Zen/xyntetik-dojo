@@ -151,6 +151,14 @@ fn is_forkable_owner_prompt(msg: &ChatMessage) -> bool {
     }
 }
 
+/// Display only. Older requests store the workspace preamble with the prompt.
+pub(crate) fn prompt_body(raw: &str) -> &str {
+    let text = raw.trim();
+    text.strip_prefix("<env>")
+        .and_then(|rest| rest.split_once("</env>"))
+        .map_or(text, |(_, body)| body.trim())
+}
+
 fn owner_prompt_text(msg: &ChatMessage) -> String {
     msg.instruction
         .clone()
@@ -1367,11 +1375,13 @@ impl SessionStore {
         } else {
             "├─ "
         };
-        let preview = node
-            .message
-            .content
-            .as_deref()
-            .unwrap_or("")
+        let content = node.message.content.as_deref().unwrap_or("");
+        let shown = if node.message.role == "user" {
+            node.message.instruction.as_deref().unwrap_or_else(|| prompt_body(content))
+        } else {
+            content
+        };
+        let preview = shown
             .lines()
             .find(|l| !l.trim().is_empty())
             .unwrap_or(if node.message.tool_calls.is_some() {
@@ -1756,6 +1766,22 @@ mod tests {
         let (mut loaded, messages) = SessionStore::load_from_path(store.path.unwrap()).unwrap();
         assert_eq!(messages[1].content.as_deref(), Some("sibling"));
         assert_eq!(loaded.checkout(&leaf).unwrap()[1].content.as_deref(), Some("summary"));
+    }
+
+    #[test]
+    fn tree_shows_the_request_without_changing_the_transcript() {
+        let mut store = SessionStore::ephemeral();
+        let wrapped = "<env>\nworkspace\n</env>\n\nfirst request";
+        store.append_message(&ChatMessage::user(wrapped));
+        let mut current = ChatMessage::user("expanded instructions");
+        current.instruction = Some("original request".into());
+        store.append_message(&current);
+        store.append_message(&ChatMessage::assistant(Some(wrapped.into()), None));
+        let tree = store.render_tree();
+        assert!(tree.contains("user: first request"), "{tree}");
+        assert!(tree.contains("user: original request"));
+        assert!(tree.contains("assistant: <env>"));
+        assert_eq!(store.transcript()[0].content.as_deref(), Some(wrapped));
     }
 
     #[test]
