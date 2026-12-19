@@ -543,3 +543,58 @@ fn the_earlier_runner_and_the_remembered_model_come_back_before_any_start() {
     assert_eq!(std::fs::read_to_string(h.paths.local_folder().join("model")).unwrap(), "org/base:Q8_0\n", "the old files stay");
     s.shutdown(true).unwrap();
 }
+
+#[test]
+fn the_version_list_tells_one_story_about_the_earlier_runner() {
+    let (mut h, m) = empty();
+    let bytes = program("1.25.1");
+    put_earlier(&h, &bytes);
+    pinned(&mut h, "1.25.1", &bytes);
+    let s = h.supervisor();
+    // Only the earlier one: the next start copies it in, and nothing is wrong.
+    let v = s.versions();
+    assert_eq!((&v["next_start"], &v["error"], &v["earlier"]["usable"]), (&json!(null), &json!(null), &json!(true)), "{v}");
+    // A choice comes first, and then the earlier one is no part of the answer.
+    s.version_select("path").unwrap();
+    let v = s.versions();
+    assert!(v["error"]["message"].as_str().unwrap().contains("PATH") && v["earlier"].is_null(), "{v}");
+    s.version_select("newest").unwrap();
+    // So does an installed version.
+    release(&m, "1.25.2", &program("1.25.2"));
+    install(&s, "1.25.2");
+    let v = s.versions();
+    assert!(v["next_start"].as_str().unwrap().ends_with("1.25.2/runner") && v["earlier"].is_null() && v["error"].is_null(), "{v}");
+    s.shutdown(true).unwrap();
+
+    // One that is not known: the refusal says both what is missing and why the earlier one is not used.
+    let (h, _m) = empty();
+    put_earlier(&h, &program("1.25.1"));
+    let s = h.supervisor();
+    let v = s.versions();
+    let said = v["error"]["message"].as_str().unwrap();
+    assert!(said.contains("no Runner is installed") && said.contains("digest") && v["next_start"].is_null(), "{v}");
+    assert_eq!(v["earlier"]["usable"], json!(false));
+    s.shutdown(true).unwrap();
+}
+
+#[test]
+fn the_earlier_runner_is_not_read_through_a_linked_folder() {
+    let (mut h, _m) = empty();
+    let bytes = program("1.25.1");
+    pinned(&mut h, "1.25.1", &bytes);
+    let real = h.dir.path().join("elsewhere");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("runner"), &bytes).unwrap();
+    h.made(&real.join("runner"));
+    let folder = h.paths.local_folder();
+    std::os::unix::fs::symlink(&real, &folder).unwrap();
+    h.made(&folder);
+    h.profile("a", json!({}), json!({}));
+    let s = h.supervisor();
+    let v = s.versions();
+    assert!(v["earlier"]["reason"].as_str().unwrap().contains("link"), "{v}");
+    let e = done(&s, &s.start("a", Some("a"), None, StartedBy::Cli).unwrap()).error.unwrap();
+    assert!(e.code == Code::NoBinary && e.message.contains("link"), "{e}");
+    assert!(left(&h).is_empty());
+    s.shutdown(true).unwrap();
+}

@@ -983,6 +983,13 @@ private enum Failure: Error {
     case refused(String)
 }
 
+extension RunnerRoles {
+    /// The Versions rows for a `version.list` answer, for a test.
+    nonisolated static func versionRows(_ answer: Data) throws -> [Group] {
+        try JSONDecoder().decode(Reply.Result.self, from: answer).versionRows()
+    }
+}
+
 private struct Reply: Decodable {
     struct Problem: Decodable {
         let message: String
@@ -1095,6 +1102,9 @@ private struct Reply: Decodable {
 
         let versions: [Installed]?
         let offers: [Offer]?
+        /// The Runner that Dojo's earlier Runner pane kept, where a start would take it.
+        struct Earlier: Decodable { let path: String; let version: String?; let usable: Bool }
+        let earlier: Earlier?
         let version, selected, next_start: String?
         let installed, built_in_digest: Bool?
         let size_bytes: UInt64?
@@ -1117,13 +1127,19 @@ private struct Reply: Decodable {
             var rows = [RunnerRoles.Group("Selected " + show(selected ?? "newest") + " for future starts.",
                 [.init("Use newest", "version.select", ["version": "newest"]),
                  .init("Use PATH", "version.select", ["version": "path"])])]
-            if let next_start { rows.append(.init("Next start · " + show(next_start))) }
+            if let next_start {
+                rows.append(.init("Next start · " + show(next_start)))
+            } else if let earlier, earlier.usable, let v = earlier.version {
+                // The controller copies the earlier Runner in first: the one answer the CLI gives too.
+                rows.append(.init("Next start · the earlier Runner " + show(v) + " at " + show(earlier.path)
+                                  + ", copied into the versions first, by its built-in digest"))
+            }
             if let error { rows.append(.init(show(error.message))) }
             for item in versions {
                 let v = show(item.version)
-                let checks = item.binary_checks.contains("release_sums")
-                    ? (item.binary_checks.contains("built_in_digest") ? "release checksum and built-in digest" : "release checksum only")
-                    : "no verification record"
+                let sums = item.binary_checks.contains("release_sums"), pinned = item.binary_checks.contains("built_in_digest")
+                let checks = sums ? (pinned ? "release checksum and built-in digest" : "release checksum only")
+                    : pinned ? "built-in digest only" : "no verification record"
                 rows.append(.init("Installed " + v + " · " + checks,
                     [.init("Use " + v, "version.select", ["version": item.version])]))
             }

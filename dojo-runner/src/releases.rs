@@ -495,26 +495,38 @@ pub fn earlier_stamp(paths: &Paths) -> Option<String> {
     Some(format!("{:o} {} {} {} {}.{} {}.{}", m.mode(), m.uid(), m.len(), m.ino(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()))
 }
 
-/// The earlier file, opened to be read: a file of this user's under that very name, never one a link leads to.
-/// Its folder is often open to the user's group. That is why only the bytes read here count, and only a copy of
-/// them is ever run.
+/// The earlier file, opened to be read: a file of this user's under that very name, in a folder of this user's
+/// under its own name, never one that a link leads to. The folder is often open to the user's group. That is why
+/// only the bytes read here count, and only a copy of them is ever run.
 fn open_earlier(at: &Path) -> Result<Option<std::fs::File>, String> {
-    use nix::fcntl::OFlag;
+    use nix::errno::Errno;
+    use nix::fcntl::{OFlag, openat};
     use std::os::unix::fs::MetadataExt;
-    let only = (OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits();
-    let f = match std::fs::File::options().read(true).custom_flags(only).open(at) {
+    let me = nix::unistd::geteuid().as_raw();
+    let (Some(dir), Some(name)) = (at.parent(), at.file_name()) else { return Ok(None) };
+    let link = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
+    let only = (OFlag::O_NOFOLLOW | OFlag::O_DIRECTORY).bits();
+    let folder = match std::fs::File::options().read(true).custom_flags(only).open(dir) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) if at.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) => {
-            return Err(format!("{} is a link, which is not followed", at.display()));
-        }
+        Err(_) if link(dir) => return Err(format!("{} is a link, which is not followed", dir.display())),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    if folder.metadata().map_err(|e| format!("{}: {e}", dir.display()))?.uid() != me {
+        return Err(format!("{} belongs to another user", dir.display()));
+    }
+    let how = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+    let f = match openat(&folder, name, how, nix::sys::stat::Mode::empty()) {
+        Ok(fd) => std::fs::File::from(fd),
+        Err(Errno::ENOENT) => return Ok(None),
+        Err(_) if link(at) => return Err(format!("{} is a link, which is not followed", at.display())),
         Err(e) => return Err(format!("{}: {e}", at.display())),
     };
     let m = f.metadata().map_err(|e| format!("{}: {e}", at.display()))?;
     if !m.is_file() {
         return Err(format!("{} is no regular file", at.display()));
     }
-    if m.uid() != nix::unistd::geteuid().as_raw() {
+    if m.uid() != me {
         return Err(format!("{} belongs to another user", at.display()));
     }
     if m.len() > ASSET_MAX {

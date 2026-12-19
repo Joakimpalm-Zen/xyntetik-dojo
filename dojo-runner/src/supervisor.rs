@@ -5645,13 +5645,23 @@ impl Supervisor {
             .map(|(version, binary)| json!({"version": version, "binary": binary, "binary_checks": releases::checks_of(&self.paths, &binary)}))
             .collect();
         let next = self.next_start();
+        // The earlier Runner counts only where a start would take it: nothing chosen, installed or on the PATH.
+        let earlier = (selected.is_empty() && versions.is_empty() && next.is_err()).then(|| self.earlier_seen()).flatten();
+        let error = match (next.as_ref().err(), &earlier) {
+            // That start copies it in, and nothing is wrong yet.
+            (Some(_), Some(e)) if e.usable => None,
+            (Some(no), Some(e)) => {
+                Some(ApiError { message: format!("{}. {}", no.message, e.reason.as_deref().unwrap_or("")), ..no.clone() })
+            }
+            (no, _) => no.cloned(),
+        };
         json!({
             "versions": versions,
             "offers": releases::asset().map(|file| self.outside.runner.offers(file)).unwrap_or_default(),
             "selected": Some(selected).filter(|s| !s.is_empty()),
             "next_start": next.as_ref().ok(),
-            "error": next.as_ref().err(),
-            "earlier": self.earlier_seen(),
+            "error": error,
+            "earlier": earlier,
         })
     }
 

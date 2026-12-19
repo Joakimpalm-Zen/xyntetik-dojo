@@ -573,17 +573,17 @@ fn describe(op: &str, v: &Value) -> String {
             let mut t: String =
                 v["versions"].as_array().into_iter().flatten().map(|i| format!("{:<10} {}\n", word(&i["version"]), checks(i))).collect();
             t += &format!("selected: {}\n", v["selected"].as_str().unwrap_or("newest"));
-            t += &format!("the next start uses: {}\n", v["next_start"].as_str().or(v["error"]["message"].as_str()).unwrap_or("-"));
             let e = &v["earlier"];
-            if e["usable"] == json!(true) {
-                t += &format!(
-                    "earlier Runner {} at {}: copied in by the next start, by its built-in digest\n",
+            let next = match v["next_start"].as_str() {
+                Some(binary) => binary.to_string(),
+                None if e["usable"] == json!(true) => format!(
+                    "the earlier Runner {} at {}, copied into the versions first, by its built-in digest",
                     word(&e["version"]),
                     word(&e["path"])
-                );
-            } else if let Some(why) = e["reason"].as_str() {
-                t += &format!("earlier Runner at {}: not used, {why}\n", word(&e["path"]));
-            }
+                ),
+                None => v["error"]["message"].as_str().unwrap_or("-").to_string(),
+            };
+            t += &format!("the next start uses: {next}\n");
             return t;
         }
         _ => {}
@@ -826,13 +826,17 @@ mod tests {
 
     #[test]
     fn the_version_list_says_what_becomes_of_the_earlier_runner() {
-        let mut v = json!({"versions": [], "selected": null, "error": {"message": "no Runner is installed"},
+        let mut v = json!({"versions": [], "selected": null, "next_start": null, "error": null,
             "earlier": {"path": "/home/me/.dojo/runner/runner", "version": "1.26.0", "usable": true, "reason": null}});
         let text = describe("version.list", &v);
-        assert!(text.contains("earlier Runner 1.26.0 at /home/me/.dojo/runner/runner: copied in by the next start"), "{text}");
+        assert!(text.contains("the next start uses: the earlier Runner 1.26.0 at /home/me/.dojo/runner/runner, copied"), "{text}");
+        assert!(!text.contains("no Runner is installed"), "{text}");
         v["earlier"] = json!({"path": "/home/me/.dojo/runner/runner", "version": null, "usable": false, "reason": "it is a link"});
-        assert!(describe("version.list", &v).contains("not used, it is a link"));
-        v["earlier"] = json!(null);
+        v["error"] = json!({"message": "no Runner is installed. Install one. it is a link"});
+        let text = describe("version.list", &v);
+        assert_eq!(text.matches("next start").count(), 1, "{text}");
+        assert!(text.contains("the next start uses: no Runner is installed. Install one. it is a link"), "{text}");
+        v = json!({"versions": [], "selected": "path", "next_start": "/usr/bin/runner", "error": null, "earlier": null});
         assert!(!describe("version.list", &v).contains("earlier"));
     }
 
