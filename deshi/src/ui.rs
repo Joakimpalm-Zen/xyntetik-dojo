@@ -330,15 +330,9 @@ impl Theme {
     }
 }
 
-/// Echoes a user prompt into the conversation stream in unmistakable bold blue so
-/// user turns are easy to spot when scanning through tool output and assistant prose.
-pub fn print_user_prompt(theme: Theme, prompt: &str) {
-    println!();
-    for (idx, line) in prompt.lines().enumerate() {
-        let prefix = if idx == 0 { "❯ " } else { "  " };
-        println!("{}", theme.bold_blue(&format!("{prefix}{line}")));
-    }
-}
+mod transcript;
+pub use transcript::{print_user_prompt, print_tool_call, print_tool_result_preview};
+pub(crate) use transcript::print_shell_output;
 
 /// Manages inline encapsulation of a model's streaming thinking/reasoning channel.
 pub struct ThinkingRenderer {
@@ -567,16 +561,25 @@ impl MarkdownStreamer {
                 self.ended_with_newline = false;
                 return;
             }
-            // Check for markdown headings: `# `, `## `, `### `
-            if trimmed == "# " || trimmed == "## " || trimmed == "### " {
-                let buf = std::mem::take(&mut self.prefix_buf);
+            // Delay only the possible marker. A literal "#define" or
+            // a comparison at the start of a line must still stream intact.
+            let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+            if ((1..=6).contains(&hashes) && hashes == trimmed.len()) || trimmed == ">" {
+                return;
+            }
+            if (1..=6).contains(&hashes) && &trimmed[hashes..] == " " {
+                self.prefix_buf.clear();
                 self.at_line_start = false;
                 self.in_heading = true;
-                print!("\x1b[1;36m{buf}");
+                print!("\x1b[1;36m");
                 self.ended_with_newline = false;
                 return;
             }
-            if !trimmed.is_empty() && trimmed.chars().all(|c| c == '#') && trimmed.len() <= 3 {
+            if trimmed == "> " {
+                self.prefix_buf.clear();
+                self.at_line_start = false;
+                print!("{} ", self.theme.dim("│"));
+                self.ended_with_newline = false;
                 return;
             }
             // Leading spaces alone: keep buffering up to 3 spaces in case of indented fence
@@ -804,24 +807,6 @@ pub fn print_banner(theme: Theme, info: &BannerInfo<'_>) {
     }
 }
 
-pub fn print_tool_call(theme: Theme, name: &str, summary: &str) {
-    println!(
-        "{} {} {}",
-        theme.cyan("●"),
-        theme.bold_cyan(name),
-        theme.dim(summary)
-    );
-}
-
-pub fn print_tool_result_preview(theme: Theme, ok: bool, summary: &str) {
-    let badge = if ok {
-        theme.bold_green("✓")
-    } else {
-        theme.bold_red("✗")
-    };
-    println!("  {badge} {}", theme.dim(summary));
-}
-
 pub fn print_tool_result_expanded(theme: Theme, output: &str) {
     const MAX_EXPANDED_LINES: usize = 80;
     let lines: Vec<&str> = output.lines().collect();
@@ -1005,6 +990,12 @@ pub fn format_statusline(theme: Theme, info: &StatusLineInfo<'_>) -> String {
 }
 
 pub(crate) fn format_statusline_for(theme: Theme, info: &StatusLineInfo<'_>, in_pane: bool) -> String {
+    let width = if stdout_is_tty() { terminal_columns() } else { usize::MAX };
+    status_at_width(theme, info, in_pane, width)
+}
+
+fn status_at_width(theme: Theme, info: &StatusLineInfo<'_>, in_pane: bool, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
     let win = info.ctx_window.max(1) as f64;
     let pct = (info.ctx_tokens as f64 / win) * 100.0;
     let ctx_raw = if info.soft_ctx < ((info.ctx_window as f64) * 0.80) as u32 {
@@ -1040,24 +1031,33 @@ pub(crate) fn format_statusline_for(theme: Theme, info: &StatusLineInfo<'_>, in_
     };
     // The pane header already identifies the model. Put permissions and
     // context first so they survive a narrow split. Full usage is in /stats.
-    let mut segs = if in_pane {
-        vec![mode_colored.clone(), ctx_colored]
-    } else {
-        vec![theme.bold_cyan(info.model), ctx_colored]
+    let mut room = width.saturating_sub(2 + mode_label.len() + 3 + ctx_raw.len());
+    let mut segs = Vec::new();
+    if !in_pane {
+        // The agent adds "Deshi · " ahead of this line. Reserve space for
+        // permissions and context before assigning columns to the model.
+        room = room.saturating_sub(8 + 3);
+        if room >= 6 {
+            let model = if info.model.width() > room {
+                truncate_ansi(info.model, room)
+            } else {
+                info.model.to_string()
+            };
+            room -= model.width().min(room);
+            segs.push(theme.bold_cyan(&model));
+        }
+    }
+    segs.extend([mode_colored, ctx_colored]);
+    let mut optional = |label: &str, styled: String| {
+        let needed = 3 + label.width();
+        if needed <= room {
+            room -= needed;
+            segs.push(styled);
+        }
     };
     if info.avg_decode_tok_s > 0.0 {
-        segs.push(theme.dim(&format!("{:.1} tok/s", info.avg_decode_tok_s)));
-    }
-    if !in_pane && info.total_tokens > 0 {
-        segs.push(theme.dim(&format!(
-            "{} tok ({} think · {:.0}% cached)",
-            fmt_k(info.total_tokens),
-            fmt_k(info.thinking_tokens),
-            info.cache_hit_pct
-        )));
-    }
-    if !in_pane {
-        segs.push(mode_colored);
+        let label = format!("{:.1} tok/s", info.avg_decode_tok_s);
+        optional(&label, theme.dim(&label));
     }
     if let Some(level) = info.thinking_level {
         let label = format!("thinking:{}", level.as_str());
@@ -1066,16 +1066,23 @@ pub(crate) fn format_statusline_for(theme: Theme, info: &StatusLineInfo<'_>, in_
             ThinkingLevel::Low | ThinkingLevel::Medium => theme.cyan(&label),
             ThinkingLevel::High | ThinkingLevel::Xhigh | ThinkingLevel::Max => theme.yellow(&label),
         };
-        segs.push(colored);
+        optional(&label, colored);
     }
     if !in_pane || info.think != ThinkingDisplay::Collapsed {
-        segs.push(theme.dim(&format!("think:{}", info.think.as_str())));
+        let label = format!("think:{}", info.think.as_str());
+        optional(&label, theme.dim(&label));
     }
     if info.pinned {
-        segs.push(theme.green("kv-pin"));
+        optional("kv-pin", theme.green("kv-pin"));
     }
     if info.mcp_active > 0 {
-        segs.push(theme.dim(&format!("mcp:{}", info.mcp_active)));
+        let label = format!("mcp:{}", info.mcp_active);
+        optional(&label, theme.dim(&label));
+    }
+    if !in_pane && info.total_tokens > 0 {
+        let label = format!("{} tok ({} think · {:.0}% cached)",
+            fmt_k(info.total_tokens), fmt_k(info.thinking_tokens), info.cache_hit_pct);
+        optional(&label, theme.dim(&label));
     }
     segs.join(&theme.dim(" · "))
 }

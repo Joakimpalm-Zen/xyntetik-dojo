@@ -320,6 +320,26 @@ class Worker(unittest.TestCase):
         self.assertNotIn(b'\x1b[?2004l', screen)
         self.assertFalse(self.requests)
 
+    def test_dojo_transcript_groups_a_tool_and_renders_markdown(self):
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80', DOJO_TOKEN='local-test',
+                        DOJO_PORT=str(self.server.server_port), DOJO_PANE='worker')
+        self.play(reply(calls=[call('bash', command="printf 'output\\n'")]),
+                  reply('## Heading\n> Quote\n#define\n>literal'))
+        master, _, until = self.open_terminal(['--permission-mode', 'auto'])
+        until(b'\x1b[?2004h')
+        os.write(master, b'check\r')
+        screen = bytes(until(b'>literal'))
+        for label in ('❯ check', '$ printf', '   output', '✓ exit 0'):
+            self.assertIn(label.encode(), screen)
+        self.assertIn(b'\x1b[107;1m', screen)
+        self.assertIn(b'check\x1b[K\x1b[0m', screen)
+        self.assertIn(b'#define', screen)
+        self.assertNotIn(b'## Heading', screen)
+        self.assertNotIn(b'> Quote', screen)
+        self.assertIn('│'.encode(), screen)
+        self.assertIn(b'Quote', screen)
+
     def test_composer_survives_resize_and_keeps_a_live_draft(self):
         import fcntl
         import signal
