@@ -397,6 +397,34 @@ class Worker(unittest.TestCase):
     def test_the_desktop_denies_a_plain_bash_call(self):
         self.desktop_decides('deny', False, b'denied from Dojo')
 
+    def text_at_approval(self, text, reason):
+        self.cmd.remove('--no-color')
+        path, seen = self.desktop(lambda offer: 'hold')
+        port, hooks = self.bus('pane-token')
+        self.env.update(LINES='24', COLUMNS='80', DOJO_DECIDE_SOCKET=path,
+                        DOJO_TOKEN='pane-token', DOJO_PORT=str(port), DOJO_PANE='worker')
+        self.play(reply(calls=[call('bash', command='printf ran > ran')]), reply('Finished'))
+        master, _, until = self.open_terminal(['--permission-mode', 'manual', 'start'])
+        until(b'Allow bash').clear()
+        # Opening the desktop socket is the signal that raw input is ready.
+        self.wait_for(lambda: seen['offers'])
+        os.write(master, text)
+        screen = until(b'Finished')
+        self.assertIn(reason, screen)
+        self.wait_for(lambda: self.resolved(hooks))
+        self.assertEqual(self.resolved(hooks), [('deny', 'terminal')])
+        self.assertFalse((self.root / 'ran').exists())
+        until(b'\x1b[22;3H')
+        os.write(master, b'/session\r')
+        until(b'Session:')
+        self.assertEqual(len(self.requests), 2)
+
+    def test_typed_text_at_approval_cannot_grant_access_or_steer(self):
+        self.text_at_approval(b'please list files\r', b'no (typed text is not an answer)')
+
+    def test_paste_at_approval_cannot_grant_access_or_steer(self):
+        self.text_at_approval(b'\x1b[200~a\ry\r\x1b[201~', b'no (pasted text is not an answer)')
+
     def test_the_terminal_answering_first_ends_the_desktops_connection(self):
         self.play(reply(calls=[call('bash', command='printf ran > ran')]), reply('Finished'))
         path, seen = self.desktop(lambda offer: 'hold')
