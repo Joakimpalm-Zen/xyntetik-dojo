@@ -17,6 +17,12 @@ class Changes(unittest.TestCase):
                          {"linux", "bocka-linux", "deshi-linux", "contracts"})
         self.assertEqual(self.jobs("Sources/a", "docs/a"), {"ci", "linux", "contracts"})
 
+    def test_shared_hook_fixtures_run_the_producer_and_consumer(self):
+        for version in ("v0", "v1"):
+            path = f"Tests/contract/deshi-hooks/{version}/07-stop.json"
+            self.assertEqual(self.jobs(path), {"ci", "linux", "deshi-linux", "contracts"})
+            self.assertEqual(self.jobs(path, present=()), {"ci", "linux"})
+
     def test_host_builds_when_embedded_plan_changes(self):
         for path in ("bocka/Package.swift", "bocka/Sources/BockaGTK/PlanPart.swift",
                      "bocka/Sources/BockaCore/PlanReader.swift"):
