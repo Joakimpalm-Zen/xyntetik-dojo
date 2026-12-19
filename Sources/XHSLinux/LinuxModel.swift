@@ -807,8 +807,7 @@ final class LinuxModel {
             let info = bus.info(item.name)
             let state = info?.state ?? .starting
             if item.kind == .runner {
-                item.pane.setStrip(phase: LinuxModel.phase(info?.state), state: state, status: LinuxModel.status(info),
-                                   canReopen: canReopen(item))
+                item.pane.setStrip(phase: LinuxModel.phase(info?.state), state: state, status: LinuxModel.status(info))
                 // The log is open while Runner starts and closes once it serves; the owner's own click stands
                 // until the state next changes.
                 if item.logFor != state {
@@ -818,7 +817,7 @@ final class LinuxModel {
             } else {
                 item.pane.setHeader(name: item.name, words: words(item, info), note: note(info), state: state,
                                     stateWord: finishedUnseen(item) ? "finished" : state.rawValue,
-                                    unseen: finishedUnseen(item))
+                                    unseen: finishedUnseen(item), canReopen: canReopen(item))
                 if item.kind == .deshi {
                     item.pane.showRequest(bus.approval(item.name), workspace: item.directory)
                 }

@@ -147,9 +147,6 @@ struct RunnerStrip: View {
                 Image(systemName: model.runnerLogOpen ? "chevron.down" : "chevron.up")
                     .foregroundStyle(Color(Theme.muted))
                     .help(model.runnerLogOpen ? "Hide Runner's log" : "Show Runner's log")
-                if model.canReopen(item) {
-                    Button("Reopen") { model.reopen(item) }.buttonStyle(.quiet).help("Connect again and resume this session")
-                }
                 Button { model.close(item.name) } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless)
                     .foregroundStyle(Color(Theme.muted))
@@ -889,6 +886,9 @@ struct PaneCell: View {
                 }
                 Text(model.finishedUnseen(item) ? "finished" : info?.state.rawValue ?? "").font(.caption).foregroundStyle(Color(PaneCell.tone(info?.state)))
                     .fixedSize()
+                if model.canReopen(item) {
+                    Button("Reopen") { model.reopen(item) }.buttonStyle(.quiet).fixedSize().help("Connect again and resume this session")
+                }
                 let expanded = model.shown == .pane(item.id)
                 Button { model.show(tab: expanded ? nil : item.id) } label: {
                     Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")

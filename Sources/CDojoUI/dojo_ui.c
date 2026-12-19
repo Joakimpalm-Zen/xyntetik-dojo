@@ -144,6 +144,7 @@ struct DojoPane {
     GtkWidget *note;
     GtkWidget *mark;
     GtkWidget *state_word;
+    GtkWidget *reopen;
     GtkWidget *activity, *summary, *changes, *diffs, *review_title, *request;
     GtkWidget *term;
     GtkWidget *expand;
@@ -159,7 +160,6 @@ struct DojoPane {
     GtkWidget *status;
     GtkWidget *log_rule;
     GtkWidget *chevron;
-    GtkWidget *reopen;
     gboolean log_open;
     char state[12];
     DojoPaneCallbacks cb;
@@ -2116,9 +2116,8 @@ static void on_reopen_pane(GtkButton *button, gpointer data) {
     if (pane->live && pane->cb.reopen) pane->cb.reopen(pane->cb.ctx);
 }
 
-void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status, int can_reopen) {
+void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status) {
     if (!pane->live || !pane->strip) return;
-    gtk_widget_set_visible(pane->reopen, can_reopen != 0);
     gtk_label_set_text(GTK_LABEL(pane->phase), phase);
     set_state_class(pane->phase, "state-", state);
     // A spinner while it loads: serving must read at a glance.
@@ -2229,13 +2228,7 @@ static void build_strip(DojoPane *pane) {
     gtk_box_append(GTK_BOX(line), pane->spinner);
     gtk_box_append(GTK_BOX(line), pane->phase);
     gtk_box_append(GTK_BOX(line), pane->status);
-    pane->reopen = quiet_button("Reopen");
-    gtk_widget_set_focusable(pane->reopen, FALSE);
-    gtk_widget_set_tooltip_text(pane->reopen, "Connect again and resume this session");
-    gtk_widget_set_visible(pane->reopen, FALSE);
-    g_signal_connect(pane->reopen, "clicked", G_CALLBACK(on_reopen_pane), pane);
     gtk_box_append(GTK_BOX(line), pane->chevron);
-    gtk_box_append(GTK_BOX(line), pane->reopen);
     gtk_box_append(GTK_BOX(line), close_button(pane, "Stop Runner"));
     GtkGesture *click = gtk_gesture_click_new();
     g_signal_connect(click, "released", G_CALLBACK(on_strip_pressed), pane);
@@ -2453,6 +2446,12 @@ static void build_cell(DojoPane *pane, gboolean review) {
     gtk_box_append(GTK_BOX(pane->header), pane->mark);
     if (review) gtk_box_append(GTK_BOX(pane->header), activity_button(pane));
     gtk_box_append(GTK_BOX(pane->header), pane->state_word);
+    pane->reopen = quiet_button("Reopen");
+    gtk_widget_set_focusable(pane->reopen, FALSE);
+    gtk_widget_set_tooltip_text(pane->reopen, "Connect again and resume this session");
+    gtk_widget_set_visible(pane->reopen, FALSE);
+    g_signal_connect(pane->reopen, "clicked", G_CALLBACK(on_reopen_pane), pane);
+    gtk_box_append(GTK_BOX(pane->header), pane->reopen);
     pane->expand = gtk_button_new();
     gtk_button_set_has_frame(GTK_BUTTON(pane->expand), FALSE);
     gtk_widget_set_focusable(pane->expand, FALSE);
@@ -2539,13 +2538,14 @@ void dojo_pane_link(DojoPane *pane, const char *id) {
 }
 
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
-                          const char *state, const char *state_word, int unseen) {
+                          const char *state, const char *state_word, int unseen, int can_reopen) {
     if (!pane->live || pane->strip) return;
     gtk_label_set_text(GTK_LABEL(pane->name), name);
     gtk_label_set_markup(GTK_LABEL(pane->words), words_markup);
     gtk_label_set_markup(GTK_LABEL(pane->note), note_markup);
     gtk_widget_set_visible(pane->note, note_markup && *note_markup);
     gtk_label_set_text(GTK_LABEL(pane->state_word), state_word);
+    gtk_widget_set_visible(pane->reopen, can_reopen != 0);
     gtk_label_set_text(GTK_LABEL(pane->tab_name), name);
     shape_set(pane->dot, state);
     shape_set(pane->tab_dot, state);

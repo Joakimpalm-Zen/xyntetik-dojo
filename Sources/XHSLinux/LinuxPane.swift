@@ -39,7 +39,7 @@ final class LinuxPane: PaneIO {
     private var shownRequest: UUID?
     private var reading: Task<Void, Never>?
     private var onIssue: (() -> Void)?
-    /// A Runner strip's Reopen.
+    /// A remote agent's Reopen button.
     var onReopen: (() -> Void)?
     /// The program in the pane put text on the clipboard (OSC 52).
     var onClipboard: ((String) -> Void)?
@@ -195,8 +195,8 @@ final class LinuxPane: PaneIO {
     }
 
     /// The header and the tab. `words` and `note` are Pango markup.
-    func setHeader(name: String, words: String, note: String, state: PaneState, stateWord: String, unseen: Bool) {
-        if let ui { dojo_pane_set_header(ui, name, words, note, state.rawValue, stateWord, unseen ? 1 : 0) }
+    func setHeader(name: String, words: String, note: String, state: PaneState, stateWord: String, unseen: Bool, canReopen: Bool) {
+        if let ui { dojo_pane_set_header(ui, name, words, note, state.rawValue, stateWord, unseen ? 1 : 0, canReopen ? 1 : 0) }
     }
 
     /// What the pane says it is working on, beside its name and on its tab; `idle` when it has been idle long.
@@ -205,8 +205,8 @@ final class LinuxPane: PaneIO {
     }
 
     /// A Runner strip's line.
-    func setStrip(phase: String, state: PaneState, status: String, canReopen: Bool) {
-        if let ui { dojo_pane_set_strip(ui, phase, state.rawValue, status, canReopen ? 1 : 0) }
+    func setStrip(phase: String, state: PaneState, status: String) {
+        if let ui { dojo_pane_set_strip(ui, phase, state.rawValue, status) }
     }
 
     /// A Runner strip's log, open above its line or closed.

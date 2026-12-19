@@ -129,6 +129,21 @@ extension PaneRosterTests {
         #expect(roster.snapshot([before, middle, after]).map(\.name) == ["before", "new", "after"])
     }
 
+    @Test func onlyAnExitedRemoteAgentWithASessionCanReconnect() {
+        for kind in HarnessKind.allCases {
+            for host in ["", "box"] {
+                let bus = Bus(), roster = PaneRoster(bus: bus)
+                _ = bus.add(name: "worker", kind: kind, host: host)
+                bus.setState("worker", .exited)
+                #expect(!roster.canReconnect("worker"))
+                bus.setSession("worker", "resume-me")
+                #expect(roster.canReconnect("worker") == (kind.isAgent && !host.isEmpty))
+                bus.setState("worker", .starting)
+                #expect(!roster.canReconnect("worker"))
+            }
+        }
+    }
+
     @Test func aReconnectRestoresTheSessionAndBothGrants() {
         let bus = Bus(), roster = PaneRoster(bus: bus)
         let pane = SavedPane(kind: .codex, host: "box", directory: "/work", name: "remote",

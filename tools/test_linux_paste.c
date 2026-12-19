@@ -21,10 +21,40 @@ static void paste(DojoPane *pane, GdkContentProvider *provider, const char *expe
     g_assert_cmpstr(seen->str, ==, expected);
 }
 
+static void reopened(void *ctx) {
+    ++*(int *)ctx;
+}
+
+static void check_reopen(DojoApp *app) {
+    int clicks = 0;
+    app->tabs = g_object_ref_sink(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0));
+    DojoPane *pane = g_new0(DojoPane, 1);
+    pane->app = app;
+    pane->live = TRUE;
+    pane->cb.ctx = &clicks;
+    pane->cb.reopen = reopened;
+    build_cell(pane, FALSE);
+    g_object_ref_sink(pane->box);
+    g_assert_nonnull(pane->reopen);
+    g_assert_true(gtk_widget_get_parent(pane->reopen) == pane->header);
+    g_assert_false(gtk_widget_get_visible(pane->reopen));
+    g_strlcpy(pane->state, "exited", sizeof pane->state);
+    dojo_pane_set_header(pane, "remote", "", "", "exited", "exited", 0, 1);
+    g_assert_true(gtk_widget_get_visible(pane->reopen));
+    g_signal_emit_by_name(pane->reopen, "clicked");
+    g_assert_cmpint(clicks, ==, 1);
+    dojo_pane_set_header(pane, "remote", "", "", "exited", "exited", 0, 0);
+    g_assert_false(gtk_widget_get_visible(pane->reopen));
+    g_object_unref(app->tabs);
+    app->tabs = NULL;
+    g_object_unref(pane->box);
+}
+
 int main(int argc, char **argv) {
     g_assert_cmpstr(g_getenv("DOJO_TEST_DISPLAY"), ==, "private");
     gtk_init();
     DojoApp app = { .font_points = 12, .panes = g_ptr_array_new() };
+    check_reopen(&app);
     GString *seen = g_string_new(NULL);
     DojoPane pane = { .app = &app, .live = TRUE, .cb = { .ctx = seen, .input = collect } };
     GtkWidget *window = gtk_window_new();
