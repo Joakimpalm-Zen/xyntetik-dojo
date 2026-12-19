@@ -108,6 +108,14 @@ public struct DeshiActivity: Equatable, Sendable {
         }
     }
 
+    static func safePath(_ path: String, tokens: [String]) -> Bool {
+        (1...240).contains(path.utf8.count) &&
+            !path.contains("\\") && !path.contains(":") &&
+            path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) &&
+            path.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil &&
+            Redact.apply(path, tokens: tokens).count == 0
+    }
+
     /// Display names only. Never resolve a path from a hook against the file system.
     private static func collectPaths(_ event: [String: Any], tool: String, tokens: [String],
                                      paths: inout [String], more: inout Bool) {
@@ -115,11 +123,7 @@ public struct DeshiActivity: Equatable, Sendable {
         let supplied = event["paths"] as? [String] ?? []
         if supplied.count > 20 || (event["paths_omitted"] as? Int ?? 0) > 0 { more = true }
         for path in supplied.prefix(20) where !paths.contains(path) {
-            guard paths.count < 20, (1...240).contains(path.utf8.count),
-                  !path.contains("\\"), !path.contains(":"),
-                  path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
-                  path.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
-                  Redact.apply(path, tokens: tokens).count == 0 else { more = true; continue }
+            guard paths.count < 20, safePath(path, tokens: tokens) else { more = true; continue }
             paths.append(path)
         }
     }
