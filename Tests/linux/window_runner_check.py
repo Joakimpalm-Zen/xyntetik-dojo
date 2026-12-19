@@ -726,6 +726,9 @@ def picture(name):
     """With DOJO_CHECK_PICTURES set, the private screen as it is now, kept as Xvfb's own frame file."""
     if not PICTURES:
         return
+    hands = HANDS[0]
+    hands.xtst.XTestFakeMotionEvent(hands.display, -1, 1550, 975, 0)
+    hands.x11.XFlush(hands.display)
     time.sleep(0.6)
     PICTURES["n"] += 1
     folder = os.path.join(PICTURES["out"], "%02d-%s" % (PICTURES["n"], name))
@@ -769,6 +772,7 @@ class Supervisor:
         self.lock = threading.Lock()
         self.requests = []
         self.watches = []
+        self.desktops = []
         self.answers = {"desktop.hello": {}, "pane.use": {}, "pane.release": {}, "role.set": {}}
         self.previews = {}
         self.initial = {}
@@ -802,6 +806,9 @@ class Supervisor:
                 op, params = msg["op"], msg["params"]
                 with self.lock:
                     self.requests.append((number, op, params))
+                if op == "desktop.hello":
+                    with self.lock:
+                        self.desktops.append(conn)
                 if op == "desktop.quit":
                     continue
                 if op == "watch":
@@ -818,7 +825,8 @@ class Supervisor:
                 else:
                     result = self.answers.get(op)
                 if result is None:
-                    self.send(conn, msg, ok=False, error=dict(code="invalid_request", message="the check has no answer for %s" % op))
+                    why = 'no operation "model.choices" in this version' if op == "model.choices" else "the check has no answer for %s" % op
+                    self.send(conn, msg, ok=False, error=dict(code="invalid_request", message=why))
                 else:
                     self.send(conn, msg, ok=True, result=result)
 
@@ -983,6 +991,14 @@ def card(dojo, env, display, folder, hands, port):
                  and abs(s["where"]["runnerCard:context"][1] - s["where"]["runnerCard:model"][1]) < 8,
                  "wide setup did not put the two fields side by side", seconds=3)
         picture("model-auto")
+        for theme, dark in (("themeDark", True), ("themeLight", False)):
+            hands.click(place(ours, "appearance", "no appearance menu"))
+            hands.click(place(ours, theme, "no " + theme))
+            wait_for(ours, lambda s: s["dark"] == dark and theme not in s["where"] and
+                     s["runnerCard"]["studio"] == now["runnerCard"]["studio"], "theme switch lost the preview")
+            if dark:
+                picture("model-auto-dark")
+        print("%s: switching themes preserved the model, preview and controls" % NAME)
 
         # A check must not force a wider window, even while the model list and estimates are populated.
         resize(hands, 800, 600)
@@ -1109,6 +1125,34 @@ def card(dojo, env, display, folder, hands, port):
         if len(sup.asked("role.resolve")) != 1:
             failed("a profile edited after its fit was started")
         print("%s: Start used the new Primary and refused a subsequent profile edit" % NAME)
+
+        # A previous controller may survive the app update. Keep the last list and explain how to reconnect.
+        choices = sup.answers.pop("model.choices")
+        hands.click(place(ours, "runnerCard:list", "no List models after save"))
+        wait_for(ours, lambda s: "older controller" in s["runnerCard"]["modelsNote"]
+                 and any("dojo runner shutdown" in w for w in s["runnerCard"]["studio"]["warnings"]),
+                 "an old controller did not give actionable advice")
+        # Simulate that shutdown. The updated helper returns a different socket on the next ensure.
+        with sup.lock:
+            for conn in sup.desktops:
+                if conn.fileno() >= 0:
+                    conn.shutdown(socket.SHUT_RDWR)
+        os.unlink(sock)
+        next_sock = sock + ".new"
+        replacement = Supervisor(next_sock)
+        try:
+            replacement.answers["status"] = sup.answers["status"]
+            replacement.answers["model.choices"] = dict(choices, models=[], profiles=[])
+            with open(helper + ".answer.ensure", "w") as f:
+                f.write(answer({"socket": next_sock, "protocol": 1}))
+            hands.click(place(ours, "runnerCard:list", "no retry button"))
+            wait_for(ours, lambda s: "No local models found" in s["runnerCard"]["modelsNote"]
+                     and not s["runnerCard"]["models"], "List models did not recover after controller shutdown")
+            if set(replacement.ops()) != {"status", "model.choices"}:
+                failed("reconnecting asked for more than a catalogue: %s" % replacement.ops())
+            print("%s: old controller explained, List models reconnected and showed an empty cache without a start" % NAME)
+        finally:
+            replacement.close()
     finally:
         RUNNING[:] = []
         end(shown)

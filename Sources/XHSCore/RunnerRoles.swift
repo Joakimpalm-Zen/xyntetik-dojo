@@ -938,6 +938,20 @@ public final class RunnerRoles {
                 guard let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
                     return .failure("The local controller is unavailable.")
                 }
+                // A controller upgrade can leave both the desktop connection and its
+                // socket path obsolete. Check the existing channel before copying its
+                // path. Only an explicit list may ensure a replacement, never a watch.
+                if let current = connection {
+                    let epoch = generation
+                    do {
+                        _ = try await current.ask("status", [:])
+                    } catch Failure.refused(let why) {
+                        throw Failure.refused(why)
+                    } catch {
+                        if connection === current { connection = nil }
+                    }
+                    guard epoch == generation, !Task.isCancelled else { throw Failure.invalid }
+                }
                 client = try await channel(using: helper).separate()
             }
             let (status, raw) = try await client.catalogue()
