@@ -277,7 +277,8 @@ pub struct Agent {
     env_attached: bool,
     rendered_log: Vec<String>,
     pub tool_output_expanded: bool,
-    last_tool_outputs: Vec<(String, bool, String, String)>,
+    /// The latest tool results for Ctrl+O: name, call summary, ok, result summary, output.
+    last_tool_outputs: Vec<(String, String, bool, String, String)>,
     pub settings: DeshiSettings,
     pub keybindings: Keybindings,
     pub project_trusted: bool,
@@ -2122,6 +2123,10 @@ Suggest a short session title.")),
                 ComposerEvent::ToggleToolOutput => {
                     self.toggle_tool_output();
                 }
+                ComposerEvent::ToggleThinking => {
+                    self.toggle_thinking_display();
+                    composer.update_status(self.render_statusline(), false);
+                }
                 ComposerEvent::RecallQueued => {
                     if let Some(recalled) = self.recall_queued_to_draft() {
                         composer.set_prefill(&recalled);
@@ -3131,7 +3136,9 @@ Suggest a short session title.")),
             self.session.append_telemetry(&turn_metrics);
 
             if self.output_mode == OutputMode::Text {
-                if self.has_pane_footer() {
+                // Interactive sessions show speed and context in the footer and in /stats, so
+                // only warnings are printed per request. Print runs keep the stats box.
+                if self.has_pane_footer() || !self.print_mode {
                     let warnings = turn_warnings(&turn_metrics);
                     if !warnings.is_empty() {
                         println!("{}", self.theme.yellow(&warnings));
@@ -4347,15 +4354,17 @@ Suggest a short session title.")),
                 }
                 self.record_tool_output(
                     &tc.function.name,
+                    &arg_summary,
                     outcome.status.ok(),
                     &outcome.ui_summary,
                     &outcome.output,
                 );
-                self.emit_tool_result_status(
+                self.emit_tool_result_status_timed(
                     &tc.id,
                     &tc.function.name,
                     outcome.status,
                     &outcome.ui_summary,
+                    Some(elapsed),
                 );
                 if self.output_mode == OutputMode::Text
                     && self.tool_output_expanded
@@ -6790,6 +6799,19 @@ Suggest a short session title.")),
     }
 
     fn emit_tool_result_status(&mut self, id: &str, name: &str, status: ToolStatus, summary: &str) {
+        self.emit_tool_result_status_timed(id, name, status, summary, None);
+    }
+
+    /// As `emit_tool_result_status`, with how long the tool ran. Only the coloured terminal line
+    /// shows the time; events and the unattended markers keep the plain summary.
+    fn emit_tool_result_status_timed(
+        &mut self,
+        id: &str,
+        name: &str,
+        status: ToolStatus,
+        summary: &str,
+        elapsed_s: Option<f64>,
+    ) {
         if name == "edit" { self.edits.record(status); }
         let ok = status.ok();
         let dispatched = status.dispatched();
@@ -6801,7 +6823,14 @@ Suggest a short session title.")),
                 name.escape_default(), summary.escape_default(), id.escape_default());
         }
         if self.output_mode == OutputMode::Text {
-            print_tool_result_preview(self.theme, ok, summary);
+            match elapsed_s.filter(|_| self.theme.color) {
+                Some(seconds) => print_tool_result_preview(
+                    self.theme,
+                    ok,
+                    &format!("{summary} · {}", format_tool_duration(seconds)),
+                ),
+                None => print_tool_result_preview(self.theme, ok, summary),
+            }
         } else {
             self.emit_harness_event(HarnessEvent::ToolResult {
                 id: id.to_string(),
@@ -9584,9 +9613,17 @@ Suggest a short session title.")),
         );
     }
 
-    fn record_tool_output(&mut self, name: &str, ok: bool, summary: &str, output: &str) {
+    fn record_tool_output(
+        &mut self,
+        name: &str,
+        call: &str,
+        ok: bool,
+        summary: &str,
+        output: &str,
+    ) {
         self.last_tool_outputs.push((
             name.to_string(),
+            call.to_string(),
             ok,
             summary.to_string(),
             output.to_string(),
@@ -9607,8 +9644,8 @@ Suggest a short session title.")),
             };
             println!("{}", self.theme.dim(&format!("tool output: {state}")));
             if self.tool_output_expanded {
-                if let Some((name, ok, summary, output)) = self.last_tool_outputs.last() {
-                    print_tool_call(self.theme, name, summary);
+                if let Some((name, call, ok, summary, output)) = self.last_tool_outputs.last() {
+                    print_tool_call(self.theme, name, call);
                     print_tool_result_preview(self.theme, *ok, summary);
                     if !output.trim().is_empty() {
                         print_tool_result_expanded(self.theme, output);
@@ -9617,6 +9654,21 @@ Suggest a short session title.")),
             }
         }
         self.tool_output_expanded
+    }
+
+    /// Ctrl+T: shows the thinking text of later answers, or folds it again.
+    pub fn toggle_thinking_display(&mut self) -> ThinkingDisplay {
+        self.thinking_display = toggled_thinking(self.thinking_display);
+        if self.output_mode == OutputMode::Text {
+            println!(
+                "{}",
+                self.theme.dim(&format!(
+                    "thinking display: {} (Ctrl+T or /think)",
+                    self.thinking_display.as_str()
+                ))
+            );
+        }
+        self.thinking_display
     }
 
     fn record_rendered_line(&mut self, text: String) {
@@ -9990,6 +10042,27 @@ fn prompt_inline_choice(theme: Theme, prompt: &str) -> Option<String> {
 
 /// Normalizes a failed bash output into a compact error fingerprint so repeated identical
 /// compiler/test failures across turns are caught cleanly.
+/// Ctrl+T: expanded thinking folds; folded or hidden thinking is shown.
+fn toggled_thinking(display: ThinkingDisplay) -> ThinkingDisplay {
+    match display {
+        ThinkingDisplay::Expanded => ThinkingDisplay::Collapsed,
+        ThinkingDisplay::Collapsed | ThinkingDisplay::Hidden => ThinkingDisplay::Expanded,
+    }
+}
+
+/// How long a tool ran, as the terminal shows it after the result: "0.4s", "12s", "2m 05s".
+fn format_tool_duration(seconds: f64) -> String {
+    let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+    if seconds < 10.0 {
+        format!("{seconds:.1}s")
+    } else if seconds < 60.0 {
+        format!("{}s", seconds.floor() as u64)
+    } else {
+        let whole = seconds.floor() as u64;
+        format!("{}m {:02}s", whole / 60, whole % 60)
+    }
+}
+
 fn bash_error_fingerprint(output: &str) -> String {
     output
         .lines()
@@ -10261,7 +10334,10 @@ enum SlashAction {
 
 #[cfg(test)]
 mod tests {
-    use super::{TreeOptions, parse_shell_escape, parse_tree_args, parse_tree_options};
+    use super::{
+        ThinkingDisplay, TreeOptions, format_tool_duration, parse_shell_escape, parse_tree_args,
+        parse_tree_options, toggled_thinking,
+    };
 
     #[test]
     fn parse_shell_escape_matches_pi_semantics() {
@@ -10271,6 +10347,25 @@ mod tests {
         assert_eq!(parse_shell_escape("!!  pwd "), Some(("pwd", false)));
         assert_eq!(parse_shell_escape("normal prompt"), None);
         assert_eq!(parse_shell_escape("/help"), None);
+    }
+
+    #[test]
+    fn ctrl_t_shows_folded_or_hidden_thinking_and_folds_shown_thinking() {
+        assert_eq!(toggled_thinking(ThinkingDisplay::Collapsed), ThinkingDisplay::Expanded);
+        assert_eq!(toggled_thinking(ThinkingDisplay::Hidden), ThinkingDisplay::Expanded);
+        assert_eq!(toggled_thinking(ThinkingDisplay::Expanded), ThinkingDisplay::Collapsed);
+    }
+
+    #[test]
+    fn tool_durations_read_briefly() {
+        assert_eq!(format_tool_duration(0.04), "0.0s");
+        assert_eq!(format_tool_duration(0.36), "0.4s");
+        assert_eq!(format_tool_duration(9.94), "9.9s");
+        assert_eq!(format_tool_duration(12.7), "12s");
+        assert_eq!(format_tool_duration(125.2), "2m 05s");
+        assert_eq!(format_tool_duration(3_600.0), "60m 00s");
+        assert_eq!(format_tool_duration(-1.0), "0.0s");
+        assert_eq!(format_tool_duration(f64::NAN), "0.0s");
     }
 
     #[test]

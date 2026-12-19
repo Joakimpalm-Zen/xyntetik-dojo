@@ -584,6 +584,8 @@ pub struct Keybindings {
     pub history_next: String,
     #[serde(default = "default_cycle_thinking")]
     pub cycle_thinking: String,
+    #[serde(default = "default_toggle_thinking")]
+    pub toggle_thinking: String,
 }
 
 fn default_copy_last() -> String {
@@ -625,6 +627,9 @@ fn default_history_next() -> String {
 fn default_cycle_thinking() -> String {
     "shift+tab".into()
 }
+fn default_toggle_thinking() -> String {
+    "ctrl+t".into()
+}
 
 impl Default for Keybindings {
     fn default() -> Self {
@@ -642,6 +647,7 @@ impl Default for Keybindings {
             history_prev: default_history_prev(),
             history_next: default_history_next(),
             cycle_thinking: default_cycle_thinking(),
+            toggle_thinking: default_toggle_thinking(),
         }
     }
 }
@@ -661,6 +667,7 @@ pub enum ComposerAction {
     HistoryPrev,
     HistoryNext,
     CycleThinking,
+    ToggleThinking,
 }
 
 impl Keybindings {
@@ -691,7 +698,7 @@ impl Keybindings {
 
     /// Resolves a raw control byte (`0x01..=0x1a`) to the bound composer action, if any.
     pub fn resolve_ctrl_byte(&self, byte: u8) -> Option<ComposerAction> {
-        let bindings: [(&str, ComposerAction); 13] = [
+        let bindings: [(&str, ComposerAction); 14] = [
             (&self.copy_last, ComposerAction::CopyLast),
             (&self.edit_external, ComposerAction::EditExternal),
             (&self.toggle_tool_output, ComposerAction::ToggleToolOutput),
@@ -705,6 +712,7 @@ impl Keybindings {
             (&self.history_prev, ComposerAction::HistoryPrev),
             (&self.history_next, ComposerAction::HistoryNext),
             (&self.cycle_thinking, ComposerAction::CycleThinking),
+            (&self.toggle_thinking, ComposerAction::ToggleThinking),
         ];
         for (spec, action) in bindings {
             if Self::parse_ctrl_byte(spec) == Some(byte) {
@@ -716,14 +724,21 @@ impl Keybindings {
 
     pub fn format_hotkeys(&self) -> String {
         let mut lines = vec![
-            "  enter             Submit prompt".to_string(),
-            "  shift+enter       Insert newline in prompt".to_string(),
-            "  tab               Complete file path or @fuzzy file mention".to_string(),
+            "  enter             Submit prompt (or take the suggestion picked with up/down)".to_string(),
+            "  shift+enter       Insert newline in prompt (also ctrl+j)".to_string(),
+            "  tab               Complete a path, @file or /command, or take the picked suggestion".to_string(),
+            "  up / down         Move between draft lines; history from the first or last line".to_string(),
+            "  pageup / pagedown Move through a long draft".to_string(),
+            "  alt+b / alt+f     Move a word left or right (also ctrl or alt with arrows)".to_string(),
+            "  alt+backspace     Delete the word before the cursor (alt+d or alt+delete: after)".to_string(),
+            "  ctrl+y / alt+y    Paste deleted text, then cycle older deletions".to_string(),
+            "  ctrl+-            Undo the last draft edit".to_string(),
             "  ctrl+c            Cancel turn / clear multiline draft".to_string(),
             "  ctrl+d            Delete char (or exit on empty prompt)".to_string(),
             format!("  {:16}  Copy last assistant answer (OSC 52)", self.copy_last),
             format!("  {:16}  Edit prompt in $EDITOR", self.edit_external),
             format!("  {:16}  Expand or collapse tool output", self.toggle_tool_output),
+            format!("  {:16}  Show or hide thinking text", self.toggle_thinking),
             format!("  {:16}  Move cursor to start of line", self.home),
             format!("  {:16}  Move cursor to end of line", self.end),
             format!("  {:16}  Move cursor left", self.left),
@@ -734,6 +749,8 @@ impl Keybindings {
             format!("  {:16}  Previous history entry", self.history_prev),
             format!("  {:16}  Next history entry", self.history_next),
             format!("  {:16}  Cycle thinking level (off..max)", self.cycle_thinking),
+            "  While a turn runs: enter steers, alt+enter queues a follow-up, alt+up recalls queued, esc stops"
+                .to_string(),
         ];
         if let Some(p) = keybindings_path() {
             lines.push(format!("  (customize in {})", p.display()));
@@ -929,7 +946,20 @@ mod tests {
         assert_eq!(kb.resolve_ctrl_byte(0x19), Some(ComposerAction::CopyLast));
         assert_eq!(kb.resolve_ctrl_byte(0x18), None);
         assert_eq!(kb.resolve_ctrl_byte(0x01), Some(ComposerAction::Home));
-        assert!(kb.format_hotkeys().contains("ctrl+y"));
+        assert!(kb.format_hotkeys().contains("  ctrl+y            Copy last assistant answer"));
+    }
+
+    #[test]
+    fn ctrl_t_shows_or_hides_thinking_by_default_and_can_be_moved() {
+        let kb = Keybindings::default();
+        assert_eq!(kb.resolve_ctrl_byte(0x14), Some(ComposerAction::ToggleThinking));
+        assert!(kb.format_hotkeys().contains("  ctrl+t            Show or hide thinking text"));
+        let dir = tempdir().unwrap();
+        let kb_path = dir.path().join("keybindings.json");
+        fs::write(&kb_path, r#"{"toggle_thinking":"ctrl+q"}"#).unwrap();
+        let kb = Keybindings::load_from(&kb_path);
+        assert_eq!(kb.resolve_ctrl_byte(0x11), Some(ComposerAction::ToggleThinking));
+        assert_eq!(kb.resolve_ctrl_byte(0x14), None);
     }
 
     #[test]

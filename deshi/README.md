@@ -10,7 +10,7 @@ Unit tests and scripted checks with mock Runner and MCP servers run without a GP
 * **Native single binary, tiny RAM footprint:** Zero Node.js/Python runtime so local models keep maximum unified memory / KV cache.
 * **Exact Runner wire telemetry:** Reads `runner_telemetry` directly (`generation_tok_s`, `prefill_tok_s`, `prompt_cached_tokens`, `prompt_reuse`, `first_visible_seconds`, `reasoning_budget`, `loop_guard`, `closure`, `speculation`) and falls back cleanly to standard OpenAI/vLLM `usage` + wall-clock timing.
 * **Encapsulated thinking:** Demuxes structured `reasoning_content` / `thinking` deltas AND inline `<think>...</think>` tags into a collapsible dimmed block (`collapsed`, `expanded`, or `hidden`) without replaying stale thinking text into later turns.
-* **Terminal layout.** The input field stays below the conversation as the pane resizes. In Dojo, one line shows permission mode, context use and decoding speed. Warnings stay with the reply. Use `/stats` for session details. Standalone Deshi keeps its per-turn statistics.
+* **Terminal layout.** The input field stays below the conversation as the pane resizes. A long draft wraps above the footer, and suggestions open below it. Prompts and tool output are set apart from the reply, and each tool result shows how long it ran. The footer shows permission mode, context use and decoding speed. Warnings stay with the reply. Use `/stats` for session details. Only print runs (`-p`) add a statistics box after each request.
 * **Context-aware discipline:**
   * Soft working context cap scales to 85% of the model's real `context_window` (or custom `--soft-context`), calibrated on real server `prompt_tokens`.
   * **KV-cache-aware hysteresis batch pruning:** Leaves history untouched until hitting the high watermark, then supersedes stale file reads and batch-prunes down to the low watermark in one shot so subsequent turns stay `prompt_reuse: extended`.
@@ -60,6 +60,12 @@ deshi --url http://127.0.0.1:8000/v1 --model Qwen/Qwen3-30B-A3B
 # Read-only code review (filtered tools + NDJSON event stream)
 deshi --permission-mode plan --tools read,grep,glob --mode json -p "Audit error handling in src/"
 
+# Served model IDs, optionally filtered by a fuzzy search
+deshi --list-models qwen
+
+# A saved session's active branch as HTML, offline (default: beside it with .html; never overwrites)
+deshi --export ~/.dojo/deshi-sessions/<project>/<id>.jsonl [out.html]
+
 # Run smoke eval suite against live Runner
 deshi --eval evals/smoke-suite.json --eval-out eval-report.json
 ```
@@ -85,6 +91,7 @@ deshi --eval evals/smoke-suite.json --eval-out eval-report.json
 
 ### Permissions and resources
 
+* A permission prompt takes one key: `y` allows once, `s` remembers the offered scope, `a` allows the tool for the session, and `n`, `Enter` or `Esc` deny. Only a single key press answers. Typed text, a paste, or an answer key with more input right behind it denies, and the prompt says why. Keys still waiting after an answer are dropped, so they never become a steer or a prompt.
 * `/mode [plan|manual|accept-edits|auto-review|auto]` switches tool permission mode. `auto-review` can ask the configured helper to approve a small source or documentation change in a trusted project. Existing rules run first. Shell calls continue to use their existing approval scopes. The session log records the review decisions.
 * `/permissions` lists effective rules. `/permissions [project] allow RULE` and `/permissions [project] deny RULE` persist them. Use `remove-allow` or `remove-deny` to remove a rule. Selectors include `tool:<name|prefix*>`, `bash:<literal words>`, `path:<prefix>`, and `mcp:<server>`. Denies take precedence across global and trusted-project settings.
 * `/settings` inspects or edits `~/.dojo/deshi.json` and project settings. `/trust [on|off|reset]` manages project trust, `/reload` refreshes resources, and `/hotkeys` lists active keybindings.
@@ -94,7 +101,10 @@ deshi --eval evals/smoke-suite.json --eval-out eval-report.json
 
 ### Input and automation
 
-* `Shift+Enter` inserts a newline. `Tab` completes paths and `@` file mentions. `Ctrl+G` opens the configured editor. While a turn runs, `Enter` steers, `Alt+Enter` queues a follow-up, and `Esc` stops the turn.
+* `Shift+Enter` or `Ctrl+J` inserts a newline. Typing `/` lists matching commands, skills and prompt templates below the draft. `Tab` completes paths, `@` file mentions and command names. `Up` and `Down` pick a suggestion, and `Enter` or `Tab` puts it in the draft for review. `Ctrl+G` opens the configured editor.
+* In a draft of several lines, `Up` and `Down` move between lines and reach history from the first or last line. `PageUp` and `PageDown` move through a long draft. `Alt+B` and `Alt+F`, or `Ctrl` or `Alt` with an arrow key, move by word. `Alt+Backspace` deletes the word before the cursor, and `Alt+D` the word after it. `Ctrl+Y` pastes deleted text and `Alt+Y` then cycles older deletions. `Ctrl+-` undoes the last draft edit.
+* `Ctrl+O` expands or collapses tool output, and `Ctrl+T` shows or hides the thinking text of later answers. `/hotkeys` lists the keys, and `~/.dojo/keybindings.json` can move the configurable ones.
+* While a turn runs, `Enter` steers, `Alt+Enter` queues a follow-up, `Alt+Up` returns queued messages to the draft, and `Esc` stops the turn. The same editing keys work there.
 * `!cmd` runs a user shell command and adds the output to the conversation. `!!cmd` runs it locally and keeps the output out of model context.
 * `--mode json` emits Deshi's compact NDJSON events. `--mode rpc` accepts commands on stdin and returns correlated acknowledgments. `--input-format stream-json`, `--json-schema`, and `--print-timeout` support scripted runs. See the [event definitions](src/events.rs) for the wire format.
 

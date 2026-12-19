@@ -50,6 +50,8 @@ pub enum ComposerEvent {
     CycleThinking,
     EditExternal(String),
     ToggleToolOutput,
+    /// Ctrl+T: show or hide the thinking text of later answers.
+    ToggleThinking,
     RecallQueued,
     Interrupted,
     Eof,
@@ -1223,6 +1225,7 @@ impl PinnedComposer {
                             ComposerAction::ToggleToolOutput => {
                                 break ComposerEvent::ToggleToolOutput;
                             }
+                            ComposerAction::ToggleThinking => break ComposerEvent::ToggleThinking,
                             ComposerAction::Home => self.buffer.move_home(),
                             ComposerAction::End => self.buffer.move_end(),
                             ComposerAction::Left => self.buffer.move_left(),
@@ -1611,6 +1614,7 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
                         ComposerAction::CopyLast
                         | ComposerAction::EditExternal
                         | ComposerAction::ToggleToolOutput
+                        | ComposerAction::ToggleThinking
                         | ComposerAction::CycleThinking => {}
                     }
                     on_paint(&lb);
