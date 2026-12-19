@@ -771,23 +771,6 @@ final class LinuxModel {
         }
     }
 
-    /// The Runner a pi pane here uses: this machine's own when it answers, else a remote Runner pane that
-    /// serves, through its forward (D12). nil: no Runner answers.
-    private func runnerForLocalPi() async -> (url: String, model: String)? {
-        if let model = await Launcher.fetchRunnerModel() { return (Launcher.runnerURL, model) }
-        return await runnerOnHostForLocalPi()
-    }
-
-    /// A Runner pane on an SSH host that serves, through its forward: what a pane here uses while no role is set
-    /// up on this computer. Port 8080 here is not asked.
-    private func runnerOnHostForLocalPi() async -> (url: String, model: String)? {
-        for pane in bus.all.reversed() where pane.kind == .runner && !pane.host.isEmpty && pane.state == .running {
-            guard let url = runnerURL(of: pane), let model = await Launcher.fetchRunnerModel(at: url) else { continue }
-            return (url, model)
-        }
-        return nil
-    }
-
     // MARK: panes
 
     private func takenPaneNames(excludingLive: Set<String> = [], claiming saved: String? = nil) -> Set<String> {
@@ -1033,44 +1016,22 @@ final class LinuxModel {
             let choice: RunnerRoles.Choice = !smoke
                 ? await runnerRoles.resolve(kind, stillOpen: open, loading: { self.bus.setModel(pane.paneName, $0) })
                 : .legacy
-            guard open() else { return }
-            switch choice {
-            case .legacy:
-                let runner = await runnerForLocalPi()
-                guard open() else { return }
-                guard let runner else {
-                    bus.setModel(pane.paneName, "Runner offline")
-                    start(pane, Launcher.runnerOfflinePlan(kind: kind))
-                    return
-                }
-                model = runner.model
-                if runner.url != Launcher.runnerURL { piRunnerURL = runner.url }
-                bus.setModel(pane.paneName, runner.model)
-            case .unset:
-                // No role on this computer: only a Runner pane on an SSH host serves such a pane.
-                let runner = await runnerOnHostForLocalPi()
-                guard open() else { return }
-                guard let runner else {
-                    bus.setModel(pane.paneName, "Runner not set up")
-                    start(pane, Launcher.runnerRoleError(RunnerRoles.paneSetupSteps))
-                    return
-                }
-                model = runner.model
-                piRunnerURL = runner.url
-                bus.setModel(pane.paneName, runner.model)
-            case .blocked(let why):
-                bus.setModel(pane.paneName, "Runner unavailable")
-                start(pane, Launcher.runnerRoleError(why))
+            guard let route = await LocalRunner.route(kind, choice: choice, stillOpen: open,
+                                                      panes: { self.bus.all }, forward: runnerURL(of:)), open() else { return }
+            switch route {
+            case .refused(_, let plan):
+                bus.setModel(pane.paneName, route.header)
+                start(pane, plan)
                 return
-            case .selected(let target):
-                if let index = items.firstIndex(where: { $0.pane === pane }) {
+            case .ready(let served, let url, let target):
+                if let target, let index = items.firstIndex(where: { $0.pane === pane }) {
                     items[index].runnerTarget = target
                     syncRunnerStatusScope()
                 }
-                runnerRole = target.role
-                model = target.model
-                piRunnerURL = target.url
-                bus.setModel(pane.paneName, target.role.capitalized + " · " + target.model)
+                runnerRole = target?.role
+                model = served
+                piRunnerURL = url
+                bus.setModel(pane.paneName, route.header)
             }
         }
         // A local-runner pane on a host with a Dojo Runner pane uses that Runner, on Dojo's port there (D12).

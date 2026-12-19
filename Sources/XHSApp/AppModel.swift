@@ -477,23 +477,6 @@ final class AppModel: NSObject, ObservableObject {
         }
     }
 
-    /// The Runner a pi pane on this Mac uses: this Mac's own when it answers, else a remote Runner pane that
-    /// serves, through its forward (D12). nil: no Runner answers. Only without the controller beside the app.
-    private func runnerForLocalPi() async -> (url: String, model: String)? {
-        if let model = await Launcher.fetchRunnerModel() { return (Launcher.runnerURL, model) }
-        return await runnerOnHostForLocalPi()
-    }
-
-    /// A Runner pane on an SSH host that serves, through its forward: what a pane here uses while no role is set
-    /// up on this Mac. Port 8080 here is not asked.
-    private func runnerOnHostForLocalPi() async -> (url: String, model: String)? {
-        for pane in bus.all.reversed() where pane.kind == .runner && !pane.host.isEmpty && pane.state == .running {
-            guard let url = runnerURL(of: pane), let model = await Launcher.fetchRunnerModel(at: url) else { continue }
-            return (url, model)
-        }
-        return nil
-    }
-
     /// The (+) sheet's line for Pi and Deshi: which Runner the pane will use.
     func pickerRunnerLine(kind: HarnessKind, host rawHost: String) -> String {
         let host = rawHost.trimmingCharacters(in: .whitespaces)
@@ -676,44 +659,22 @@ final class AppModel: NSObject, ObservableObject {
             let choice: RunnerRoles.Choice = policy == .app
                 ? await runnerRoles.resolve(kind, stillOpen: open, loading: { self.bus.setModel(view.paneName, $0) })
                 : .legacy
-            guard open() else { return }
-            switch choice {
-            case .legacy:
-                let runner = await runnerForLocalPi()
-                guard open() else { return }
-                guard let runner else {
-                    bus.setModel(view.paneName, "Runner offline")
-                    start(view, Launcher.runnerOfflinePlan(kind: kind))
-                    return
-                }
-                model = runner.model
-                if runner.url != Launcher.runnerURL { piRunnerURL = runner.url }
-                bus.setModel(view.paneName, runner.model)
-            case .unset:
-                // No role on this Mac: only a Runner pane on an SSH host serves such a pane.
-                let runner = await runnerOnHostForLocalPi()
-                guard open() else { return }
-                guard let runner else {
-                    bus.setModel(view.paneName, "Runner not set up")
-                    start(view, Launcher.runnerRoleError(RunnerRoles.paneSetupSteps))
-                    return
-                }
-                model = runner.model
-                piRunnerURL = runner.url
-                bus.setModel(view.paneName, runner.model)
-            case .blocked(let why):
-                bus.setModel(view.paneName, "Runner unavailable")
-                start(view, Launcher.runnerRoleError(why))
+            guard let route = await LocalRunner.route(kind, choice: choice, stillOpen: open,
+                                                      panes: { self.bus.all }, forward: runnerURL(of:)), open() else { return }
+            switch route {
+            case .refused(_, let plan):
+                bus.setModel(view.paneName, route.header)
+                start(view, plan)
                 return
-            case .selected(let target):
-                if let index = items.firstIndex(where: { $0.view === view }) {
+            case .ready(let served, let url, let target):
+                if let target, let index = items.firstIndex(where: { $0.view === view }) {
                     items[index].runnerTarget = target
                     syncRunnerStatusScope()
                 }
-                runnerRole = target.role
-                model = target.model
-                piRunnerURL = target.url
-                bus.setModel(view.paneName, target.role.capitalized + " · " + target.model)
+                runnerRole = target?.role
+                model = served
+                piRunnerURL = url
+                bus.setModel(view.paneName, route.header)
             }
         }
         // A local-runner pane on a host with a Dojo Runner pane uses that Runner, on Dojo's port there (D12); without
