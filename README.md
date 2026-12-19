@@ -22,9 +22,12 @@
 </p>
 
 <p align="center">
-  <img src="packaging/readme/rollcall.png" alt="Six panes: two Claude Code, two Codex and a pi on a local model answer a roll call sent over the bus from the sixth, with Runner serving in the strip along the bottom" width="900">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="packaging/readme/window-dark.png">
+    <img src="packaging/readme/window.png" alt="Four terminals working on a report export. Claude is waiting for a decision, Codex and Deshi are running, and pi has finished the release notes." width="960">
+  </picture>
 </p>
-<p align="center"><sub>A roll call: one session asks five others to report over the bus, and they do; Runner serves the pi pane's model in the strip at the bottom.</sub></p>
+<p align="center"><sub>Dojo on Ubuntu with sample terminal output and usage figures. <a href="packaging/readme/window.png">Light</a> · <a href="packaging/readme/window-dark.png">Dark</a></sub></p>
 
 Claude Code, Codex, Antigravity and local models in one window, on your Mac or Ubuntu machine or over SSH,
 talking to each other on a bus that runs on that machine. One asks another for a
@@ -32,9 +35,11 @@ review, hears when it is done and reads the answer. Mark one as the coordinator
 and the others become its workers. You see every message land, and no message
 ever answers a prompt for you.
 
+Switch between **Panes**, **Runner** and **Bocka** in the sidebar. Under **Theme**, choose **Light**, **Dark** or **Match system** (the default). Switching views or themes keeps your terminals running. You type directly into each agent’s own command line.
+
 Use [Bocka](#bocka) to plan the work and [Deshi](#deshi) to work on an item with a local model. Both are part of Dojo.
 
-- **Every agent in one window.** Claude Code, Codex, Google's Antigravity CLI, pi and Deshi side by side in real terminals, on this machine or on a Linux, Mac or Windows host over SSH. Press plus to add one; each pane also has a tab of its own for a close look.
+- **Every agent in one window.** Claude Code, Codex, Google's Antigravity CLI, pi and Deshi side by side in real terminals, on this machine or on a Linux, Mac or Windows host over SSH. Choose **New pane** to add one. Select its tab or the expand button in its header to focus it. **All** brings the grid back.
 - **They talk, you see it.** `dojo send codex-1 "review the diff"` lands in that terminal as typed input, tagged with who sent it. `dojo watch` tells a pane when another finishes, and `dojo read` shows another pane's screen.
 - **You stay in charge.** A message never answers a permission prompt and never sends the text you have half typed. The sender comes from the pane, never from the text, and what one pane reads of another has the keys and passwords it recognises taken out. These rules guard against a confused agent, not a hostile one: every pane runs as you, and a pane that asks before it acts can send work to one that does not ([the limits](docs/guide.md#safety-rules)).
 - **It tells you when you are needed.** Each pane shows whether it is working, idle or waiting on you. A prompt or a finished turn in a pane you cannot see raises a notification, and on a Mac counts on the Dock.
@@ -167,7 +172,7 @@ To test a source build, `make test-all` runs the four components and their inter
   <img src="packaging/readme/picker.png" alt="The New terminal sheet: Claude, Codex, pi, Antigravity and Deshi with host, folder and name, the Skip permission prompts box with what it does, and the Open button" width="540">
 </p>
 
-Press plus, pick Claude, Codex, pi, Antigravity or [Deshi](#deshi), and press Open. Fill in a host to run it on another machine, a folder to start in, or a name if `claude-1` is not it. A pane keeps its harness's own permission prompts unless you tick **Skip permission prompts**, and the picker remembers that per agent. For Pi and Deshi the sheet says which Runner the pane will use: set it up and start it in the [Runner tab](#local-runner-controller).
+Choose **New pane**, pick Claude, Codex, pi, Antigravity or [Deshi](#deshi), and press Open. Fill in a host to run it on another machine, a folder to start in, or a name if `claude-1` is not it. A pane keeps its harness's own permission prompts unless you tick **Skip permission prompts**, and the picker remembers that per agent. Set up the local model for Pi and Deshi in [Runner](#local-runner-controller).
 
 <a id="how-harnesses-talk"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> How they talk
@@ -181,10 +186,6 @@ dojo watch codex-1                 # one line comes here when codex-1 next goes 
 dojo read codex-1 60               # the last 60 lines of codex-1's screen
 ```
 
-<p align="center">
-  <img src="packaging/readme/window.png" alt="Three panes in one window: Claude Code coordinates, Codex reviews a function and Antigravity runs the tests; the review and the typed report land in the coordinator's pane as [from: name] lines" width="900">
-</p>
-
 Mark one pane as the coordinator (right-click its name) and the others become workers that read only the panes you allow. [Every operation, hook and rule](docs/guide.md#how-harnesses-talk).
 
 The strip below the tabs shows five-hour and weekly balances for all live metered panes. Scroll sideways to see more. Below 15% the amount is highlighted, and a known reset appears beside it. An empty window says **out**. A question mark means the pane did not show a readable figure. The usage balances in `dojo panes` and `dojo state` come from recognized Claude Code, Codex and agy status lines.
@@ -193,7 +194,7 @@ The strip below the tabs shows five-hour and weekly balances for all live metere
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Bocka keeps a shared plan
 
 <p align="center">
-  <img src="bocka/packaging/readme/window.png" alt="The Bocka window on an example plan: the views and projects on the left, the items of one project in the middle with an agent's claim and a hold, and on the right an item asking the owner where the new site should run, with the recommended answer first" width="900">
+  <img src="packaging/readme/plan.png" alt="Bocka in Dojo. The report exports project shows two claims and one hold. The selected item asks who can download reports and offers two answers." width="960">
 </p>
 
 You can see who claimed an item, what’s blocking it and which questions need your answer. The Bocka tab and the `bocka` command use the same plan. Each item lives in a small text file in a folder you choose.
