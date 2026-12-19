@@ -84,6 +84,12 @@ pub enum LiveEscapeAction {
     Home,
     End,
     Delete,
+    WordLeft,
+    WordRight,
+    KillLeft,
+    KillRight,
+    YankPrevious,
+    Newline,
     PasteStart,
     PasteEnd,
     Ignore,
@@ -102,6 +108,12 @@ pub fn classify_escape_sequence(seq: &[u8]) -> LiveEscapeAction {
         b"[H" | b"OH" | b"[1~" => LiveEscapeAction::Home,
         b"[F" | b"OF" | b"[4~" => LiveEscapeAction::End,
         b"[3~" => LiveEscapeAction::Delete,
+        b"b" | b"[1;3D" | b"[1;5D" => LiveEscapeAction::WordLeft,
+        b"f" | b"[1;3C" | b"[1;5C" => LiveEscapeAction::WordRight,
+        b"\x7f" | b"\x08" => LiveEscapeAction::KillLeft,
+        b"d" | b"[3;3~" | b"[3;5~" => LiveEscapeAction::KillRight,
+        b"y" => LiveEscapeAction::YankPrevious,
+        seq if is_shift_enter_sequence(seq) => LiveEscapeAction::Newline,
         b"[200~" => LiveEscapeAction::PasteStart,
         b"[201~" => LiveEscapeAction::PasteEnd,
         _ => LiveEscapeAction::Ignore,
@@ -134,6 +146,9 @@ pub struct LineBuffer {
     history: Vec<String>,
     history_idx: Option<usize>,
     draft_before_history: String,
+    kills: std::collections::VecDeque<Vec<char>>,
+    yanked: Option<(usize, usize)>, // ring index and insertion point
+
 }
 
 impl LineBuffer {
@@ -150,6 +165,7 @@ impl LineBuffer {
     }
 
     pub fn clear(&mut self) {
+        self.yanked = None;
         self.chars.clear();
         self.cursor = 0;
         self.history_idx = None;
@@ -157,6 +173,7 @@ impl LineBuffer {
     }
 
     pub fn set_text(&mut self, text: &str) {
+        self.yanked = None;
         self.chars = text.chars().collect();
         self.cursor = self.chars.len();
         self.history_idx = None;
@@ -177,12 +194,14 @@ impl LineBuffer {
     }
 
     pub fn insert(&mut self, ch: char) {
+        self.yanked = None;
         self.history_idx = None;
         self.chars.insert(self.cursor, ch);
         self.cursor += 1;
     }
 
     pub fn backspace(&mut self) {
+        self.yanked = None;
         if self.cursor > 0 {
             self.history_idx = None;
             self.cursor -= 1;
@@ -191,6 +210,7 @@ impl LineBuffer {
     }
 
     pub fn delete(&mut self) {
+        self.yanked = None;
         if self.cursor < self.chars.len() {
             self.history_idx = None;
             self.chars.remove(self.cursor);
@@ -198,57 +218,127 @@ impl LineBuffer {
     }
 
     pub fn move_left(&mut self) {
+        self.yanked = None;
         if self.cursor > 0 {
             self.cursor -= 1;
         }
     }
 
     pub fn move_right(&mut self) {
+        self.yanked = None;
         if self.cursor < self.chars.len() {
             self.cursor += 1;
         }
     }
 
+    fn line_start(&self, pos: usize) -> usize {
+        self.chars[..pos].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1)
+    }
+
+    fn line_end(&self, pos: usize) -> usize {
+        pos + self.chars[pos..].iter().take_while(|&&c| c != '\n').count()
+    }
+
     pub fn move_home(&mut self) {
-        self.cursor = 0;
+        self.yanked = None;
+        self.cursor = self.line_start(self.cursor);
     }
 
     pub fn move_end(&mut self) {
-        self.cursor = self.chars.len();
+        self.yanked = None;
+        self.cursor = self.line_end(self.cursor);
+    }
+
+    fn vertical(&mut self, up: bool) {
+        let start = self.line_start(self.cursor);
+        let end = self.line_end(self.cursor);
+        let offset = self.cursor - start;
+        if up && start > 0 {
+            self.cursor = (self.line_start(start - 1) + offset).min(start - 1);
+        } else if !up && end < self.chars.len() {
+            self.cursor = (end + 1 + offset).min(self.line_end(end + 1));
+        } else if up {
+            self.history_prev();
+        } else {
+            self.history_next();
+        }
+    }
+
+    fn word_edge(&self, backwards: bool) -> usize {
+        let mut i = self.cursor;
+        let mut punctuation = None;
+        while let Some(c) = if backwards { self.chars[..i].last() } else { self.chars.get(i) } {
+            if c.is_whitespace() {
+                if punctuation.is_some() { break; }
+            } else {
+                let punct = c.is_ascii_punctuation() && *c != '_';
+                if *punctuation.get_or_insert(punct) != punct { break; }
+            }
+            if backwards { i -= 1; } else { i += 1; }
+        }
+        i
+    }
+
+    fn kill(&mut self, edge: usize) {
+        if edge == self.cursor { return; }
+        let start = edge.min(self.cursor);
+        let killed = self.chars.drain(start..edge.max(self.cursor)).collect();
+        self.kills.push_front(killed);
+        self.kills.truncate(20);
+        self.yanked = None;
+        self.history_idx = None;
+        self.cursor = start;
     }
 
     pub fn kill_to_start(&mut self) {
-        if self.cursor > 0 {
-            self.history_idx = None;
-            self.chars.drain(..self.cursor);
-            self.cursor = 0;
-        }
+        let start = self.line_start(self.cursor);
+        self.kill(if start == self.cursor { start.saturating_sub(1) } else { start });
     }
 
     pub fn kill_to_end(&mut self) {
-        if self.cursor < self.chars.len() {
-            self.history_idx = None;
-            self.chars.truncate(self.cursor);
-        }
+        let end = self.line_end(self.cursor);
+        self.kill(if end == self.cursor { (end + 1).min(self.chars.len()) } else { end });
     }
 
     pub fn kill_prev_word(&mut self) {
-        if self.cursor == 0 {
-            return;
-        }
+        self.kill(self.word_edge(true));
+    }
+
+    fn yank(&mut self, rotate: bool) {
+        if self.kills.is_empty() { return; }
+        let (index, start) = if rotate {
+            let Some((last, start)) = self.yanked else { return };
+            ((last + 1) % self.kills.len(), start)
+        } else {
+            (0, self.cursor)
+        };
+        let text = &self.kills[index];
+        self.chars.splice(start..self.cursor, text.iter().copied());
+        self.cursor = start + text.len();
         self.history_idx = None;
-        let mut idx = self.cursor;
-        while idx > 0 && self.chars[idx - 1].is_whitespace() {
-            idx -= 1;
+        self.yanked = Some((index, start));
+    }
+
+    fn edit(&mut self, action: LiveEscapeAction) {
+        use LiveEscapeAction::*;
+        if action != YankPrevious { self.yanked = None; }
+        match action {
+            Left => self.move_left(),
+            Right => self.move_right(),
+            Home => self.move_home(),
+            End => self.move_end(),
+            Delete => self.delete(),
+            WordLeft | WordRight => self.cursor = self.word_edge(action == WordLeft),
+            KillLeft | KillRight => self.kill(self.word_edge(action == KillLeft)),
+            YankPrevious => self.yank(true),
+            HistoryPrev | HistoryNext => self.vertical(action == HistoryPrev),
+            Newline => self.insert('\n'),
+            _ => {}
         }
-        while idx > 0 && !self.chars[idx - 1].is_whitespace() {
-            idx -= 1;
-        }
-        self.chars.drain(idx..self.cursor);
-        self.cursor = idx;
     }
 
     pub fn history_prev(&mut self) {
+        self.yanked = None;
         if self.history.is_empty() {
             return;
         }
@@ -266,6 +356,7 @@ impl LineBuffer {
     }
 
     pub fn history_next(&mut self) {
+        self.yanked = None;
         let Some(idx) = self.history_idx else {
             return;
         };
@@ -357,6 +448,7 @@ impl LineBuffer {
     }
 
     fn replace_span(&mut self, start: usize, end: usize, replacement: &str) {
+        self.yanked = None;
         let rep_chars: Vec<char> = replacement.chars().collect();
         let new_cursor = start + rep_chars.len();
         self.chars.splice(start..end, rep_chars);
@@ -993,7 +1085,9 @@ impl PinnedComposer {
             }
 
             match b {
-                b'\r' | b'\n' => {
+                b'\n' => self.buffer.insert('\n'),
+                0x19 if self.keybindings.resolve_ctrl_byte(b).is_none() => self.buffer.yank(false),
+                b'\r' => {
                     let line = self.buffer.text();
                     self.buffer.clear();
                     break ComposerEvent::Line(line);
@@ -1053,23 +1147,11 @@ impl PinnedComposer {
                 }
                 0x1b => {
                     let seq = read_escape_tail();
-                    if is_shift_enter_sequence(&seq) {
-                        self.buffer.insert('\n');
-                    } else {
-                        match seq.as_slice() {
-                            b"[A" | b"OA" => self.buffer.history_prev(),
-                            b"[B" | b"OB" => self.buffer.history_next(),
-                            b"[D" | b"OD" => self.buffer.move_left(),
-                            b"[C" | b"OC" => self.buffer.move_right(),
-                            b"[H" | b"OH" | b"[1~" => self.buffer.move_home(),
-                            b"[F" | b"OF" | b"[4~" => self.buffer.move_end(),
-                            b"[3~" => self.buffer.delete(),
-                            b"[Z" => break ComposerEvent::CycleThinking,
-                            b"[1;3A" | b"[1;9A" | b"\x1b[A" => break ComposerEvent::RecallQueued,
-                            b"[200~" => in_paste = true,
-                            b"[201~" => in_paste = false,
-                            _ => {}
-                        }
+                    match classify_escape_sequence(&seq) {
+                        LiveEscapeAction::AltUp => break ComposerEvent::RecallQueued,
+                        LiveEscapeAction::PasteStart => in_paste = true,
+                        LiveEscapeAction::Ignore if seq == b"[Z" => break ComposerEvent::CycleThinking,
+                        action => self.buffer.edit(action),
                     }
                 }
                 b if b >= 0x20 => {
@@ -1371,7 +1453,15 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
         }
 
         match b {
-            b'\r' | b'\n' => {
+            b'\n' => {
+                lb.insert('\n');
+                on_paint(&lb);
+            }
+            0x19 if keybindings.resolve_ctrl_byte(b).is_none() => {
+                lb.yank(false);
+                on_paint(&lb);
+            }
+            b'\r' => {
                 let line = lb.text();
                 lb.clear();
                 on_paint(&lb);
@@ -1429,31 +1519,12 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
                     LiveEscapeAction::AltUp => {
                         let _ = tx.send(LiveInputEvent::RecallQueued);
                     }
-                    LiveEscapeAction::Left => {
-                        lb.move_left();
-                        on_paint(&lb);
-                    }
-                    LiveEscapeAction::Right => {
-                        lb.move_right();
-                        on_paint(&lb);
-                    }
-                    LiveEscapeAction::Home => {
-                        lb.move_home();
-                        on_paint(&lb);
-                    }
-                    LiveEscapeAction::End => {
-                        lb.move_end();
-                        on_paint(&lb);
-                    }
-                    LiveEscapeAction::Delete => {
-                        lb.delete();
-                        on_paint(&lb);
-                    }
                     LiveEscapeAction::PasteStart => in_paste = true,
                     LiveEscapeAction::PasteEnd => in_paste = false,
-                    LiveEscapeAction::HistoryPrev
-                    | LiveEscapeAction::HistoryNext
-                    | LiveEscapeAction::Ignore => {}
+                    action => {
+                        lb.edit(action);
+                        on_paint(&lb);
+                    }
                 }
             }
             b if b >= 0x20 => {
@@ -1521,12 +1592,12 @@ fn read_escape_tail_fd(fd: libc::c_int) -> Vec<u8> {
             break;
         }
         seq.push(b);
-        // Alt+Enter (`ESC \r` / `ESC \n`) is a single-byte tail; stop immediately.
-        if seq.len() == 1 && (b == b'\r' || b == b'\n') {
+        // A Meta key ends after one byte. Never eat the next keystroke.
+        if seq.len() == 1 && !matches!(b, b'[' | b'O' | 0x1b) {
             break;
         }
         // Stop once a CSI terminator (0x40..=0x7E) arrives after `[` or `O`.
-        if seq.len() >= 2 && (seq[0] == b'[' || seq[0] == b'O') && (0x40..=0x7e).contains(&b) {
+        if (seq.len() >= 2 && matches!(seq[0], b'[' | b'O') || seq.starts_with(b"\x1b[") && seq.len() >= 3) && (0x40..=0x7e).contains(&b) {
             break;
         }
     }
@@ -1581,6 +1652,26 @@ mod tests {
         assert_eq!(lb.text(), "second cmd");
         lb.history_next();
         assert_eq!(lb.text(), "ello l");
+    }
+
+    #[test]
+    fn word_edits_and_yank_rotation_stay_in_the_draft() {
+        let mut lb = LineBuffer::new();
+        lb.set_text("one two\nthree four");
+        lb.edit(classify_escape_sequence(b"[1;5D"));
+        lb.edit(classify_escape_sequence(b"d"));
+        lb.kill_to_start();
+        assert_eq!(lb.text(), "one two\n");
+        lb.yank(false);
+        assert_eq!(lb.text(), "one two\nthree ");
+        lb.edit(classify_escape_sequence(b"y"));
+        assert_eq!(lb.text(), "one two\nfour");
+        lb.move_left();
+        lb.yank(true);
+        assert_eq!(lb.text(), "one two\nfour");
+        lb.move_home();
+        lb.kill_to_start();
+        assert_eq!(lb.text(), "one twofour");
     }
 
     #[test]
@@ -1709,10 +1800,10 @@ mod tests {
         });
 
         // 1. Before pause, live reader owns the stream and turns lines into Steer events.
-        write_file.write_all(b"steer before\n").unwrap();
+        write_file.write_all(b"steer\nbefore\r").unwrap();
         write_file.flush().unwrap();
         let first = rx.blocking_recv().expect("expected steering event before pause");
-        assert_eq!(first, LiveInputEvent::Steer("steer before".into()));
+        assert_eq!(first, LiveInputEvent::Steer("steer\nbefore".into()));
 
         // 2. Request acknowledged pause; live reader parks before picker touches the fd.
         let guard = pause.request_pause_and_wait();
@@ -1749,10 +1840,10 @@ mod tests {
 
         // 3. Releasing the guard restores live reader ownership.
         drop(guard);
-        write_file.write_all(b"steer after\n").unwrap();
+        write_file.write_all(b"steer\x1b[13;2uafter\r").unwrap();
         write_file.flush().unwrap();
         let after = rx.blocking_recv().expect("expected steering event after resume");
-        assert_eq!(after, LiveInputEvent::Steer("steer after".into()));
+        assert_eq!(after, LiveInputEvent::Steer("steer\nafter".into()));
 
         stop.store(true, Ordering::SeqCst);
         pause.mark_stopped();

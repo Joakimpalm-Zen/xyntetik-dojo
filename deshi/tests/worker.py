@@ -294,6 +294,17 @@ class Worker(unittest.TestCase):
         os.write(master, b'/stats\r')
         self.assertIn(MODEL.encode(), until(b'tokens:'))
 
+    def test_composer_edits_multiple_lines_before_one_submit(self):
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80')
+        self.server.respond = lambda body: reply('RESULT')
+        master, _, until = self.open_terminal([])
+        until(b'\x1b[?2004h')
+        # A burst of keys tests that Alt+B does not consume the next character.
+        os.write(master, b'red blue\x1bbgreen \x05\nsecond\x1b[A\x05!\x1b[B\x05\r')
+        until(b'RESULT')
+        self.assertIn('red green blue!\nsecond', self.requests[0]['messages'][-1]['content'])
+
     def test_composer_survives_resize_and_keeps_a_live_draft(self):
         import fcntl
         import signal
