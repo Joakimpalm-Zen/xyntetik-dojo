@@ -8507,3 +8507,24 @@ async fn branch_summary_rejects_interrupted_or_tools_keeps_destination_control_a
 
     server.abort();
 }
+
+#[tokio::test]
+async fn resume_all_digit_session_ids_and_one_based_list_numbers() {
+    let work = tempfile::tempdir().unwrap();
+    let sessions = tempfile::tempdir().unwrap();
+    let cli = Cli::parse_from([
+        "deshi", "--url", "http://127.0.0.1:9/v1", "--model", "local",
+        "--cwd", work.path().to_str().unwrap(), "--session-dir", sessions.path().to_str().unwrap(),
+        "--no-pin-context", "--no-mcp", "--no-skills", "--no-memory",
+    ]);
+    let mut agent = Agent::from_cli(&cli).await.unwrap();
+    for id in ["123456789012", "000000000001"] {
+        xyntetik_deshi::session::SessionStore::load_or_create_exact_in(
+            work.path(), Some(sessions.path()), id, "local", "http://127.0.0.1:9/v1",
+        ).unwrap();
+        assert_eq!(agent.resume_session(id).await.unwrap(), id);
+    }
+    let list = xyntetik_deshi::session::SessionStore::list_sessions_in(work.path(), Some(sessions.path())).unwrap();
+    assert_eq!(agent.resume_session("1").await.unwrap(), list[0].id);
+    assert!(agent.resume_session("0").await.is_err());
+}
