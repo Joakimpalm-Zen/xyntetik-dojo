@@ -134,7 +134,7 @@ public final class BusRecord {
             .sorted().map { directory.appendingPathComponent($0) }
     }
 
-    public static func hash(_ data: Data) -> String {
+    nonisolated public static func hash(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 

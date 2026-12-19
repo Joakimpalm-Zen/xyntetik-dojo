@@ -163,6 +163,7 @@ pub struct LineBuffer {
     undo: std::collections::VecDeque<(Vec<char>, usize)>,
     typing_at: Option<usize>,
     pasting: bool,
+    pasted_into_empty: bool,
 }
 
 impl LineBuffer {
@@ -181,6 +182,7 @@ impl LineBuffer {
     // A paste is one edit. Bound both the number of edits and the total
     // retained text, including when a large draft is loaded from an editor.
     fn checkpoint(&mut self) {
+        self.pasted_into_empty = false;
         self.typing_at = None;
         self.yanked = None;
         const MAX_CHARS: usize = 64 * 1024;
@@ -196,6 +198,7 @@ impl LineBuffer {
     }
 
     fn undo(&mut self) {
+        self.pasted_into_empty = false;
         if let Some((text, cursor)) = self.undo.pop_back() {
             self.chars = text;
             self.cursor = cursor;
@@ -205,10 +208,17 @@ impl LineBuffer {
         }
     }
 
+    fn start_paste(&mut self) {
+        self.checkpoint();
+        self.pasted_into_empty = self.is_empty();
+        self.pasting = true;
+    }
+
     fn reset_edits(&mut self) {
         self.yanked = None;
         self.undo.clear();
         self.pasting = false;
+        self.pasted_into_empty = false;
         self.typing_at = None;
     }
 
@@ -773,7 +783,23 @@ impl Dock {
 
     fn window(&self, buffer: &LineBuffer) -> Window {
         let limit = (self.rows / 3).clamp(1, 10);
-        Layout::new(buffer, self.cols.saturating_sub(4)).window(buffer, limit)
+        let width = self.cols.saturating_sub(4);
+        let mut window = Layout::new(buffer, width).window(buffer, limit);
+        // Keep enough of a long bus paste visible for Dojo to check the
+        // complete draft before pressing Enter. Never mark a partial paste.
+        if window.clipped && limit >= 2 && buffer.pasted_into_empty && !buffer.pasting
+            && buffer.cursor == buffer.chars.len() && buffer.chars.starts_with(&['[', 'f', 'r', 'o', 'm', ':', ' '])
+        {
+            let text = buffer.text();
+            let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+            let hex: String = digest.as_ref()[..10].iter().map(|b| format!("{b:02x}")).collect();
+            let marker = format!("[paste {} {hex}]", text.len());
+            if marker.len() <= width {
+                window.lines[0] = marker;
+                window.clipped = false;
+            }
+        }
+        window
     }
 
     fn draw_lines(&self, window: &Window, continuation: bool) {
@@ -1245,8 +1271,7 @@ impl PinnedComposer {
                         LiveEscapeAction::AltUp => break ComposerEvent::RecallQueued,
                         LiveEscapeAction::PasteStart | LiveEscapeAction::Stop => {
                             if seq == b"[200~" {
-                                self.buffer.checkpoint();
-                                self.buffer.pasting = true;
+                                self.buffer.start_paste();
                             }
                             self.menu = Menu::default();
                             refresh_menu = false;
@@ -1638,8 +1663,7 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
                         let _ = tx.send(LiveInputEvent::RecallQueued);
                     }
                     LiveEscapeAction::PasteStart => {
-                        lb.checkpoint();
-                        lb.pasting = true;
+                        lb.start_paste();
                     }
                     LiveEscapeAction::PasteEnd => lb.pasting = false,
                     action => {
@@ -1773,6 +1797,29 @@ mod tests {
         assert_eq!(lb.text(), "second cmd");
         lb.history_next();
         assert_eq!(lb.text(), "ello l");
+    }
+
+    #[test]
+    fn only_a_complete_unedited_paste_into_an_empty_editor_gets_a_marker() {
+        let dock = Dock {
+            rows: 14, cols: 38, theme: Theme::new(false), task_lines: Vec::new(),
+            statusline: String::new(), extra_rows: 0, menu_rows: 0,
+        };
+        let mut input = LineBuffer::new();
+        let body = (0..24).map(|i| format!("line{i:02}: {}", "abcdef".repeat(14)))
+            .collect::<Vec<_>>().join("\n");
+        let text = format!("[from: peer] {body}");
+        input.start_paste();
+        for ch in text.chars() { input.insert(ch); }
+        assert!(dock.window(&input).clipped);
+        input.pasting = false;
+        assert_eq!(dock.window(&input).lines[0], "[paste 2244 03a279796180d9763200]");
+        input.insert('x');
+        assert!(dock.window(&input).clipped);
+        input.start_paste();
+        for ch in text.chars() { input.insert(ch); }
+        input.pasting = false;
+        assert!(dock.window(&input).clipped);
     }
 
     #[test]

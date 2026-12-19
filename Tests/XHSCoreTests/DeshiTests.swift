@@ -47,6 +47,28 @@ import Testing
         #expect(Composer.shown(kind: .deshi, lines: draft, cursorLine: nil, afterPaste: true, pasted: paste) == false)
     }
 
+    @Test func clippedDeshiPasteRequiresAnEmptyEditorMatchingMarkerAndVisibleTail() {
+        let rule = String(repeating: "─", count: 37)
+        let text = "[from: peer] " + (0..<24).map {
+            String(format: "line%02d: ", $0) + String(repeating: "abcdef", count: 14)
+        }.joined(separator: "\n")
+        let marker = "❯ [paste 2244 03a279796180d9763200]"
+        let footer = "mode:auto · ctx 1k/8k"
+        let lines = [rule, marker, "  abcdefabcdefabcdef", "  abcdefabcdef", rule, footer]
+        let empty = Composer.Look(composer: "", under: [footer])
+        func accepted(_ rows: [String], _ paste: String, _ before: Composer.Look?) -> Bool {
+            Composer.holding(kind: .deshi, lines: rows, cursorLine: 3, pasted: paste, before: before)?.headHidden == true
+        }
+        #expect(accepted(lines, text, empty))
+        #expect(!accepted(lines, text.replacingOccurrences(of: "line01", with: "edited"), empty))
+        #expect(!accepted(lines, text, .init(composer: "draft", under: [footer])))
+        #expect(!accepted(lines, text, nil))
+        var edited = lines
+        edited[3] += "x"
+        #expect(!accepted(edited, text, empty))
+        #expect(!Composer.shownEmpty(kind: .deshi, screen: lines.joined(separator: "\n")))
+    }
+
     @Test func deshiOfflineMessageNamesDeshi() {
         let message = Launcher.runnerOfflinePlan(kind: .deshi).args.last ?? ""
         #expect(message.contains("add Deshi again"))
