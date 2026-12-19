@@ -54,6 +54,7 @@ class Handler(BaseHTTPRequestHandler):
             if not body.get('tools'):
                 self.server.helper_id = self.headers.get('X-Request-Id')
             self.server.requests.append(body)
+            self.server.request_ids.append(self.headers.get('X-Request-Id'))
             result = self.server.respond(body)
             if result is False:  # client aborted the pending request
                 return
@@ -74,6 +75,7 @@ class Worker(unittest.TestCase):
         self.root = pathlib.Path(root.name)
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.requests = self.server.requests = []
+        self.server.request_ids = []
         self.server.helper_id = None
         self.server.cancelled = threading.Event()
         self.server.respond = lambda b: reply('Done')
@@ -111,6 +113,365 @@ class Worker(unittest.TestCase):
                     self.assertTrue(pending or m.get('content', '').strip())
             prev = role
         self.assertFalse(pending)
+
+    def bus(self, token):
+        """A stand-in for Dojo's bus that keeps the hooks sent with this pane's token."""
+        hooks = []
+
+        class Bus(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers['content-length']))
+                if self.path == '/hook' and self.headers.get('X-Dojo-Token') == token:
+                    hooks.append(json.loads(body))
+                self.send_response(200)
+                self.end_headers()
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Bus)
+        threading.Thread(target=server.serve_forever, args=(.02,), daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_port, hooks
+
+    def test_hooks_name_the_assignment_and_run_and_report_runner_turns(self):
+        token, assignment = 'pane-token', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        port, hooks = self.bus(token)
+        self.env.update(DOJO_TOKEN=token, DOJO_PORT=str(port), DOJO_PANE='deshi-1', DOJO_ASSIGNMENT=assignment,
+                        DOJO_RUNNER_ROLE='primary')
+        self.play(reply(calls=[call('write', path='notes/a.txt', content='secret text')],
+                        prompt_cached_tokens=10, prompt_eval_tokens=5, generation_tokens=2, fault='free text'),
+                  reply('Done'))
+        result = self.prompt('Write the note')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = [h['hook_event_name'] for h in hooks]
+        self.assertTrue(all(h.get('v') == 1 and h.get('assignment_id') == assignment for h in hooks), names)
+        self.assertEqual([h['seq'] for h in hooks], sorted(h['seq'] for h in hooks))
+        start = next(h for h in hooks if h['hook_event_name'] == 'SessionStart')
+        self.assertEqual((start['permission_mode'], start['unattended']), ('auto', False))
+        prompt = next(h for h in hooks if h['hook_event_name'] == 'UserPromptSubmit')
+        run = prompt['run_id']
+        used = next(h for h in hooks if h['hook_event_name'] == 'PostToolUse')
+        self.assertEqual((used['status'], used['effect'], used['paths'], used['run_id']),
+                         ('changed', 'changed', ['notes/a.txt'], run))
+        stop = [h for h in hooks if h['hook_event_name'] == 'Stop' and h.get('run_id') == run]
+        self.assertEqual([h['stop_kind'] for h in stop], ['turn_ended'])
+        # Two requests, each reported when sent and when it ended, under the id the model server was sent.
+        turns = [h['turn'] for h in hooks if h['hook_event_name'] == 'RunnerTurn']
+        sent_ids = [i for i in self.server.request_ids if i and i.startswith('dojo-')]
+        self.assertEqual([t['request_id'] for t in turns], [i for i in sent_ids for _ in range(2)])
+        self.assertTrue(all(t['run_id'] == run and t['session_id'] == 'worker' for t in turns))
+        ended = [t for t in turns if 'ended_at' in t]
+        self.assertEqual(ended[0]['runner_telemetry'], {'prompt_cached_tokens': 10, 'prompt_eval_tokens': 5,
+                                                        'generation_tokens': 2})
+        self.assertEqual(ended[0]['context_tokens'], 17)
+        self.assertEqual(ended[0]['finish_reason'], 'tool_calls')
+        # Nothing the model wrote or ran reaches the bus.
+        self.assertNotIn('secret text', json.dumps(hooks))
+        self.assertNotIn('free text', json.dumps(hooks))
+
+    def desktop(self, answer, name='desk'):
+        """Dojo's decision listener, played by this test process: Deshi's parent, as Dojo is. `answer(offer)` gives
+        the decision to send back, None to close without one, or 'hold' to keep the connection until Deshi ends it.
+        Each connection keeps what Deshi sent, and whether Deshi closed after its offer."""
+        import socket
+
+        folder = self.root / name
+        folder.mkdir(mode=0o700)
+        path = folder / 'd.sock'
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(path))
+        listener.listen(4)
+        self.addCleanup(listener.close)
+        seen = {'raw': [], 'offers': [], 'closed_after_offer': []}
+
+        def one(conn):
+            with conn:
+                data = b''
+                while not data.endswith(b'\n'):
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+                seen['raw'].append(data)
+                if not data.endswith(b'\n'):
+                    return
+                offer = json.loads(data)
+                seen['offers'].append(offer)
+                decision = answer(offer)
+                if decision is None:
+                    return
+                if decision != 'hold':
+                    conn.sendall(json.dumps({'v': 1, 'type': 'decision', 'approval_id': offer['approval_id'],
+                                             'decision': decision}).encode() + b'\n')
+                    return
+                seen['closed_after_offer'].append(conn.recv(65536) == b'')
+                # A decision after the terminal answered reaches nothing.
+                try:
+                    conn.sendall(json.dumps({'v': 1, 'type': 'decision', 'approval_id': offer['approval_id'],
+                                             'decision': 'allow_once'}).encode() + b'\n')
+                except OSError:
+                    pass
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                threading.Thread(target=one, args=(conn,), daemon=True).start()
+
+        threading.Thread(target=serve, daemon=True).start()
+        return str(path), seen
+
+    def pane(self, token='pane-token'):
+        """A Deshi pane in a terminal with the bus stand-in. Gives the bus hooks, a function that reads the terminal
+        until a marker shows up `count` times, and one that types a key until the prompt echoes its answer."""
+        import pty
+        import select
+        import time
+
+        port, hooks = self.bus(token)
+        self.env.update(DOJO_TOKEN=token, DOJO_PORT=str(port), DOJO_PANE='deshi-1')
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(self.cmd + ['--permission-mode', 'manual', 'start'], cwd=self.root, env=self.env,
+                                stdin=slave, stdout=slave, stderr=slave)
+        os.close(slave)
+        data = bytearray()
+
+        def stop():
+            proc.kill()
+            proc.wait()
+            os.close(master)
+
+        self.addCleanup(stop)
+
+        def until(marker, count=1, timeout=10):
+            end = time.monotonic() + timeout
+            while time.monotonic() < end and data.count(marker) < count:
+                if select.select([master], [], [], .05)[0]:
+                    try:
+                        data.extend(os.read(master, 8192))
+                    except OSError:
+                        break
+            self.assertGreaterEqual(data.count(marker), count, bytes(data[-800:]))
+            return data
+
+        def press(key, echo, count=1):
+            # A prompt drops keys typed before it reads them, so the key is typed again until it is answered.
+            for _ in range(40):
+                os.write(master, key)
+                try:
+                    return until(echo, count, timeout=.25)
+                except AssertionError:
+                    pass
+            until(echo, count)
+
+        return hooks, until, press
+
+    def wait_for(self, check, timeout=5):
+        import time
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and not check():
+            time.sleep(.02)
+        self.assertTrue(check())
+
+    def resolved(self, hooks):
+        return [(h['decision'], h['by']) for h in hooks if h['hook_event_name'] == 'PermissionResolved']
+
+    def desktop_decides(self, decision, ran, said):
+        marker = self.root / 'ran'
+        command = 'printf ran > ran\nprintf "two lines"'
+        self.play(reply(calls=[call('bash', command=command)]), reply('Finished'))
+        path, seen = self.desktop(lambda offer: decision)
+        self.env['DOJO_DECIDE_SOCKET'] = path
+        hooks, until, _ = self.pane()
+        until(said)
+        until(b'Finished')
+        self.assertEqual(marker.exists(), ran)
+        offer = seen['offers'][0]
+        self.assertEqual(offer['preview'], {'kind': 'command', 'text': command}, 'the whole command')
+        self.assertEqual((offer['v'], offer['type'], offer['tool'], offer['choices']),
+                         (1, 'offer', 'bash', ['allow_once', 'deny']))
+        self.wait_for(lambda: self.resolved(hooks))
+        ask = next(h for h in hooks if h['hook_event_name'] == 'PermissionRequest')
+        self.assertEqual((offer['approval_id'], offer['run_id']), (ask['approval_id'], ask['run_id']))
+        self.assertEqual(self.resolved(hooks), [(decision, 'desktop')])
+        # The command and its preview stay off the bus.
+        self.assertNotIn('two lines', json.dumps(hooks))
+        self.assertEqual(len(seen['raw']), 1, 'one connection for the one prompt')
+
+    def test_the_desktop_allows_a_plain_bash_call_once_from_its_whole_preview(self):
+        self.desktop_decides('allow_once', True, b'allowed once from Dojo')
+
+    def test_the_desktop_denies_a_plain_bash_call(self):
+        self.desktop_decides('deny', False, b'denied from Dojo')
+
+    def test_the_terminal_answering_first_ends_the_desktops_connection(self):
+        self.play(reply(calls=[call('bash', command='printf ran > ran')]), reply('Finished'))
+        path, seen = self.desktop(lambda offer: 'hold')
+        self.env['DOJO_DECIDE_SOCKET'] = path
+        hooks, until, keys = self.pane()
+        until(b'Allow bash')
+        self.wait_for(lambda: seen['offers'])
+        keys(b'n', b': no')
+        until(b'Finished')
+        self.wait_for(lambda: seen['closed_after_offer'])
+        self.assertEqual(seen['closed_after_offer'], [True])
+        self.assertFalse((self.root / 'ran').exists(), 'the late allow from the desktop reached nothing')
+        self.wait_for(lambda: self.resolved(hooks))
+        self.assertEqual(self.resolved(hooks), [('deny', 'terminal')])
+
+    def test_a_desktop_that_closes_without_a_decision_leaves_the_terminal_asking(self):
+        self.play(reply(calls=[call('bash', command='printf ran > ran')]), reply('Finished'))
+        path, seen = self.desktop(lambda offer: None)
+        self.env['DOJO_DECIDE_SOCKET'] = path
+        hooks, until, keys = self.pane()
+        until(b'Allow bash')
+        self.wait_for(lambda: seen['offers'])
+        keys(b'y', b': yes')
+        until(b'Finished')
+        self.assertTrue((self.root / 'ran').exists())
+        self.wait_for(lambda: self.resolved(hooks))
+        self.assertEqual(self.resolved(hooks), [('allow_once', 'terminal')])
+
+    def test_a_listener_that_is_not_deshis_parent_is_sent_nothing(self):
+        import sys
+        folder = self.root / 'other'
+        folder.mkdir(mode=0o700)
+        path, got = folder / 'd.sock', self.root / 'got'
+        script = ('import socket, sys\n'
+                  's = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1)\n'
+                  'open(sys.argv[2] + ".ready", "w").close()\n'
+                  'c, _ = s.accept(); data = b""\n'
+                  'while True:\n'
+                  '    chunk = c.recv(65536)\n'
+                  '    if not chunk: break\n'
+                  '    data += chunk\n'
+                  '    if b"\\n" in data: break\n'
+                  'open(sys.argv[2], "wb").write(data)\n')
+        other = subprocess.Popen([sys.executable, '-I', '-c', script, str(path), str(got)])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self.wait_for(lambda: pathlib.Path(str(got) + '.ready').exists())
+        self.play(reply(calls=[call('bash', command='printf ran > ran')]), reply('Finished'))
+        self.env['DOJO_DECIDE_SOCKET'] = str(path)
+        hooks, until, keys = self.pane()
+        until(b'Allow bash')
+        self.wait_for(got.exists)
+        self.assertEqual(got.read_bytes(), b'', 'connected, checked, closed before any byte')
+        keys(b'n', b': no')
+        until(b'Finished')
+        self.assertEqual(self.resolved(hooks), [('deny', 'terminal')])
+
+    def test_after_a_cd_out_of_the_workspace_only_the_terminal_is_asked(self):
+        (self.root / 'sub').mkdir()
+        self.play(reply(calls=[call('bash', command='cd sub')]),
+                  reply(calls=[call('bash', command='printf ran > ran')]), reply('Finished'))
+        # The first offer is allowed. A later one would be kept unanswered, and so always recorded.
+        path, seen = self.desktop(lambda offer: 'hold' if offer['preview']['text'] != 'cd sub' else 'allow_once')
+        self.env['DOJO_DECIDE_SOCKET'] = path
+        hooks, until, keys = self.pane()
+        until(b'allowed once from Dojo')
+        until(b'Allow bash', count=2)
+        keys(b'y', b': yes')
+        until(b'Finished')
+        self.assertTrue((self.root / 'sub/ran').exists())
+        self.assertEqual([o['preview']['text'] for o in seen['offers']], ['cd sub'])
+        self.assertEqual(len(seen['raw']), 1, 'not even a connection once the shell moved')
+        self.wait_for(lambda: len(self.resolved(hooks)) == 2)
+        self.assertEqual(self.resolved(hooks), [('allow_once', 'desktop'), ('allow_once', 'terminal')])
+
+    def test_options_or_headless_runs_never_reach_the_desktop(self):
+        path, seen = self.desktop(lambda offer: 'allow_once')
+        self.env['DOJO_DECIDE_SOCKET'] = path
+        self.play(reply(calls=[call('bash', command='printf a > a', timeout_secs=5),
+                               call('bash', command='printf b > b', fresh=True)]), reply('Finished'))
+        hooks, until, keys = self.pane()
+        until(b'Allow bash')
+        keys(b'n', b': no')
+        until(b'Allow bash', count=2)
+        keys(b'n', b': no', count=2)
+        until(b'Finished')
+        # Headless runs keep their own rules: refused without a terminal, or allowed by unattended's own mode.
+        for args in (['--mode', 'json'], ['--unattended'], ['--mode', 'json', '--permission-mode', 'manual'],
+                     ['--mode', 'rpc']):
+            with self.subTest(args=args):
+                self.play(reply(calls=[call('bash', command='printf c > c')]), reply('Finished'))
+                rpc = 'rpc' in args
+                text = '{"id":"run","type":"prompt","text":"go"}\n' if rpc else ''
+                p = subprocess.run(self.cmd + args + ([] if rpc else ['go']), cwd=self.root, env=self.env,
+                                   text=True, capture_output=True, timeout=20, input=text)
+                self.assertTrue(self.requests, p.stderr)
+                self.assertEqual(seen['raw'], [], f'no connection: {args}')
+        self.assertFalse((self.root / 'a').exists() or (self.root / 'b').exists())
+
+    def test_a_tool_child_keeps_the_pane_token_and_a_nested_deshi_posts_no_hooks(self):
+        token, assignment = 'pane-token', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        port, hooks = self.bus(token)
+        self.env.update(DOJO_TOKEN=token, DOJO_PORT=str(port), DOJO_PANE='deshi-1', DOJO_ASSIGNMENT=assignment,
+                        DOJO_RUNNER_ROLE='primary', BOCKA_ITEM='T1')
+        url = f'http://127.0.0.1:{self.server.server_port}/v1'
+        nested = (f'"{os.environ["DESHI_BIN"]}" --url {url} --no-pin-context --no-memory --no-skills --no-mcp '
+                  "--no-session --mode json -p 'Say done.' >/dev/null; ")
+        show = 'printf "child=%s token=%s item=%s assignment=%s role=%s" "$DOJO_DESHI_CHILD" "${DOJO_TOKEN:+set}" ' \
+               '"$BOCKA_ITEM" "${DOJO_ASSIGNMENT-unset}" "${DOJO_RUNNER_ROLE-unset}"'
+        self.play(reply(calls=[call('bash', command=nested + show)]), reply('Nested done'), reply('Done'))
+        result = self.prompt('Run it')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The command saw the pane's token and plan item, the mark, and neither the assignment nor the role.
+        output = next(m['content'] for m in self.requests[-1]['messages'] if m['role'] == 'tool')
+        self.assertIn('child=1 token=set item=T1 assignment=unset role=unset', output)
+        # Only the pane's own Deshi posted: one session, one ordered stream, its own two requests.
+        self.assertEqual([h['hook_event_name'] for h in hooks].count('SessionStart'), 1)
+        self.assertEqual([h['seq'] for h in hooks], list(range(1, len(hooks) + 1)))
+        self.assertTrue(all(h.get('assignment_id') == assignment for h in hooks))
+        # The nested Deshi did run: it made the second of the three model requests, which no hook names.
+        sent = [i for i in self.server.request_ids if i and i.startswith('dojo-')]
+        self.assertEqual(len(sent), 3, sent)
+        turns = [h['turn']['request_id'] for h in hooks if h['hook_event_name'] == 'RunnerTurn']
+        self.assertEqual(sorted(set(turns)), sorted([sent[0], sent[2]]), turns)
+
+    def test_an_ordinary_pane_sends_no_turn_reports_or_assignment(self):
+        port, hooks = self.bus('pane-token')
+        self.env.update(DOJO_TOKEN='pane-token', DOJO_PORT=str(port), DOJO_ASSIGNMENT='not-a-uuid')
+        result = self.prompt('Say done')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(hooks)
+        self.assertFalse([h for h in hooks if h['hook_event_name'] == 'RunnerTurn'])
+        self.assertFalse([h for h in hooks if 'assignment_id' in h])
+
+    def changes(self, *args):
+        return subprocess.run([os.environ['DESHI_BIN'], 'changes', '--session-dir', str(self.root / 'sessions'), *args],
+                              cwd=self.root, env=self.env, text=True, capture_output=True, timeout=10)
+
+    def test_changes_lists_what_a_session_wrote_and_reads_nothing_else(self):
+        self.play(reply(calls=[call('write', path='notes/a.txt', content='first line\n')]), reply('Done'))
+        self.assertEqual(self.prompt('Write the note').returncode, 0)
+        # Project files that would stop a normal start: none of them is read.
+        (self.root / '.dojo').mkdir(exist_ok=True)
+        for name in ('deshi.json', 'mcp.json'):
+            (self.root / '.dojo' / name).write_text('{ not json')
+        made = sorted(p.name for p in (self.root / 'sessions').iterdir())
+        done = self.changes('--session-id', 'worker', '--json', '--diff')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        answer = json.loads(done.stdout)
+        self.assertEqual((answer['schema'], answer['session_id']), ('deshi.changes.v1', 'worker'))
+        self.assertEqual(answer['omitted'], {'unsafe_paths': 0, 'changes_over_limit': 0, 'diffs': 0})
+        [change] = answer['changes']
+        self.assertEqual((change['path'], change['kind'], change['tool'], change['undone'], change['after_bytes']),
+                         ('notes/a.txt', 'created', 'write', False, 11))
+        self.assertIn('+first line', change['diff'])
+        self.assertEqual(change['tool_call_id'], 'call0')
+        self.assertEqual(sorted(p.name for p in (self.root / 'sessions').iterdir()), made)
+        # Another session, none named, or another workspace: an error, never an empty list.
+        for args, code in ((('--session-id', 'other', '--json'), 'session_not_found'), (('--json',), 'usage'),
+                           (('--session-id', 'worker', '--json', '-C', str(self.root / 'notes')), 'workspace_mismatch')):
+            failed = self.changes(*args)
+            self.assertEqual((failed.returncode, json.loads(failed.stdout)['error']['code']), (1, code), args)
+        text = self.changes('--session-id', 'worker')
+        self.assertEqual((text.returncode, text.stdout), (0, 'created notes/a.txt\n'))
 
     def test_persistent_declarations(self):
         import shutil

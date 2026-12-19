@@ -4,9 +4,36 @@ import Foundation
 public struct IssueLink: Codable, Equatable, Sendable {
     public let id: String
     public let store: String
-    public init(id: String, store: String) {
+    /// Minted once when opening a worker. Earlier saved panes have only the store and item.
+    public let assignment: UUID?
+
+    public init(id: String, store: String, assignment: UUID? = nil) {
         self.id = id
         self.store = store
+        self.assignment = assignment
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        store = try c.decode(String.self, forKey: .store)
+        assignment = try? c.decode(UUID.self, forKey: .assignment)
+    }
+
+    public func assigned() -> Self {
+        assignment == nil ? Self(id: id, store: store, assignment: UUID()) : self
+    }
+
+    public enum Worker: Equatable, Sendable {
+        case new, focus(String), saved(String)
+    }
+
+    /// The plan and item identify the work, even before a worker has a session.
+    public func worker(open: [(name: String, issue: IssueLink?)], saved: [SavedPane]) -> Worker {
+        func matches(_ link: Self?) -> Bool { link?.store == store && link?.id == id }
+        if let live = open.first(where: { matches($0.issue) }) { return .focus(live.name) }
+        if let previous = saved.first(where: { matches($0.issue) }) { return .saved(previous.name) }
+        return .new
     }
 
     nonisolated(unsafe) private static let identifier = #/[A-Za-z][A-Za-z0-9._-]*/#

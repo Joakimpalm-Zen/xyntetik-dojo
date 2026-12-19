@@ -134,6 +134,15 @@ public enum BockaHost {
         return WorkerItem(item: item, store: address, config: model.config)
     }
 
+    /// A linked item as the open plan holds it in memory: nil when the plan open here is not the one at `store`.
+    /// Nothing is read: a plan on another machine is its copy as last read, and says so.
+    public static func linkedItem(_ model: AppModel, store: String, id: String) -> LinkedItemLookup? {
+        guard (model.session?.plan.text ?? model.storeURL?.path) == store else { return nil }
+        guard model.hasStore else { return .unavailable("the plan is still being read") }
+        let source: LinkedItemSource = model.session.map { .copy(asOf: $0.lastAnswered, hostAway: model.hostAwayLine != nil) } ?? .plan
+        return LinkedItemLookup.find(id, in: model.store, source: source)
+    }
+
     /// The same ID can exist in two plans. Never navigate by ID alone.
     public static func reveal(_ model: AppModel, id: String, store: String) -> Bool {
         guard (model.session?.plan.text ?? model.storeURL?.path) == store,
@@ -167,7 +176,7 @@ public enum BockaHost {
     /// still goes out, a few seconds at most.
     public static func leave(_ model: AppModel) {
         model.rememberLookOnLeaving()
-        model.flushPush(waiting: true)
+        model.notices.flush(waiting: true)
     }
 }
 
@@ -232,7 +241,7 @@ public final class BockaDelegate: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         BockaDelegate.model?.rememberLookOnLeaving()
         // What the owner changed in the last few seconds still goes out, a few seconds at most.
-        BockaDelegate.model?.flushPush(waiting: true)
+        BockaDelegate.model?.notices.flush(waiting: true)
     }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

@@ -71,6 +71,7 @@ import Testing
         let plan = root.appendingPathComponent("plan").path
         let path = Self.environment["PATH"] ?? "/usr/bin:/bin"
         let plain = ["PATH": path, "HOME": root.path, "BOCKA_CONFIG_DIR": root.appendingPathComponent("config").path,
+                     "BOCKA_CACHE_DIR": root.appendingPathComponent("cache").path,
                      "BOCKA_LOCK_DIR": root.appendingPathComponent("locks").path, "BOCKA_STORE": plan]
         #expect(try await SuitePrograms.run(bocka, ["init", plan, "--name", "Contract"], plain).code == 0)
         #expect(try await SuitePrograms.run(bocka, ["project", "new", "T", "Test"], plain).code == 0)
@@ -84,6 +85,7 @@ import Testing
         let script = """
         #!/bin/sh
         BOCKA_STORE='\(plan)' BOCKA_CONFIG_DIR='\(plain["BOCKA_CONFIG_DIR"]!)' BOCKA_LOCK_DIR='\(plain["BOCKA_LOCK_DIR"]!)' \\
+          BOCKA_CACHE_DIR='\(plain["BOCKA_CACHE_DIR"]!)' \\
           exec '\(bin.appendingPathComponent("bocka-relay").path)' "$@"
 
         """
@@ -175,7 +177,7 @@ import Testing
     }
 
     /// 4. Deshi runs one turn as a pane of the bus against a stand-in model server. The bus must hear
-    ///    of it as it hears of any harness: the session starting, the turn running, the turn ending.
+    ///    the assigned worker starting, changing a file and ending its turn, even after shutdown.
     @Test func deshiTellsTheBusOfItsTurn() async {
         await #expect(processExitsWith: .success) { try await ContractTests().deshiTellsTheBusOfItsTurnApart() }
     }
@@ -189,14 +191,20 @@ import Testing
         try fm.createDirectory(at: root.appendingPathComponent("work"), withIntermediateDirectories: true)
         let path = Self.environment["PATH"] ?? "/usr/bin:/bin"
 
-        let model = try await SuitePrograms.startModelServer(in: root, path: path)
+        let model = try await SuitePrograms.startModelServer(in: root, path: path, request: .write)
         defer { model.server.stop() }
         let modelPort = model.port
 
         let bus = Bus()
         bus.submitDelay = 0
-        let token = bus.add(name: "agent", kind: .deshi, io: MockIO())
+        let assignment = UUID()
+        let token = bus.add(name: "agent", kind: .deshi, assignment: assignment, io: MockIO())
         #expect(bus.info("agent")?.state == .starting)
+        var reports: [Data] = []
+        bus.onRunnerTurn = { name, data in
+            #expect(name == "agent")
+            reports.append(data)
+        }
         let hooks = Hooks()
         let server = try BusServer(port: 0) { path, token, body in
             let reply = bus.handle(path: path, token: token, body: body)
@@ -211,9 +219,13 @@ import Testing
         defer { server.stop() }
         let port = try #require(server.port)
 
-        let turn = try await SuitePrograms.run(deshi, ["--url", "http://127.0.0.1:\(modelPort)/v1", "--model", "test", "--no-session", "-p", "Say done."],
-                                 ["PATH": path, "HOME": root.path, "DOJO_TOKEN": token, "DOJO_PORT": String(port), "DOJO_PANE": "agent"],
-                                 in: root.appendingPathComponent("work"))
+        let session = UUID().uuidString.lowercased()
+        let work = root.appendingPathComponent("work")
+        let turn = try await SuitePrograms.run(deshi, ["--url", "http://127.0.0.1:\(modelPort)/v1", "--model", "test", "--session-id", session,
+                                  "--permission-mode", "accept-edits", "-p", "Write the result."],
+                                 ["PATH": path, "HOME": root.path, "DOJO_TOKEN": token, "DOJO_PORT": String(port), "DOJO_PANE": "agent",
+                                  "DOJO_ASSIGNMENT": assignment.uuidString.lowercased(), "DOJO_RUNNER_ROLE": "primary"],
+                                 in: work)
         #expect(turn.code == 0, "\(turn.all)")
         #expect(turn.out.contains("Done."), "\(turn.all)")
 
@@ -222,9 +234,55 @@ import Testing
         let start = try #require(names.firstIndex(of: "SessionStart"), "\(names)")
         let running = try #require(names.firstIndex(of: "UserPromptSubmit"), "\(names)")
         let stop = try #require(names.lastIndex(of: "Stop"), "\(names)")
-        #expect(start < running && running < stop, "\(names)")
-        // The session started and the turn ended: the pane is idle, and no longer starting.
+        let tool = try #require(names.firstIndex(of: "PostToolUse"), "\(names)")
+        #expect(start < running && running < tool && tool < stop, "\(names)")
+        #expect(try String(contentsOf: root.appendingPathComponent("work/result.txt"), encoding: .utf8) == "ready")
+        let activity = try #require(bus.info("agent")?.activity)
+        #expect(activity.mode == .acceptEdits)
+        let run = try #require(activity.run)
+        // The two model calls bookend the write. Each start has exactly one end.
+        let turns = try reports.map { try JSONDecoder().decode(RunnerTurn.self, from: $0) }
+        try #require(turns.count == 4)
+        #expect(Set(turns.map(\.request_id)).count == 2)
+        for i in [0, 2] {
+            #expect(turns[i].ended_at == nil)
+            #expect(turns[i + 1].ended_at != nil)
+            #expect(turns[i].request_id == turns[i + 1].request_id)
+        }
+        #expect(turns.allSatisfy { $0.run_id == run.uuidString.lowercased() })
+        #expect(turns[1].finish_reason == "tool_calls")
+        #expect(turns[3].finish_reason == "stop")
+        #expect(activity.status == .changed)
+        #expect(activity.changedPaths == ["result.txt"])
+        #expect(activity.stop == .turnEnded)
         #expect(bus.info("agent")?.state == .idle)
+        let saved = try #require(bus.sessionId("agent"))
+        #expect(saved == session)
+        #expect(turns.allSatisfy { $0.session_id == saved })
+
+        // Another edit on disk must not change the review of the worker's saved turn.
+        let result = work.appendingPathComponent("result.txt")
+        try Data("later".utf8).write(to: result)
+        let before = try Data(contentsOf: model.requests)
+        for diff in [false, true] {
+            let answer = await DeshiChanges.load(program: URL(fileURLWithPath: deshi), workspace: work.path,
+                                                 session: saved, diff: diff, tokens: [token], environment: ["HOME": root.path])
+            guard case .history(let history) = answer else {
+                Issue.record("The recorded change could not be read")
+                return
+            }
+            #expect(history.files.map(\.path) == activity.changedPaths)
+            let file = try #require(history.files.first)
+            #expect(file.kind == .created && file.afterBytes == 5 && !file.undone)
+            if diff {
+                let text = try #require(file.diff)
+                #expect(text.contains("+ready") && !text.contains("later"))
+            } else {
+                #expect(file.diff == nil)
+            }
+        }
+        #expect(try Data(contentsOf: model.requests) == before)
+        #expect(try String(contentsOf: result, encoding: .utf8) == "later")
     }
 
     /// 5. The hook script, called as each harness calls it. A harness hands the tool script one event

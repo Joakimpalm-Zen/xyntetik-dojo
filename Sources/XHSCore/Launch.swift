@@ -158,6 +158,7 @@ public struct LaunchPlan: Equatable, Sendable {
     public var args: [String]
     public var environment: [String: String]
     public var directory: String? = nil
+    var offersDecisions = false
 }
 
 /// Builds the command for each harness, local or over ssh.
@@ -336,14 +337,13 @@ public enum Launcher {
     /// `runnerForward` (D12): a Runner pane on a host also forwards that host's Runner port to this port on
     /// this Mac, on the same ssh connection, so the tunnel lives exactly as long as the pane.
     /// `runnerURL`: the Runner a pi pane uses when it is not the one on its own machine's 8080.
-    /// `runnerHome` (D40): where a Runner pane on this Mac keeps its binary, fits and model, the app's own
-    /// state folder; `runnerTray` false: it raises no tray (a staging copy changes nothing of the owner's).
     public static func plan(kind: HarnessKind, paneName: String, host: String?, port: Int, token: String,
                             runnerModel: String?, loginShell: String, remoteShell: RemoteShell = .posix,
                             directory: String? = nil, unrestricted: Bool = false, unattended: Bool = false, remotePort: Int? = nil,
                             session: String? = nil, runnerForward: Int? = nil, runnerURL: String? = nil, runnerRole: String? = nil,
-                            msysBash: String? = nil, runnerHome: String? = nil, runnerTray: Bool = true, issue: IssueLink? = nil) -> LaunchPlan {
-        let local = host == nil || host!.isEmpty
+                            msysBash: String? = nil, issue: IssueLink? = nil) -> LaunchPlan {
+        let local = host?.isEmpty ?? true
+        if kind == .runner, local { return runnerRoleError(LocalRunner.refusal) }
         // The port the harness calls: on a host, its end of this pane's forward.
         let busPort = local ? port : remotePort ?? port
         var env = ["DOJO_PANE": paneName, "DOJO_PORT": String(busPort), "DOJO_TOKEN": token]
@@ -355,10 +355,6 @@ public enum Launcher {
             env["DOJO_RUNNER_PORT"] = String(remoteRunnerPort)
             env["DOJO_RUNNER_TRAY"] = "off"
         }
-        if kind == .runner, local {
-            if let runnerHome { env["DOJO_RUNNER_HOME"] = runnerHome }
-            if !runnerTray { env["DOJO_RUNNER_TRAY"] = "off" }
-        }
         let directory = directory?.isEmpty == false ? directory : nil
         if kind == .shell, local {
             // The smoke types a line into this pane and expects it back.
@@ -369,12 +365,14 @@ public enum Launcher {
             env["BOCKA_STORE"] = link.store
             env["BOCKA_ITEM"] = link.id
             env["BOCKA_ACTOR"] = paneName
+            env["DOJO_ASSIGNMENT"] = link.assignment?.uuidString.lowercased()
         }
         let harness = harnessWords(kind: kind, paneName: paneName, port: busPort, runnerModel: runnerModel, unrestricted: unrestricted, unattended: unattended, session: session, issue: link)
         let path: ShellWord = .raw(#"PATH="$HOME/.dojo/bin:$PATH""#)
         guard let host, !local else {
             let line = "exec " + Shell.line([.literal("env"), path] + harness)
-            return LaunchPlan(executable: loginShell, args: ["-l", "-i", "-c", line], environment: env, directory: directory)
+            return LaunchPlan(executable: loginShell, args: ["-l", "-i", "-c", line], environment: env, directory: directory,
+                              offersDecisions: kind == .deshi && !unattended && !unrestricted)
         }
         let assignments: [ShellWord] = ["DOJO_PANE", "DOJO_PORT", "DOJO_TOKEN", "DOJO_RUNNER_URL",
                                         "DOJO_RUNNER_PORT", "DOJO_RUNNER_TRAY"].compactMap { key in
@@ -945,6 +943,13 @@ public enum Launcher {
     /// The login shell the pane runs re-sets what the owner's profile exports.
     public static func paneEnvironment(from base: [String: String], adding extra: [String: String]) -> [String: String] {
         var env = base.filter { !$0.key.hasPrefix("CLAUDE") && $0.key != "DOJO_RUNNER_ROLE" }
+        // An app launched inside a worker must not give siblings that worker's identity.
+        env.removeValue(forKey: "DOJO_DECIDE_SOCKET")
+        let toolChild = env.removeValue(forKey: "DOJO_DESHI_CHILD") == "1"
+        if env.removeValue(forKey: "DOJO_ASSIGNMENT") != nil || toolChild {
+            env.removeValue(forKey: "BOCKA_ITEM")
+            env.removeValue(forKey: "BOCKA_ACTOR")
+        }
         env["TERM"] = "xterm-256color"
         env["COLORTERM"] = "truecolor"
         if env["LANG"] == nil { env["LANG"] = "en_US.UTF-8" }

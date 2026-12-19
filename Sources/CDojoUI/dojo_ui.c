@@ -122,6 +122,7 @@ struct DojoPane {
     GtkWidget *note;
     GtkWidget *mark;
     GtkWidget *state_word;
+    GtkWidget *activity, *summary, *changes, *diffs, *review_title, *request;
     GtkWidget *term;
     GtkWidget *tab;
     GtkWidget *tab_group;
@@ -1559,8 +1560,143 @@ static void build_strip(DojoPane *pane) {
     show_log(pane);
 }
 
+// The activity view never writes into the terminal. The window requests text only while it is open.
+static void activity_changed(GtkWidget *widget, gpointer data) {
+    DojoPane *pane = data;
+    if (!pane->live || !pane->cb.activity) return;
+    if (!gtk_widget_get_visible(pane->activity)) {
+        if (widget != pane->activity) return;
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(pane->diffs), FALSE);
+        dojo_pane_activity(pane, "", "", 0);
+        pane->cb.activity(pane->cb.ctx, -1);
+        return;
+    }
+    pane->cb.activity(pane->cb.ctx, gtk_check_button_get_active(GTK_CHECK_BUTTON(pane->diffs)));
+}
+
+void dojo_pane_activity(DojoPane *pane, const char *summary, const char *changes, int available) {
+    if (!pane->live || !pane->activity) return;
+    gtk_label_set_text(GTK_LABEL(pane->summary), summary);
+    gtk_widget_set_sensitive(pane->diffs, available);
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(pane->changes));
+    gtk_text_buffer_set_text(buffer, changes, -1);
+    GtkTextIter start;
+    gtk_text_buffer_get_start_iter(buffer, &start);
+    gtk_text_buffer_place_cursor(buffer, &start);
+    gtk_text_view_scroll_to_iter(GTK_TEXT_VIEW(pane->changes), &start, 0, TRUE, 0, 0);
+}
+
+// Each popover and its buttons belong to one request. Never retarget an
+// already displayed button to the command that comes after this one.
+static void decide_clicked(GtkButton *button, gpointer data) {
+    DojoPane *pane = data;
+    if (!pane->live || !pane->cb.decide) return;
+    const char *key = g_object_get_data(G_OBJECT(button), "request");
+    int choice = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "choice"));
+    // Pop down before returning focus to the terminal. Otherwise GTK gives
+    // focus back to the menu button when it closes over the focused pane.
+    GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+    if (popover) gtk_popover_popdown(GTK_POPOVER(popover));
+    pane->cb.decide(pane->cb.ctx, key, choice);
+}
+
+static void decision_button(DojoPane *pane, GtkWidget *row, const char *key, const char *label, int choice) {
+    GtkWidget *button = gtk_button_new_with_label(label);
+    g_object_set_data_full(G_OBJECT(button), "request", g_strdup(key), g_free);
+    g_object_set_data(G_OBJECT(button), "choice", GINT_TO_POINTER(choice));
+    g_signal_connect(button, "clicked", G_CALLBACK(decide_clicked), pane);
+    gtk_box_append(GTK_BOX(row), button);
+}
+
+void dojo_pane_request(DojoPane *pane, const char *key, const char *workspace, const char *preview) {
+    if (!pane->live || !pane->activity) return;
+    if (pane->request) {
+        gtk_menu_button_popdown(GTK_MENU_BUTTON(pane->request));
+        gtk_box_remove(GTK_BOX(pane->header), pane->request);
+        pane->request = NULL;
+    }
+    if (!key) return;
+    pane->request = gtk_menu_button_new();
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(pane->request), "Review command");
+    gtk_box_insert_child_after(GTK_BOX(pane->header), pane->request, pane->mark);
+    GtkWidget *popover = gtk_popover_new();
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(pane->request), popover);
+    GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_popover_set_child(GTK_POPOVER(popover), column);
+    GtkWidget *heading = gtk_label_new("Allow this shell command?");
+    gtk_widget_add_css_class(heading, "heading");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0);
+    gtk_box_append(GTK_BOX(column), heading);
+    GtkWidget *folder = gtk_label_new(workspace);
+    gtk_label_set_xalign(GTK_LABEL(folder), 0);
+    gtk_label_set_max_width_chars(GTK_LABEL(folder), 64);
+    gtk_label_set_wrap(GTK_LABEL(folder), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(folder), PANGO_WRAP_WORD_CHAR);
+    gtk_box_append(GTK_BOX(column), folder);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_widget_set_size_request(scroll, 480, 160);
+    GtkWidget *text = gtk_text_view_new();
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(text), FALSE);
+    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(text), FALSE);
+    gtk_text_view_set_monospace(GTK_TEXT_VIEW(text), TRUE);
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(text), GTK_WRAP_WORD_CHAR);
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(text)), preview, -1);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), text);
+    gtk_box_append(GTK_BOX(column), scroll);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(row, GTK_ALIGN_END);
+    decision_button(pane, row, key, "Use terminal", -1);
+    decision_button(pane, row, key, "Deny", 0);
+    decision_button(pane, row, key, "Allow once", 1);
+    gtk_box_append(GTK_BOX(column), row);
+}
+
+static GtkWidget *activity_button(DojoPane *pane) {
+    GtkWidget *button = gtk_menu_button_new();
+    gtk_menu_button_set_label(GTK_MENU_BUTTON(button), "Activity");
+    gtk_menu_button_set_has_frame(GTK_MENU_BUTTON(button), FALSE);
+    gtk_widget_set_tooltip_text(button, "Review this Deshi session and its saved file changes");
+    pane->activity = gtk_popover_new();
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(button), pane->activity);
+    GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_popover_set_child(GTK_POPOVER(pane->activity), column);
+    pane->summary = gtk_label_new("");
+    gtk_label_set_wrap(GTK_LABEL(pane->summary), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(pane->summary), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_max_width_chars(GTK_LABEL(pane->summary), 62);
+    gtk_label_set_lines(GTK_LABEL(pane->summary), 9);
+    gtk_label_set_ellipsize(GTK_LABEL(pane->summary), PANGO_ELLIPSIZE_END);
+    gtk_label_set_xalign(GTK_LABEL(pane->summary), 0);
+    gtk_box_append(GTK_BOX(column), pane->summary);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    GtkWidget *title = pane->review_title = gtk_label_new("Saved file changes");
+    gtk_widget_add_css_class(title, "heading");
+    gtk_widget_set_hexpand(title, TRUE);
+    gtk_label_set_xalign(GTK_LABEL(title), 0);
+    gtk_box_append(GTK_BOX(row), title);
+    pane->diffs = gtk_check_button_new_with_label("Show diffs");
+    gtk_box_append(GTK_BOX(row), pane->diffs);
+    GtkWidget *refresh = quiet_button("Refresh");
+    gtk_box_append(GTK_BOX(row), refresh);
+    gtk_box_append(GTK_BOX(column), row);
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    gtk_widget_set_size_request(scroll, 480, 220);
+    pane->changes = gtk_text_view_new();
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(pane->changes), FALSE);
+    gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(pane->changes), FALSE);
+    gtk_text_view_set_monospace(GTK_TEXT_VIEW(pane->changes), TRUE);
+    gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(pane->changes), GTK_WRAP_WORD_CHAR);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), pane->changes);
+    gtk_box_append(GTK_BOX(column), scroll);
+    g_signal_connect(pane->activity, "show", G_CALLBACK(activity_changed), pane);
+    g_signal_connect(pane->activity, "hide", G_CALLBACK(activity_changed), pane);
+    g_signal_connect(pane->diffs, "toggled", G_CALLBACK(activity_changed), pane);
+    g_signal_connect(refresh, "clicked", G_CALLBACK(activity_changed), pane);
+    return button;
+}
+
 // A pane of the grid: the header over the terminal, and its tab.
-static void build_cell(DojoPane *pane) {
+static void build_cell(DojoPane *pane, gboolean review) {
     DojoApp *app = pane->app;
     pane->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(pane->box, "dojo-pane");
@@ -1626,6 +1762,7 @@ static void build_cell(DojoPane *pane) {
     gtk_box_append(GTK_BOX(pane->header), pane->words);
     gtk_box_append(GTK_BOX(pane->header), pane->note);
     gtk_box_append(GTK_BOX(pane->header), pane->mark);
+    if (review) gtk_box_append(GTK_BOX(pane->header), activity_button(pane));
     gtk_box_append(GTK_BOX(pane->header), pane->state_word);
     gtk_box_append(GTK_BOX(pane->header), close_button(pane, "Close this pane"));
 
@@ -1680,7 +1817,7 @@ DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallb
         gtk_box_append(GTK_BOX(app->strips), pane->box);
         g_ptr_array_add(app->panes, pane);
     } else {
-        build_cell(pane);
+        build_cell(pane, local && g_strcmp0(kind, "deshi") == 0);
         g_object_ref_sink(pane->box);
         g_ptr_array_add(app->panes, pane);
         reflow(app);
@@ -1698,6 +1835,7 @@ static void on_issue_clicked(GtkButton *button, gpointer data) {
 }
 
 void dojo_pane_link(DojoPane *pane, const char *id) {
+    if (pane->review_title) gtk_label_set_text(GTK_LABEL(pane->review_title), "Task and changes");
     GtkWidget *button = gtk_button_new_with_label(id);
     gtk_widget_add_css_class(button, "dojo-issue");
     gtk_widget_set_tooltip_text(button, "Open this item in Bocka");
@@ -1807,8 +1945,7 @@ void dojo_pane_remove(DojoPane *pane) {
 
 // MARK: the picker
 
-// The plus button's sheet, as the Mac's PickerSheet: a card for the coding agent and where it runs, with
-// Open and Cancel in it, and a card for the local model server.
+// The plus button opens a terminal for the chosen agent, host and folder.
 struct Picker {
     DojoApp *app;
     GtkWidget *window;

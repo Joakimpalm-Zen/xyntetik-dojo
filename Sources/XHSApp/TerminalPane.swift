@@ -58,6 +58,7 @@ final class TerminalPane: TerminalView, PaneIO {
     /// Number of times this view has been attached to a non-nil window.
     private(set) var windowAttachCount = 0
     private var process: LocalProcess!
+    var processID: Int32 { process.shellPid }
 
     /// D19: the pane's own pointer methods, added once for the class (see `PanePointer`).
     private static let pointer: Void = PanePointer.install(on: TerminalPane.self)

@@ -310,16 +310,6 @@ import Testing
         #expect(PaneNames.next(for: .runner, taken: []) == "runner-1")
     }
 
-    @Test func theFitsFileParses() {
-        let text = "bolt\tnvidia/Bolt-4GB:Nemotron-Bolt-Q4_K_M\t-c 16384 --kv q8 --mlock\t2.97\nbad line\nq4\tb/Q-GGUF:Q_Q4_K_M\t-c 16384 --mlock\t2.40\n"
-        let fits = RunnerFit.parse(text)
-        #expect(fits.map(\.id) == ["bolt", "q4"])
-        #expect(fits[0].spelling == "nvidia/Bolt-4GB:Nemotron-Bolt-Q4_K_M")
-        #expect(fits[0].flags == "-c 16384 --kv q8 --mlock")
-        #expect(fits[0].stem == "Nemotron-Bolt-Q4_K_M")
-        #expect(RunnerFit.parse("").isEmpty)
-    }
-
     @Test func aRemoteFolderWithATildeIsLeftToTheRemoteShell() {
         #expect(Shell.homeQuoted("~") == "~")
         #expect(Shell.homeQuoted("~/my repo") == "~/" + Shell.quote("my repo"))
@@ -414,6 +404,15 @@ import Testing
         #expect(Permissions.canAsk(.claude) && Permissions.canAsk(.codex))
         #expect(!Permissions.unrestricted(.claude, ticked: false) && Permissions.unrestricted(.claude, ticked: true))
         #expect(!Permissions.unrestricted(.runner, ticked: true) && !Permissions.unrestricted(.shell, ticked: true))
+    }
+
+    @Test func thePickerExplainsPermissionsOnlyForAgents() {
+        for kind in HarnessKind.allCases {
+            #expect(Permissions.note(kind).isEmpty == (kind == .runner || kind == .shell))
+        }
+        #expect(Permissions.note(.deshi).contains("Unattended"))
+        #expect(Permissions.note(.codex).contains("sandbox"))
+        #expect(Permissions.note(.pi).contains("without asking"))
     }
 
     @Test func theTickIsRememberedPerHarnessAndNoneOnAFreshInstall() {

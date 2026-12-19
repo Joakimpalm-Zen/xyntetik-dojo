@@ -12,6 +12,14 @@ import Testing
                       runnerURL: runnerURL).args.joined(separator: " ")
     }
 
+    @Test func aLocalPaneCannotRunTheHostStartScript() {
+        for host in [nil, ""] as [String?] {
+            let plan = Launcher.plan(kind: .runner, paneName: "runner-1", host: host, port: 7788, token: "tok",
+                                     runnerModel: nil, loginShell: "/bin/zsh")
+            #expect(plan == Launcher.runnerRoleError(LocalRunner.refusal))
+        }
+    }
+
     @Test func aRemoteRunnerPaneForwardsRunnersPortToThisMac() {
         for shell in [RemoteShell.posix, .windows] {
             let words = line(.runner, host: "user@box", shell: shell, runnerForward: 18081)
@@ -71,12 +79,11 @@ import Testing
             #expect(line.contains("DOJO_RUNNER_PORT=18080"), "\(shell)")
             #expect(line.contains("DOJO_RUNNER_TRAY=off"), "\(shell)")
         }
-        // nor any other pane, and not this Mac's own Runner pane
         #expect(!harness(.claude, shell: .posix).contains("DOJO_RUNNER_PORT"))
-        let local = Launcher.plan(kind: .runner, paneName: "runner-1", host: nil, port: 7788, token: "tok",
-                                  runnerModel: nil, loginShell: "/bin/zsh")
-        #expect(local.environment["DOJO_RUNNER_PORT"] == nil && local.environment["DOJO_RUNNER_TRAY"] == nil)
-        #expect(!local.args.joined(separator: " ").contains("DOJO_RUNNER_TRAY"))
+        let remote = Launcher.plan(kind: .runner, paneName: "runner-1", host: "user@box", port: 7788,
+                                   token: "tok", runnerModel: nil, loginShell: "/bin/zsh", remotePort: 7801)
+        #expect(remote.environment["DOJO_RUNNER_HOME"] == nil)
+        #expect(remote.environment["DOJO_RUNNER_TRAY"] == "off")
         #expect(Launcher.hostRunnerURL == "http://127.0.0.1:18080/v1")
         #expect(Launcher.remoteRunnerPort != Launcher.runnerPort)
     }

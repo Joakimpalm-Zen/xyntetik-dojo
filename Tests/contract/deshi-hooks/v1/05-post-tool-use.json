@@ -1,0 +1,14 @@
+{
+  "assignment_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "effect": "changed",
+  "hook_event_name": "PostToolUse",
+  "paths": [
+    "src/main.rs"
+  ],
+  "run_id": "00000000-0000-4000-8000-000000000001",
+  "seq": 5,
+  "status": "changed",
+  "tool": "write",
+  "tool_call_id": "call_1",
+  "v": 1
+}

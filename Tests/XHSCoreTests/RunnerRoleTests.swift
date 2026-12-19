@@ -30,7 +30,7 @@ import Testing
         #expect(hold() != nil)
     }
 
-    @Test @MainActor func pauseRetainsMessagesAndDoesNotBlockAnExplicitReconnect() {
+    @Test @MainActor func pauseRetainsMessagesAndDoesNotBlockAnExplicitReconnect() throws {
         let c = CompactTests()
         let r = c.rig(.deshi)
         r.bus.setSession("worker", "same")
@@ -45,7 +45,7 @@ import Testing
         r.bus.runnerHold = nil
         r.wait(2)
         #expect(r.io.written.isEmpty)
-        r.bus.finishRunnerChange("worker")
+        r.target = try #require(r.bus.finishRunnerChange("worker"))
         r.bus.setState("worker", .idle)
         r.wait(1)
         r.io.screen = c.deshi(r.io.typed)
@@ -690,7 +690,7 @@ import Testing
         #expect(paths["completed"] == ["/items/0/note"])
     }
 
-    @Test @MainActor func aReconnectProtectsTheOwnerDraftAndMessagesDuringRelaunch() {
+    @Test @MainActor func aReconnectProtectsTheOwnerDraftAndMessagesDuringRelaunch() throws {
         let r = CompactTests().rig(.deshi)
         r.bus.setSession("worker", "same")
         #expect(!r.bus.beginRunnerChange("worker", session: "other"))
@@ -707,7 +707,7 @@ import Testing
         #expect(r.io.written.isEmpty)
         #expect(r.bus.info("worker")?.queued == 1)
         #expect(r.bus.info("worker")?.state == .starting)
-        r.bus.finishRunnerChange("worker")
+        r.target = try #require(r.bus.finishRunnerChange("worker"))
         r.hook("SessionStart")
         r.bus.setState("worker", .idle)
         r.bus.tick()

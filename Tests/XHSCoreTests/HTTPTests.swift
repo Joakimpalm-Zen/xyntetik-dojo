@@ -81,6 +81,32 @@ import Testing
 
 @MainActor
 @Suite struct BusServerTests {
+    #if os(Linux)
+    // The Linux listener reports a busy port on the next main queue turn.
+    // The Mac listener allows local endpoint reuse.
+    @Test func stoppingTheWindowCancelsItsPortRetry() async {
+        await #expect(processExitsWith: .success) { try await BusServerTests().stoppingTheWindowCancelsItsPortRetryApart() }
+    }
+
+    func stoppingTheWindowCancelsItsPortRetryApart() async throws {
+        let holder = try BusServer(port: 0) { _, _, _ in (200, Data()) }
+        defer { holder.stop() }
+        let error = await withCheckedContinuation { c in holder.start { c.resume(returning: $0) } }
+        try #require(error == nil)
+        let port = try #require(holder.port)
+        let server = DesktopBus()
+        var answered = false
+        server.start(bus: Bus(), port: Int(port), paths: StatePaths(root: fixtureDirectory)) { _ in answered = true }
+        await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
+        try #require(!server.active && !answered)
+        server.stop()
+        holder.stop()
+        // Once the port is free, a forgotten retry would start a new listener after half a second.
+        await withCheckedContinuation { c in DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { c.resume() } }
+        #expect(!server.active && !answered)
+    }
+    #endif
+
     @Test func servesTheBusOverLoopbackHTTP() async {
         await #expect(processExitsWith: .success) { try await BusServerTests().servesTheBusOverLoopbackHTTPApart() }
     }
@@ -91,13 +117,16 @@ import Testing
         bus.submitDelay = 0
         let io = MockIO()
         let token = bus.add(name: "claude-1", kind: .claude, io: io)
-        let server = try BusServer(port: 0) { path, token, body in bus.handle(path: path, token: token, body: body) }
-        let started: Error? = await withCheckedContinuation { continuation in
-            server.start { continuation.resume(returning: $0) }
+        let paths = StatePaths(root: fixtureDirectory)
+        let server = DesktopBus()
+        let problem: String? = await withCheckedContinuation { continuation in
+            server.start(bus: bus, port: 0, paths: paths) { continuation.resume(returning: $0) }
         }
-        #expect(started == nil)
+        #expect(problem == nil)
+        #expect(server.active)
+        #expect(bus.relayConfig == paths.relayFile)
         defer { server.stop() }
-        let port = try #require(server.port)
+        let port = try #require(server.listener?.port)
 
         func post(_ op: String, _ args: [String: Any], token: String?) async throws -> (Int, [String: Any]) {
             var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/\(op)")!)
@@ -121,5 +150,7 @@ import Testing
         #expect(sendStatus == 200)
         #expect(sent["delivered"] as? Bool == true)
         #expect(io.typed == "[from: claude-1] note to self\r")
+        server.stop()
+        #expect(!server.active)
     }
 }

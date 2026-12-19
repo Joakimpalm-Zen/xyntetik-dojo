@@ -33,8 +33,13 @@ final class LinuxPane: PaneIO {
     /// The menu's choices: this pane is the coordinator or no pane is; this worker may read another or not.
     var onCoordinator: ((Bool) -> Void)?
     var onSetRead: ((String, Bool) -> Void)?
-    /// A Runner strip's Reopen.
+    /// A local Deshi pane and the workspace it was opened in.
+    var review: (() -> (Bus, DeshiReview, String)?)?
+    var onDecision: ((UUID, DeshiApproval.Choice?) -> Void)?
+    private var shownRequest: UUID?
+    private var reading: Task<Void, Never>?
     private var onIssue: (() -> Void)?
+    /// A Runner strip's Reopen.
     var onReopen: (() -> Void)?
     /// The program in the pane put text on the clipboard (OSC 52).
     var onClipboard: ((String) -> Void)?
@@ -43,6 +48,7 @@ final class LinuxPane: PaneIO {
     private var ui: OpaquePointer?
     private let screen: Screen
     private var process: LocalProcess!
+    var processID: Int32 { process.shellPid }
 
     init(app: OpaquePointer, name: String, kind: HarnessKind, local: Bool) {
         paneName = name
@@ -109,6 +115,22 @@ final class LinuxPane: PaneIO {
             let name = String(cString: other)
             MainActor.assumeIsolated { LinuxPane.from(ctx).onSetRead?(name, allowed != 0) }
         }
+        callbacks.decide = { ctx, key, button in
+            guard let ctx, let key, let id = UUID(uuidString: String(cString: key)) else { return }
+            MainActor.assumeIsolated {
+                let pane = LinuxPane.from(ctx)
+                guard pane.shownRequest == id else { return }
+                switch button {
+                case 1: pane.onDecision?(id, .once)
+                case 0: pane.onDecision?(id, .deny)
+                default: pane.onDecision?(id, nil)
+                }
+            }
+        }
+        callbacks.activity = { ctx, diffs in
+            guard let ctx else { return }
+            MainActor.assumeIsolated { LinuxPane.from(ctx).activity(diffs) }
+        }
         callbacks.issue = { ctx in
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxPane.from(ctx).onIssue?() }
@@ -129,9 +151,38 @@ final class LinuxPane: PaneIO {
     /// Out of the window, and its process ended.
     func remove() {
         onExit = nil
+        reading?.cancel()
         process.terminate()
         if let ui { dojo_pane_remove(ui) }
         ui = nil
+    }
+
+    func showRequest(_ card: DeshiApproval?, workspace: String) {
+        guard let ui, shownRequest != card?.id else { return }
+        shownRequest = card?.id
+        if let card {
+            let folder = workspace.isEmpty ? NSHomeDirectory() : workspace
+            dojo_pane_request(ui, card.id.uuidString, "Starting folder  " + folder, card.preview)
+        } else {
+            dojo_pane_request(ui, nil, nil, nil)
+        }
+    }
+
+    private func activity(_ diffs: Int32) {
+        reading?.cancel()
+        reading = nil
+        guard diffs >= 0, let ui else { return }
+        guard let (bus, review, directory) = review?() else {
+            dojo_pane_activity(ui, "", "Activity unavailable.", 0)
+            return
+        }
+        let available: Int32 = review.hasSession ? 1 : 0
+        dojo_pane_activity(ui, review.summary, "Reading activity…", available)
+        reading = Task { [weak self] in
+            let text = await bus.activityDetails(for: review, directory: directory, diff: diffs == 1)
+            guard !Task.isCancelled, let ui = self?.ui else { return }
+            dojo_pane_activity(ui, review.summary, text, available)
+        }
     }
 
     func link(_ id: String, action: @escaping () -> Void) {

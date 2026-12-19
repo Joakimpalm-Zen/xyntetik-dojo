@@ -29,7 +29,7 @@ struct ContentView: View {
                 }
                 .padding(8)
             }
-            // Agents fill the grid; Runner, the local model server, lives in a strip along the bottom.
+            // Agents fill the grid. An SSH Runner pane occupies the strip below.
             let agents = model.agents
             // With a plan or the Runner tab there are always two tabs to choose between; without, none until a pane opens.
             if !agents.isEmpty || model.plan != nil || model.runnerTab != nil { TabStrip(agents: agents) }
@@ -107,7 +107,7 @@ struct ContentView: View {
     }
 }
 
-/// The local model server along the bottom of the window: one line with its state, a chevron that opens
+/// The SSH Runner along the bottom of the window: one line with its state, a chevron that opens
 /// its log above the line (open while it starts, closed once it serves) and a close button that stops it.
 struct RunnerStrip: View {
     @EnvironmentObject private var model: AppModel
@@ -438,13 +438,19 @@ private struct RunnerStatusRowLayout: Layout {
     }
 }
 
+/// A single value owned by a view. StateObject also works with the Command Line Tools SDK.
+private final class ViewValue<Value>: ObservableObject {
+    @Published var value: Value
+    init(_ initial: Value) { value = initial }
+}
+
 /// What the Runner tab shows: Refresh above the rows the core made. The rows are plain text, drawn as
 /// they are: nothing in them is read as markup, whatever the control program said. Nothing here asks by
 /// itself: the tab asks when it is opened (`AppModel.show`) and when Refresh is pressed.
 struct RunnerRows: View {
     @EnvironmentObject private var model: AppModel
     /// The SSH host typed for a Runner pane there.
-    @State private var host = ""
+    @StateObject private var host = ViewValue("")
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -535,8 +541,8 @@ struct RunnerRows: View {
                             .fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Text("Host").foregroundStyle(Color(Theme.muted))
-                            TextField("user@box", text: $host).frame(maxWidth: 320)
-                            Button("Open Runner pane") { model.openHostRunner(host) }.buttonStyle(.quiet)
+                            TextField("user@box", text: $host.value).frame(maxWidth: 320)
+                            Button("Open Runner pane") { model.openHostRunner(host.value) }.buttonStyle(.quiet)
                         }
                         if !model.hostRunnerProblem.isEmpty {
                             Text(verbatim: model.hostRunnerProblem).foregroundStyle(Color(Theme.coralInk))
@@ -545,7 +551,7 @@ struct RunnerRows: View {
                 }
             }
         }
-        .onAppear { if host.isEmpty { host = model.recentHosts.first ?? "" } }
+        .onAppear { if host.value.isEmpty { host.value = model.recentHosts.first ?? "" } }
         .onDisappear { model.runnerTab?.stopMonitoring() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in
             model.runnerTab?.stopMonitoring()
@@ -668,15 +674,10 @@ struct UsageStrip: View {
     }
 }
 
-/// Whether the pointer is over a tab. An object, not @State: see the note at the top of the file.
-final class HoverFlag: ObservableObject {
-    @Published var on = false
-}
-
 /// A tab as a button: a rounded sheet with a hairline edge, the selected one lifted on the lightest paper
 /// in ink with a teal line along its foot, the others muted on the surface and brighter under the pointer.
 struct TabButton<Content: View>: View {
-    @StateObject private var hover = HoverFlag()
+    @StateObject private var hover = ViewValue(false)
     let selected: Bool
     let action: () -> Void
     @ViewBuilder let content: () -> Content
@@ -687,14 +688,14 @@ struct TabButton<Content: View>: View {
             .foregroundStyle(Color(selected ? Theme.ink : Theme.muted))
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(shape.fill(Color(selected ? Theme.paper : hover.on ? Theme.surface : Theme.bg)))
+            .background(shape.fill(Color(selected ? Theme.paper : hover.value ? Theme.surface : Theme.bg)))
             .overlay(shape.stroke(Color(selected ? Theme.rule : Theme.line), lineWidth: 1))
             .overlay(alignment: .bottom) {
                 Capsule().fill(Color(selected ? Theme.teal : .clear)).frame(height: 2).padding(.horizontal, 8).padding(.bottom, 1)
             }
             .shadow(color: Color(Theme.ink).opacity(selected ? 0.12 : 0), radius: 1.5, y: 1)
             .contentShape(shape)
-            .onHover { hover.on = $0 }
+            .onHover { hover.value = $0 }
             .onTapGesture(perform: action)
     }
 }
@@ -738,6 +739,107 @@ final class RenameForm: ObservableObject {
     @Published var editing = false
     @Published var draft = ""
     @Published var error = ""
+}
+
+private final class ActivityForm: ObservableObject {
+    @Published var open = false
+    @Published var diffs = false
+    @Published var summary = ""
+    @Published var changes = ""
+    @Published var hasSession = false
+    @Published var refresh = 0
+}
+
+private struct DeshiCommandButton: View {
+    @EnvironmentObject private var model: AppModel
+    let item: AppModel.Item
+    let card: DeshiApproval
+    @StateObject private var open = ViewValue(false)
+
+    private func choose(_ choice: DeshiApproval.Choice?) {
+        open.value = false
+        if model.bus.decide(item.name, card: card.id, choice: choice), choice == nil {
+            model.show(.pane(item.id))
+        }
+    }
+
+    var body: some View {
+        Button("Review command") { open.value = true }
+            .fixedSize()
+            .popover(isPresented: $open.value) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Allow this shell command?").font(.headline)
+                    Text(verbatim: "Starting folder  " + (item.directory.isEmpty ? NSHomeDirectory() : item.directory))
+                    ScrollView {
+                        Text(verbatim: card.preview)
+                            .font(.system(.callout, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: 160)
+                    HStack {
+                        Spacer()
+                        Button("Use terminal") { choose(nil) }
+                        Button("Deny") { choose(.deny) }
+                        Button("Allow once") { choose(.once) }
+                    }
+                }
+                .lineLimit(nil)
+                .padding()
+                .frame(width: 500)
+            }
+    }
+}
+
+private struct DeshiActivityButton: View {
+    @StateObject private var form = ActivityForm()
+    let bus: Bus
+    let item: AppModel.Item
+
+    var body: some View {
+        Button("Activity") { form.open = true }
+            .buttonStyle(.borderless)
+            .help("Review this Deshi session and its saved file changes")
+            .popover(isPresented: $form.open) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(verbatim: form.summary).lineLimit(9)
+                    HStack {
+                        Text(item.issue == nil ? "Saved file changes" : "Task and changes").bold()
+                        Spacer()
+                        Toggle("Show diffs", isOn: $form.diffs).disabled(!form.hasSession)
+                        Button("Refresh") { form.refresh += 1 }
+                    }
+                    ScrollView {
+                        Text(verbatim: form.changes)
+                            .font(.system(.callout, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: 220)
+                }
+                .lineLimit(nil)
+                .padding()
+                .frame(width: 500)
+                .onChange(of: form.diffs) { _, _ in form.refresh += 1 }
+                .task(id: form.refresh) {
+                    guard let review = bus.deshiReview(item.name, issue: item.issue, target: item.runnerTarget) else {
+                        form.summary = ""
+                        form.changes = "Activity unavailable."
+                        form.hasSession = false
+                        return
+                    }
+                    form.summary = review.summary
+                    form.hasSession = review.hasSession
+                    form.changes = "Reading activity…"
+                    let text = await bus.activityDetails(for: review, directory: item.directory, diff: form.diffs)
+                    if !Task.isCancelled { form.changes = text }
+                }
+                .onDisappear {
+                    form.diffs = false
+                    form.changes = ""
+                    form.summary = ""
+                    form.hasSession = false
+                }
+            }
+    }
 }
 
 struct PaneCell: View {
@@ -831,6 +933,9 @@ struct PaneCell: View {
                 if let m = info?.model, !m.isEmpty {
                     Text(m).foregroundStyle(Color(Theme.muted)).lineLimit(1).truncationMode(.middle)
                 }
+                if let notice = info?.activity?.notice, model.bus.approval(item.name) == nil {
+                    Text(verbatim: notice).foregroundStyle(Color(Theme.coralInk)).lineLimit(1).help(notice)
+                }
                 if let progress = info?.progress {
                     Text(progress.summary(maxActive: 40))
                         .font(.system(.caption, design: .monospaced))
@@ -844,6 +949,12 @@ struct PaneCell: View {
                     Text(note).font(.caption).foregroundStyle(Color(Theme.coralInk))
                 }
                 if model.finishedUnseen(item) { UnseenMark() }
+                if item.kind == .deshi, info?.host.isEmpty == true {
+                    if let card = model.bus.approval(item.name) {
+                        DeshiCommandButton(item: item, card: card).id(card.id)
+                    }
+                    DeshiActivityButton(bus: model.bus, item: item)
+                }
                 Text(model.finishedUnseen(item) ? "finished" : info?.state.rawValue ?? "").font(.caption).foregroundStyle(Color(PaneCell.tone(info?.state)))
                     .fixedSize()
                 Button { model.close(item.name) } label: { Image(systemName: "xmark") }
@@ -1220,7 +1331,7 @@ struct PickerSheet: View {
                     }
                 }
                 // what the tickbox does, in plain words; below the grid, where wrapped text measures right
-                Text(PickerSheet.permissionNote(form.kind))
+                Text(Permissions.note(form.kind))
                     .font(.caption).foregroundStyle(Color(Theme.muted))
                     .fixedSize(horizontal: false, vertical: true)
                 // For Pi and Deshi: which Runner the pane will use. Text, not a control: Runner is set up in its tab.
@@ -1263,28 +1374,6 @@ struct PickerSheet: View {
         } else {
             if Permissions.canAsk(kind) { model.rememberTick(kind, ticked, unattended: form.unattended) }
             model.picking = false
-        }
-    }
-
-    /// What the tickbox does, in plain words, for the agent chosen.
-    static func permissionNote(_ kind: HarnessKind) -> String {
-        switch kind {
-        case .claude:
-            return "Unticked, Claude asks before it runs a command or edits a file. Ticked, it acts without asking. "
-                + "Remembered for Claude."
-        case .codex:
-            return "Unticked, Codex keeps its approvals and its sandbox. Ticked, it acts without asking, outside the "
-                + "sandbox. Remembered for Codex."
-        case .pi:
-            return "pi has no permission prompts: it runs its tools without asking, ticked or not."
-        case .agy:
-            return "Unticked, Antigravity keeps its own permission prompts, and in its Auto mode runs shell commands in its "
-                + "sandbox. Ticked, it approves every tool request without asking and runs commands outside the sandbox. "
-                + "Remembered for Antigravity."
-        case .deshi:
-            return Permissions.deshiNote
-        case .runner, .shell:
-            return ""
         }
     }
 }

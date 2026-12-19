@@ -114,8 +114,6 @@ import Testing
     @Test func theProductUsesTheSharedQueueOnlyWhereThisListSaysSo() throws {
         let allowed: [String: (uses: Int, why: String)] = [
             "XHSCore/Bus.swift": (1, "the read of the plan's claims for the labels on panes: nothing waits for it, one read at a time"),
-            "XHSApp/ToolInstall.swift": (1, "the install of the tools at the Mac app's start: once, and nothing waits for it"),
-            "XHSLinux/ToolInstall.swift": (1, "the install of the tools at the Ubuntu app's start: once, and nothing waits for it"),
         ]
         // put together here so that this file does not hold the names it looks for
         let names = ["DispatchQueue" + ".global", "DispatchQueue" + ".concurrentPerform", "dispatch_get_global" + "_queue"]

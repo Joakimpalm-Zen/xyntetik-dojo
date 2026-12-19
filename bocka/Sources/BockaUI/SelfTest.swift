@@ -1407,19 +1407,19 @@ final class SelfTest {
 
     /// The owner's changes gather, then go one line each to the claim holder's pane, else the coordinator.
     private func pushes() {
-        step("the owner's change waits for the batch", check(self.model.pushPending.count == 1 && self.recorder.sent.isEmpty,
-                                                              "pending \(self.model.pushPending.count), sent \(self.sent)")) { [self] in
-            model.pushTransport = recorder
-            model.pushDelay = 60
-            model.pushCoordinator = { _ in "coordinator" }
-            model.pushMachine = { "selftest" }
+        step("the owner's change waits for the batch", check(self.model.notices.pending.count == 1 && self.recorder.sent.isEmpty,
+                                                              "pending \(self.model.notices.pending.count), sent \(self.sent)")) { [self] in
+            model.notices.transport = recorder
+            model.notices.delay = 60
+            model.notices.coordinator = { _ in "coordinator" }
+            model.notices.machine = { "selftest" }
             pushed = model.perform { try $0.create(parent: "T1", title: "Pushed") }?.createdID
         }
         step("with nobody holding it the coordinator hears", check(self.sent == [self.said("coordinator", "new: Pushed")]
-                && self.model.pushPending.isEmpty, "sent \(self.sent)")) { [self] in
-            model.flushPush()
+                && self.model.notices.pending.isEmpty, "sent \(self.sent)")) { [self] in
+            model.notices.flush()
         }
-        step("the owner holds and undoes on an item another session claimed", check(self.model.pushPending.count == 2, "pending \(self.model.pushPending.count)")) { [self] in
+        step("the owner holds and undoes on an item another session claimed", check(self.model.notices.pending.count == 2, "pending \(self.model.notices.pending.count)")) { [self] in
             recorder.sent = []
             let id = pushed ?? "?"
             try outside { try $0.claim(id, as: "worker", place: ClaimPlace(pane: "worker", machine: "selftest")) }
@@ -1428,28 +1428,28 @@ final class SelfTest {
         }
         step("the claim holder's pane hears each, in order", check(self.sent == [self.said("worker", "held: wait"), self.said("worker", "hold removed")],
                                                                    "sent \(self.sent)")) { [self] in
-            model.flushPush()
+            model.notices.flush()
         }
-        step("the batch goes out by itself after the delay", check(self.sent == [self.said("worker", "held: again")] && self.model.pushPending.isEmpty,
+        step("the batch goes out by itself after the delay", check(self.sent == [self.said("worker", "held: again")] && self.model.notices.pending.isEmpty,
                                                                    "sent \(self.sent)")) { [self] in
             recorder.sent = []
-            model.pushDelay = 0.03
+            model.notices.delay = 0.03
             model.perform { try $0.setHold(pushed ?? "?", "again") }
         }
         step("a claim made on another machine goes to the coordinator", check(self.sent == [self.said("coordinator", "hold removed")], "sent \(self.sent)")) { [self] in
             recorder.sent = []
-            model.pushMachine = { "another" }
+            model.notices.machine = { "another" }
             model.perform { try $0.setHold(pushed ?? "?", nil) }
-            model.flushPush()
+            model.notices.flush()
         }
-        step("with no transport nothing gathers", check(self.model.pushPending.isEmpty && self.recorder.sent.isEmpty, "pending \(self.model.pushPending.count)")) { [self] in
+        step("with no transport nothing gathers", check(self.model.notices.pending.isEmpty && self.recorder.sent.isEmpty, "pending \(self.model.notices.pending.count)")) { [self] in
             recorder.sent = []
-            model.pushTransport = nil
+            model.notices.transport = nil
             model.perform { try $0.setHold(pushed ?? "?", "unsent") }
         }
         step("put back", noMessage) { [self] in
             model.perform { try $0.setHold(pushed ?? "?", nil) }
-            model.pushDelay = 5
+            model.notices.delay = 5
         }
     }
 
@@ -1472,7 +1472,7 @@ final class SelfTest {
     private func liveLink() {
         step("no Dojo, nothing said", check(self.liveText == nil && self.model.livePanes == nil, "said \(self.liveText ?? "")")) { [self] in
             model.liveFile = root.appendingPathComponent("live.json")
-            model.pushMachine = { "selftest" }
+            model.notices.machine = { "selftest" }
             model.refreshLive()
             model.sidebar = .inProgress
         }
@@ -1492,10 +1492,10 @@ final class SelfTest {
         }
         step("a claim from another machine says nothing", check(self.liveText == nil, "said \(self.liveText ?? "")")) { [self] in
             try live([worker("idle", minutes: 20)])
-            model.pushMachine = { "another" }
+            model.notices.machine = { "another" }
         }
         step("put the live link back", noMessage) { [self] in
-            model.pushMachine = { "selftest" }
+            model.notices.machine = { "selftest" }
             try? FileManager.default.removeItem(at: model.liveFile)
             model.refreshLive()
         }

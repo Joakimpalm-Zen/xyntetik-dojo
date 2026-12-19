@@ -227,14 +227,9 @@ final class LinuxModel {
     private(set) var livePanes: [LivePane]?
     private(set) var claimPlaces: [String: (claimant: String, place: ClaimPlace?)] = [:]
 
-    // The transport for the push of the owner's changes
-    var pushTransport: PushTransport?
-    var pushDelay: Double = 5
-    lazy var pushCoordinator: (URL) -> String? = { [config] in config.coordinator(at: $0) }
-    lazy var pushMachine: () -> String? = { [config] in config.machine }
-    private(set) var pushPending: [LogEntry] = []
-    private var pushPlan: URL?
-    private var pushDue: DispatchWorkItem?
+    lazy var notices = ChangeBatch(config: config, transport: isShotMode ? nil : DojoSend.standard()) { [weak self] plan in
+        self?.storeURL == plan ? self?.store : nil
+    }
 
     var store: Store { mutator?.store ?? Store() }
     var hasStore: Bool { mutator != nil }
@@ -260,7 +255,6 @@ final class LinuxModel {
 
     init(launch: LaunchOptions = LaunchOptions.parse()) {
         self.launch = launch
-        self.pushTransport = launch.shotPath != nil ? nil : DojoSend.standard()
         self.notesOpen = loadUIState().notesOpen
         if launch.sidebarHidden { sidebarVisible = false }
 
@@ -1156,7 +1150,7 @@ final class LinuxModel {
         var succeeded = false
         if case .success = result { succeeded = true }
         guard show(working, of: plan, beside: beside, changed: succeeded || !written.isEmpty) else { return nil }
-        gather(written)
+        notices.gather(written, plan: storeURL)
         defer {
             // On a copy a refusal fills it too: the plan on the screen may be older than what the window now has.
             if succeeded || !written.isEmpty || session != nil {
@@ -1320,7 +1314,7 @@ final class LinuxModel {
         if case .success = result { succeeded = true }
         guard show(working, of: plan, beside: beside, changed: succeeded || !written.isEmpty) else { return }
         history = steps
-        gather(written)
+        notices.gather(written, plan: storeURL)
         switch result {
         case .success:
             message = nil
@@ -1410,36 +1404,7 @@ final class LinuxModel {
     }
 
     func liveStatus(_ item: Item) -> LiveStatus? {
-        LiveStatus.of(item, places: claimPlaces, panes: livePanes, machine: pushMachine(), now: clock(), claims: store.claims())
-    }
-
-    private func gather(_ entries: [LogEntry]) {
-        let owner = entries.filter { $0.actor == Actor.app }
-        guard let storeURL, pushTransport != nil, !owner.isEmpty else { return }
-        if pushPlan != nil, pushPlan != storeURL { flushPush() }
-        pushPlan = storeURL
-        pushPending += owner
-        guard pushDue == nil else { return }
-        let due = DispatchWorkItem { [weak self] in self?.flushPush() }
-        pushDue = due
-        DispatchQueue.main.asyncAfter(deadline: .now() + pushDelay, execute: due)
-    }
-
-    @discardableResult
-    func flushPush(waiting: Bool = false) -> [PushMessage] {
-        pushDue?.cancel()
-        pushDue = nil
-        defer {
-            pushPending = []
-            pushPlan = nil
-        }
-        guard let plan = pushPlan, !pushPending.isEmpty, let transport = pushTransport, let machine = pushMachine() else { return [] }
-        let now = plan == storeURL ? store : ((try? Store.load(plan)) ?? Store())
-        let messages = Push.messages(pushPending, plan: plan, store: now, machine: machine,
-                                     coordinator: pushCoordinator(plan))
-        transport.send(messages)
-        if waiting { (transport as? DojoSend)?.drain() }
-        return messages
+        LiveStatus.of(item, places: claimPlaces, panes: livePanes, machine: notices.machine(), now: clock(), claims: store.claims())
     }
 
     // MARK: - Item commands

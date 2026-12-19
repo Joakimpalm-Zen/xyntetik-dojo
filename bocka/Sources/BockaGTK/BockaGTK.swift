@@ -67,6 +67,16 @@ public final class BockaPlanPart {
         return WorkerItem(item: item, store: address, config: model.config)
     }
 
+    /// A linked item as the open plan holds it in memory: nil when the plan open here is not the one at `store`.
+    /// Nothing is read: a plan on another machine is its copy as last read, and says so.
+    public func linkedItem(store: String, id: String) -> LinkedItemLookup? {
+        let model = part.model
+        guard (model.session?.plan.text ?? model.storeURL?.path) == store else { return nil }
+        guard model.hasStore else { return .unavailable("the plan is still being read") }
+        let source: LinkedItemSource = model.session.map { .copy(asOf: $0.lastAnswered, hostAway: model.hostAwayLine != nil) } ?? .plan
+        return LinkedItemLookup.find(id, in: model.store, source: source)
+    }
+
     /// The same ID can exist in two plans. Never navigate by ID alone.
     public func reveal(id: String, store: String) -> Bool {
         let model = part.model

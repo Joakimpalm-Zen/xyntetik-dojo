@@ -221,6 +221,14 @@ pub struct Cli {
     #[arg(long = "session-dir", env = "DESHI_SESSION_DIR")]
     pub session_dir: Option<PathBuf>,
 
+    /// With `deshi changes`: print one JSON object.
+    #[arg(long = "json")]
+    pub json: bool,
+
+    /// With `deshi changes --json`: include each change's unified diff.
+    #[arg(long = "diff")]
+    pub diff: bool,
+
     /// Directory for persistent per-project memory (overrides default ~/.dojo/deshi-memory/<slug>).
     #[arg(long = "memory-dir", env = "DESHI_MEMORY_DIR")]
     pub memory_dir: Option<PathBuf>,

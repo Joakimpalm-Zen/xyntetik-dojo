@@ -184,7 +184,7 @@ public final class RunnerRoles {
     private func channel(using helper: URL) async throws -> RunnerConnection {
         if let connection { return connection }
         let epoch = generation
-        let reply = await RunnerControl.invoke(helper: helper, words: ["ensure", "--json"], timeout: 12)
+        let reply = await Launcher.invoke(helper: helper, words: ["ensure", "--json"], timeout: 12, answerMax: RunnerControl.answerMax)
         guard generation == epoch, !Task.isCancelled else { throw Failure.invalid }
         if let connection { return connection }
         guard case .response(let data, 0) = reply,

@@ -1,8 +1,7 @@
-import XHSCore
 import Foundation
 
 /// Puts the shim and the pi extension in ~/.dojo and runs "dojo install" (the dojo command and the Codex entries).
-enum ToolInstall {
+public enum ToolInstall {
     static let files = ["dojo-mcp.py", "dojo-pi.ts", "runner-start.sh"]
 
     /// Contents/Resources/tools in the app bundle, or tools/ in the source tree for `swift run`.
@@ -19,7 +18,7 @@ enum ToolInstall {
 
     /// Puts the tools in ~/.dojo, which is quick, and what the app reads next comes from there. Returns a
     /// problem to show, or nil. "dojo install" comes after, off the main thread (`install`).
-    static func copy() -> String? {
+    public static func copy() -> String? {
         let fm = FileManager.default
         guard let source = sourceDirectory() else { return "The dojo tools were not found in the app bundle." }
         let target = fm.homeDirectoryForCurrentUser.appendingPathComponent(".dojo")
@@ -74,9 +73,9 @@ enum ToolInstall {
     /// thread before the bus started, and it waits up to 60 seconds for `agy plugin install`, so an agy that
     /// did not answer held the app's start that long. Its stdin is /dev/null: nothing it runs reads the
     /// terminal Dojo may have been started from (D38 found a shell stopped on one).
-    static func install(script: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".dojo/dojo-mcp.py"),
+    public static func install(script: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".dojo/dojo-mcp.py"),
                         done: @escaping @Sendable (String?) -> Void) {
-        DispatchQueue.global(qos: .utility).async {
+        Thread.detachNewThread {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
             process.arguments = ["python3", script.path, "install"]

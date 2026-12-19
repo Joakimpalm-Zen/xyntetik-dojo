@@ -130,55 +130,11 @@ public enum RunnerControl {
     /// started, and so does giving the question up (a task that is cancelled, as when the window closes):
     /// nothing that was started to look outlives whoever wanted to know. `words` is for a test.
     public static func look(helper: URL, words: [String] = RunnerControl.words, timeout: TimeInterval = RunnerControl.timeout) async -> Seen {
-        switch await invoke(helper: helper, words: words, timeout: timeout) {
+        switch await Launcher.invoke(helper: helper, words: words, timeout: timeout, answerMax: answerMax) {
         case .response(let data, let exit): return read(data, exit: exit)
-        case .failure(let why): return .unreadable(why)
+        case .failedToStart: return .unreadable("the control program could not be started")
+        case .tooLong: return .unreadable("the control program's answer is longer than this Dojo reads")
         case .silent(let seconds): return .silent(seconds: seconds)
-        }
-    }
-
-    enum Invocation: Sendable {
-        case response(Data, Int32)
-        case failure(String)
-        case silent(Int)
-    }
-
-    static func invoke(helper: URL, words: [String], timeout: TimeInterval) async -> Invocation {
-        let child: Launcher.Detached
-        do {
-            child = try Launcher.Detached(spawning: helper.path, words)
-        } catch {
-            return .failure("the control program could not be started")
-        }
-        return await withTaskCancellationHandler {
-          await withCheckedContinuation { continuation in
-            let answer = Launcher.Once(continuation)
-            // Read on a thread of its own and timed on another, as the launcher's other questions are: a block
-            // on a shared queue runs when the queue has a thread free, which can be after the limit.
-            Thread.detachNewThread {
-                var data = Data()
-                while data.count <= answerMax {
-                    let more = child.output.availableData
-                    if more.isEmpty { break }
-                    data.append(more)
-                }
-                if data.count > answerMax {
-                    answer.give(.failure("the control program's answer is longer than this Dojo reads"))
-                    child.stop()
-                    return
-                }
-                child.outputEnded()
-                answer.give(.response(data, child.exitCode()))
-            }
-            child.ifStillThere(after: timeout) { child in
-                // Answered first, so that this is the answer, and not how the ended program looks.
-                answer.give(.silent(Int(timeout.rounded(.up))))
-                child.stop()
-            }
-          }
-        } onCancel: {
-            // Its output ends with it, so whoever reads it answers, to nobody who still listens.
-            child.stop()
         }
     }
 

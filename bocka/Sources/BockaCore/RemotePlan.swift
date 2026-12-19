@@ -563,6 +563,14 @@ public final class RemoteSession: PlanRequestSender, @unchecked Sendable {
         "Copy from \(copyAsOf ?? "an earlier fill"): \(plan.host) cannot be reached. Nothing can be changed until it answers."
     }
 
+    /// When the host last answered that the copy is as it has it, as this session holds it: nil before its first
+    /// answer and after a fetch. Nothing is read.
+    public var lastAnswered: String? {
+        state.lock()
+        defer { state.unlock() }
+        return lastAnswer?.time
+    }
+
     private var copyAsOf: String? {
         let held = copy.state
         state.lock()

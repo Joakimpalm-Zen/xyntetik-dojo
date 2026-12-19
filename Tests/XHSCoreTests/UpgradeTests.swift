@@ -31,6 +31,7 @@ import Testing
         let picture = root.appendingPathComponent("dot.png")
         try Self.dot.write(to: picture)
         let environment = ["PATH": Self.path, "HOME": root.path, "BOCKA_CONFIG_DIR": root.appendingPathComponent("config").path,
+                           "BOCKA_CACHE_DIR": root.appendingPathComponent("cache").path,
                            "BOCKA_LOCK_DIR": root.appendingPathComponent("locks").path, "BOCKA_STORE": plan]
         func run(_ program: String, _ words: String...) async throws -> SuitePrograms.Ran {
             try await SuitePrograms.run(program, words, environment)
@@ -55,6 +56,15 @@ import Testing
         #expect(asked.out.contains("![One dot]("), "\(asked.all)")
         #expect(try await run(new, "waiting").out.contains("T2"))
 
+        // A linked desktop can review this earlier plan even while another plan is open.
+        let bus = Bus()
+        let link = IssueLink(id: "T2", store: plan).assigned()
+        _ = bus.add(name: "worker", kind: .deshi, assignment: link.assignment)
+        let review = try #require(bus.deshiReview("worker", issue: link, target: nil))
+        let question = await bus.activityDetails(for: review, directory: root.path, diff: false)
+        #expect(question.contains("Which way?") && question.contains("This way") && question.contains("it is shorter"))
+        #expect(!question.contains("One dot") && !question.contains(plan))
+
         // It changes an item.
         let changed = try await run(new, "set", "T1", "body+=A line the newer build wrote.", "--as", "worker")
         #expect(changed.code == 0, "\(changed.all)")
@@ -66,6 +76,12 @@ import Testing
         #expect(seen.out.contains("A line the newer build wrote.") && seen.out.contains("claimed_by: worker"), "\(seen.all)")
         let released = try await run(old, "release", "T1", "--as", "worker")
         #expect(released.code == 0, "\(released.all)")
+        let answer = try await run(old, "set", "T2", "owner_decision=", "owner_options=", "--as", "worker")
+        #expect(answer.code == 0, "\(answer.all)")
+        let done = try await run(new, "set", "T2", "status=done", "evidence=test:example", "--as", "worker")
+        #expect(done.code == 0, "\(done.all)")
+        let completion = await bus.activityDetails(for: review, directory: root.path, diff: false)
+        #expect(completion.contains("done") && completion.contains("test:example") && !completion.contains("Which way?"))
         #expect(try await run(new, "check").code == 0)
     }
 
@@ -85,6 +101,21 @@ import Testing
         let environment = ["PATH": Self.path, "HOME": root.path, "DOJO_RUNNER_URL": "http://127.0.0.1:\(model.port)/v1"]
         func requests() -> [String] {
             ((try? String(contentsOf: model.requests, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        }
+
+        // A desktop looking for history must never start a turn or create a session.
+        let id = UUID().uuidString.lowercased()
+        let sessions = root.appendingPathComponent("unused")
+        var probe = environment
+        probe["DESHI_SESSION_DIR"] = sessions.path
+        for diff in [false, true] {
+            let words = DeshiChanges.words(session: id, workspace: work.path, diff: diff)
+            #expect(words.contains("--json"))
+            let reply = try await SuitePrograms.run(old, words, probe, in: work)
+            let result = DeshiChanges.read(Data(reply.out.utf8), exit: reply.code, session: id, diff: diff, tokens: [])
+            #expect(reply.code != 0 && (result == .unavailable || result == .missing))
+            #expect(requests().isEmpty)
+            #expect(!fm.fileExists(atPath: sessions.appendingPathComponent(id + ".jsonl").path))
         }
 
         let first = try await SuitePrograms.run(old, ["--model", "test", "-p", "Remember the word amber-629."], environment, in: work)

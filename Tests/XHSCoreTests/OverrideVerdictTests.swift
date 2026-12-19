@@ -2,9 +2,8 @@ import Foundation
 import Testing
 @testable import XHSCore
 
-/// D78: whether a local override can be used is decided twice, by tools/runner-start.sh as it starts Runner and by
-/// the picker before that. The same files go to both here, and both must give the same verdict. The script is asked
-/// with --pick, which serves nothing, with stand-ins for Runner and curl, so nothing is fetched either.
+/// Check the SSH host start script with local stand-ins for Runner and curl.
+/// Its --pick mode serves nothing and the stand-ins fetch nothing.
 @Suite struct OverrideVerdictTests {
     /// `FILE` is a file that is there, `DIR` a folder; the bytes otherwise as they are written to the override.
     static let cases: [(String, usable: Bool)] = [
@@ -22,7 +21,7 @@ import Testing
         ("file=FILE\nenv=A\n", false), ("file=FILE\nenv==x\n", false), ("file=FILE\nenv=\u{c9}T=1\n", false),
     ]
 
-    @Test func theStartScriptAndThePickerAgree() async throws {
+    @Test func theHostStartScriptChecksEachOverride() async throws {
         let fm = FileManager.default
         let root = fixtureDirectory.appendingPathComponent("dojo-verdict-\(UUID().uuidString)")
         let home = root.appendingPathComponent("runner"), bin = root.appendingPathComponent("bin")
@@ -34,7 +33,7 @@ import Testing
         try writeScript(bin.appendingPathComponent("runner"), "echo 'runner 0.0 (stand-in)'")
         try writeScript(bin.appendingPathComponent("curl"), "exit 7")
         let script = repoRoot.appendingPathComponent("tools/runner-start.sh").path
-        let results: [(String, Bool, Int32, String, RunnerLocalOverride.Note?)] = try await awayFromTheTests {
+        let results: [(String, Bool, Int32, String)] = try await awayFromTheTests {
             try Self.cases.map { text, usable in
                 var bytes = Data()
                 if text.hasPrefix("LATIN1") { bytes += Data("# caf".utf8) + [0xE9, 0x0A] }
@@ -48,14 +47,13 @@ import Testing
                 _ = child.output.readDataToEndOfFile()
                 child.outputEnded()
                 let status = child.exitCode()
-                return (text, usable, status, (try? String(contentsOfFile: errors, encoding: .utf8)) ?? "", RunnerLocalOverride.note(in: home))
+                return (text, usable, status, (try? String(contentsOfFile: errors, encoding: .utf8)) ?? "")
             }
         }
         #expect(results.count == Self.cases.count)
-        for (text, usable, status, said, note) in results {
+        for (text, usable, status, said) in results {
             // 6 is the script's status for an override it refuses; any other failure says nothing about the file.
             #expect(status == (usable ? 0 : 6), "the script on \(text.debugDescription): status \(status), \(said)")
-            #expect(note?.warns == !usable, "the picker on \(text.debugDescription): \(note?.text ?? "nothing said")")
         }
     }
 }

@@ -194,10 +194,14 @@ fn repair_history(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
 
 impl SessionStore {
     pub fn ephemeral() -> Self {
+        Self::empty(short_id(), None)
+    }
+
+    fn empty(id: String, path: Option<PathBuf>) -> Self {
         Self {
-            id: short_id(),
+            id,
             name: None,
-            path: None,
+            path,
             nodes: BTreeMap::new(),
             order: Vec::new(),
             leaf_id: None,
@@ -225,21 +229,11 @@ impl SessionStore {
         let dir = resolve_session_dir(cwd, session_dir)?;
         fs::create_dir_all(&dir)?;
         let path = dir.join(format!("{id}.jsonl"));
-        let store = Self {
-            id: id.clone(),
-            name: None,
-            path: Some(path),
-            nodes: BTreeMap::new(),
-            order: Vec::new(),
-            leaf_id: None,
-            approved_plan: None,
-            goal: None,
-            checkpoints: Vec::new(),
-            undone_checkpoints: HashSet::new(),
-            tasks: Vec::new(),
-            last_write_error: None,
-            compactions: HashMap::new(),
-        };
+        Self::create_at(path, id, cwd, model, base_url)
+    }
+
+    fn create_at(path: PathBuf, id: String, cwd: &Path, model: &str, base_url: &str) -> Result<Self> {
+        let store = Self::empty(id.clone(), Some(path));
         store.append_raw(&SessionEntry::Header {
             id,
             created_at: Utc::now(),
@@ -299,28 +293,7 @@ impl SessionStore {
                 }
             }
         }
-        let store = Self {
-            id: id.clone(),
-            name: None,
-            path: Some(path),
-            nodes: BTreeMap::new(),
-            order: Vec::new(),
-            leaf_id: None,
-            approved_plan: None,
-            goal: None,
-            checkpoints: Vec::new(),
-            undone_checkpoints: HashSet::new(),
-            tasks: Vec::new(),
-            last_write_error: None,
-            compactions: HashMap::new(),
-        };
-        store.append_raw(&SessionEntry::Header {
-            id,
-            created_at: Utc::now(),
-            cwd: cwd.display().to_string(),
-            model: model.to_string(),
-            base_url: base_url.to_string(),
-        })?;
+        let store = Self::create_at(path, id, cwd, model, base_url)?;
         Ok((store, Vec::new(), false))
     }
 
@@ -1597,6 +1570,68 @@ fn session_header_matches_cwd(path: &Path, expected_cwd: &str) -> bool {
     }
 }
 
+/// Opens `path` to be read only when it is a regular file under that very name: a link is not followed, a pipe put
+/// there holds nobody up, and what was opened is checked, not the name.
+pub fn open_regular_no_follow(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other(format!("{} is not a regular file", path.display())));
+    }
+    Ok(file)
+}
+
+/// The `cwd` that the first header of the session file names, read through [`open_regular_no_follow`].
+fn header_cwd_no_follow(path: &Path) -> std::io::Result<Option<String>> {
+    let mut reader = BufReader::new(open_regular_no_follow(path)?);
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        if reader.read_until(b'\n', &mut raw)? == 0 || raw.last() != Some(&b'\n') {
+            return Ok(None);
+        }
+        let entry = std::str::from_utf8(&raw).ok().and_then(|line| serde_json::from_str::<SessionEntry>(line).ok());
+        if let Some(SessionEntry::Header { cwd, .. }) = entry {
+            return Ok(Some(cwd));
+        }
+    }
+}
+
+/// The file of session `id` for the workspace `cwd`, found as `--session-id` finds one, without making anything:
+/// `<dir>/<id>.jsonl` in `session_dir` or the workspace's own folder, else, with no folder given, the same name in a
+/// legacy folder whose header names `cwd`. A link, anything but a regular file, or a name that cannot be looked at
+/// is an error, and then no legacy folder is tried. Ok(None) when there is no such file.
+pub fn existing_session_file(cwd: &Path, session_dir: Option<&Path>, id: &str) -> Result<Option<PathBuf>> {
+    let look = |path: &Path| -> Result<bool> {
+        match path.symlink_metadata() {
+            Ok(m) if m.is_file() => Ok(true),
+            Ok(_) => Err(anyhow!("{} is not a regular file", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(anyhow!("{}: {e}", path.display())),
+        }
+    };
+    let path = resolve_session_dir(cwd, session_dir)?.join(format!("{id}.jsonl"));
+    if look(&path)? {
+        return Ok(Some(path));
+    }
+    if session_dir.is_none() {
+        let cwd_str = cwd.display().to_string();
+        for legacy_dir in legacy_sessions_dirs(cwd)? {
+            let legacy_path = legacy_dir.join(format!("{id}.jsonl"));
+            if look(&legacy_path)? && header_cwd_no_follow(&legacy_path)?.as_deref() == Some(cwd_str.as_str()) {
+                return Ok(Some(legacy_path));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn resolve_session_dir(cwd: &Path, override_dir: Option<&Path>) -> Result<PathBuf> {
     match override_dir {
         Some(dir) => Ok(dir.to_path_buf()),
@@ -1616,6 +1651,27 @@ fn sessions_dir_for(cwd: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn new_sessions_write_one_header_and_resume_keeps_it() {
+        let temp = tempdir().unwrap();
+        let cwd = temp.path();
+        let create = |id: &str| SessionStore::load_or_create_exact_in(cwd, Some(cwd), id, "model", "url").unwrap();
+        let (named, messages, resumed) = create("named");
+        assert!(!resumed && messages.is_empty());
+        assert_eq!(named.id, "named");
+        for store in [named, SessionStore::create_in(cwd, Some(cwd), "model", "url").unwrap()] {
+            let path = store.path.unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(matches!(serde_json::from_str::<SessionEntry>(&text).unwrap(),
+                SessionEntry::Header { id, cwd: dir, model, base_url, .. }
+                    if id == store.id && Path::new(&dir) == cwd && model == "model" && base_url == "url"));
+            let (_, messages, resumed) = create(&store.id);
+            assert!(resumed && messages.is_empty());
+            assert_eq!(fs::read_to_string(path).unwrap(), text);
+        }
+        assert!(SessionStore::ephemeral().path.is_none());
+    }
 
     #[test]
     fn copied_output_survives_deleting_the_original_session() {

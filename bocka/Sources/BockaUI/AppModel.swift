@@ -1073,7 +1073,7 @@ public final class AppModel: ObservableObject {
         if case .success = result { succeeded = true }
         // The window shows this change now: no read asked for before it may land over it.
         if succeeded || !written.isEmpty { reader.changed() }
-        gather(written)
+        notices.gather(written, plan: storeURL)
         defer {
             if let beside {
                 log = beside.log
@@ -1241,7 +1241,7 @@ public final class AppModel: ObservableObject {
         var succeeded = false
         if case .success = result { succeeded = true }
         if succeeded || !written.isEmpty { reader.changed() }
-        gather(written)
+        notices.gather(written, plan: storeURL)
         if let beside {
             log = beside.log
             claimPlaces = beside.places
@@ -1325,54 +1325,13 @@ public final class AppModel: ObservableObject {
 
     /// What In progress says of a claim's pane, or nil: no Dojo, or not claimed in a pane on this machine.
     func liveStatus(_ item: Item) -> LiveStatus? {
-        LiveStatus.of(item, places: claimPlaces, panes: livePanes, machine: pushMachine(), now: clock(), claims: store.claims())
+        LiveStatus.of(item, places: claimPlaces, panes: livePanes, machine: notices.machine(), now: clock(), claims: store.claims())
     }
 
     // MARK: Telling the session that should act
 
-    /// How the owner's changes leave the app. None in a run with no person; the self-test gives its own.
-    var pushTransport: PushTransport? = Headless.isRequested || SelfTest.isRequested ? nil : DojoSend.standard()
-    /// How long the owner's changes gather before they go, so a run of edits goes out together.
-    var pushDelay: Double = 5
-    /// The pane told when no claim holder can be named, set with bocka coordinator.
-    lazy var pushCoordinator: (URL) -> String? = { [config] in config.coordinator(at: $0) }
-    /// This machine's name for claims made in its Dojo (BockaConfig.machine).
-    lazy var pushMachine: () -> String? = { [config] in config.machine }
-    private(set) var pushPending: [LogEntry] = []
-    private var pushPlan: URL?
-    private var pushDue: DispatchWorkItem?
-
-    /// Keeps what the owner just wrote, and sends it after the delay.
-    private func gather(_ entries: [LogEntry]) {
-        let owner = entries.filter { $0.actor == Actor.app }
-        guard let storeURL, pushTransport != nil, !owner.isEmpty else { return }
-        // A change to another plan goes out with its own plan's coordinator.
-        if pushPlan != nil, pushPlan != storeURL { flushPush() }
-        pushPlan = storeURL
-        pushPending += owner
-        guard pushDue == nil else { return }
-        let due = DispatchWorkItem { [weak self] in self?.flushPush() }
-        pushDue = due
-        DispatchQueue.main.asyncAfter(deadline: .now() + pushDelay, execute: due)
-    }
-
-    /// Sends what has gathered, now, and returns what went to the transport. `waiting` holds the caller
-    /// until Dojo's command has had each line, for quitting.
-    @discardableResult
-    func flushPush(waiting: Bool = false) -> [PushMessage] {
-        pushDue?.cancel()
-        pushDue = nil
-        defer {
-            pushPending = []
-            pushPlan = nil
-        }
-        guard let plan = pushPlan, !pushPending.isEmpty, let transport = pushTransport, let machine = pushMachine() else { return [] }
-        let now = plan == storeURL ? store : ((try? Store.load(plan)) ?? Store())
-        let messages = Push.messages(pushPending, plan: plan, store: now, machine: machine,
-                                     coordinator: pushCoordinator(plan))
-        transport.send(messages)
-        if waiting { (transport as? DojoSend)?.drain() }
-        return messages
+    lazy var notices = ChangeBatch(config: config, transport: Headless.isRequested || SelfTest.isRequested ? nil : DojoSend.standard()) { [weak self] plan in
+        self?.storeURL == plan ? self?.store : nil
     }
 
     // MARK: Commands
