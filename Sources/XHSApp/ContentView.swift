@@ -768,7 +768,7 @@ private struct DeshiCommandButton: View {
             .popover(isPresented: $open) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Allow this shell command?").font(.headline)
-                    Text(verbatim: item.directory.isEmpty ? NSHomeDirectory() : item.directory)
+                    Text(verbatim: "Starting folder  " + (item.directory.isEmpty ? NSHomeDirectory() : item.directory))
                     ScrollView {
                         Text(verbatim: card.preview)
                             .font(.system(.callout, design: .monospaced))
