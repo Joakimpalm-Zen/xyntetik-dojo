@@ -142,6 +142,37 @@ import Testing
         }
     }
 
+    @Test func aTerminalMayOmitZeroWidthFormattingFromItsEcho() {
+        for mark in ["\u{200b}", "\u{200e}", "\u{200f}", "\u{2060}", "\u{feff}", "\u{061c}"] {
+            for kind in [HarnessKind.claude, .codex] {
+                let rig = Rig(kind: kind, submitDelay: 0.15)
+                let empty = kind == .claude ? Self.claudeComposer : Self.codexComposer
+                rig.io.screen = empty
+                rig.send("zero" + mark + "width inside")
+                #expect(rig.io.typed == "[from: fable] zero" + mark + "width inside")
+                func echo(_ text: String) -> String {
+                    kind == .claude ? ComposerShownTests.claude("❯ " + text) : ComposerShownTests.codex("› " + text)
+                }
+                rig.io.screen = echo("[from: fable] zerowidth")
+                rig.fire()
+                #expect(rig.enters == 0)
+                rig.io.screen = echo("[from: fable] zerowidth inside")
+                rig.wait(1)
+                #expect(rig.enters == 1)
+                rig.io.screen = empty
+                rig.send("again")
+                rig.wait(1)
+                #expect(rig.io.typed.hasSuffix("[from: fable] again"))
+            }
+            #expect(Composer.holds("first\nzero" + mark + "width\nlast",
+                                   rows: ["first", "zerowidth", "last"], standIn: "[paste]"))
+        }
+        // Keep meaningful joiners, variation selectors and combining marks distinct.
+        for mark in ["\u{200c}", "\u{200d}", "\u{fe0f}", "\u{301}"] {
+            #expect(!Composer.sameText("a" + mark + "b", "ab"))
+        }
+    }
+
     /// With a harness that draws what is typed, as the test pane does when no screen is set, nothing waits.
     @Test func aPaneThatDrawsThePasteGetsItsEnterOnTime() {
         for kind in [HarnessKind.claude, .codex] {

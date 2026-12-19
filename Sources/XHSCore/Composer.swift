@@ -198,19 +198,28 @@ public enum Composer {
     /// then it is the paste with something changed, added or taken away, not something the harness wrote.
     /// A suggestion of the harness's that happens to repeat that much of a message reads as an edit too.
     static func sharesARun(with pasted: String, _ text: String) -> Bool {
-        let a = Array(pasted.unicodeScalars.filter { !$0.properties.isWhitespace })
-        let b = Array(text.unicodeScalars.filter { !$0.properties.isWhitespace })
+        let a = echoScalars(pasted)
+        let b = echoScalars(text)
         guard a.count >= editedRun, b.count >= editedRun else { return false }
         var runs = Set<[Unicode.Scalar]>()
         for at in 0...(a.count - editedRun) { runs.insert(Array(a[at..<(at + editedRun)])) }
         return (0...(b.count - editedRun)).contains { runs.contains(Array(b[$0..<($0 + editedRun)])) }
     }
 
-    /// Whether two texts are the same but for their blanks and line breaks, which a harness lays out as it
-    /// likes.
+    /// Terminals can omit these zero-width breaks, direction marks and the BOM
+    /// from screen cells. Compare what can be echoed, keeping the paste itself
+    /// and meaningful joiners, variation selectors and combining marks intact.
+    private static func echoScalars(_ text: String) -> [Unicode.Scalar] {
+        text.unicodeScalars.filter { scalar in
+            switch scalar.value {
+            case 0x061C, 0x200B, 0x200E, 0x200F, 0x2060, 0xFEFF: false
+            default: !scalar.properties.isWhitespace
+            }
+        }
+    }
+
     public static func sameText(_ a: String, _ b: String) -> Bool {
-        func bare(_ text: String) -> [Unicode.Scalar] { text.unicodeScalars.filter { !$0.properties.isWhitespace } }
-        return bare(a) == bare(b)
+        echoScalars(a) == echoScalars(b)
     }
 
     private static func read(kind: HarnessKind, lines: [String], cursorLine: Int?, alternate: Bool?, columns: Int?,
@@ -369,8 +378,8 @@ public enum Composer {
                               first == "[paste \(bytes.count) \(BusRecord.hash(bytes).prefix(20))]",
                               cursorLine == nil || cursorLine == closing - 1 + dropped
                         else { return nil }
-                        let tail = visible.dropFirst().joined().unicodeScalars.filter { !$0.properties.isWhitespace }
-                        let body = pasted.unicodeScalars.filter { !$0.properties.isWhitespace }
+                        let tail = echoScalars(visible.dropFirst().joined())
+                        let body = echoScalars(pasted)
                         guard !tail.isEmpty, body.suffix(tail.count).elementsEqual(tail) else { return nil }
                         headHidden = true
                     } else {
@@ -548,7 +557,7 @@ public enum Composer {
 
     /// A text without its blanks and line breaks, which a harness lays out as it likes.
     static func bare(_ text: String) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.filter { !$0.properties.isWhitespace }))
+        String(String.UnicodeScalarView(echoScalars(text)))
     }
 
     static func isStandIn(_ row: String, _ standIn: String) -> Bool { row.hasPrefix(standIn) && row.hasSuffix("]") }
