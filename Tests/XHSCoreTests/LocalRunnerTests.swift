@@ -36,8 +36,10 @@ import Testing
         func line(_ kind: HarnessKind, _ host: String = "", pane: String? = nil, controller: Bool = true) -> String {
             LocalRunner.pickerLine(kind: kind, host: host, hostPane: pane, controller: controller)
         }
-        #expect(line(.pi) == "Uses the Primary role. Set it up and start it in the Runner tab.")
-        #expect(line(.deshi) == line(.pi))
+        // Either agent may be given Helper, or fall back to a host's Runner pane: the line promises no role.
+        #expect(line(.pi) == "Uses the Runner role assigned to it, or a Runner pane on an SSH host when no role is set up. "
+                + "Check the assigned role and available servers in the Runner tab.")
+        #expect(!line(.pi).contains("Primary") && line(.deshi) == line(.pi))
         #expect(line(.claude).isEmpty && line(.codex).isEmpty && line(.agy).isEmpty)
         #expect(line(.pi, "box", pane: "runner-1") == "Uses the Runner pane runner-1 on box.")
         #expect(line(.deshi, "box").hasPrefix("Uses what answers on port 8080 of box."))

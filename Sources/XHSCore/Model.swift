@@ -119,7 +119,6 @@ public enum Permissions {
     }
 }
 
-/// A pane as it can be opened again. No token: a reopened pane gets a new one.
 /// Runner on this computer: started through the controller from the Runner tab, never as a pane. A Runner pane is
 /// only for an SSH host.
 public enum LocalRunner {
@@ -132,6 +131,7 @@ public enum LocalRunner {
 
     /// The (+) sheet's one line for Pi and Deshi: which Runner the pane will use. Text, not a control. Empty for the
     /// other agents. `hostPane` names the Runner pane open on that host, `controller` says the Runner tab is there.
+    /// On this computer the sheet does not know the role each agent is given, so it names none.
     public static func pickerLine(kind: HarnessKind, host: String, hostPane: String?, controller: Bool) -> String {
         guard kind.usesRunner else { return "" }
         if !host.isEmpty {
@@ -139,10 +139,12 @@ public enum LocalRunner {
             return "Uses what answers on port 8080 of \(host). The Runner tab can open a Runner pane there."
         }
         guard controller else { return "Uses what answers on 127.0.0.1:8080." }
-        return "Uses the Primary role. Set it up and start it in the Runner tab."
+        return "Uses the Runner role assigned to it, or a Runner pane on an SSH host when no role is set up. "
+            + "Check the assigned role and available servers in the Runner tab."
     }
 }
 
+/// A pane as it can be opened again. No token: a reopened pane gets a new one.
 public struct SavedPane: Codable, Equatable, Sendable {
     /// A Runner pane of this computer, from before Runner started from the Runner tab. It is not opened again.
     public var isLocalRunner: Bool { kind == .runner && host.isEmpty }
