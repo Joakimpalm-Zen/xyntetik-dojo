@@ -25,7 +25,7 @@ final class LinuxModel {
         var outsideTokenFile: URL { root.appendingPathComponent("outside-token") }
     }
 
-    struct Item {
+    struct Item: RestorablePane {
         var name: String
         let kind: HarnessKind
         let unrestricted: Bool
@@ -79,15 +79,8 @@ final class LinuxModel {
     private var runnerForwards: [ObjectIdentifier: Int] = [:]
     private var piFlagCheck: Task<Bool, Never>?
     private lazy var roster = PaneRoster(bus: bus)
-    private var lastPanes: [SavedPane] {
-        get { roster.waiting }
-        set { roster.waiting = newValue }
-    }
+    private var lastPanes: [SavedPane] { roster.waiting }
     private var reopenProblem = ""
-    /// Saved read grants whose owner is open but whose target is still waiting to reopen.
-    private var pendingReads: [String: Set<String>] = [:]
-    /// Set while quitting: the panes close, and the list of them must outlive that.
-    private var keepingList = false
     /// The text size every pane starts with: 10.5 points, as on the Mac.
     static let defaultTextSize = 10.5
     /// Every pane's text size, changed by the text size keys.
@@ -359,7 +352,7 @@ final class LinuxModel {
         showProblem()
         // The tools come first, so the recent lists are read from the right folder.
         if !smoke, let trouble = ToolInstall.copy() { problem = trouble }
-        lastPanes = SavedPanes.load(state.panesFile)
+        roster.waiting = SavedPanes.load(state.panesFile)
         // D21.2: one line per bus operation, in the app's own folder (a smoke's is an isolated one).
         bus.record = BusRecord(directory: state.auditFolder)
         runnerRoles.sessionForReview = { [weak self] binding in self?.bus.sessionId(binding.name) }
@@ -939,7 +932,6 @@ final class LinuxModel {
         if !directory.isEmpty { _ = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
         items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, pane: pane, issue: linked, directory: directory))
         if let session { bus.setSession(name, session) }
-        if let saved, let index = lastPanes.firstIndex(where: { $0.name == saved }) { lastPanes.remove(at: index) }
         savePanes()
         showSaved()
         refreshHeaders()
@@ -1083,8 +1075,7 @@ final class LinuxModel {
         remoteShells[new] = remoteShells.removeValue(forKey: name)
         items[index].name = new
         items[index].pane.paneName = new
-        pendingReads[new] = pendingReads.removeValue(forKey: name)
-        mapPendingReadTargets { $0 == name ? new : $0 }
+        roster.renamed(name, to: new)
         savePanes()
         refreshHeaders()
         return nil
@@ -1112,7 +1103,7 @@ final class LinuxModel {
 
     func close(_ name: String, preservingPendingReads: Bool = false) {
         guard let item = items.first(where: { $0.name == name }) else { return }
-        if !preservingPendingReads { discardPendingReads(for: name) }
+        if !preservingPendingReads { roster.closed(name) }
         let id = ObjectIdentifier(item.pane)
         item.pane.remove()
         bus.remove(name)
@@ -1143,9 +1134,7 @@ final class LinuxModel {
             if width > 0, height > 0 { try? "\(width) \(height) \(maximized)\n".write(to: state.windowFile, atomically: true, encoding: .utf8) }
             dojo_app_hold_awake(app, 0, "")
         }
-        keepingList = true
-        for item in items { close(item.name) }
-        keepingList = false
+        roster.preservingList { for item in items { close(item.name) } }
         server?.stop()
         server = nil
         live.remove()
@@ -1171,19 +1160,8 @@ final class LinuxModel {
     }
 
     private func savePanes() {
-        guard !keepingList, !smoke else { return }
-        let live = Set(items.map(\.name)), pending = Set(lastPanes.map(\.name))
-        pendingReads = pendingReads.reduce(into: [:]) { kept, entry in
-            let targets = entry.value.intersection(pending)
-            if live.contains(entry.key), !targets.isEmpty { kept[entry.key] = targets }
-        }
-        let opened = items.map { item in
-            SavedPane(kind: item.kind, host: bus.info(item.name)?.host ?? "", directory: item.directory, name: item.name,
-                      unrestricted: item.unrestricted, unattended: item.unattended, session: bus.sessionId(item.name),
-                      coordinator: bus.coordinatorName == item.name,
-                      mayRead: Set(bus.info(item.name)?.reads ?? []).union(pendingReads[item.name] ?? []).sorted(), issue: item.issue)
-        }
-        SavedPanes.save(opened + lastPanes, to: state.panesFile)
+        guard !roster.keepingList, !smoke else { return }
+        SavedPanes.save(roster.snapshot(items), to: state.panesFile)
     }
 
     private func showSaved() {
@@ -1191,33 +1169,15 @@ final class LinuxModel {
         dojo_app_set_saved(app, lastPanes.isEmpty ? "" : "Saved panes waiting to reopen: \(lastPanes.count)")
     }
 
-    /// The saved-pane button. Nothing reopens by itself. The coordinator mark and the read grants come back
-    /// once every pane is open, since a grant names another pane.
+    private func restore(_ pane: SavedPane, claiming: String? = nil) -> String? {
+        addPane(kind: pane.kind, host: pane.host, name: pane.name, directory: pane.directory,
+                unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session,
+                reopened: true, claiming: claiming, issue: pane.issue)
+    }
+
     private func reopenLast() {
         guard !lastPanes.isEmpty else { return }
-        // A Runner pane of this computer is not opened again: the Runner tab starts Runner here now.
-        var errors = lastPanes.filter(\.isLocalRunner).map { LocalRunner.notReopened($0.name) }
-        lastPanes.removeAll(where: \.isLocalRunner)
-        let panes = lastPanes
-        var restored: [SavedPane] = []
-        keepingList = true
-        for pane in panes {
-            if let trouble = addPane(kind: pane.kind, host: pane.host, name: pane.name, directory: pane.directory,
-                                     unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, reopened: true, claiming: pane.name, issue: pane.issue) {
-                errors.append("\(pane.name): \(trouble)")
-            } else {
-                restored.append(pane)
-            }
-        }
-        for pane in restored {
-            if pane.coordinator, let trouble = bus.setCoordinator(pane.name) { errors.append("\(pane.name): \(trouble)") }
-            for target in pane.mayRead {
-                if let trouble = changeRead(pane.name, of: target, allowed: true) { errors.append("\(pane.name): \(trouble)") }
-            }
-        }
-        errors += resolvePendingReads()
-        keepingList = false
-        let message = errors.joined(separator: " ")
+        let message = roster.reopen { restore($0, claiming: $0.name) }
         if !message.isEmpty || problem == reopenProblem { problem = message }
         reopenProblem = message
         // Preserve saved panes on disk when every pane failed to open.
@@ -1227,8 +1187,7 @@ final class LinuxModel {
 
     /// Only an explicit dismissal discards saved panes that have not opened.
     private func dismissLastPanes() {
-        lastPanes = []
-        pendingReads.removeAll()
+        roster.dismiss()
         if problem == reopenProblem { problem = "" }
         reopenProblem = ""
         savePanes()
@@ -1245,40 +1204,6 @@ final class LinuxModel {
 
     // MARK: roles (D21.2)
 
-    private func mapPendingReadTargets(_ transform: (String) -> String?) {
-        lastPanes = lastPanes.map { pane in
-            SavedPane(kind: pane.kind, host: pane.host, directory: pane.directory, name: pane.name,
-                      unrestricted: pane.unrestricted, unattended: pane.unattended, session: pane.session, coordinator: pane.coordinator,
-                      mayRead: pane.mayRead.compactMap(transform), issue: pane.issue)
-        }
-    }
-
-    private func discardPendingReads(for name: String) {
-        pendingReads.removeValue(forKey: name)
-        mapPendingReadTargets { $0 == name ? nil : $0 }
-    }
-
-    private func changeRead(_ name: String, of target: String, allowed: Bool) -> String? {
-        if bus.info(name) != nil, bus.info(target) == nil, lastPanes.contains(where: { $0.name == target }) {
-            if allowed { pendingReads[name, default: []].insert(target) }
-            else { pendingReads[name]?.remove(target) }
-            return nil
-        }
-        let trouble = bus.setRead(name, of: target, allowed: allowed)
-        if trouble == nil { pendingReads[name]?.remove(target) }
-        return trouble
-    }
-
-    private func resolvePendingReads() -> [String] {
-        var errors: [String] = []
-        for name in pendingReads.keys.sorted() {
-            for target in (pendingReads[name] ?? []).sorted() where bus.info(target) != nil {
-                if let trouble = changeRead(name, of: target, allowed: true) { errors.append("\(name): \(trouble)") }
-            }
-        }
-        return errors
-    }
-
     /// Marks `name` as the coordinator, or none with nil; a menu choice of the owner's.
     private func markCoordinator(_ name: String?) {
         if let trouble = bus.setCoordinator(name) { problem = trouble }
@@ -1288,45 +1213,22 @@ final class LinuxModel {
 
     /// Lets the worker `name` read `target`, or no longer; a menu choice of the owner's.
     private func setRead(_ name: String, of target: String, allowed: Bool) {
-        if let trouble = changeRead(name, of: target, allowed: allowed) { problem = trouble }
+        if let trouble = roster.setRead(name, of: target, allowed: allowed) { problem = trouble }
         savePanes()
         refreshHeaders()
     }
 
     /// A remote pane whose connection dropped can come back, if it has a session to come back to.
     private func canReopen(_ item: Item) -> Bool {
-        guard let info = bus.info(item.name) else { return false }
-        return info.state == .exited && !info.host.isEmpty && bus.sessionId(item.name) != nil
+        roster.canReconnect(item.name)
     }
 
     private func reopen(_ item: Item) {
-        guard canReopen(item), let session = bus.sessionId(item.name) else { return }
-        let host = bus.info(item.name)?.host ?? ""
-        // its roles come back with it: its own mark and grants, and the grants others had on it
-        let wasCoordinator = bus.coordinatorName == item.name
-        let reads = bus.info(item.name)?.reads ?? []
-        let readBy = bus.all.filter { $0.reads.contains(item.name) }.map(\.name)
-        let wasKeeping = keepingList
-        keepingList = true
-        close(item.name, preservingPendingReads: true)
-        if let trouble = addPane(kind: item.kind, host: host, name: item.name, directory: item.directory, unrestricted: item.unrestricted, unattended: item.unattended,
-                                 session: session, reopened: true, issue: item.issue) {
-            discardPendingReads(for: item.name)
-            keepingList = wasKeeping
-            problem = "\(item.name): \(trouble)"
-            savePanes()
-            return
-        }
-        var errors: [String] = []
-        if wasCoordinator, let trouble = bus.setCoordinator(item.name) { errors.append(trouble) }
-        for target in reads {
-            if let trouble = bus.setRead(item.name, of: target, allowed: true) { errors.append(trouble) }
-        }
-        for worker in readBy {
-            if let trouble = bus.setRead(worker, of: item.name, allowed: true) { errors.append(trouble) }
-        }
-        keepingList = wasKeeping
-        if !errors.isEmpty { problem = errors.joined(separator: " ") }
+        guard canReopen(item) else { return }
+        if let trouble = roster.reconnect(item, replace: { pane in
+            close(pane.name, preservingPendingReads: true)
+            return restore(pane)
+        }) { problem = trouble }
         savePanes()
     }
 

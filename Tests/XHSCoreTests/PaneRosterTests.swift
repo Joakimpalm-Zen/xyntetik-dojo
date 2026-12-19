@@ -55,3 +55,71 @@ import Testing
         }
     }
 }
+
+extension PaneRosterTests {
+    private func register(_ pane: SavedPane, on bus: Bus) -> String? {
+        _ = bus.add(name: pane.name, kind: pane.kind, host: pane.host)
+        bus.setSession(pane.name, pane.session)
+        return nil
+    }
+
+    @Test func aPartialRestoreKeepsBothDirectionsOfAGrantAcrossARenameAndQuit() throws {
+        let bus = Bus(), roster = PaneRoster(bus: bus)
+        let first = saved("ready", reads: ["waiting"])
+        roster.waiting = [first, saved("waiting", reads: ["ready"], coordinator: true)]
+        let message = roster.reopen { pane in
+            #expect(roster.keepingList)
+            return pane.name == "waiting" ? "missing folder" : register(pane, on: bus)
+        }
+        #expect(message == "waiting: missing folder")
+        #expect(!roster.keepingList && bus.info("ready")?.reads == [])
+        #expect(bus.rename("ready", to: "other") == nil)
+        roster.renamed("ready", to: "other")
+        let next = Bus(), relaunched = PaneRoster(bus: next)
+        relaunched.waiting = roster.snapshot([saved("other")])
+        #expect(relaunched.waiting.map(\.mayRead) == [["waiting"], ["other"]])
+        #expect(relaunched.reopen { register($0, on: next) } == "")
+        #expect(next.info("other")?.reads == ["waiting"])
+        #expect(next.info("waiting")?.reads == ["other"])
+        #expect(next.coordinatorName == "waiting")
+        #expect(relaunched.waiting.isEmpty)
+    }
+
+    @Test func aReusedNameNeverReceivesOldPermissions() {
+        for dismiss in [true, false] {
+            let bus = Bus(), roster = PaneRoster(bus: bus)
+            roster.waiting = [saved("a", reads: ["b"]), saved("b", reads: ["a"])]
+            _ = roster.reopen { $0.name == "b" ? "unavailable" : register($0, on: bus) }
+            if dismiss {
+                roster.dismiss()
+                _ = register(saved("b"), on: bus)
+            } else {
+                roster.closed("a")
+                bus.remove("a")
+                _ = register(saved("a"), on: bus)
+                _ = roster.reopen { register($0, on: bus) }
+            }
+            #expect(bus.info("a")?.reads == [])
+            #expect(bus.info("b")?.reads == [])
+        }
+    }
+
+    @Test func aReconnectRestoresTheSessionAndBothGrants() {
+        let bus = Bus(), roster = PaneRoster(bus: bus)
+        let pane = SavedPane(kind: .codex, host: "box", directory: "/work", name: "remote",
+                             unrestricted: false, session: "test123", coordinator: true, mayRead: ["local"])
+        roster.waiting = [saved("local", reads: ["remote"]), pane]
+        _ = roster.reopen { register($0, on: bus) }
+        #expect(!roster.canReconnect("remote"))
+        bus.setState("remote", .exited)
+        #expect(roster.canReconnect("remote"))
+        let problem = roster.reconnect(pane) { previous in
+            #expect(previous == pane)
+            bus.remove(previous.name)
+            return register(previous, on: bus)
+        }
+        #expect(problem == nil)
+        #expect(bus.info("remote")?.reads == ["local"] && bus.info("local")?.reads == ["remote"])
+        #expect(bus.coordinatorName == "remote")
+    }
+}

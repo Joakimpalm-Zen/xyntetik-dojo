@@ -4,6 +4,9 @@ import Foundation
 /// reserve their names, including when a previous attempt partly succeeded.
 @MainActor public final class PaneRoster {
     private let bus: Bus
+    public private(set) var keepingList = false
+    /// The reader has reopened but some of the panes it may read have not.
+    private var pendingReads: [String: Set<String>] = [:]
     private let willChange: () -> Void
     public var waiting: [SavedPane] = [] {
         willSet { willChange() }
@@ -72,5 +75,139 @@ import Foundation
         if live.contains(name) { return "\(name) is already open." }
         if reserved.contains(name) { return "Reopen or dismiss the saved pane named \(name) first." }
         return nil
+    }
+}
+
+/// Only these fields come from the desktop. Session IDs, roles and grants
+/// come from the bus, where they can change during the pane's lifetime.
+@MainActor public protocol RestorablePane {
+    var name: String { get }
+    var kind: HarnessKind { get }
+    var directory: String { get }
+    var unrestricted: Bool { get }
+    var unattended: Bool { get }
+    var issue: IssueLink? { get }
+}
+
+extension SavedPane: RestorablePane {}
+
+extension PaneRoster {
+    /// Closing all panes or replacing one must never save an intermediate list.
+    public func preservingList<T>(_ body: () -> T) -> T {
+        let previous = keepingList
+        keepingList = true
+        defer { keepingList = previous }
+        return body()
+    }
+
+    private func saved(_ item: some RestorablePane) -> SavedPane {
+        let info = bus.info(item.name)
+        return SavedPane(kind: item.kind, host: info?.host ?? "", directory: item.directory, name: item.name,
+                         unrestricted: item.unrestricted, unattended: item.unattended, session: bus.sessionId(item.name),
+                         coordinator: bus.coordinatorName == item.name, mayRead: info?.reads ?? [], issue: item.issue)
+    }
+
+    public func snapshot(_ items: [some RestorablePane]) -> [SavedPane] {
+        let live = Set(items.map(\.name)), pending = Set(waiting.map(\.name))
+        pendingReads = pendingReads.reduce(into: [:]) { kept, entry in
+            let targets = entry.value.intersection(pending)
+            if live.contains(entry.key), !targets.isEmpty { kept[entry.key] = targets }
+        }
+        let opened = items.map { item in
+            var pane = saved(item)
+            pane.mayRead = Set(pane.mayRead).union(pendingReads[item.name] ?? []).sorted()
+            return pane
+        }
+        return opened + waiting
+    }
+
+    public func dismiss() {
+        waiting = []
+        pendingReads.removeAll()
+    }
+
+    public func renamed(_ name: String, to new: String) {
+        pendingReads[new] = pendingReads.removeValue(forKey: name)
+        updateReaders(of: name, replacement: new)
+    }
+
+    public func closed(_ name: String) {
+        pendingReads.removeValue(forKey: name)
+        updateReaders(of: name, replacement: nil)
+    }
+
+    private func updateReaders(of name: String, replacement: String?) {
+        for index in waiting.indices where waiting[index].mayRead.contains(name) {
+            waiting[index].mayRead = waiting[index].mayRead.compactMap { $0 == name ? replacement : $0 }
+        }
+    }
+
+    public func setRead(_ name: String, of target: String, allowed: Bool) -> String? {
+        if bus.info(name) != nil, bus.info(target) == nil, waiting.contains(where: { $0.name == target }) {
+            if allowed { pendingReads[name, default: []].insert(target) }
+            else { pendingReads[name]?.remove(target) }
+            return nil
+        }
+        let trouble = bus.setRead(name, of: target, allowed: allowed)
+        if trouble == nil { pendingReads[name]?.remove(target) }
+        return trouble
+    }
+
+    private func restoreRoles(_ pane: SavedPane) -> [String] {
+        var errors: [String] = []
+        if pane.coordinator, let trouble = bus.setCoordinator(pane.name) { errors.append(trouble) }
+        for target in pane.mayRead {
+            if let trouble = setRead(pane.name, of: target, allowed: true) { errors.append(trouble) }
+        }
+        return errors
+    }
+
+    /// Try every pane before restoring any grants. A failed pane keeps its
+    /// place in the saved list and can be retried after its folder returns.
+    public func reopen(_ open: (SavedPane) -> String?) -> String {
+        preservingList {
+            var errors = waiting.filter(\.isLocalRunner).map { LocalRunner.notReopened($0.name) }
+            waiting.removeAll(where: \.isLocalRunner)
+            var restored: [SavedPane] = []
+            for pane in waiting {
+                if let trouble = open(pane) {
+                    errors.append("\(pane.name): \(trouble)")
+                } else {
+                    restored.append(pane)
+                    if let index = waiting.firstIndex(of: pane) { waiting.remove(at: index) }
+                }
+            }
+            for pane in restored {
+                errors += restoreRoles(pane).map { "\(pane.name): \($0)" }
+            }
+            for name in pendingReads.keys.sorted() {
+                for target in (pendingReads[name] ?? []).sorted() where bus.info(target) != nil {
+                    if let trouble = setRead(name, of: target, allowed: true) { errors.append("\(name): \(trouble)") }
+                }
+            }
+            return errors.joined(separator: " ")
+        }
+    }
+
+    public func canReconnect(_ name: String) -> Bool {
+        guard let info = bus.info(name) else { return false }
+        return info.state == .exited && !info.host.isEmpty && bus.sessionId(name) != nil
+    }
+
+    public func reconnect(_ item: some RestorablePane, replace: (SavedPane) -> String?) -> String? {
+        guard canReconnect(item.name) else { return nil }
+        return preservingList {
+            let pane = saved(item)
+            let readers = bus.all.filter { $0.reads.contains(pane.name) }.map(\.name)
+            if let trouble = replace(pane) {
+                closed(pane.name)
+                return "\(pane.name): \(trouble)"
+            }
+            var errors = restoreRoles(pane)
+            for reader in readers {
+                if let trouble = bus.setRead(reader, of: pane.name, allowed: true) { errors.append(trouble) }
+            }
+            return errors.isEmpty ? nil : errors.joined(separator: " ")
+        }
     }
 }

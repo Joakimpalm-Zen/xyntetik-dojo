@@ -159,7 +159,7 @@ public struct SavedPane: Codable, Equatable, Sendable {
     public let session: String?
     /// The owner's coordinator (D21.2), and the panes this one may read as a worker.
     public let coordinator: Bool
-    public let mayRead: [String]
+    public internal(set) var mayRead: [String]
     public let issue: IssueLink?
 
     public init(kind: HarnessKind, host: String, directory: String, name: String, unrestricted: Bool, unattended: Bool = false, session: String?,
