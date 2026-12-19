@@ -46,10 +46,15 @@ public enum Delivery {
     /// invisible, combining, dropped or zero-width, before the tag or inside it, ends in an indent. The
     /// cost is one space a line did not strictly need, for one like "é[from: x]". The characters stay where
     /// they were: the indent is the protection. A line that begins with a plain space is set in already.
-    /// The limit: a line whose first letter is of a right-to-left script is drawn by the terminal from the
-    /// right, and a tag later in it shows first. A LEFT-TO-RIGHT MARK in front would turn that, but SwiftTerm
-    /// drops the mark before it reaches a cell, so the bus sends none (D103ThirdReviewAppTests).
+    /// If a tag follows right-to-left text, indentation can move to the right of
+    /// the row. A visible Latin word anchors that line even in terminals that drop
+    /// direction marks. Leave ordinary right-to-left text alone.
     static func setIn(_ line: Substring) -> String {
+        if line.utf8.contains(0x5B), line.utf8.contains(where: { $0 >= 128 }),
+           line.range(of: #"[\p{bc=R}\p{bc=AL}]"#, options: .regularExpression) != nil {
+            let ascii = line.unicodeScalars.filter { (0x20...0x7E).contains($0.value) }
+            if String(ascii).contains(tagStart) { return "text: " + line }
+        }
         var start = ""
         for scalar in line.unicodeScalars where scalar.value >= 0x20 && scalar.value <= 0x7E {
             start.unicodeScalars.append(scalar)
