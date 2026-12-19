@@ -74,7 +74,7 @@ final class PlanPart {
     /// The last look is remembered and what the owner changed in the last seconds still goes out.
     func leave() {
         model.rememberLookOnLeaving()
-        model.flushPush(waiting: true)
+        model.notices.flush(waiting: true)
     }
 
     // MARK: - Header bar

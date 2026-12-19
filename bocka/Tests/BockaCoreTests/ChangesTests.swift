@@ -189,6 +189,39 @@ import Testing
         #expect(try Store.load(plan.dir).check().errors.isEmpty)
     }
 
+    @Test func aBatchOnlyTellsTheCoordinatorOfItsOwnPlan() throws {
+        final class Recorder: PushTransport {
+            var sent: [PushMessage] = []
+            func send(_ messages: [PushMessage]) { sent += messages }
+        }
+        let first = try Plan(), next = try Plan()
+        defer { first.remove(); next.remove() }
+        let recorder = Recorder()
+        let batch = ChangeBatch(config: first.config, transport: recorder) { _ in nil }
+        batch.delay = 60
+        batch.machine = { "here" }
+        batch.coordinator = { $0 == first.dir ? "first" : "next" }
+        var agent = try first.writer("worker")
+        try agent.setHold("T4", "later")
+        batch.gather(agent.takeWritten(), plan: first.dir)
+        #expect(batch.pending.isEmpty)
+        var owner = try first.writer(Actor.app)
+        for id in ["T1", "T2"] {
+            try owner.setHold(id, "wait")
+            batch.gather(owner.takeWritten(), plan: first.dir)
+        }
+        #expect(batch.pending.count == 2 && recorder.sent.isEmpty)
+        var other = try next.writer(Actor.app)
+        try other.setHold("T1", "stop")
+        batch.gather(other.takeWritten(), plan: next.dir)
+        #expect(recorder.sent.map(\.pane) == ["first", "first"])
+        #expect(batch.pending.count == 1)
+        batch.flush(waiting: true)
+        batch.flush()
+        #expect(recorder.sent.map(\.pane) == ["first", "first", "next"])
+        #expect(batch.pending.isEmpty)
+    }
+
     @Test func theOwnersChangeGoesToTheHolderOnThisMachineElseTheCoordinator() throws {
         let plan = try Plan()
         defer { plan.remove() }

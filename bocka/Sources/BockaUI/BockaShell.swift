@@ -176,7 +176,7 @@ public enum BockaHost {
     /// still goes out, a few seconds at most.
     public static func leave(_ model: AppModel) {
         model.rememberLookOnLeaving()
-        model.flushPush(waiting: true)
+        model.notices.flush(waiting: true)
     }
 }
 
@@ -241,7 +241,7 @@ public final class BockaDelegate: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         BockaDelegate.model?.rememberLookOnLeaving()
         // What the owner changed in the last few seconds still goes out, a few seconds at most.
-        BockaDelegate.model?.flushPush(waiting: true)
+        BockaDelegate.model?.notices.flush(waiting: true)
     }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
