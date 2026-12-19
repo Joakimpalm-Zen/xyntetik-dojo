@@ -48,7 +48,11 @@ import Testing
         try #require(condition())
     }
 
-    @Test func aSocketChecksItsPeerTracksEOFAndCleansUp() async throws {
+    @Test func aSocketChecksItsPeerTracksEOFAndCleansUp() async {
+        await #expect(processExitsWith: .success) { try await DeshiApprovalTests().aSocketChecksItsPeerTracksEOFAndCleansUpApart() }
+    }
+
+    private func aSocketChecksItsPeerTracksEOFAndCleansUpApart() async throws {
         var expected = getpid() + 1
         var offerID: UUID?
         let listener = try #require(ApprovalSocket(pid: { expected }) { bytes in
@@ -90,13 +94,18 @@ import Testing
         listener.stop()
         #expect(!FileManager.default.fileExists(atPath: folder))
     }
+
     private func local(_ bus: Bus, token: String, unattended: Bool = false) -> [String: String] {
         let plan = Launcher.plan(kind: .deshi, paneName: "worker", host: nil, port: 1, token: token,
                                  runnerModel: nil, loginShell: "/bin/sh", unattended: unattended)
         return bus.launchEnvironment(plan, from: ["DOJO_DECIDE_SOCKET": "/untrusted"], pid: { getpid() })
     }
 
-    @Test func onlyTheDesktopCanAnswerTheMatchingRequest() async throws {
+    @Test func onlyTheDesktopCanAnswerTheMatchingRequest() async {
+        await #expect(processExitsWith: .success) { try await DeshiApprovalTests().onlyTheDesktopCanAnswerTheMatchingRequestApart() }
+    }
+
+    private func onlyTheDesktopCanAnswerTheMatchingRequestApart() async throws {
         let bus = Bus()
         let token = bus.add(name: "worker", kind: .deshi)
         let path = try #require(local(bus, token: token)["DOJO_DECIDE_SOCKET"])
@@ -139,7 +148,11 @@ import Testing
         #expect(bus.info("worker")?.activity?.decision == .once)
     }
 
-    @Test func aTerminalAnswerOrExitWithdrawsTheCard() async throws {
+    @Test func aTerminalAnswerOrExitWithdrawsTheCard() async {
+        await #expect(processExitsWith: .success) { try await DeshiApprovalTests().aTerminalAnswerOrExitWithdrawsTheCardApart() }
+    }
+
+    private func aTerminalAnswerOrExitWithdrawsTheCardApart() async throws {
         for end in ["PermissionResolved", "PostToolUse", "Stop", "exit", "session"] {
             let bus = Bus()
             let token = bus.add(name: "worker", kind: .deshi)
