@@ -72,10 +72,11 @@ impl Menu {
 
     pub fn accept(&self, input: &mut LineBuffer) {
         let replacement = &self.entries[self.selected].0;
-        input.replace_span(self.start, input.cursor, replacement);
-        if !replacement.ends_with('/') && input.cursor == input.chars.len() {
-            input.insert(' ');
+        let mut word = replacement.clone();
+        if !word.ends_with('/') && input.cursor == input.chars.len() {
+            word.push(' ');
         }
+        input.replace_span(self.start, input.cursor, &word);
     }
 
     pub fn rows(&self, limit: usize) -> impl ExactSizeIterator<Item = (bool, &str, &str)> {

@@ -88,6 +88,9 @@ pub enum LiveEscapeAction {
     Home,
     End,
     Delete,
+    PageUp,
+    PageDown,
+    Undo,
     WordLeft,
     WordRight,
     KillLeft,
@@ -117,6 +120,9 @@ pub fn classify_escape_sequence(seq: &[u8]) -> LiveEscapeAction {
         b"\x7f" | b"\x08" => LiveEscapeAction::KillLeft,
         b"d" | b"[3;3~" | b"[3;5~" => LiveEscapeAction::KillRight,
         b"y" => LiveEscapeAction::YankPrevious,
+        b"[5~" | b"[5;5~" => LiveEscapeAction::PageUp,
+        b"[6~" | b"[6;5~" => LiveEscapeAction::PageDown,
+        b"[45;5u" | b"[27;5;45~" => LiveEscapeAction::Undo,
         seq if is_shift_enter_sequence(seq) => LiveEscapeAction::Newline,
         b"[200~" => LiveEscapeAction::PasteStart,
         b"[201~" => LiveEscapeAction::PasteEnd,
@@ -152,7 +158,9 @@ pub struct LineBuffer {
     draft_before_history: String,
     kills: std::collections::VecDeque<Vec<char>>,
     yanked: Option<(usize, usize)>, // ring index and insertion point
-
+    undo: std::collections::VecDeque<(Vec<char>, usize)>,
+    typing_at: Option<usize>,
+    pasting: bool,
 }
 
 impl LineBuffer {
@@ -168,8 +176,42 @@ impl LineBuffer {
         self.chars.is_empty()
     }
 
-    pub fn clear(&mut self) {
+    // A paste is one edit. Bound both the number of edits and the total
+    // retained text, including when a large draft is loaded from an editor.
+    fn checkpoint(&mut self) {
+        self.typing_at = None;
         self.yanked = None;
+        const MAX_CHARS: usize = 64 * 1024;
+        if self.chars.len() > MAX_CHARS {
+            self.undo.clear();
+            return;
+        }
+        let mut size = self.chars.len() + self.undo.iter().map(|(text, _)| text.len()).sum::<usize>();
+        while size > MAX_CHARS || self.undo.len() >= 40 {
+            size -= self.undo.pop_front().unwrap().0.len();
+        }
+        self.undo.push_back((self.chars.clone(), self.cursor));
+    }
+
+    fn undo(&mut self) {
+        if let Some((text, cursor)) = self.undo.pop_back() {
+            self.chars = text;
+            self.cursor = cursor;
+            self.history_idx = None;
+            self.yanked = None;
+            self.typing_at = None;
+        }
+    }
+
+    fn reset_edits(&mut self) {
+        self.yanked = None;
+        self.undo.clear();
+        self.pasting = false;
+        self.typing_at = None;
+    }
+
+    pub fn clear(&mut self) {
+        self.reset_edits();
         self.chars.clear();
         self.cursor = 0;
         self.history_idx = None;
@@ -177,7 +219,7 @@ impl LineBuffer {
     }
 
     pub fn set_text(&mut self, text: &str) {
-        self.yanked = None;
+        self.reset_edits();
         self.chars = text.chars().collect();
         self.cursor = self.chars.len();
         self.history_idx = None;
@@ -198,7 +240,12 @@ impl LineBuffer {
     }
 
     pub fn insert(&mut self, ch: char) {
-        self.yanked = None;
+        if !self.pasting {
+            if self.typing_at != Some(self.cursor) || ch.is_whitespace() {
+                self.checkpoint();
+            }
+            self.typing_at = Some(self.cursor + 1);
+        }
         self.history_idx = None;
         self.chars.insert(self.cursor, ch);
         self.cursor += 1;
@@ -207,6 +254,7 @@ impl LineBuffer {
     pub fn backspace(&mut self) {
         self.yanked = None;
         if self.cursor > 0 {
+            self.checkpoint();
             self.history_idx = None;
             self.cursor -= 1;
             self.chars.remove(self.cursor);
@@ -216,12 +264,14 @@ impl LineBuffer {
     pub fn delete(&mut self) {
         self.yanked = None;
         if self.cursor < self.chars.len() {
+            self.checkpoint();
             self.history_idx = None;
             self.chars.remove(self.cursor);
         }
     }
 
     pub fn move_left(&mut self) {
+        self.typing_at = None;
         self.yanked = None;
         if self.cursor > 0 {
             self.cursor -= 1;
@@ -229,6 +279,7 @@ impl LineBuffer {
     }
 
     pub fn move_right(&mut self) {
+        self.typing_at = None;
         self.yanked = None;
         if self.cursor < self.chars.len() {
             self.cursor += 1;
@@ -244,11 +295,13 @@ impl LineBuffer {
     }
 
     pub fn move_home(&mut self) {
+        self.typing_at = None;
         self.yanked = None;
         self.cursor = self.line_start(self.cursor);
     }
 
     pub fn move_end(&mut self) {
+        self.typing_at = None;
         self.yanked = None;
         self.cursor = self.line_end(self.cursor);
     }
@@ -281,10 +334,15 @@ impl LineBuffer {
 
     fn kill(&mut self, edge: usize) {
         if edge == self.cursor { return; }
+        self.checkpoint();
         let start = edge.min(self.cursor);
-        let killed = self.chars.drain(start..edge.max(self.cursor)).collect();
-        self.kills.push_front(killed);
-        self.kills.truncate(20);
+        let removed = self.chars.drain(start..edge.max(self.cursor));
+        if removed.len() <= 64 * 1024 {
+            self.kills.push_front(removed.collect());
+            self.kills.truncate(20);
+        } else {
+            self.kills.clear();
+        }
         self.yanked = None;
         self.history_idx = None;
         self.cursor = start;
@@ -312,6 +370,7 @@ impl LineBuffer {
         } else {
             (0, self.cursor)
         };
+        self.checkpoint();
         let text = &self.kills[index];
         self.chars.splice(start..self.cursor, text.iter().copied());
         self.cursor = start + text.len();
@@ -321,6 +380,7 @@ impl LineBuffer {
 
     fn edit(&mut self, action: LiveEscapeAction) {
         use LiveEscapeAction::*;
+        self.typing_at = None;
         if action != YankPrevious { self.yanked = None; }
         match action {
             Left => self.move_left(),
@@ -332,6 +392,15 @@ impl LineBuffer {
             KillLeft | KillRight => self.kill(self.word_edge(action == KillLeft)),
             YankPrevious => self.yank(true),
             HistoryPrev | HistoryNext => self.vertical(action == HistoryPrev),
+            PageUp | PageDown => {
+                let (rows, cols) = terminal_size();
+                let page = (rows / 3).clamp(1, 10);
+                let layout = Layout::new(self, cols.saturating_sub(4));
+                if let Some(pos) = layout.offset(self, action == PageUp, page) {
+                    self.cursor = pos;
+                }
+            }
+            Undo => self.undo(),
             Newline => self.insert('\n'),
             _ => {}
         }
@@ -350,6 +419,7 @@ impl LineBuffer {
             Some(0) => 0,
             Some(i) => i - 1,
         };
+        self.reset_edits();
         self.history_idx = Some(next);
         self.chars = self.history[next].chars().collect();
         self.cursor = self.chars.len();
@@ -360,9 +430,11 @@ impl LineBuffer {
         let Some(idx) = self.history_idx else {
             return;
         };
+        self.reset_edits();
         if idx + 1 < self.history.len() {
             let next = idx + 1;
-            self.history_idx = Some(next);
+            self.reset_edits();
+        self.history_idx = Some(next);
             self.chars = self.history[next].chars().collect();
         } else {
             self.history_idx = None;
@@ -428,7 +500,7 @@ impl LineBuffer {
     }
 
     fn replace_span(&mut self, start: usize, end: usize, replacement: &str) {
-        self.yanked = None;
+        self.checkpoint();
         let rep_chars: Vec<char> = replacement.chars().collect();
         let new_cursor = start + rep_chars.len();
         self.chars.splice(start..end, rep_chars);
@@ -1055,7 +1127,6 @@ impl PinnedComposer {
         }
         let _guard = RawModeGuard(orig);
 
-        let mut in_paste = false;
         let mut utf8_buf: Vec<u8> = Vec::with_capacity(4);
 
         let result = loop {
@@ -1084,11 +1155,11 @@ impl PinnedComposer {
             }
 
             // Inside bracketed paste, accumulate characters until `\x1b[201~`.
-            if in_paste {
+            if self.buffer.pasting {
                 if b == 0x1b {
                     let seq = read_escape_tail();
                     if seq == b"[201~" {
-                        in_paste = false;
+                        self.buffer.pasting = false;
                         self.paint_input(continuation);
                     }
                     continue;
@@ -1108,6 +1179,7 @@ impl PinnedComposer {
                     self.menu.accept(&mut self.buffer);
                 }
                 b'\n' => self.buffer.insert('\n'),
+                0x1f => self.buffer.undo(),
                 0x19 if self.keybindings.resolve_ctrl_byte(b).is_none() => self.buffer.yank(false),
                 b'\r' => {
                     let line = self.buffer.text();
@@ -1169,7 +1241,10 @@ impl PinnedComposer {
                     match classify_escape_sequence(&seq) {
                         LiveEscapeAction::AltUp => break ComposerEvent::RecallQueued,
                         LiveEscapeAction::PasteStart | LiveEscapeAction::Stop => {
-                            in_paste = seq == b"[200~";
+                            if seq == b"[200~" {
+                                self.buffer.checkpoint();
+                                self.buffer.pasting = true;
+                            }
                             self.menu = Menu::default();
                             refresh_menu = false;
                         }
@@ -1407,7 +1482,6 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
     FPaint: FnMut(&LineBuffer),
 {
     use std::os::fd::AsRawFd;
-    let mut in_paste = false;
     let mut utf8_buf: Vec<u8> = Vec::with_capacity(4);
     let wake_raw = wake_read_fd.as_ref().map(|fd| fd.as_raw_fd());
 
@@ -1471,11 +1545,11 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
             break;
         };
 
-        if in_paste {
+        if lb.pasting {
             if b == 0x1b {
                 let seq = read_escape_tail_fd(input_fd);
                 if seq == b"[201~" {
-                    in_paste = false;
+                    lb.pasting = false;
                     on_paint(&lb);
                 }
                 continue;
@@ -1491,6 +1565,10 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
         match b {
             b'\n' => {
                 lb.insert('\n');
+                on_paint(&lb);
+            }
+            0x1f => {
+                lb.undo();
                 on_paint(&lb);
             }
             0x19 if keybindings.resolve_ctrl_byte(b).is_none() => {
@@ -1555,8 +1633,11 @@ fn run_live_reader_loop<FPause, FResume, FPaint>(
                     LiveEscapeAction::AltUp => {
                         let _ = tx.send(LiveInputEvent::RecallQueued);
                     }
-                    LiveEscapeAction::PasteStart => in_paste = true,
-                    LiveEscapeAction::PasteEnd => in_paste = false,
+                    LiveEscapeAction::PasteStart => {
+                        lb.checkpoint();
+                        lb.pasting = true;
+                    }
+                    LiveEscapeAction::PasteEnd => lb.pasting = false,
                     action => {
                         lb.edit(action);
                         on_paint(&lb);
@@ -1688,6 +1769,22 @@ mod tests {
         assert_eq!(lb.text(), "second cmd");
         lb.history_next();
         assert_eq!(lb.text(), "ello l");
+    }
+
+    #[test]
+    fn undo_is_bounded_and_never_crosses_prompts() {
+        let mut input = LineBuffer::new();
+        for ch in "one two".chars() { input.insert(ch); }
+        input.undo();
+        assert_eq!(input.text(), "one");
+        input.kill_prev_word();
+        input.edit(classify_escape_sequence(b"[45;5u"));
+        assert_eq!(input.text(), "one");
+        for _ in 0..50 { input.insert(' '); }
+        assert_eq!(input.undo.len(), 40);
+        input.clear();
+        input.undo();
+        assert!(input.is_empty());
     }
 
     #[test]

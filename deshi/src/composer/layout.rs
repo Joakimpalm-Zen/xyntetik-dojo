@@ -47,11 +47,18 @@ impl Layout {
     }
 
     pub fn adjacent(&self, input: &LineBuffer, up: bool) -> Option<usize> {
+        self.offset(input, up, 1)
+    }
+
+    pub fn offset(&self, input: &LineBuffer, up: bool, rows: usize) -> Option<usize> {
         let target = if up {
-            self.cursor.checked_sub(1)?
+            self.cursor.saturating_sub(rows)
         } else {
-            self.cursor + 1
+            (self.cursor + rows).min(self.starts.len() - 1)
         };
+        if target == self.cursor {
+            return None;
+        }
         let start = *self.starts.get(target)?;
         let end = self
             .starts
@@ -112,6 +119,8 @@ mod tests {
         let layout = Layout::new(&buffer, 4);
         let visible = layout.window(&buffer, 3);
         assert!(visible.clipped);
+        assert_eq!(layout.offset(&buffer, true, 10), Some(1));
+        assert_eq!(layout.offset(&buffer, false, 10), None);
         assert_eq!(visible.lines, ["界", "", "ab\u{301}"]);
         assert_eq!((visible.row, visible.column), (2, 2));
         buffer.cursor = 3;
