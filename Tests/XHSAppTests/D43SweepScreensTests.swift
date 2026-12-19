@@ -104,36 +104,24 @@ import XHSCore
                                             alternate: beforePasteScreen.screen.alternate, columns: beforePasteScreen.columns)
             let afterScreen = Self.liveScreen(id: entry.id, cols: entry.cols, rows: entry.rows, offset: entry.afterOffset)
             if let beforeIdle {
-                let check = {
-                    #expect(
-                        Composer.shown(kind: kind, lines: afterScreen.screen.lines, cursorLine: nil, afterPaste: true, pasted: pasted, before: beforeIdle,
-                                       alternate: afterScreen.screen.alternate, columns: afterScreen.columns) != true,
-                        "\(entry.id): composer holds owner draft, Enter must NOT go out (vs idle).\nDraft screen:\n\(Self.footPreview(beforePasteScreen.screen.lines))\nAfter screen:\n\(Self.footPreview(afterScreen.screen.lines))"
-                    )
-                }
+                // A late echo can be indistinguishable from an idle paste. In that case
+                // the bus must see the hidden head and use its record of owner input.
+                // staleDraftEchoHoldsThroughRealBus checks the resulting hold and release.
+                let after = Composer.holding(kind: kind, lines: afterScreen.screen.lines, cursorLine: nil,
+                                             pasted: pasted, before: beforeIdle, alternate: afterScreen.screen.alternate,
+                                             columns: afterScreen.columns)
                 if entry.id == "claude-105x14-short-draft-s300" || entry.id == "claude-105x14-short-draft-w550" {
-                    withKnownIssue("\(entry.id): 5-char draft fits inside row 0's wrap slack giving identical ↑ count and tail rows as an idle paste (Bus Enter rule still blocks Enter)") {
-                        check()
-                    }
+                    #expect(after?.headHidden == true)
                 } else {
-                    check()
+                    #expect(Composer.shown(kind: kind, lines: afterScreen.screen.lines, cursorLine: nil, afterPaste: true,
+                                           pasted: pasted, before: beforeIdle, alternate: afterScreen.screen.alternate,
+                                           columns: afterScreen.columns) != true)
                 }
             }
             if let beforeDraft {
-                let check = {
-                    #expect(
-                        Composer.shown(kind: kind, lines: afterScreen.screen.lines, cursorLine: nil, afterPaste: true, pasted: pasted, before: beforeDraft,
-                                       alternate: afterScreen.screen.alternate, columns: afterScreen.columns) != true,
-                        "\(entry.id): composer holds owner draft, Enter must NOT go out (vs draft).\nDraft screen:\n\(Self.footPreview(beforePasteScreen.screen.lines))\nAfter screen:\n\(Self.footPreview(afterScreen.screen.lines))"
-                    )
-                }
-                if entry.id == "claude-105x14-short-draft-s300" || entry.id == "claude-105x14-short-draft-w550" {
-                    withKnownIssue("\(entry.id): same wrap-slack identity when called directly with beforeDraft") {
-                        check()
-                    }
-                } else {
-                    check()
-                }
+                #expect(Composer.shown(kind: kind, lines: afterScreen.screen.lines, cursorLine: nil, afterPaste: true,
+                                       pasted: pasted, before: beforeDraft, alternate: afterScreen.screen.alternate,
+                                       columns: afterScreen.columns) != true)
             }
         }
     }

@@ -386,6 +386,11 @@ public enum Composer {
                 return nil
             }
         }
+        // A short draft can fit entirely above the visible tail without changing
+        // its wrap count. Only an empty row or Claude's own idle hint can clear it.
+        if kind == .claude, headHidden, let text = before?.composer, !rule.empty(text),
+           !rowsOfAComposerTheTextLeft(for: kind).contains(text),
+           !(text.hasPrefix("Try \"") && text.hasSuffix("\"")) { return nil }
         block = max(block, at + 1)
         if let cursorLine, !(at..<block).contains(cursorLine - dropped) { return nil }
         let under = foot[min(end, foot.count)...].filter { !$0.text.isEmpty }
