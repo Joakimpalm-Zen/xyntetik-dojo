@@ -916,14 +916,14 @@ def card(dojo, env, display, folder, hands, port):
         if (ram["lines"][0], vram["lines"][0]) != ("Runner 2.00 GiB · other 22.00 GiB · available 40.00 GiB of 64.00 GiB",
                                                    "Runner 20.00 GiB · other 6.00 GiB · available 22.00 GiB of 48.00 GiB"):
             failed("the memory with Primary running: %s" % now["runnerCard"]["bars"])
-        if calls(helper) != [ASKED] or set(sup.ops()) != {"watch"}:
-            failed("opening the tab asked more than the look and a watch: calls %s, requests %s" % (calls(helper), sup.ops()))
-        if any(ops != ["watch"] for ops in sup.connections().values()):
-            failed("the watch connection asked something besides its watch: %s" % sup.connections())
-        if [a["id"] for a in now["runnerCard"]["actions"]] != ["list"] or now["runnerAdvancedOpen"]:
-            failed("before a press the card offers only List models, with the advanced controls closed: %s" % now["runnerCard"])
+        now = wait_for(ours, lambda s: len(s["runnerCard"]["models"]) == 3,
+                       "a running supervisor did not supply the local catalogue on open", seconds=4)
+        if calls(helper) != [ASKED] or sorted(sup.connections().values()) != [["status", "model.choices"], ["watch"]]:
+            failed("opening the tab must read only, without desktop registration: %s %s" % (calls(helper), sup.connections()))
+        if now["runnerCard"]["model"] != "/m/coder.gguf" or now["runnerAdvancedOpen"]:
+            failed("opening the tab did not select Primary with Advanced closed")
         picture("open-running")
-        print("%s: opening the tab looked once and watched the running supervisor's readings, nothing else" % NAME)
+        print("%s: opening the tab read the catalogue and watched readings without starting anything" % NAME)
 
         # Paused: Primary's server holds nothing, and says so; running again, its share is back.
         sup.push("telemetry", primary_server(True))
@@ -944,7 +944,7 @@ def card(dojo, env, display, folder, hands, port):
         wait_for(ours, lambda s: len(calls(helper)) == 2 and sum(1 for ops in sup.connections().values() if ops == ["watch"]) >= 2,
                  "Refresh did not look and watch again")
         time.sleep(0.5)
-        if calls(helper) != [ASKED, ASKED] or set(sup.ops()) != {"watch"}:
+        if calls(helper) != [ASKED, ASKED] or set(sup.ops()) != {"watch", "status", "model.choices"}:
             failed("Refresh asked more than a look and a watch: calls %s, requests %s" % (calls(helper), sup.ops()))
         print("%s: Refresh looked and watched again, and asked nothing else" % NAME)
 

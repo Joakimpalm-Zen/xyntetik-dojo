@@ -927,23 +927,28 @@ public final class RunnerRoles {
         RunnerConnection(path: socket).watch(RunnerMonitor.self)
     }
 
-    /// The card's List models, one explicit press: connects to the local controller (starting it when none runs, as
-    /// Manage does), then reads its status and the models this computer can run without a download.
-    func listLocal() async -> Checked<RunnerLocal.Listed> {
-        guard let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
-            return .failure("The local controller is unavailable.")
-        }
+    /// On opening the tab we know the running supervisor's socket. Only the explicit
+    /// List models button may create a controller when there is none.
+    func listLocal(runningSocket: String? = nil) async -> Checked<RunnerLocal.Listed> {
         do {
-            let client = try await channel(using: helper)
-            let status = try await client.ask("status", [:])
-            let probe = client.separate()
-            defer { probe.quit() }
-            guard let raw = try await probe.ask("model.choices", [:]).raw else { throw Failure.invalid }
+            let client: RunnerConnection
+            if let runningSocket {
+                client = RunnerConnection(path: runningSocket)
+            } else {
+                guard let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
+                    return .failure("The local controller is unavailable.")
+                }
+                client = try await channel(using: helper).separate()
+            }
+            let (status, raw) = try await client.catalogue()
             return .success(.init(choices: raw, primary: Self.primary(status)))
         } catch Failure.refused(let why) {
+            if why.contains("no operation") && why.contains("model.choices") {
+                return .failure("An older controller is still running. Once its servers are idle, run dojo runner shutdown in a terminal, then choose List models.")
+            }
             return .failure(RunnerControl.shown(why))
         } catch {
-            return .failure("Cannot list the models: the local controller did not answer as expected.")
+            return .failure("Cannot list models. Refresh the controller status and try again.")
         }
     }
 
@@ -953,10 +958,12 @@ public final class RunnerRoles {
         return Self.primary(status)
     }
 
-    /// What a start of one choice would take now: `fit.preview` on a connection of its own, which is closed when the
-    /// question is given up, and that ends Runner's fit. Only on the connection List models made.
+    /// Only a deliberate choice or fit check needs a desktop connection.
     func previewLocal(_ question: [String: Any]) async -> Checked<Data> {
-        guard let connection else { return .failure("The connection to the local controller ended. List models again.") }
+        guard let program, case .success(let helper) = RunnerControl.helper(beside: program),
+              let connection = try? await channel(using: helper) else {
+            return .failure("The connection to the local controller ended. List models again.")
+        }
         let probe = connection.separate()
         defer { probe.quit() }
         let cancelled = DispatchSemaphore(value: 0)
@@ -1484,6 +1491,21 @@ private final class RunnerConnection: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             try await ask("fit.check", [:], payload: payload, cancelled: cancelled)
         } onCancel: { cancelled.signal() }
+    }
+
+    /// A one-shot reader never registers a desktop or sends desktop.quit.
+    func catalogue() async throws -> (Reply.Result, Data) {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                defer { self.end() }
+                do {
+                    try self.open()
+                    let status = try self.call("status", [:])
+                    guard let raw = try self.call("model.choices", [:]).raw else { throw Failure.invalid }
+                    continuation.resume(returning: (status, raw))
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
     }
 
     func ask(_ name: String, _ params: [String: String], revision: UInt64? = nil, payload: Data? = nil,
