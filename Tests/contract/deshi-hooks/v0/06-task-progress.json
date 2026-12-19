@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "TaskProgress",
+  "seq": 5,
+  "session_id": "11111111-1111-4111-8111-111111111111",
+  "done": 1,
+  "total": 2,
+  "active": "Run the tests",
+  "tasks": []
+}

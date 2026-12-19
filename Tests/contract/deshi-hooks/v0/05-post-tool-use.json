@@ -1,0 +1,5 @@
+{
+  "hook_event_name": "PostToolUse",
+  "seq": 4,
+  "tool": "write"
+}

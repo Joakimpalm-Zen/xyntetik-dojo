@@ -1,0 +1,10 @@
+{
+  "assignment_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "hook_event_name": "UserPromptSubmit",
+  "permission_mode": "manual",
+  "prompt": "Fix the failing test.",
+  "run_id": "00000000-0000-4000-8000-000000000001",
+  "seq": 2,
+  "session_id": "11111111-1111-4111-8111-111111111111",
+  "v": 1
+}

@@ -1165,6 +1165,18 @@ pub enum Approval {
     Deny,
 }
 
+impl Approval {
+    /// The answer as Dojo's `PermissionResolved` hook names it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AllowOnce => "allow_once",
+            Self::AllowScope => "allow_scope",
+            Self::AllowSession => "allow_session",
+            Self::Deny => "deny",
+        }
+    }
+}
+
 pub fn prompt_permission(
     theme: Theme,
     tool: &str,

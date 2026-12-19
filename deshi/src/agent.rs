@@ -30,7 +30,7 @@ use crate::diff::{
     parse_diff_command, resolve_turn_selector,
 };
 use crate::doctor::{DoctorReport, LiveDoctorContext, format_doctor_report, run_doctor_for_session};
-use crate::dojo::DojoBus;
+use crate::dojo::{DojoBus, PermissionAsk, StopKind, ToolUse, WorkspacePaths};
 use crate::events::{HarnessEvent, emit_ndjson};
 use crate::export::{
     ExportFormat, copy_via_osc52, last_assistant_text, write_debug_log, write_session_export_with_outputs,
@@ -416,7 +416,9 @@ impl Agent {
         // key (never logged). An invalid helper configuration falls back to
         // the main model with a safe warning.
         let helper_model = startup_helper_model(&settings, &client, &theme);
-        let dojo = DojoBus::new(cli.dojo_token.clone(), cli.dojo_port);
+        // Dojo names the Bocka assignment it started this pane for in the environment only.
+        let dojo = DojoBus::new(cli.dojo_token.clone(), cli.dojo_port)
+            .with_assignment(std::env::var("DOJO_ASSIGNMENT").ok().as_deref());
         let hooks = HooksConfig::load_with_trust(&cwd, cli.hooks_config.as_deref(), project_trusted);
         for w in &hooks.warnings {
             eprintln!("{} {w}", theme.yellow("warn:"));
@@ -701,7 +703,7 @@ impl Agent {
 
         let tasks = TaskList::from_items(session.tasks.clone());
         let goal = session.goal.clone();
-        dojo.session_start(&model, &session.id);
+        dojo.session_start(&model, &session.id, permission_mode, cli.unattended);
 
         let session_start_context = hooks.run_session_start(&cwd, &session.id, &model).await;
 
@@ -1264,7 +1266,7 @@ impl Agent {
         self.tasks = TaskList::from_items(self.session.tasks.clone());
         self.goal = self.session.goal.clone();
         self.last_tool_outputs.clear();
-        self.dojo.session_start(&self.model, &self.session.id);
+        self.dojo.session_start(&self.model, &self.session.id, self.permission_mode, self.unattended);
         if self.goal.is_some() {
             self.report_goal_progress(false);
         }
@@ -1891,7 +1893,7 @@ Suggest a short session title.")),
                 composer.update_status(self.render_statusline(), true);
                 if let Err(e) = self.run_prompt_with_composer(composer, &expanded_prompt).await {
                     eprintln!("{} {e}", self.theme.red("error:"));
-                    self.dojo.agent_stopped(&self.session.id);
+                    self.dojo.agent_stopped(&self.session.id, StopKind::Error);
                 }
                 composer.update_tasks(self.render_task_panel());
                 composer.update_status(self.render_statusline(), false);
@@ -2060,7 +2062,7 @@ Suggest a short session title.")),
                     composer.update_status(self.render_statusline(), true);
                     if let Err(e) = self.run_prompt_with_composer(&mut composer, trimmed).await {
                         eprintln!("{} {e}", self.theme.red("error:"));
-                        self.dojo.agent_stopped(&self.session.id);
+                        self.dojo.agent_stopped(&self.session.id, StopKind::Error);
                     }
                     composer.update_tasks(self.render_task_panel());
                     composer.update_status(self.render_statusline(), false);
@@ -2657,7 +2659,7 @@ Suggest a short session title.")),
         } else {
             serde_json::json!({})
         };
-        self.dojo.report_sync("Stop", payload).await;
+        self.dojo.report_sync("Stop", self.dojo.stop_fields(payload, StopKind::Exit)).await;
     }
 
     pub fn print_session_summary(&self) {
@@ -2781,7 +2783,7 @@ Suggest a short session title.")),
                 });
             }
             self.last_turn_cancelled = true;
-            self.dojo.agent_stopped(&self.session.id);
+            self.dojo.agent_stopped(&self.session.id, StopKind::Blocked);
             return Ok(());
         }
 
@@ -2832,7 +2834,7 @@ Suggest a short session title.")),
         let mut user_msg = ChatMessage::input(user_content, origin);
         if expanded { user_msg.instruction = Some(user_input.to_owned()); }
         self.record_input(user_msg);
-        self.dojo.agent_running(&self.session.id, user_input);
+        self.dojo.agent_running(&self.session.id, user_input, self.permission_mode);
 
         let mut last_tool_sig: Option<String> = None;
         let mut repeat_streak: usize = 0;
@@ -3055,7 +3057,7 @@ Suggest a short session title.")),
                                 message: e.to_string(),
                             });
                         }
-                        self.dojo.agent_stopped(&self.session.id);
+                        self.dojo.agent_stopped(&self.session.id, StopKind::Error);
                         return Err(e);
                     }
                     Err(e) => {
@@ -3064,14 +3066,14 @@ Suggest a short session title.")),
                                 message: e.to_string(),
                             });
                         }
-                        self.dojo.agent_stopped(&self.session.id);
+                        self.dojo.agent_stopped(&self.session.id, StopKind::Error);
                         return Err(e);
                     }
                 }
             };
             let Some((completion, ttft_client)) = outcome else {
                 self.last_turn_cancelled = true;
-                self.dojo.agent_stopped(&self.session.id);
+                self.dojo.agent_stopped(&self.session.id, StopKind::Cancelled);
                 return Ok(());
             };
 
@@ -3206,7 +3208,7 @@ Suggest a short session title.")),
                         &completion.content.chars().take(240).collect::<String>(),
                     )
                     .await;
-                self.dojo.agent_stopped(&self.session.id);
+                self.dojo.agent_stopped(&self.session.id, StopKind::TurnEnded);
                 return Ok(());
             }
 
@@ -3575,7 +3577,12 @@ Suggest a short session title.")),
                                 None
                             };
                             let _live_pause = self.pause_live_composer().await;
-                            self.dojo.permission_request(&tc.function.name);
+                            let ask = PermissionAsk {
+                                tool: &tc.function.name,
+                                tool_call_id: &tc.id,
+                                paths: self.hook_paths(&tc.function.name, &parsed_args),
+                            };
+                            let approval = self.dojo.permission_request(&ask);
                             self.hooks
                                 .run_notification(
                                     &self.cwd,
@@ -3591,6 +3598,7 @@ Suggest a short session title.")),
                                 scope_key.as_deref(),
                                 closure_synthesized,
                             );
+                            self.dojo.permission_resolved(&approval, &tc.function.name, choice.as_str());
                             drop(_live_pause);
                             match choice {
                                 Approval::AllowOnce => true,
@@ -3623,7 +3631,7 @@ Suggest a short session title.")),
                                     );
                                     self.session.append_message(&tr);
                                     self.messages.push(tr);
-                                    self.dojo.post_tool_use(&tc.function.name);
+                                    self.report_tool_use(&tc.function.name, &tc.id, ToolStatus::Refused, &parsed_args);
                                     false
                                 }
                             }
@@ -3641,14 +3649,14 @@ Suggest a short session title.")),
                         .run_pre_tool_use(&self.cwd, &tc.function.name, &parsed_args)
                         .await;
                     if pre_hook.allowed && pre_hook.requires_confirmation && !already_prompted
-                        && !self.confirm_imported_hook_call(&tc.function.name, &arg_summary).await
+                        && !self.confirm_imported_hook_call(&tc.function.name, &tc.id, &arg_summary, &parsed_args).await
                     {
                         let reason = "Imported PreToolUse hook requires interactive confirmation.";
                         self.emit_tool_result_status(&tc.id, &tc.function.name, ToolStatus::Refused, reason);
                         let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, ToolStatus::Refused, reason);
                         self.session.append_message(&tr);
                         self.messages.push(tr);
-                        self.dojo.post_tool_use(&tc.function.name);
+                        self.report_tool_use(&tc.function.name, &tc.id, ToolStatus::Refused, &parsed_args);
                         continue;
                     }
                     if !pre_hook.allowed {
@@ -3659,7 +3667,7 @@ Suggest a short session title.")),
                         let tr = ChatMessage::tool_result_with_status(&tc.id, &tc.function.name, ToolStatus::Refused, reason);
                         self.session.append_message(&tr);
                         self.messages.push(tr);
-                        self.dojo.post_tool_use(&tc.function.name);
+                        self.report_tool_use(&tc.function.name, &tc.id, ToolStatus::Refused, &parsed_args);
                         continue;
                     }
                 }
@@ -4254,7 +4262,7 @@ Suggest a short session title.")),
                         self.writes_after_compaction.insert(self.cwd.join(path));
                     }
                 }
-                self.dojo.post_tool_use(&tc.function.name);
+                self.report_tool_use(&tc.function.name, &tc.id, outcome.status, &parsed_args);
 
                 let mut note = String::new();
                 // Multi-turn semantic bash error loop breaker.
@@ -4442,9 +4450,10 @@ Suggest a short session title.")),
     fn stop_incomplete(&mut self, reason: &str, count: usize, limit: usize, message: String) -> Result<()> {
         self.stop_reason = Some(reason.to_owned());
         self.last_turn_cancelled = matches!(reason, "cancelled" | "shutdown");
-        self.dojo.report("Stop", serde_json::json!({
+        let fields = serde_json::json!({
             "session_id": self.session.id, "reason": reason, "count": count, "limit": limit,
-        }));
+        });
+        self.dojo.report("Stop", self.dojo.stop_fields(fields, StopKind::Incomplete));
         if self.output_mode != OutputMode::Text {
             self.emit_harness_event(HarnessEvent::Stopped {
                 reason: reason.into(), count, limit, message: message.clone(),
@@ -5316,14 +5325,21 @@ Suggest a short session title.")),
                             } else {
                                 None
                             };
-                            self.dojo.permission_request(&tc.function.name);
-                            match prompt_permission(
+                            let ask = PermissionAsk {
+                                tool: &tc.function.name,
+                                tool_call_id: &tc.id,
+                                paths: self.hook_paths(&tc.function.name, &parsed),
+                            };
+                            let approval = self.dojo.permission_request(&ask);
+                            let choice = prompt_permission(
                                 self.theme,
                                 &format!("subagent:{} {}", profile.name, tc.function.name),
                                 &summary,
                                 scope.as_deref(),
                                 closure_synthesized,
-                            ) {
+                            );
+                            self.dojo.permission_resolved(&approval, &tc.function.name, choice.as_str());
+                            match choice {
                                 Approval::AllowOnce => true,
                                 Approval::AllowScope => {
                                     if !closure_synthesized {
@@ -5362,7 +5378,7 @@ Suggest a short session title.")),
                         .await;
                     if pre.allowed && pre.requires_confirmation && !already_prompted
                         && !self.confirm_imported_hook_call(
-                            &tc.function.name, &summarize_tool_args(&tc.function.name, &parsed),
+                            &tc.function.name, &tc.id, &summarize_tool_args(&tc.function.name, &parsed), &parsed,
                         ).await
                     {
                         sub_msgs.push(ChatMessage::tool_result(
@@ -6121,7 +6137,7 @@ Suggest a short session title.")),
         if self.output_mode == OutputMode::Text {
             println!("{}", self.theme.yellow("  [cancelled]"));
         }
-        self.dojo.agent_stopped(&self.session.id);
+        self.dojo.agent_stopped(&self.session.id, StopKind::Cancelled);
     }
 
     fn report_goal_progress(&self, verifying_now: bool) {
@@ -9000,7 +9016,7 @@ Suggest a short session title.")),
         self.mini = crate::worker::inkling(&self.model, self.cli_profile.as_deref().or(self.settings.profile.as_deref()));
         self.max_steps = self.cli_max_steps.or(self.settings.max_steps).unwrap_or(if self.mini { 200 } else { 32 }).max(1);
         self.sync_mcp_tools().await;
-        self.dojo.session_start(&self.model, &self.session.id);
+        self.dojo.session_start(&self.model, &self.session.id, self.permission_mode, self.unattended);
         println!(
             "{}",
             self.theme.dim(&format!(
@@ -9425,16 +9441,35 @@ Suggest a short session title.")),
         }
     }
 
-    async fn confirm_imported_hook_call(&self, tool: &str, summary: &str) -> bool {
+    async fn confirm_imported_hook_call(&self, tool: &str, tool_call_id: &str, summary: &str, args: &serde_json::Value) -> bool {
         if self.print_mode || self.output_mode != OutputMode::Text || !stdin_is_tty() {
             return false;
         }
         let _live_pause = self.pause_live_composer().await;
-        self.dojo.permission_request(tool);
+        let ask = PermissionAsk { tool, tool_call_id, paths: self.hook_paths(tool, args) };
+        let approval = self.dojo.permission_request(&ask);
         let detail = summary.escape_debug();
         let prompt = format!("Imported hook requests approval for {tool} {detail}. Type yes to allow once: ");
-        prompt_inline_choice(self.theme, &prompt)
-            .is_some_and(|answer| answer.eq_ignore_ascii_case("yes"))
+        let allowed = prompt_inline_choice(self.theme, &prompt)
+            .is_some_and(|answer| answer.eq_ignore_ascii_case("yes"));
+        let decision = if allowed { Approval::AllowOnce } else { Approval::Deny };
+        self.dojo.permission_resolved(&approval, tool, decision.as_str());
+        allowed
+    }
+
+    /// The files a file tool names, as a hook may name them: relative to the working folder and bounded. Nothing for
+    /// any other tool: a shell command or an MCP call is never read for paths.
+    fn hook_paths(&self, tool: &str, args: &serde_json::Value) -> WorkspacePaths {
+        match (tool, args.get("path").and_then(serde_json::Value::as_str)) {
+            ("edit" | "write", Some(raw)) => WorkspacePaths::of(&self.cwd, &self.extra_dirs, &[raw]),
+            _ => WorkspacePaths::default(),
+        }
+    }
+
+    /// `PostToolUse` for a tool call: how it ended, and the file it changed when a file tool changed one.
+    fn report_tool_use(&self, tool: &str, tool_call_id: &str, status: ToolStatus, args: &serde_json::Value) {
+        let paths = if status == ToolStatus::Changed { self.hook_paths(tool, args) } else { WorkspacePaths::default() };
+        self.dojo.post_tool_use(tool, &ToolUse { tool_call_id, status, paths });
     }
 
     async fn import_config(&mut self, source: &str) -> Result<()> {
