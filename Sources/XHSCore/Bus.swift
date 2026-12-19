@@ -1276,9 +1276,15 @@ public final class Bus {
             activity.observe(hookName, event, tokens: secretTokens)
             pane.activity = activity
         }
-        // A report of a decision cannot resume a pane or answer a prompt.
+        // The terminal already took the answer. Only a matching decision clears
+        // this request. Delivery still waits for a visible composer.
         if hookName == "PermissionResolved" {
-            if deshiV1, let incomingSeq { pane.progressSeq = incomingSeq }
+            guard deshiV1, let incomingSeq else { return }
+            pane.progressSeq = incomingSeq
+            if pane.state == .prompt, previousActivity?.pending != nil,
+               pane.activity?.pending == nil, pane.activity?.decision != nil {
+                setState(pane.name, .running)
+            }
             return
         }
         if hookName == "TaskProgress" {

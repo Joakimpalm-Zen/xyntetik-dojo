@@ -42,7 +42,7 @@ import Testing
                 #expect(pane.state == .prompt)
                 if current { #expect(pane.activity?.pending?.paths == ["src/main.rs"]) }
             case "PermissionResolved":
-                #expect(pane.state == .prompt)
+                #expect(pane.state == .running)
                 #expect(pane.activity?.pending == nil)
                 #expect(pane.activity?.decision == .once)
             case "PostToolUse":

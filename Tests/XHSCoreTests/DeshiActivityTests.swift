@@ -43,15 +43,37 @@ import Testing
         try w.send("PermissionResolved", 4, answer.merging(["approval_id": UUID().uuidString.lowercased()]) { _, b in b })
         try w.send("PermissionResolved", 5, answer.merging(["by": "peer"]) { _, b in b })
         #expect(w.activity?.pending != nil)
+        #expect(w.bus.info("worker")?.state == .prompt)
         try w.send("PermissionResolved", 6, answer)
         #expect(w.activity?.pending == nil)
         #expect(w.activity?.decision == .deny)
         #expect(io.written.isEmpty)
-        #expect(w.bus.info("worker")?.state == .prompt)
+        #expect(w.bus.info("worker")?.state == .running)
         try w.send("Stop", 7, ["stop_kind": "turn_ended"])
         #expect(w.activity?.stop == .turnEnded)
         #expect(w.activity?.notice == nil)
         #expect(w.bus.info("worker")?.state == .idle)
+    }
+
+    @Test func resolvingARequestStillWaitsForTheComposer() throws {
+        let w = Worker()
+        let io = MockIO(kind: .deshi)
+        w.bus.submitDelay = 0
+        w.bus.attach(io, to: "worker")
+        let peer = w.bus.add(name: "peer", kind: .claude)
+        try w.send("UserPromptSubmit", 1)
+        try w.send("PermissionRequest", 2, ["tool": "bash", "approval_id": w.approval])
+        let request = body(["pane": "worker", "text": "next"])
+        #expect(w.bus.handle(path: "/send", token: peer, body: request).status == 200)
+        #expect(io.written.isEmpty)
+        io.screen = "Allow bash?"
+        try w.send("PermissionResolved", 3, ["tool": "bash", "approval_id": w.approval,
+                                              "decision": "allow_once", "by": "terminal"])
+        #expect(w.bus.info("worker")?.state == .running)
+        #expect(io.written.isEmpty)
+        io.screen = "──────────────────\n❯ \n──────────────────\nDeshi · local · ctx 1k/8k"
+        w.bus.tick()
+        #expect(io.typed.contains("[from: peer] next"))
     }
 
     @Test func staleEventsAndForeignAssignmentsDoNotReplaceTheCurrentRun() throws {
