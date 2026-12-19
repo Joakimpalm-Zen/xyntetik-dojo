@@ -121,11 +121,20 @@ final class TerminalPane: TerminalView, PaneIO {
                          characters: "\u{16}", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9)
     }
 
-    /// Paper, Novel's ink and Novel's sixteen colours for the terminal.
+    private var palette = Theme.TerminalPalette(dark: false)
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        // The superclass may receive this callback before the terminal is ready.
+        if process != nil { applyTheme() }
+    }
+
     private func applyTheme() {
-        nativeBackgroundColor = Theme.terminalPaper
-        nativeForegroundColor = Theme.terminalInk
-        installColors(Theme.ansi.map { rgb in
+        palette = Theme.TerminalPalette(dark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        nativeBackgroundColor = palette.ground(dimmed: dimmed)
+        onGround?(nativeBackgroundColor)
+        nativeForegroundColor = palette.ink
+        installColors(palette.ansi.map { rgb in
             SwiftTerm.Color(red: UInt16((rgb >> 16) & 0xFF) * 257, green: UInt16((rgb >> 8) & 0xFF) * 257, blue: UInt16(rgb & 0xFF) * 257)
         })
         minimumContrastRatio = Theme.minimumContrast
@@ -139,7 +148,7 @@ final class TerminalPane: TerminalView, PaneIO {
     var dimmed = false {
         didSet {
             guard dimmed != oldValue else { return }
-            nativeBackgroundColor = dimmed ? Theme.terminalPaperDimmed : Theme.terminalPaper
+            nativeBackgroundColor = palette.ground(dimmed: dimmed)
             onGround?(nativeBackgroundColor)
             paintBand()
         }
@@ -155,7 +164,7 @@ final class TerminalPane: TerminalView, PaneIO {
     private func paintBand() {
         bandWaiting = !parser.isAtRest
         guard !bandWaiting else { return }
-        let shade = dimmed ? Theme.shadeDimmed : Theme.shade
+        let shade = palette.band(dimmed: dimmed)
         feed(byteArray: Repaint.band(red: shade.red, green: shade.green, blue: shade.blue)[...])
         lastBandPaint = clock()
         bandPaints += 1
@@ -279,11 +288,9 @@ final class TerminalPane: TerminalView, PaneIO {
         if bandWaiting || Repaint.touchesPalette(seen) || (due && parser.isAtRest) { paintBand() }
     }
 
-    /// `Theme.brand` as a terminal colour code.
-    private static let tagColor = Highlight.foreground(red: 0x0B, green: 0x5E, blue: 0x54)
+    /// The tag uses a palette slot so existing tags also follow an appearance change.
+    private static let tagColor = Array("\u{1B}[36m".utf8)
 
-    /// On the way from the harness to the screen, a white background becomes the paper shade and every
-    /// `[from: <name>]` tag is wrapped in the Xyntetik green.
     func show(_ bytes: [UInt8]) {
         flush?.cancel()
         let repainted = Repaint.apply(bytes, carry: &sequenceCarry)

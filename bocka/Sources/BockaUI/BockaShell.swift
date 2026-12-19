@@ -62,19 +62,11 @@ public enum BockaHost {
         }
 
         public var body: some View {
-            // The paper is light whatever the app's look, so everything of the system's own on it has
-            // to be drawn for a light ground too. Bocka's own app sets the whole app light; here only
-            // the plan's part is the plan's to set. The colour scheme alone reaches the controls
-            // SwiftUI draws (a check box, a field) but not what AppKit draws by its own look (the line
-            // between two panes was black on a dark system): so the plan's part is a view of its own
-            // with the light look set on it, and what it opens as a window of its own (a sheet, the
-            // question about an unsaved edit) sets it on that window.
-            LightPart(content: ContentView()
+            HostedPart(content: ContentView()
                 .environmentObject(model)
                 .font(Theme.body)
                 .foregroundStyle(Color(Theme.ink))
-                .tint(Color(Theme.controlTint))
-                .environment(\.colorScheme, .light))
+                .tint(Color(Theme.controlTint)))
         }
     }
 
@@ -180,14 +172,12 @@ public enum BockaHost {
     }
 }
 
-/// The plan's part of another app's window as a view of AppKit's own, with the light look set on it:
-/// everything under it is drawn light, whatever the app's and the system's look.
-struct LightPart<Content: View>: NSViewRepresentable {
+/// Keep the plan's own sizing behaviour while inheriting the host window's appearance.
+struct HostedPart<Content: View>: NSViewRepresentable {
     let content: Content
 
     func makeNSView(context: Context) -> NSHostingView<Content> {
         let view = NSHostingView(rootView: content)
-        view.appearance = NSAppearance(named: .aqua)
         // The part is as large as the app makes it, not as large as its content would like to be.
         view.sizingOptions = []
         return view
@@ -200,30 +190,6 @@ struct LightPart<Content: View>: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSHostingView<Content>, context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by: CGSize(width: 900, height: 600))
     }
-}
-
-/// For what the plan opens as a window of its own in another app (a sheet): that window gets the
-/// light look. Never the app's window the plan is a part of.
-struct LightWindow: NSViewRepresentable {
-    let model: AppModel
-
-    final class Marker: NSView {
-        weak var model: AppModel?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window, let model, model.isHosted, let apps = model.planWindow, window !== apps else { return }
-            window.appearance = NSAppearance(named: .aqua)
-        }
-    }
-
-    func makeNSView(context: Context) -> Marker {
-        let view = Marker()
-        view.model = model
-        return view
-    }
-
-    func updateNSView(_ view: Marker, context: Context) {}
 }
 
 public final class BockaDelegate: NSObject, NSApplicationDelegate {

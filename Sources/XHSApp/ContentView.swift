@@ -11,6 +11,23 @@ struct ContentView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
+        HStack(spacing: 0) {
+            NavigationRail()
+            workspace
+        }
+        .background(Color(Theme.bg))
+        .frame(minWidth: 720, minHeight: 440)
+        .toolbar { titleItem }
+        // A smoke draws the picker in the window so AppKit never moves it onto the desktop.
+        .sheet(isPresented: model.smoke ? .constant(false) : $model.picking) {
+            PickerSheet().environmentObject(model)
+        }
+        .overlay {
+            if model.smoke, model.picking { PickerSheet().environmentObject(model).background(Color(Theme.surface)) }
+        }
+    }
+
+    private var workspace: some View {
         VStack(spacing: 0) {
             if !model.problem.isEmpty {
                 Text(model.problem)
@@ -29,10 +46,20 @@ struct ContentView: View {
                 }
                 .padding(8)
             }
-            // Agents fill the grid. An SSH Runner pane occupies the strip below.
             let agents = model.agents
-            // With a plan or the Runner tab there are always two tabs to choose between; without, none until a pane opens.
-            if !agents.isEmpty || model.plan != nil || model.runnerTab != nil { TabStrip(agents: agents) }
+            HStack(spacing: 10) {
+                Text(model.shown == .runner ? "Runner" : model.shown == .bocka ? "Bocka" : "Panes")
+                    .font(.title2.bold()).foregroundStyle(Color(Theme.ink))
+                TabStrip(agents: agents)
+                if model.shown == .bocka {
+                    Button("Start Deshi") { model.startWorker() }
+                        .help("Choose a checkout for the selected item")
+                }
+                Button { model.picking = true } label: { Label("New pane", systemImage: "plus") }
+                    .buttonStyle(.primary)
+                    .keyboardShortcut("t", modifiers: .command)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
             UsageStrip(agents: agents)
             if model.shown == .bocka, let plan = model.plan {
                 // The plan's own view, from Bocka's package: its bar, its lists and the open item. While
@@ -47,7 +74,7 @@ struct ContentView: View {
                     Text("Dojo")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(Color(Theme.muted))
-                    Text("Press + to add Claude, Codex, pi or Antigravity, here or on another machine.")
+                    Text("Choose New pane to open a terminal here or on another machine.")
                         .font(.callout)
                         .foregroundStyle(Color(Theme.muted))
                         .padding(.top, 10)
@@ -67,30 +94,6 @@ struct ContentView: View {
             if let status = model.runnerStatusLine {
                 RunnerStatusBar(line: status, busy: model.runnerStatusBusy)
             }
-        }
-        .background(Paper())
-        .frame(minWidth: 640, minHeight: 400)
-        .toolbar {
-            if #available(macOS 26.0, *) {
-                titleItem.sharedBackgroundVisibility(.hidden)
-                // Without it the toolbar sets the plus right after the centred title.
-                ToolbarSpacer(.flexible)
-            } else {
-                titleItem
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button { model.picking = true } label: { Image(systemName: "plus") }
-                    .foregroundStyle(Color(Theme.tealInk))
-                    .help("Add a terminal")
-                    .keyboardShortcut("t", modifiers: .command)
-            }
-        }
-        // AppKit pulls a window onto a screen to show a sheet, so a smoke draws the picker in the window.
-        .sheet(isPresented: model.smoke ? .constant(false) : $model.picking) {
-            PickerSheet().environmentObject(model)
-        }
-        .overlay {
-            if model.smoke, model.picking { PickerSheet().environmentObject(model).background(Color(Theme.surface)) }
         }
     }
 
@@ -150,7 +153,7 @@ struct RunnerStrip: View {
             .font(.callout)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(Paper(tone: Theme.surface, density: 0.6))
+            .background(Color(Theme.surface))
             .contentShape(Rectangle())
             .onTapGesture { model.runnerLogOpen.toggle() }
         }
@@ -288,7 +291,7 @@ struct RunnerStatusBar: View {
             .font(.caption)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(Paper(tone: Theme.surface, density: 0.6))
+            .background(Color(Theme.surface))
         }
     }
 }
@@ -444,8 +447,70 @@ private final class ViewValue<Value>: ObservableObject {
     init(_ initial: Value) { value = initial }
 }
 
-/// The tabs above the panes: the plan's when there is one, the Runner's where a control program is beside the
-/// app, All (the grid, with the pane count) and one per pane with its state dot and name.
+/// Switching the workspace never replaces a pane's terminal or its process.
+private struct NavigationRail: View {
+    @EnvironmentObject private var model: AppModel
+
+    private func destination<Icon: View>(_ title: String, _ tab: Shown<ObjectIdentifier>, selected: Bool,
+                                         @ViewBuilder icon: () -> Icon) -> some View {
+        Button { model.show(tab) } label: {
+            VStack(spacing: 5) {
+                icon().frame(width: 23, height: 23)
+                Text(title).font(.callout).fontWeight(selected ? .semibold : .regular)
+                if tab == .runner, let badge = model.runnerBadge {
+                    Text(verbatim: badge.label).font(.caption2.bold())
+                        .foregroundStyle(Color(RunnerStatusBar.toneColor(badge.tone)))
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .foregroundStyle(Color(selected ? Theme.tealInk : Theme.muted))
+            .frame(width: 72).padding(.vertical, 10)
+            .background(Color(Theme.teal).opacity(selected ? 0.15 : 0), in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    var body: some View {
+        VStack(spacing: 7) {
+            EnsoMark().frame(width: 36, height: 36).padding(.vertical, 14)
+            destination("Panes", .all, selected: model.shown == .all || model.shown.pane != nil) {
+                Image(systemName: "square.grid.2x2.fill").font(.title2)
+            }
+            if model.runnerTab != nil {
+                destination("Runner", .runner, selected: model.shown == .runner) { RunnerMark() }
+                    .help(model.runnerBadge?.detail ?? "Local Runner status and controls")
+            }
+            if model.plan != nil {
+                destination("Bocka", .bocka, selected: model.shown == .bocka) { BockaHost.Mark() }
+                    .help("The plan (Cmd-B)")
+            }
+            Spacer(minLength: 0)
+            Menu {
+                Picker("Theme", selection: Binding(get: { model.appearance }, set: { model.selectAppearance($0) })) {
+                    ForEach(DojoAppearance.allCases, id: \.self) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "circle.lefthalf.filled").font(.title2)
+                    Text("Theme").font(.callout)
+                }
+                .foregroundStyle(Color(Theme.muted))
+                .frame(width: 72, height: 58)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .help(model.appearance.title)
+        }
+        .padding(7).frame(width: 86)
+        .background(Color(Theme.surface))
+        .overlay(alignment: .trailing) { Color(Theme.line).frame(width: 1) }
+    }
+}
+
 struct TabStrip: View {
     @EnvironmentObject private var model: AppModel
     let agents: [AppModel.Item]
@@ -453,34 +518,8 @@ struct TabStrip: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 5) {
-                // The plan's tab, first in the strip.
-                if model.plan != nil {
-                    TabButton(selected: model.shown == .bocka, action: { model.show(.bocka) }) {
-                        BockaHost.Mark().frame(width: 12, height: 12)
-                        Text("Bocka").bold()
-                    }
-                    .help("The plan (Cmd-B)")
-                    if model.shown == .bocka {
-                        Button("Start Deshi") { model.startWorker() }
-                            .help("Choose a checkout for the selected item")
-                    }
-                }
-                // The Runner tab, between the plan's and All, where a control program is beside the app.
-                if model.runnerTab != nil {
-                    TabButton(selected: model.shown == .runner, action: { model.show(.runner) }) {
-                        RunnerMark().frame(width: 12, height: 12)
-                        Text("Runner").bold()
-                        if let badge = model.runnerBadge {
-                            let ink = Color(RunnerStatusBar.toneColor(badge.tone))
-                            Text(verbatim: badge.label).font(.caption).bold()
-                                .foregroundStyle(ink).padding(.horizontal, 6)
-                                .background(ink.opacity(0.14), in: Capsule())
-                        }
-                    }
-                    .help(model.runnerBadge?.detail ?? "Local Runner status and controls")
-                }
                 TabButton(selected: model.shown == .all, action: { model.show(.all) }) {
-                    EnsoMark().frame(width: 12, height: 12)
+                    Image(systemName: "square.grid.2x2.fill")
                     Text("All").bold()
                     Text("\(agents.count)").foregroundStyle(Color(Theme.muted))
                     if model.waiting > 0 {
@@ -507,8 +546,7 @@ struct TabStrip: View {
             .padding(.vertical, 6)
         }
         .font(.callout)
-        .background(Paper(tone: Theme.bg, density: 0.6))
-        .overlay(alignment: .bottom) { Rectangle().fill(Color(Theme.rule)).frame(height: Theme.ruleWidth) }
+        .background(Color(Theme.line), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -557,7 +595,7 @@ struct UsageStrip: View {
                 .padding(.horizontal, 14).padding(.vertical, 5)
             }
             .font(.caption)
-            .background(Paper(tone: Theme.surface, density: 0.6))
+            .background(Color(Theme.surface))
             .overlay(alignment: .bottom) { Rectangle().fill(Color(Theme.line)).frame(height: 1) }
         }
     }
@@ -846,6 +884,13 @@ struct PaneCell: View {
                 }
                 Text(model.finishedUnseen(item) ? "finished" : info?.state.rawValue ?? "").font(.caption).foregroundStyle(Color(PaneCell.tone(info?.state)))
                     .fixedSize()
+                let expanded = model.shown == .pane(item.id)
+                Button { model.show(tab: expanded ? nil : item.id) } label: {
+                    Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(Color(Theme.muted))
+                .help(expanded ? "Show all panes" : "Focus this pane")
                 Button { model.close(item.name) } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless)
                     .foregroundStyle(Color(Theme.muted))
@@ -855,8 +900,8 @@ struct PaneCell: View {
             .lineLimit(1)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            // The pane with the keys looks like the selected tab: the lightest paper, a teal line along its foot.
-            .background(Paper(tone: model.focusedPane == item.id ? Theme.paper : Theme.surface, density: 0.6))
+            // A teal rule marks the pane with the keys.
+            .background(Color(model.focusedPane == item.id ? Theme.paper : Theme.surface))
             .overlay(alignment: .bottom) {
                 let focused = model.focusedPane == item.id
                 Rectangle().fill(Color(focused ? Theme.teal : Theme.line)).frame(height: focused ? Theme.ruleWidth : 1)
@@ -1246,7 +1291,7 @@ struct PickerSheet: View {
         .font(.callout)
         .padding(20)
         .frame(width: 540)
-        .background(Paper(tone: Theme.surface, density: 0.6))
+        .background(Color(Theme.surface))
         .onAppear { form.unrestricted = model.unrestrictedKinds.contains(form.kind) }
         // each agent starts with the tick it was last opened with (D21.1)
         .onChange(of: form.kind) { _, kind in form.unattended = false; form.unrestricted = model.unrestrictedKinds.contains(kind) }

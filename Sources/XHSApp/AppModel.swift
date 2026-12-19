@@ -132,6 +132,26 @@ final class AppModel: NSObject, ObservableObject {
     let bus = Bus()
     let port: Int
     let smoke: Bool
+    @Published private(set) var appearance: DojoAppearance = .system
+
+    func selectAppearance(_ choice: DojoAppearance) {
+        do {
+            try choice.save(to: state)
+            appearance = choice
+            applyAppearance()
+        } catch {
+            problem = "Could not save the theme. " + error.localizedDescription
+        }
+    }
+
+    func applyAppearance() {
+        switch appearance {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
     let state: StatePaths
     private let policy: ServicePolicy
     private let loginShell: String
@@ -166,6 +186,7 @@ final class AppModel: NSObject, ObservableObject {
         // Making it asks nothing: see `show`.
         runnerTab = RunnerTab(beside: program, roles: policy == .app && !smoke ? runnerRoles : nil)
         super.init()
+        appearance = DojoAppearance.load(from: state)
         runnerTab?.onChange = { [weak self] in
             guard let self, let tab = self.runnerTab else { return }
             self.runnerRows = tab.rows
