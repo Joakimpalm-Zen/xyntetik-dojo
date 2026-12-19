@@ -309,7 +309,6 @@ final class LinuxModel {
         runnerTab = tab
         // GTK can map the window before the activation callback creates the tab.
         syncRunnerStatusVisibility()
-        drawCard(app, tab.localView)
         tab.onLocalChange = { [weak self, weak tab] in
             guard let self, let app = self.app, let tab else { return }
             self.drawCard(app, tab.localView)
@@ -343,24 +342,28 @@ final class LinuxModel {
             for row in tab.rows { dojo_app_runner_line(app, row.text, row.warns ? 1 : 0) }
         }
         dojo_app_set_runner(app)
+        // The card's parts are there now: drawn first here, and again when they change.
+        drawCard(app, tab.localView)
     }
 
     // MARK: the Runner tab's card
 
     /// The card's two parts as last drawn: each is drawn again only when it changed, so that a reading leaves an
-    /// open list as it is.
+    /// open list as it is. The first is Primary's header and the meters, the second the model setup and the list.
     private struct CardMemory: Equatable {
-        let status: RunnerLocalView.Line
-        let bars: [RunnerLocalView.Bar]
-        let note, disk: RunnerLocalView.Line?
+        let header: RunnerLocalView.Studio.Header
+        let meters: [RunnerLocalView.Studio.Meter]
+        let note: RunnerLocalView.Line?
     }
     private struct CardControls: Equatable {
+        let setup: RunnerLocalView.Studio.Setup
+        let list: [RunnerLocalView.Studio.Model]
+        let count: String
         let modelsNote: RunnerLocalView.Line?
         let models, contexts: [RunnerLocalView.Option]
         let model: String?
         let context: String
         let preview: [RunnerLocalView.Line]
-        let actions: [RunnerLocalView.Action]
         let note: String?
         let receipt: [String]
     }
@@ -368,35 +371,66 @@ final class LinuxModel {
     private var drawnControls: CardControls?
     private var drawnGroupCount = 0
 
-    private static func tone(_ tone: RunnerLocalView.Line.Tone) -> Int32 {
+    private static func tone(_ tone: RunnerLocalView.Line.Tone, small: Bool = false) -> Int32 {
         switch tone {
+        case .plain: return small ? 7 : 0
+        case .muted: return 1
+        case .warn: return 2
+        }
+    }
+
+    private static func tone(_ mood: RunnerLocalView.Studio.Mood) -> Int32 {
+        switch mood {
+        case .good: return 4
         case .plain: return 0
         case .muted: return 1
         case .warn: return 2
         }
     }
 
+    /// The Studio layout of the card: the core says every word and fraction; this places them.
     private func drawCard(_ app: OpaquePointer, _ view: RunnerLocalView) {
-        let memory = CardMemory(status: view.status, bars: view.bars, note: view.readingsNote, disk: view.disk)
+        let studio = view.studio
+        let memory = CardMemory(header: studio.header, meters: studio.meters, note: view.readingsNote)
         if memory != drawnMemory {
             drawnMemory = memory
             dojo_app_runner_card_begin(app, 0)
-            dojo_app_runner_card_line(app, "Runner on this computer", 3)
-            dojo_app_runner_card_line(app, view.status.text, Self.tone(view.status.tone))
-            for bar in view.bars {
-                dojo_app_runner_card_line(app, bar.title, 3)
-                dojo_app_runner_card_bar(app, bar.runner ?? -1, bar.other, bar.estimate ?? -1, bar.estimateFits ? 1 : 0, bar.drawn ? 1 : 0)
-                for line in bar.lines { dojo_app_runner_card_line(app, line.text, Self.tone(line.tone)) }
+            dojo_app_runner_card_push(app, 0)
+            let mood: Int32 = studio.header.mood == .muted ? 1 : studio.header.mood == .warn ? 2 : 0
+            dojo_app_runner_card_title(app, studio.header.title, studio.header.state ?? "", mood)
+            dojo_app_runner_card_line(app, studio.header.detail, 1)
+            dojo_app_runner_card_pop(app)
+            dojo_app_runner_card_push(app, 1)
+            for meter in studio.meters {
+                dojo_app_runner_card_push(app, 0)
+                dojo_app_runner_card_heading(app, meter.title, meter.total ?? "", 3, 1)
+                dojo_app_runner_card_figure(app, meter.figure ?? "–", meter.figure == nil ? "not available" : meter.unit)
+                var parts = meter.segments.map { segment -> Int32 in
+                    switch segment.part {
+                    case .runner: return 0
+                    case .other: return 1
+                    case .used: return 2
+                    }
+                }
+                var fractions = meter.segments.map(\.fraction)
+                dojo_app_runner_card_meter(app, &parts, &fractions, Int32(parts.count), meter.estimate ?? -1, meter.estimateFits ? 1 : 0,
+                                           meter.segments.isEmpty ? 0 : 1)
+                for item in meter.legend {
+                    dojo_app_runner_card_legend(app, item.part == .runner ? 0 : item.part == .other ? 1 : 2, item.text)
+                }
+                for note in meter.notes { dojo_app_runner_card_line(app, note.text, Self.tone(note.tone, small: true)) }
+                dojo_app_runner_card_pop(app)
             }
+            dojo_app_runner_card_pop(app)
             if let note = view.readingsNote { dojo_app_runner_card_line(app, note.text, Self.tone(note.tone)) }
-            if let disk = view.disk { dojo_app_runner_card_line(app, disk.text, Self.tone(disk.tone)) }
         }
-        let controls = CardControls(modelsNote: view.modelsNote, models: view.models, contexts: view.contexts, model: view.model,
-                                    context: view.context, preview: view.preview, actions: view.actions, note: view.note, receipt: view.receipt)
+        let controls = CardControls(setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
+                                    models: view.models, contexts: view.contexts, model: view.model, context: view.context,
+                                    preview: view.preview, note: view.note, receipt: view.receipt)
         guard controls != drawnControls else { return }
         drawnControls = controls
         dojo_app_runner_card_begin(app, 1)
-        func choice(_ key: String, _ label: String, _ options: [RunnerLocalView.Option], _ selected: String?) {
+        func choice(_ key: String, _ options: [RunnerLocalView.Option], _ selected: String?) {
             guard !options.isEmpty else { return }
             var ids = options.map { strdup($0.id) }, titles = options.map { strdup($0.title) }
             defer { (ids + titles).forEach { free($0) } }
@@ -405,19 +439,45 @@ final class LinuxModel {
                 titles.withUnsafeMutableBufferPointer { tp in
                     idp.baseAddress!.withMemoryRebound(to: UnsafePointer<CChar>?.self, capacity: options.count) { i in
                         tp.baseAddress!.withMemoryRebound(to: UnsafePointer<CChar>?.self, capacity: options.count) { t in
-                            dojo_app_runner_card_choice(app, key, label, i, t, Int32(options.count), at)
+                            dojo_app_runner_card_choice(app, key, "", i, t, Int32(options.count), at)
                         }
                     }
                 }
             }
         }
-        choice("model", "Model", view.models, view.model)
-        choice("context", "Context", view.contexts, view.context)
-        if let note = view.modelsNote { dojo_app_runner_card_line(app, note.text, Self.tone(note.tone)) }
-        for line in view.preview { dojo_app_runner_card_line(app, line.text, Self.tone(line.tone)) }
-        for action in view.actions { dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0) }
+        let setup = studio.setup
+        dojo_app_runner_card_push(app, 1)
+        dojo_app_runner_card_push(app, 0)
+        dojo_app_runner_card_heading(app, "MODEL SETUP", "", 5, 1)
+        if !view.models.isEmpty {
+            dojo_app_runner_card_heading(app, "Model", setup.modelHint, 3, Self.tone(setup.modelMood))
+            choice("model", view.models, view.model)
+            dojo_app_runner_card_heading(app, "Context", setup.contextHint, 3, 1)
+            choice("context", view.contexts, view.context)
+            dojo_app_runner_card_line(app, setup.explanation, 1)
+            dojo_app_runner_card_heading(app, "Estimated load", "GiB", 3, 1)
+            for tile in setup.tiles { dojo_app_runner_card_tile(app, tile.title, tile.figure) }
+            dojo_app_runner_card_line(app, setup.tilesNote, 1)
+            for line in view.preview { dojo_app_runner_card_line(app, line.text, Self.tone(line.tone, small: true)) }
+        } else if let note = view.modelsNote {
+            dojo_app_runner_card_line(app, note.text, Self.tone(note.tone))
+        }
+        dojo_app_runner_card_push(app, 3)
+        dojo_app_runner_card_line(app, setup.status, Self.tone(setup.statusMood))
+        if let main = setup.primary { dojo_app_runner_card_action(app, main.id, main.title, main.enabled ? 1 : 0) }
+        dojo_app_runner_card_pop(app)
+        for action in setup.more { dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0) }
         if let note = view.note { dojo_app_runner_card_line(app, note, 1) }
         for line in view.receipt { dojo_app_runner_card_line(app, line, 0) }
+        dojo_app_runner_card_pop(app)
+        dojo_app_runner_card_push(app, 0)
+        dojo_app_runner_card_heading(app, "LOCAL MODELS", studio.modelsCount, 5, 1)
+        for model in studio.models {
+            dojo_app_runner_card_model(app, model.id, model.title, model.detail, model.size, model.selected ? 1 : 0, model.mood == .warn ? 2 : 0)
+        }
+        if studio.models.isEmpty { dojo_app_runner_card_line(app, "Listed when you press List models.", 1) }
+        dojo_app_runner_card_pop(app)
+        dojo_app_runner_card_pop(app)
     }
 
     /// The window is up: the tools, the lists, the bus and its server, as `AppModel.init` on the Mac.
@@ -508,7 +568,8 @@ final class LinuxModel {
         var places: [String: [Double]] = [:]
         for what in ["panesTab", "appearance", "planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue", "runnerAdvanced",
                      "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
-                     "runnerCard:start", "runnerCard:model", "runnerCard:context"] {
+                     "runnerCard:start", "runnerCard:model", "runnerCard:context", "runnerCard:row0", "runnerCard:row1",
+                     "runnerCard:row2", "runnerCard:row3"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
@@ -558,6 +619,17 @@ final class LinuxModel {
                     "actions": card.actions.map { ["id": $0.id, "title": $0.title, "enabled": $0.enabled] },
                     "note": card.note ?? "",
                     "receipt": card.receipt,
+                    "studio": [
+                        "header": [card.studio.header.title, card.studio.header.state ?? "", card.studio.header.detail],
+                        "meters": card.studio.meters.map { m -> [String: Any] in
+                            ["title": m.title, "figure": m.figure ?? "", "total": m.total ?? "", "legend": m.legend.map(\.text),
+                             "estimate": m.estimate ?? -1, "notes": m.notes.map(\.text)]
+                        },
+                        "tiles": card.studio.setup.tiles.map { $0.title + " " + $0.figure },
+                        "status": card.studio.setup.status,
+                        "primary": card.studio.setup.primary.map { ["id": $0.id, "enabled": $0.enabled] } ?? NSNull(),
+                        "models": card.studio.models.map { [$0.title, $0.detail, $0.size, $0.selected ? "selected" : ""] },
+                    ] as [String: Any],
                 ]
             } ?? NSNull(),
             "panes": items.count,

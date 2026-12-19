@@ -162,6 +162,26 @@ void dojo_app_runner_card_bar(DojoApp *app, double runner, double other, double 
 void dojo_app_runner_card_choice(DojoApp *app, const char *key, const char *label, const char *const *ids,
                                  const char *const *titles, int count, int selected);
 void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title, int enabled);
+// The Studio layout's pieces. Containers: kind 0 a card, 1 a row of equal columns, 2 a column, 3 a row; pop
+// goes back to the one before. Line tones as above, and 4 good, 5 a caption, 6 a title, 7 small.
+void dojo_app_runner_card_push(DojoApp *app, int kind);
+void dojo_app_runner_card_pop(DojoApp *app);
+// A heading with words at its right, such as a pool's size or a hint.
+void dojo_app_runner_card_heading(DojoApp *app, const char *text, const char *aside, int tone, int aside_tone);
+// A title with a state beside it: mood 0 plain or good, 1 muted, 2 a warning.
+void dojo_app_runner_card_title(DojoApp *app, const char *title, const char *state, int mood);
+// A large figure and its unit, such as "41.4" "GiB free".
+void dojo_app_runner_card_figure(DojoApp *app, const char *figure, const char *unit);
+// A meter: `count` segments of the total from the left (part 0 Runner, 1 other, 2 used), and Runner's estimate for
+// the choice from where they end (-1 none; fits 0 draws it as a warning). drawn 0: a pool with no numbers.
+void dojo_app_runner_card_meter(DojoApp *app, const int *parts, const double *fractions, int count, double estimate, int fits, int drawn);
+// Under a meter: one item of its legend, part 0 Runner, 1 other, 2 used. Items in a row share one line.
+void dojo_app_runner_card_legend(DojoApp *app, int part, const char *text);
+// One tile of a row of tiles: a title and a figure.
+void dojo_app_runner_card_tile(DojoApp *app, const char *title, const char *figure);
+// One local model, as a row that chooses it when pressed. mood 2 says its detail as a warning.
+void dojo_app_runner_card_model(DojoApp *app, const char *id, const char *title, const char *detail, const char *size,
+                                int selected, int mood);
 // The rows below the card are the advanced controls, in a part that opens and closes.
 void dojo_app_runner_advanced(DojoApp *app, int open);
 int dojo_app_runner_advanced_open(DojoApp *app);
