@@ -293,6 +293,10 @@ Opening **Runner** or pressing **Refresh** checks the machine without starting a
 3. Review the estimated load and **Fit details**. A selection runs a fit check. It leaves the running model and saved settings alone. The disk figure shows the size of the model on disk.
 4. Choose **Save as Primary** to use the checked settings for new panes. **Start Primary** loads the model. Existing panes keep their connection until you reconnect them.
 
+If you set `RUNNER_HF_CACHE`, the model list also includes completed downloads in the default cache. The disk meter and new downloads use the configured folder.
+
+If Dojo reports an older controller after an update, wait for work to finish and stop any servers you no longer need. Run `dojo runner shutdown` in a terminal, then choose **List models** or **List again**. This connects to the updated controller without loading a model.
+
 Open **Advanced controls** for profiles, roles, downloads and server management.
 
 On first use, **Start Primary** and **Manage** can restore the model and context from the previous local picker if the model is still cached. If Primary is unset, choose **Manage**, then **List cached models** or **New profile**, and **Use for Primary**.
