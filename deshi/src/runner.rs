@@ -267,6 +267,9 @@ pub struct StreamCompletion {
     pub finish_reason: Option<String>,
     pub usage: Option<Usage>,
     pub telemetry: Option<RunnerTelemetry>,
+    /// `usage` and `runner_telemetry` as the server sent them, for a report that names only what it said.
+    pub usage_raw: Option<Value>,
+    pub telemetry_raw: Option<Value>,
 }
 
 impl StreamCompletion {
@@ -965,11 +968,13 @@ fn process_sse_line(
         if let Ok(u) = serde_json::from_value::<Usage>(usage_val.clone()) {
             completion.usage = Some(u);
         }
+        completion.usage_raw = Some(usage_val.clone());
     }
     if let Some(tel_val) = val.get("runner_telemetry").filter(|v| !v.is_null()) {
         if let Ok(t) = serde_json::from_value::<RunnerTelemetry>(tel_val.clone()) {
             completion.telemetry = Some(t);
         }
+        completion.telemetry_raw = Some(tel_val.clone());
     }
 
     let Some(choice) = val

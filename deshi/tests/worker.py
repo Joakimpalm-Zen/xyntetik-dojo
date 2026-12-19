@@ -54,6 +54,7 @@ class Handler(BaseHTTPRequestHandler):
             if not body.get('tools'):
                 self.server.helper_id = self.headers.get('X-Request-Id')
             self.server.requests.append(body)
+            self.server.request_ids.append(self.headers.get('X-Request-Id'))
             result = self.server.respond(body)
             if result is False:  # client aborted the pending request
                 return
@@ -74,6 +75,7 @@ class Worker(unittest.TestCase):
         self.root = pathlib.Path(root.name)
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.requests = self.server.requests = []
+        self.server.request_ids = []
         self.server.helper_id = None
         self.server.cancelled = threading.Event()
         self.server.respond = lambda b: reply('Done')
@@ -111,6 +113,72 @@ class Worker(unittest.TestCase):
                     self.assertTrue(pending or m.get('content', '').strip())
             prev = role
         self.assertFalse(pending)
+
+    def bus(self, token):
+        """A stand-in for Dojo's bus that keeps the hooks sent with this pane's token."""
+        hooks = []
+
+        class Bus(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers['content-length']))
+                if self.path == '/hook' and self.headers.get('X-Dojo-Token') == token:
+                    hooks.append(json.loads(body))
+                self.send_response(200)
+                self.end_headers()
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Bus)
+        threading.Thread(target=server.serve_forever, args=(.02,), daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_port, hooks
+
+    def test_hooks_name_the_assignment_and_run_and_report_runner_turns(self):
+        token, assignment = 'pane-token', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+        port, hooks = self.bus(token)
+        self.env.update(DOJO_TOKEN=token, DOJO_PORT=str(port), DOJO_PANE='deshi-1', DOJO_ASSIGNMENT=assignment,
+                        DOJO_RUNNER_ROLE='primary')
+        self.play(reply(calls=[call('write', path='notes/a.txt', content='secret text')],
+                        prompt_cached_tokens=10, prompt_eval_tokens=5, generation_tokens=2, fault='free text'),
+                  reply('Done'))
+        result = self.prompt('Write the note')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = [h['hook_event_name'] for h in hooks]
+        self.assertTrue(all(h.get('v') == 1 and h.get('assignment_id') == assignment for h in hooks), names)
+        self.assertEqual([h['seq'] for h in hooks], sorted(h['seq'] for h in hooks))
+        start = next(h for h in hooks if h['hook_event_name'] == 'SessionStart')
+        self.assertEqual((start['permission_mode'], start['unattended']), ('auto', False))
+        prompt = next(h for h in hooks if h['hook_event_name'] == 'UserPromptSubmit')
+        run = prompt['run_id']
+        used = next(h for h in hooks if h['hook_event_name'] == 'PostToolUse')
+        self.assertEqual((used['status'], used['effect'], used['paths'], used['run_id']),
+                         ('changed', 'changed', ['notes/a.txt'], run))
+        stop = [h for h in hooks if h['hook_event_name'] == 'Stop' and h.get('run_id') == run]
+        self.assertEqual([h['stop_kind'] for h in stop], ['turn_ended'])
+        # Two requests, each reported when sent and when it ended, under the id the model server was sent.
+        turns = [h['turn'] for h in hooks if h['hook_event_name'] == 'RunnerTurn']
+        sent_ids = [i for i in self.server.request_ids if i and i.startswith('dojo-')]
+        self.assertEqual([t['request_id'] for t in turns], [i for i in sent_ids for _ in range(2)])
+        self.assertTrue(all(t['run_id'] == run and t['session_id'] == 'worker' for t in turns))
+        ended = [t for t in turns if 'ended_at' in t]
+        self.assertEqual(ended[0]['runner_telemetry'], {'prompt_cached_tokens': 10, 'prompt_eval_tokens': 5,
+                                                        'generation_tokens': 2})
+        self.assertEqual(ended[0]['context_tokens'], 17)
+        self.assertEqual(ended[0]['finish_reason'], 'tool_calls')
+        # Nothing the model wrote or ran reaches the bus.
+        self.assertNotIn('secret text', json.dumps(hooks))
+        self.assertNotIn('free text', json.dumps(hooks))
+
+    def test_an_ordinary_pane_sends_no_turn_reports_or_assignment(self):
+        port, hooks = self.bus('pane-token')
+        self.env.update(DOJO_TOKEN='pane-token', DOJO_PORT=str(port), DOJO_ASSIGNMENT='not-a-uuid')
+        result = self.prompt('Say done')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(hooks)
+        self.assertFalse([h for h in hooks if h['hook_event_name'] == 'RunnerTurn'])
+        self.assertFalse([h for h in hooks if 'assignment_id' in h])
 
     def test_persistent_declarations(self):
         import shutil

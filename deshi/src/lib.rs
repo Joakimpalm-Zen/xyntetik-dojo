@@ -42,6 +42,7 @@ mod spill;
 pub mod tasks;
 pub mod telemetry;
 pub mod tools;
+pub mod turn_report;
 pub mod ui;
 mod web_fetch;
 mod worker;

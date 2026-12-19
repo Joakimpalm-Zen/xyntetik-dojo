@@ -6,7 +6,8 @@ hook whose `seq` is not above the last one it took. The pane is the one the toke
 
 - `v0/` has the hooks of one run as Deshi 0.4.0 sent them.
 - `v1/` has the same run as Deshi sends it now, in a pane Dojo started for a Bocka assignment.
-  `ordinary-session-start.json` is a pane started without one.
+  `ordinary-session-start.json` is a pane started without one. `runner-turn-sent.json` and `runner-turn-ended.json`
+  are the two reports of one model request in that run, outside the numbered run.
 
 Deshi's tests send this run and compare each hook with its file, field for field (`deshi/src/dojo.rs`). A test also
 checks that every field of a `v0` hook is in its `v1` hook with the same value, apart from `seq`. All ids in the files
@@ -51,3 +52,19 @@ and is there only when it is above 0.
 
 No hook carries a command, tool arguments, file content or a secret. `prompt` in `UserPromptSubmit` and `question` in
 `Notification` are as before.
+
+## RunnerTurn
+
+One model request, for Dojo's Runner controller, in the form the Pi extension sends (`tools/dojo-pi.ts`). Deshi sends
+it only when Dojo bound the pane to a local Runner role (`DOJO_RUNNER_ROLE` is `primary` or `helper`), and only for
+the requests of its own agent loop. Two reports go out for each request: one when it is sent, with `request_id`
+(the `X-Request-Id` Runner gets), `run_id`, `session_id` and `sent_at`; and one when it ends, with `first_visible_at`,
+`ended_at`, `finish_reason`, `context_tokens`, `usage`, `harness` and `runner_telemetry` as well. A request that was
+cancelled or failed ends with `harness: {"cut_off": true}` and no `finish_reason`, `first_visible_at` or `usage`.
+
+Every value comes from Runner's answer, and only when it is there in the expected form: a count is a whole number of
+0 or more, a code is a short lowercase word, and `runner_telemetry` keeps only the fields the Pi extension keeps.
+`context_tokens` is Runner's `total_tokens`, else prompt and answer tokens, else what `runner_telemetry` says was read
+and made. A field Runner did not send is `null` or missing, never 0. A report larger than 64 KiB is not sent. Dojo
+takes `turn` only, filters it again, and gives the pane to the controller by its token. Times are UTC to the
+millisecond; the files have made-up ones.

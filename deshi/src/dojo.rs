@@ -1,6 +1,7 @@
 use crate::config::PermissionMode;
 use crate::events::ToolStatus;
 use crate::tasks::TaskItem;
+use crate::turn_report::{MAX_TURN_REPORT_BYTES, OpenTurn, TurnEnd};
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
@@ -163,6 +164,8 @@ pub struct DojoBus {
     run: Arc<Mutex<Option<String>>>,
     /// Where run and approval ids come from: fresh UUIDs, or a test's own.
     ids: Arc<dyn Fn() -> String + Send + Sync>,
+    /// Dojo bound this pane to a local Runner role, so its requests are reported (`RunnerTurn`).
+    turn_reports: bool,
 }
 
 impl std::fmt::Debug for DojoBus {
@@ -199,7 +202,40 @@ impl DojoBus {
             assignment: None,
             run: Arc::new(Mutex::new(None)),
             ids: Arc::new(|| uuid::Uuid::new_v4().to_string()),
+            turn_reports: false,
         }
+    }
+
+    /// Report each model request (`RunnerTurn`) when `DOJO_RUNNER_ROLE` binds this pane to a local Runner role, as
+    /// the Pi extension does. Nothing is reported otherwise.
+    pub fn with_runner_role(mut self, role: Option<&str>) -> Self {
+        self.turn_reports = crate::turn_report::is_local_runner_role(role);
+        self
+    }
+
+    /// A model request is sent: its first report, and what its end needs. None when nothing is reported.
+    pub fn turn_started(&self, request_id: &str, session_id: &str) -> Option<OpenTurn> {
+        if !self.turn_reports || self.token.is_none() {
+            return None;
+        }
+        let open = OpenTurn::new(request_id, self.current_run(), session_id)?;
+        self.report_turn(open.started());
+        Some(open)
+    }
+
+    /// The request ended or was cut off: its last report.
+    pub fn turn_ended(&self, open: Option<OpenTurn>, end: &TurnEnd) {
+        if let Some(open) = open {
+            self.report_turn(open.ended(end, self.token.as_deref()));
+        }
+    }
+
+    fn report_turn(&self, fields: Value) {
+        // The envelope adds well under a kilobyte. A report that would pass the limit is dropped whole.
+        if serde_json::to_vec(&fields).map_or(true, |b| b.len() + 1024 > MAX_TURN_REPORT_BYTES) {
+            return;
+        }
+        self.report("RunnerTurn", fields);
     }
 
     /// Run and approval ids from `ids` instead of fresh UUIDs, for a test that compares hooks with fixtures.
@@ -804,5 +840,61 @@ mod tests {
         for raw in ["", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", " aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaaa", "gggggggg-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] {
             assert_eq!(canonical_assignment(raw), None, "{raw:?}");
         }
+    }
+
+    /// Timestamps are the moment's: each has to be a UTC time to the millisecond, and is then read as the fixture's.
+    fn with_fixture_times(mut body: Value, fixture: &Value) -> Value {
+        for key in ["sent_at", "first_visible_at", "ended_at"] {
+            let (Some(got), Some(want)) = (body["turn"].get(key).cloned(), fixture["turn"].get(key)) else { continue };
+            if let Some(text) = got.as_str() {
+                assert!(chrono::DateTime::parse_from_rfc3339(text).is_ok() && text.ends_with('Z') && text.len() == 24, "{key}: {text}");
+                body["turn"][key] = want.clone();
+            }
+        }
+        body
+    }
+
+    #[tokio::test]
+    async fn a_pane_with_a_runner_role_reports_each_request_of_its_run() {
+        let (port, server) = taken(4).await;
+        let bus = DojoBus::new(Some("tok".into()), port)
+            .with_assignment(Some(ASSIGNMENT))
+            .with_ids(fixture_ids())
+            .with_runner_role(Some("primary"));
+        bus.agent_running(SESSION, "Fix the failing test.", PermissionMode::Manual);
+        let open = bus.turn_started("dojo-0123456789ab", SESSION);
+        let usage = json!({ "prompt_tokens": 512, "completion_tokens": 48, "total_tokens": 560 });
+        let telemetry = json!({ "prompt_cached_tokens": 400, "prompt_eval_tokens": 112, "generation_seconds": 0.8,
+                                "prompt_reuse": "extended", "timing": { "prefill_seconds": 0.2, "prefill_tokens": 112 } });
+        let end = TurnEnd { first_visible_seconds: Some(0.3), finish_reason: Some("stop"), usage: Some(&usage),
+                            telemetry: Some(&telemetry), cut_off: false };
+        bus.turn_ended(open, &end);
+        bus.agent_stopped(SESSION, StopKind::TurnEnded);
+        let sent = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+        let names = ["v1/runner-turn-sent.json", "v1/runner-turn-ended.json"];
+        let normalized: Vec<Value> = if std::env::var_os("DESHI_UPDATE_HOOK_FIXTURES").is_some() {
+            sent[1..3].to_vec()
+        } else {
+            sent[1..3].iter().zip(names).map(|(b, n)| with_fixture_times(b.clone(), &fixture(n))).collect()
+        };
+        compare(&normalized, &names.map(String::from));
+        assert!(sent[1..3].iter().all(|b| b["turn"]["run_id"] == sent[0]["run_id"] && b["turn"]["session_id"] == json!(SESSION)));
+        assert!(sent[2]["turn"]["sent_at"].as_str() <= sent[2]["turn"]["ended_at"].as_str());
+    }
+
+    #[tokio::test]
+    async fn a_pane_without_a_runner_role_reports_no_request() {
+        for role in [None, Some(""), Some("remote")] {
+            let (port, server) = taken(1).await;
+            let bus = DojoBus::new(Some("tok".into()), port).with_runner_role(role);
+            let open = bus.turn_started("dojo-1", SESSION);
+            assert!(open.is_none(), "{role:?}");
+            bus.turn_ended(open, &TurnEnd::default());
+            bus.report_sync("Stop", json!({})).await;
+            let sent = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+            assert_eq!(sent[0]["hook_event_name"], json!("Stop"), "{role:?}");
+        }
+        // Nor one without a bus to tell.
+        assert!(DojoBus::new(None, 1).with_runner_role(Some("primary")).turn_started("dojo-1", SESSION).is_none());
     }
 }

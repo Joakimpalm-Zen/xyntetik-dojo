@@ -418,7 +418,8 @@ impl Agent {
         let helper_model = startup_helper_model(&settings, &client, &theme);
         // Dojo names the Bocka assignment it started this pane for in the environment only.
         let dojo = DojoBus::new(cli.dojo_token.clone(), cli.dojo_port)
-            .with_assignment(std::env::var("DOJO_ASSIGNMENT").ok().as_deref());
+            .with_assignment(std::env::var("DOJO_ASSIGNMENT").ok().as_deref())
+            .with_runner_role(std::env::var("DOJO_RUNNER_ROLE").ok().as_deref());
         let hooks = HooksConfig::load_with_trust(&cwd, cli.hooks_config.as_deref(), project_trusted);
         for w in &hooks.warnings {
             eprintln!("{} {w}", theme.yellow("warn:"));
@@ -3009,7 +3010,20 @@ Suggest a short session title.")),
                     context_id: self.pinned_context_id.clone(),
                     response_format: self.active_response_format.clone(),
                 };
-                match self.execute_streaming_turn(req, continuation.clone()).await {
+                let reported = self.dojo.turn_started(&req.request_id, &self.session.id);
+                let result = self.execute_streaming_turn(req, continuation.clone()).await;
+                let end = match &result {
+                    Ok(Some((completion, first_visible))) => crate::turn_report::TurnEnd {
+                        first_visible_seconds: *first_visible,
+                        finish_reason: completion.finish_reason.as_deref(),
+                        usage: completion.usage_raw.as_ref(),
+                        telemetry: completion.telemetry_raw.as_ref(),
+                        cut_off: false,
+                    },
+                    Ok(None) | Err(_) => crate::turn_report::TurnEnd { cut_off: true, ..Default::default() },
+                };
+                self.dojo.turn_ended(reported, &end);
+                match result {
                     Ok(v) => break v,
                     Err(e)
                         if !pin_retried

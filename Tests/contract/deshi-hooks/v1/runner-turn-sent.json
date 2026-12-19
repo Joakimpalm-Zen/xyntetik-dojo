@@ -1,0 +1,12 @@
+{
+  "assignment_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "hook_event_name": "RunnerTurn",
+  "seq": 2,
+  "turn": {
+    "request_id": "dojo-0123456789ab",
+    "run_id": "00000000-0000-4000-8000-000000000001",
+    "sent_at": "2026-01-01T00:00:00.000Z",
+    "session_id": "11111111-1111-4111-8111-111111111111"
+  },
+  "v": 1
+}
