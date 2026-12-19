@@ -41,6 +41,7 @@ import time
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "bocka", "Tests", "gtk"))
+from window_size import resize  # noqa: E402
 from window_click_check import Hands, end, small_plan, state  # noqa: E402
 
 NAME = "window plan check"
@@ -157,14 +158,21 @@ def on_this_machine(dojo, cli, env, display, plan, folder, hands):
         hands.click(place(ours, "pane", "the pane is not on the screen"))
         hands.press("b", held="Alt_L")
         wait_for(ours, lambda s: s["shown"] == "plan", "Alt+B did not show the plan")
+        resize(hands, 800, 600)
+        wait_for(ours, lambda s: s["where"]["close"][0] < 800, "the plan did not shrink")
         hands.click(place(plans, "row", "the plan shows no row"))
         chosen = wait_for(plans, lambda s: s["selected"] != "", "a click on a row of the plan opened no item")
 
         # An edit that is not saved, and a session that runs: the close button.
+        wait_for(plans, lambda s: 0 < s["where"]["edit"][0] < 780,
+                 "the selected item's Edit button was cut off at 800 pixels", seconds=4)
         hands.click(place(plans, "edit", "the open item has no Edit button"))
         wait_for(plans, lambda s: s["editing"] and s.get("focusText") == chosen["title"], "Edit did not open the editor with the keys")
         hands.type("zq")
         wait_for(ours, lambda s: s["unsavedInThePlan"] != "", "the plan did not tell the window of its unsaved edit")
+        resize(hands, 1500, 950)
+        wait_for(ours, lambda s: s["where"]["close"][0] > 1400 and s["unsavedInThePlan"],
+                 "the unsaved plan edit did not survive restoring the window")
         hands.press("1", held="Alt_L")
         wait_for(ours, lambda s: s["shown"] == "panes", "Alt+1 did not turn to the panes")
         hands.click(place(ours, "close", "the window has no close button"))
