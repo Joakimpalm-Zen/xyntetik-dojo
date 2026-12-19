@@ -6,20 +6,6 @@ import XHSCore
 /// The window's state: the panes, the bus and its HTTP server.
 @MainActor
 final class AppModel: NSObject, ObservableObject {
-    struct StatePaths {
-        let root: URL
-        var hostsFile: URL { root.appendingPathComponent("hosts") }
-        var foldersFile: URL { root.appendingPathComponent("folders") }
-        var panesFile: URL { root.appendingPathComponent("panes.json") }
-        var unrestrictedFile: URL { root.appendingPathComponent("unrestricted") }
-        var notificationsFile: URL { root.appendingPathComponent("notifications") }
-        var relayFile: URL { root.appendingPathComponent("relay") }
-        var auditFolder: URL { root.appendingPathComponent("audit") }
-        var liveFile: URL { root.appendingPathComponent("live.json") }
-        var outsideSwitch: URL { root.appendingPathComponent("outside") }
-        var outsideTokenFile: URL { root.appendingPathComponent("outside-token") }
-    }
-
     enum ServicePolicy {
         /// Normal app or `DOJO_SMOKE=1` process: manages tools (when non-smoke), HTTP server, and 1s timer.
         case app
@@ -151,7 +137,7 @@ final class AppModel: NSObject, ObservableObject {
     private var tokens: [String: String] = [:]
     private var remoteShells: [String: RemoteShell] = [:]
     private lazy var launcher = PaneLauncher(roster: roster, roles: policy == .app ? runnerRoles : nil, port: port, loginShell: loginShell)
-    private var server: BusServer?
+    private let server = DesktopBus()
     private var timer: Timer?
     private lazy var powerHold: PowerHold? = (smoke || policy == .test) ? nil : PowerHold()
     /// D15: ~/.dojo/live.json (a smoke's or test's goes in its isolated folder).
@@ -229,7 +215,9 @@ final class AppModel: NSObject, ObservableObject {
         bus.onSession = { [weak self] in self?.savePanes() }
         bus.onAttention = { [weak self] name, attention in self?.attend(name, attention) }
         guard policy != .test else { return }
-        startServer()
+        server.start(bus: bus, port: port, paths: state) { [weak self] trouble in
+            if let trouble { self?.problem = trouble }
+        }
         // "dojo install" once the bus is up, off the main thread (D39)
         if policy == .app, !smoke {
             bus.followClaims()
@@ -259,8 +247,7 @@ final class AppModel: NSObject, ObservableObject {
         timer?.invalidate()
         timer = nil
         for name in items.map(\.name) { close(name) }
-        server?.stop()
-        server = nil
+        server.stop()
         live.remove()
     }
 
@@ -674,8 +661,7 @@ final class AppModel: NSObject, ObservableObject {
         timer?.invalidate()
         timer = nil
         roster.preservingList { for item in items { close(item.name) } }
-        server?.stop()
-        server = nil
+        server.stop()
         powerHold?.release()
         live.remove()
         outside.off()
@@ -754,34 +740,6 @@ final class AppModel: NSObject, ObservableObject {
             return restore(pane)
         }) { problem = trouble }
         savePanes()
-    }
-
-    // MARK: bus server
-
-    /// Listens on the bus port. A copy that was just quit may still hold the port for a moment (make run
-    /// right after a quit), so a refused port is tried again for five seconds before it is a problem.
-    private func startServer(attempt: Int = 0) {
-        do {
-            let bus = self.bus
-            let server = try BusServer(port: UInt16(port)) { path, token, body in
-                bus.handle(path: path, token: token, body: body)
-            }
-            bus.relayConfig = state.relayFile
-            server.deferred = { path, token, body, reply in bus.relay(path: path, token: token, body: body, reply: reply) }
-            self.server = server
-            let port = self.port
-            server.start { [weak self] error in
-                guard let self, let error else { return }
-                self.server = nil
-                if attempt < 10 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.startServer(attempt: attempt + 1) }
-                } else {
-                    self.problem = "The bus could not listen on 127.0.0.1:\(port) (\(error)). Is another copy running?"
-                }
-            }
-        } catch {
-            problem = "The bus could not start on 127.0.0.1:\(port): \(error)"
-        }
     }
 
     // MARK: smoke test

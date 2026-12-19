@@ -9,21 +9,6 @@ import XHSCore
 /// What the Mac has that this does not is listed in docs/guide.md, under Ubuntu.
 @MainActor
 final class LinuxModel {
-    struct StatePaths {
-        let root: URL
-        var hostsFile: URL { root.appendingPathComponent("hosts") }
-        var foldersFile: URL { root.appendingPathComponent("folders") }
-        var panesFile: URL { root.appendingPathComponent("panes.json") }
-        var unrestrictedFile: URL { root.appendingPathComponent("unrestricted") }
-        var relayFile: URL { root.appendingPathComponent("relay") }
-        var auditFolder: URL { root.appendingPathComponent("audit") }
-        /// The window's size, for the next start: width, height and whether it was maximized.
-        var windowFile: URL { root.appendingPathComponent("window") }
-        var liveFile: URL { root.appendingPathComponent("live.json") }
-        var outsideSwitch: URL { root.appendingPathComponent("outside") }
-        var outsideTokenFile: URL { root.appendingPathComponent("outside-token") }
-    }
-
     struct Item: RestorablePane {
         var name: String
         let kind: HarnessKind
@@ -67,7 +52,7 @@ final class LinuxModel {
     private var windowVisible = false
     private var displayedStatusLine: RunnerStatusLine?
     private var displayedStatusBusy = false
-    private var server: BusServer?
+    private let server = DesktopBus()
     private var timer: DispatchSourceTimer?
     private var ticks = 0
     private lazy var launcher = PaneLauncher(roster: roster, roles: runnerRoles, port: port, loginShell: loginShell)
@@ -374,7 +359,9 @@ final class LinuxModel {
         live.write([])
         bus.onSession = { [weak self] in self?.savePanes() }
         bus.onAttention = { [weak self] name, attention in self?.attend(name, attention) }
-        startServer()
+        server.start(bus: bus, port: port, paths: state) { [weak self] trouble in
+            if let trouble { self?.problem = trouble }
+        }
         // "dojo install" once the bus is up, off the main thread (D39)
         if !smoke {
             bus.followClaims()
@@ -1041,8 +1028,7 @@ final class LinuxModel {
             dojo_app_hold_awake(app, 0, "")
         }
         roster.preservingList { for item in items { close(item.name) } }
-        server?.stop()
-        server = nil
+        server.stop()
         live.remove()
         outside.off()
         bus.outsideToken = nil
@@ -1050,7 +1036,7 @@ final class LinuxModel {
 
     /// The owner switched the outside route on or off: the token file and the bus follow within seconds.
     private func refreshOutside() {
-        guard server != nil else { return }
+        guard server.active else { return }
         outside.refresh()
         bus.outsideToken = outside.token
     }
@@ -1128,34 +1114,6 @@ final class LinuxModel {
             return restore(pane)
         }) { problem = trouble }
         savePanes()
-    }
-
-    // MARK: bus server
-
-    /// Listens on the bus port. A copy that was just quit may still hold the port for a moment, so a refused
-    /// port is tried again for five seconds before it is a problem.
-    private func startServer(attempt: Int = 0) {
-        do {
-            let bus = self.bus
-            let server = try BusServer(port: UInt16(port)) { path, token, body in
-                bus.handle(path: path, token: token, body: body)
-            }
-            bus.relayConfig = state.relayFile
-            server.deferred = { path, token, body, reply in bus.relay(path: path, token: token, body: body, reply: reply) }
-            self.server = server
-            let port = self.port
-            server.start { [weak self] error in
-                guard let self, let error else { return }
-                self.server = nil
-                if attempt < 10 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.startServer(attempt: attempt + 1) }
-                } else {
-                    self.problem = "The bus could not listen on 127.0.0.1:\(port) (\(error)). Is another copy running?"
-                }
-            }
-        } catch {
-            problem = "The bus could not start on 127.0.0.1:\(port): \(error)"
-        }
     }
 
     // MARK: smoke

@@ -91,13 +91,16 @@ import Testing
         bus.submitDelay = 0
         let io = MockIO()
         let token = bus.add(name: "claude-1", kind: .claude, io: io)
-        let server = try BusServer(port: 0) { path, token, body in bus.handle(path: path, token: token, body: body) }
-        let started: Error? = await withCheckedContinuation { continuation in
-            server.start { continuation.resume(returning: $0) }
+        let paths = StatePaths(root: fixtureDirectory)
+        let server = DesktopBus()
+        let problem: String? = await withCheckedContinuation { continuation in
+            server.start(bus: bus, port: 0, paths: paths) { continuation.resume(returning: $0) }
         }
-        #expect(started == nil)
+        #expect(problem == nil)
+        #expect(server.active)
+        #expect(bus.relayConfig == paths.relayFile)
         defer { server.stop() }
-        let port = try #require(server.port)
+        let port = try #require(server.listener?.port)
 
         func post(_ op: String, _ args: [String: Any], token: String?) async throws -> (Int, [String: Any]) {
             var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/\(op)")!)
@@ -121,5 +124,7 @@ import Testing
         #expect(sendStatus == 200)
         #expect(sent["delivered"] as? Bool == true)
         #expect(io.typed == "[from: claude-1] note to self\r")
+        server.stop()
+        #expect(!server.active)
     }
 }
