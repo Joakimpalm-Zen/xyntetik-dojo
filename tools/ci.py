@@ -29,6 +29,8 @@ def select(paths, present, public, full):
             full = True
         if "deshi" in present and path.startswith("Tests/contract/deshi-hooks/"):
             components.add("deshi")
+        if "dojo-runner" in present and path.startswith("Tests/contract/deshi-hooks/") and name.startswith("runner-turn-"):
+            components.add("dojo-runner")
         if path in {"tools/notices.py", "tools/cargo_notices.py"} or path.startswith("packaging/notices/cargo"):
             package = True
             # Each Rust program compares its own part of the catalogue with the registry.

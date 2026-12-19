@@ -58,6 +58,30 @@ import Testing
         }
     }
 
+    @Test func onlyTheTurnFieldsReachTheController() throws {
+        let dir = fixtures("v1")
+        let start = try Data(contentsOf: dir.appendingPathComponent("01-session-start.json"))
+        let session = try #require(JSONSerialization.jsonObject(with: start) as? [String: Any])
+        let assignment = try #require(DeshiActivity.uuid(session["assignment_id"]))
+        let bus = Bus()
+        let token = bus.add(name: "worker", kind: .deshi, assignment: assignment)
+        var reports: [Data] = []
+        bus.onRunnerTurn = { _, data in reports.append(data) }
+        for step in ["sent", "ended"] {
+            let bytes = try Data(contentsOf: dir.appendingPathComponent("runner-turn-\(step).json"))
+            let hook = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            #expect(bus.handle(path: "/hook", token: token, body: bytes).status == 200)
+            let data = try #require(reports.last)
+            let forwarded = try #require(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+            let turn = try #require(hook["turn"] as? [String: Any])
+            // Swift omits an optional field when the sender gave null.
+            #expect(forwarded.isEqual(to: turn.filter { !($0.value is NSNull) }))
+        }
+        try #require(reports.count == 2)
+        #expect(bus.sessionId("worker") == nil)
+        #expect(try JSONDecoder().decode(RunnerTurn.self, from: reports[1]).tokensUsed == 560)
+    }
+
     @Test func aStandaloneSessionHasNoAssignment() throws {
         let bytes = try Data(contentsOf: fixtures("v1").appendingPathComponent("ordinary-session-start.json"))
         let bus = Bus()

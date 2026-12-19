@@ -245,3 +245,34 @@ fn socket_and_cli_cover_top_tool_protocol_pane_use_yield_compat_turns_and_events
     sup.shutdown(true).unwrap();
     sup.end();
 }
+
+/// Deshi emits these hooks and Dojo forwards each turn with the identity of the registered pane.
+#[test]
+fn the_two_deshi_reports_make_one_turn_on_the_registered_pane() {
+    let h = Home::new();
+    h.profile("coder", json!({}), json!({"slots": 1}));
+    let (sup, _guard, mut client) = serve_in_background(&h, h.outside());
+    let coder = serving(&sup, "coder");
+    let pane = json!({
+        "pane_id": "stable", "pane_name": "worker", "harness": "deshi",
+        "role": "primary", "instance_id": coder.instance_id, "busy": true
+    });
+    client.ask("pane.use", pane.clone()).unwrap().unwrap();
+    let sent: Value = serde_json::from_str(include_str!("../../Tests/contract/deshi-hooks/v1/runner-turn-sent.json")).unwrap();
+    let ended: Value = serde_json::from_str(include_str!("../../Tests/contract/deshi-hooks/v1/runner-turn-ended.json")).unwrap();
+    for hook in [&sent, &ended] {
+        let mut turn = hook["turn"].clone();
+        turn["pane_id"] = pane["pane_id"].clone();
+        client.ask("turn.report", turn).unwrap().unwrap();
+    }
+    let list = client.ask("turn.list", json!({"instance_id": coder.instance_id})).unwrap().unwrap();
+    let turns = list["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 1);
+    let turn = &turns[0];
+    assert_eq!(turn["pane_name"], pane["pane_name"]);
+    for key in ["request_id", "session_id", "run_id"] {
+        assert_eq!(turn[key], sent["turn"][key]);
+    }
+    assert_eq!(turn["context"]["used_tokens"]["value"], 560);
+    assert_eq!(turn["decode"]["tokens"]["value"], 48);
+}

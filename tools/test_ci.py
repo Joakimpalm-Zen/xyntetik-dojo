@@ -23,6 +23,12 @@ class Changes(unittest.TestCase):
             self.assertEqual(self.jobs(path), {"ci", "linux", "deshi-linux", "contracts"})
             self.assertEqual(self.jobs(path, present=()), {"ci", "linux"})
 
+    def test_deshi_turn_reports_also_run_the_controller(self):
+        for step in ("sent", "ended"):
+            path = f"Tests/contract/deshi-hooks/v1/runner-turn-{step}.json"
+            self.assertEqual(self.jobs(path, present=("deshi", "bocka", "dojo-runner")),
+                             {"ci", "linux", "deshi-linux", "runner-linux", "contracts"})
+
     def test_host_builds_when_embedded_plan_changes(self):
         for path in ("bocka/Package.swift", "bocka/Sources/BockaGTK/PlanPart.swift",
                      "bocka/Sources/BockaCore/PlanReader.swift"):

@@ -198,6 +198,11 @@ import Testing
         let assignment = UUID()
         let token = bus.add(name: "agent", kind: .deshi, assignment: assignment, io: MockIO())
         #expect(bus.info("agent")?.state == .starting)
+        var reports: [Data] = []
+        bus.onRunnerTurn = { name, data in
+            #expect(name == "agent")
+            reports.append(data)
+        }
         let hooks = Hooks()
         let server = try BusServer(port: 0) { path, token, body in
             let reply = bus.handle(path: path, token: token, body: body)
@@ -215,7 +220,7 @@ import Testing
         let turn = try await SuitePrograms.run(deshi, ["--url", "http://127.0.0.1:\(modelPort)/v1", "--model", "test", "--no-session",
                                   "--permission-mode", "accept-edits", "-p", "Write the result."],
                                  ["PATH": path, "HOME": root.path, "DOJO_TOKEN": token, "DOJO_PORT": String(port), "DOJO_PANE": "agent",
-                                  "DOJO_ASSIGNMENT": assignment.uuidString.lowercased()],
+                                  "DOJO_ASSIGNMENT": assignment.uuidString.lowercased(), "DOJO_RUNNER_ROLE": "primary"],
                                  in: root.appendingPathComponent("work"))
         #expect(turn.code == 0, "\(turn.all)")
         #expect(turn.out.contains("Done."), "\(turn.all)")
@@ -230,7 +235,19 @@ import Testing
         #expect(try String(contentsOf: root.appendingPathComponent("work/result.txt"), encoding: .utf8) == "ready")
         let activity = try #require(bus.info("agent")?.activity)
         #expect(activity.mode == .acceptEdits)
-        #expect(activity.run != nil)
+        let run = try #require(activity.run)
+        // The two model calls bookend the write. Each start has exactly one end.
+        let turns = try reports.map { try JSONDecoder().decode(RunnerTurn.self, from: $0) }
+        try #require(turns.count == 4)
+        #expect(Set(turns.map(\.request_id)).count == 2)
+        for i in [0, 2] {
+            #expect(turns[i].ended_at == nil)
+            #expect(turns[i + 1].ended_at != nil)
+            #expect(turns[i].request_id == turns[i + 1].request_id)
+        }
+        #expect(turns.allSatisfy { $0.run_id == run.uuidString.lowercased() })
+        #expect(turns[1].finish_reason == "tool_calls")
+        #expect(turns[3].finish_reason == "stop")
         #expect(activity.status == .changed)
         #expect(activity.changedPaths == ["result.txt"])
         #expect(activity.stop == .turnEnded)
