@@ -443,6 +443,8 @@ private struct RunnerStatusRowLayout: Layout {
 /// itself: the tab asks when it is opened (`AppModel.show`) and when Refresh is pressed.
 struct RunnerRows: View {
     @EnvironmentObject private var model: AppModel
+    /// The SSH host typed for a Runner pane there.
+    @State private var host = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -451,6 +453,8 @@ struct RunnerRows: View {
                 if model.runnerTab?.canManage == true {
                     Button(model.runnerGroups.isEmpty ? "Manage" : "Update controls") { model.runnerTab?.manage() }
                         .help("Connect to the local supervisor, starting it if needed")
+                    Button("Start Primary") { model.runnerTab?.startPrimary() }
+                        .help("Start the model set up for Primary, through the local supervisor")
                 }
             }
             .buttonStyle(.quiet)
@@ -520,9 +524,28 @@ struct RunnerRows: View {
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    // Runner panes on SSH hosts open here, on the status view. Runner on this Mac is the controller's.
+                    if model.runnerGroups.isEmpty && !model.runnerLooking {
+                        Divider().padding(.vertical, 4)
+                        Text("Runner on SSH hosts").bold()
+                        Text("A Runner pane on a host runs Dojo's start script there. It picks a model that fits that host, "
+                             + "serves it on port 18080 there and brings it here through the pane's connection, with its strip "
+                             + "at the bottom of the window.")
+                            .foregroundStyle(Color(Theme.muted))
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Text("Host").foregroundStyle(Color(Theme.muted))
+                            TextField("user@box", text: $host).frame(maxWidth: 320)
+                            Button("Open Runner pane") { model.openHostRunner(host) }.buttonStyle(.quiet)
+                        }
+                        if !model.hostRunnerProblem.isEmpty {
+                            Text(verbatim: model.hostRunnerProblem).foregroundStyle(Color(Theme.coralInk))
+                        }
+                    }
                 }
             }
         }
+        .onAppear { if host.isEmpty { host = model.recentHosts.first ?? "" } }
         .onDisappear { model.runnerTab?.stopMonitoring() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in
             model.runnerTab?.stopMonitoring()
@@ -544,6 +567,7 @@ struct TabStrip: View {
                 // The plan's tab, first in the strip.
                 if model.plan != nil {
                     TabButton(selected: model.shown == .bocka, action: { model.show(.bocka) }) {
+                        BockaHost.Mark().frame(width: 12, height: 12)
                         Text("Bocka").bold()
                     }
                     .help("The plan (Cmd-B)")
@@ -555,6 +579,7 @@ struct TabStrip: View {
                 // The Runner tab, between the plan's and All, where a control program is beside the app.
                 if model.runnerTab != nil {
                     TabButton(selected: model.shown == .runner, action: { model.show(.runner) }) {
+                        RunnerMark().frame(width: 12, height: 12)
                         Text("Runner").bold()
                     }
                     .help("Local Runner status and controls")
@@ -1152,7 +1177,8 @@ struct PickerSheet: View {
                 EnsoMark().frame(width: 22, height: 22)
                 Text("New terminal").font(.headline).foregroundStyle(Color(Theme.ink))
             }
-            // The coding agent and where it runs, with Open and Cancel in the same card: they act on this, not on Runner.
+            // The coding agent and where it runs, with Open and Cancel. Runner on this Mac and on SSH hosts is started
+            // from the Runner tab: this sheet only opens terminals.
             Card {
                 FlatSegments(options: HarnessKind.pickable.map { ($0, $0.title) }, selection: $form.kind)
                     .accessibilityLabel("Coding agent")
@@ -1197,6 +1223,13 @@ struct PickerSheet: View {
                 Text(PickerSheet.permissionNote(form.kind))
                     .font(.caption).foregroundStyle(Color(Theme.muted))
                     .fixedSize(horizontal: false, vertical: true)
+                // For Pi and Deshi: which Runner the pane will use. Text, not a control: Runner is set up in its tab.
+                let runnerLine = model.pickerRunnerLine(kind: form.kind, host: form.host)
+                if !runnerLine.isEmpty {
+                    Text(runnerLine)
+                        .font(.caption).foregroundStyle(Color(Theme.muted))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if !form.error.isEmpty {
                     Text(form.error).font(.caption).foregroundStyle(Color(Theme.coralInk))
                         .fixedSize(horizontal: false, vertical: true)
@@ -1209,152 +1242,18 @@ struct PickerSheet: View {
                         .keyboardShortcut(.defaultAction)
                 }
             }
-            // The local model server: its state, model and context selectors, and a button to start or restart it.
-            let runnerPane = model.runnerPane
-            let models = model.allRunnerModels
-            let selectedFit = models.first { $0.spelling == chosenSpelling }
-            let autoFlags = selectedFit?.flags ?? ""
-            Card {
-                Text("Local model").font(.headline).foregroundStyle(Color(Theme.ink))
-                Text(runnerStatus(runnerPane))
-                    .font(.callout)
-                    .foregroundStyle(Color(model.foreignServer || runnerPane?.state == .exited ? Theme.coralInk : Theme.muted))
-                    .fixedSize(horizontal: false, vertical: true)
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
-                    if !models.isEmpty {
-                        GridRow {
-                            label("Model")
-                            Menu {
-                                ForEach(models, id: \.spelling) { fit in
-                                    let suffix = fit.spelling == RunnerLocalOverride.spelling
-                                        ? "  \(fit.resident) GiB (local)" : "  \(fit.resident) GiB"
-                                    Button("\(fit.id)\(suffix)") {
-                                        model.chooseRunnerModel(fit.spelling)
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(selectedFit.map {
-                                        let suffix = $0.spelling == RunnerLocalOverride.spelling
-                                            ? "  \($0.resident) GiB (local)" : "  \($0.resident) GiB"
-                                        return "\($0.id)\(suffix)"
-                                    } ?? "Choose a model")
-                                        .lineLimit(1).truncationMode(.middle)
-                                    Spacer(minLength: 4)
-                                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .menuStyle(.button)
-                            .buttonStyle(.quiet)
-                            .menuIndicator(.hidden)
-                            .accessibilityLabel("Model")
-                        }
-                    }
-                    GridRow {
-                        if !models.isEmpty {
-                            label("Context")
-                        } else {
-                            Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                        }
-                        HStack(spacing: 10) {
-                            if !models.isEmpty {
-                                Menu {
-                                    ForEach(RunnerContext.presets, id: \.value) { preset in
-                                        Button(RunnerContext.displayLabel(for: preset.value, autoFlags: autoFlags)) {
-                                            model.chooseRunnerContext(preset.value)
-                                        }
-                                    }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Text(RunnerContext.displayLabel(for: model.runnerContext, autoFlags: autoFlags))
-                                            .lineLimit(1)
-                                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
-                                    }
-                                }
-                                .menuStyle(.button)
-                                .buttonStyle(.quiet)
-                                .menuIndicator(.hidden)
-                                .fixedSize()
-                                .accessibilityLabel("Context")
-                            }
-                            Spacer(minLength: 8)
-                            // With a host in the form, the button starts Runner there (D12); the card is about this Mac.
-                            let host = form.host.trimmingCharacters(in: .whitespaces)
-                            if host.isEmpty {
-                                Button(runnerPane == nil ? "Start Runner" : "Restart Runner") {
-                                    if let problem = model.startOrRestartLocalRunner() { form.error = problem }
-                                    else { model.picking = false }
-                                }
-                                .buttonStyle(.quiet)
-                                .disabled(model.foreignServer)
-                            } else {
-                                Button("Start Runner on \(host)") { add(.runner) }
-                                    .buttonStyle(.quiet)
-                                    .disabled(model.runnerPane(host: host) != nil)
-                            }
-                        }
-                    }
-                }
-                if let note = model.runnerLocalNote {
-                    Text(note.text)
-                        .font(.caption)
-                        .foregroundStyle(Color(note.warns ? Theme.coralInk : Theme.muted))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let fit = selectedFit, model.runnerLocalNote?.warns != true {
-                    Text("\(fit.resident) GiB resident, \(RunnerContext.effectiveFlags(fit.flags, context: model.runnerContext))")
-                        .font(.caption)
-                        .foregroundStyle(Color(Theme.muted))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
         }
         .font(.callout)
         .padding(20)
         .frame(width: 540)
         .background(Paper(tone: Theme.surface, density: 0.6))
-        .onAppear {
-            model.refreshRunner()
-            form.unrestricted = model.unrestrictedKinds.contains(form.kind)
-        }
+        .onAppear { form.unrestricted = model.unrestrictedKinds.contains(form.kind) }
         // each agent starts with the tick it was last opened with (D21.1)
         .onChange(of: form.kind) { _, kind in form.unattended = false; form.unrestricted = model.unrestrictedKinds.contains(kind) }
     }
 
     private func label(_ text: String) -> some View {
         Text(text).foregroundStyle(Color(Theme.muted)).gridColumnAlignment(.trailing)
-    }
-
-    /// The popup's selection: active local override, else chosen roster model, else serving, else largest that fits.
-    private var chosenSpelling: String {
-        if model.runnerLocal?.active == true { return RunnerLocalOverride.spelling }
-        // D78: an override Runner cannot read stands in the way of every model, so none is shown as chosen
-        if model.runnerLocalNote?.warns == true { return "" }
-        let fits = model.runnerFits
-        if fits.contains(where: { $0.spelling == model.runnerChoice }) { return model.runnerChoice }
-        if !model.runnerModel.isEmpty, let serving = fits.first(where: { model.runnerModel.contains($0.stem) }) { return serving.spelling }
-        return model.allRunnerModels.first?.spelling ?? ""
-    }
-
-    /// One line on Runner: starting in a pane, serving (in a pane or started outside), or not running.
-    private func runnerStatus(_ pane: Bus.Info?) -> String {
-        if let pane, pane.state == .exited {
-            return "Runner stopped in \(pane.name); its log says why."
-        }
-        if let pane, pane.state != .running {
-            let what = pane.model.isEmpty ? "picking a model that fits" : pane.model
-            return "Starting in \(pane.name): \(what). Deshi and pi panes can use it once it listens."
-        }
-        if model.foreignServer {
-            return "\(model.servedBy) is serving \(model.runnerModel) on 127.0.0.1:8080, started outside the app; Deshi and pi panes use it as it is. Stop it to let Runner serve."
-        }
-        if !model.runnerModel.isEmpty {
-            let whereFrom = pane.map { " in \($0.name)" } ?? ", started outside the app"
-            return "Serving \(model.runnerModel)\(whereFrom), for Deshi and pi panes."
-        }
-        if let pane { return "Up in \(pane.name), waiting for it to answer." }
-        return "Not running. A Runner pane fetches Runner if needed and serves a model that fits this Mac, for Deshi and pi panes."
     }
 
     private func add(_ kind: HarnessKind) {

@@ -116,23 +116,8 @@ final class AppModel: NSObject, ObservableObject {
     /// The harnesses the owner last opened with "Skip permission prompts" ticked (~/.dojo/unrestricted):
     /// the picker starts each that way. None on a fresh install (D21.1).
     @Published private(set) var unrestrictedKinds: Set<HarnessKind> = []
-    /// What Runner serves on this Mac, empty when it does not answer; refreshed when the picker opens.
-    @Published private(set) var runnerModel = ""
-    /// Who answers on Runner's port: Runner, or another server of the owner's (llama-server, for one), which
-    /// the pi panes use as it is and a Runner pane steps aside for. Empty when nothing answers.
-    @Published private(set) var servedBy = ""
-    /// Another server than Runner holds Runner's port.
-    var foreignServer: Bool { !runnerModel.isEmpty && servedBy != "Runner" }
-    /// The models the last Runner pane found to fit this Mac (~/.dojo/runner/fits), largest first.
-    @Published private(set) var runnerFits: [RunnerFit] = []
-    /// Optional local GGUF override (~/.dojo/runner/local or ~/.dojo/runner/local.saved).
-    @Published private(set) var runnerLocal: RunnerLocalOverride?
-    /// What the picker says about an override in place, and whether it stops Runner (D78).
-    @Published private(set) var runnerLocalNote: RunnerLocalOverride.Note?
-    /// The model the owner chose for Runner panes (~/.dojo/runner/model), empty for the largest that fits.
-    @Published private(set) var runnerChoice = ""
-    /// Optional context override (~/.dojo/runner/context), empty for Auto.
-    @Published private(set) var runnerContext = ""
+    /// What the Runner tab's Open Runner pane said last, for an SSH host. Empty when it opened.
+    @Published var hostRunnerProblem = ""
 
     /// Panes with a prompt or a finished turn the owner has not viewed. The Dock badge counts them.
     @Published private(set) var unseen: Set<ObjectIdentifier> = [] {
@@ -467,9 +452,6 @@ final class AppModel: NSObject, ObservableObject {
         show(TabOrder.step(step > 0 ? 1 : -1, from: shown, in: tabStrip))
     }
 
-    /// This Mac's Runner pane that is starting or serving, if any: the newest, since a stopped one may still be open.
-    var runnerPane: Bus.Info? { runnerPane(host: "") }
-
     /// The Runner pane starting or serving on `host` ("" for this Mac). One a machine (D12).
     func runnerPane(host: String) -> Bus.Info? {
         bus.all.last { $0.kind == .runner && $0.host == host && $0.state != .exited }
@@ -491,18 +473,20 @@ final class AppModel: NSObject, ObservableObject {
             Task {
                 guard let served = await Launcher.fetchServed(at: url) else { return }
                 bus.setModel(pane.name, served.model)
-                if pane.host.isEmpty {
-                    runnerModel = served.model
-                    servedBy = served.serverName
-                }
             }
         }
     }
 
     /// The Runner a pi pane on this Mac uses: this Mac's own when it answers, else a remote Runner pane that
-    /// serves, through its forward (D12). nil: no Runner answers.
+    /// serves, through its forward (D12). nil: no Runner answers. Only without the controller beside the app.
     private func runnerForLocalPi() async -> (url: String, model: String)? {
         if let model = await Launcher.fetchRunnerModel() { return (Launcher.runnerURL, model) }
+        return await runnerOnHostForLocalPi()
+    }
+
+    /// A Runner pane on an SSH host that serves, through its forward: what a pane here uses while no role is set
+    /// up on this Mac. Port 8080 here is not asked.
+    private func runnerOnHostForLocalPi() async -> (url: String, model: String)? {
         for pane in bus.all.reversed() where pane.kind == .runner && !pane.host.isEmpty && pane.state == .running {
             guard let url = runnerURL(of: pane), let model = await Launcher.fetchRunnerModel(at: url) else { continue }
             return (url, model)
@@ -510,50 +494,17 @@ final class AppModel: NSObject, ObservableObject {
         return nil
     }
 
-    var allRunnerModels: [RunnerFit] {
-        if let local = runnerLocal { return [local.asFit] + runnerFits }
-        return runnerFits
+    /// The (+) sheet's line for Pi and Deshi: which Runner the pane will use.
+    func pickerRunnerLine(kind: HarnessKind, host rawHost: String) -> String {
+        let host = rawHost.trimmingCharacters(in: .whitespaces)
+        return LocalRunner.pickerLine(kind: kind, host: host, hostPane: host.isEmpty ? nil : runnerPane(host: host)?.name,
+                                      controller: runnerTab != nil)
     }
 
-    /// Asks Runner what it serves and reads what the start script found to fit, for the picker.
-    func refreshRunner() {
-        runnerFits = RunnerFit.parse((try? String(contentsOf: state.runnerHome.appendingPathComponent("fits"), encoding: .utf8)) ?? "")
-        runnerLocal = RunnerLocalOverride.load(in: state.runnerHome)
-        runnerLocalNote = RunnerLocalOverride.note(in: state.runnerHome)
-        runnerChoice = ((try? String(contentsOf: state.runnerHome.appendingPathComponent("model"), encoding: .utf8)) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        runnerContext = RunnerContext.load(state.runnerHome.appendingPathComponent("context"))
-        Task {
-            let served = await Launcher.fetchServed()
-            runnerModel = served?.model ?? ""
-            servedBy = served?.serverName ?? ""
-        }
-    }
-
-    /// Selects `spelling` in the picker (remembers it for Start/Restart Runner; parks or restores local override).
-    func chooseRunnerModel(_ spelling: String) {
-        try? FileManager.default.createDirectory(at: state.runnerHome, withIntermediateDirectories: true)
-        if spelling == RunnerLocalOverride.spelling {
-            RunnerLocalOverride.setActive(true, in: state.runnerHome)
-        } else {
-            RunnerLocalOverride.setActive(false, in: state.runnerHome)
-            try? (spelling + "\n").write(to: state.runnerHome.appendingPathComponent("model"), atomically: true, encoding: .utf8)
-            runnerChoice = spelling
-        }
-        runnerLocal = RunnerLocalOverride.load(in: state.runnerHome)
-        runnerLocalNote = RunnerLocalOverride.note(in: state.runnerHome)
-    }
-
-    /// Selects a Runner context override (empty string restores Auto).
-    func chooseRunnerContext(_ context: String) {
-        RunnerContext.save(context, to: state.runnerHome.appendingPathComponent("context"))
-        runnerContext = RunnerContext.load(state.runnerHome.appendingPathComponent("context"))
-    }
-
-    /// Starts Runner, or replaces the local Runner pane already up with a fresh one.
-    func startOrRestartLocalRunner() -> String? {
-        if let pane = runnerPane { close(pane.name) }
-        return addPane(kind: .runner, host: "", name: "")
+    /// The Runner tab's Open Runner pane, for an SSH host. Runner on this Mac is the controller's.
+    func openHostRunner(_ rawHost: String) {
+        let host = rawHost.trimmingCharacters(in: .whitespaces)
+        hostRunnerProblem = host.isEmpty ? "Type the SSH host, such as box or user@box." : addPane(kind: .runner, host: host, name: "") ?? ""
     }
 
     // MARK: panes
@@ -619,12 +570,10 @@ final class AppModel: NSObject, ObservableObject {
         if !host.isEmpty, !Hosts.isValid(host) {
             return "Host is an ssh destination such as box or user@box."
         }
+        // Runner on this Mac is the controller's, started from the Runner tab, never a pane.
+        if kind == .runner, host.isEmpty { return LocalRunner.refusal }
         if kind == .runner, let pane = runnerPane(host: host) {
-            return "Runner is already \(pane.state == .running ? "serving" : "starting") in \(pane.name)"
-                + (host.isEmpty ? "." : " on \(host).")
-        }
-        if kind == .runner, host.isEmpty, foreignServer {
-            return "\(servedBy) is serving \(runnerModel) on 127.0.0.1:8080; the pi panes use it. Stop it to let Runner serve."
+            return "Runner is already \(pane.state == .running ? "serving" : "starting") in \(pane.name) on \(host)."
         }
         // Plan a stopped Runner's replacement, but validate before closing anything.
         let replacing = kind == .runner ? items.filter {
@@ -739,6 +688,18 @@ final class AppModel: NSObject, ObservableObject {
                 }
                 model = runner.model
                 if runner.url != Launcher.runnerURL { piRunnerURL = runner.url }
+                bus.setModel(view.paneName, runner.model)
+            case .unset:
+                // No role on this Mac: only a Runner pane on an SSH host serves such a pane.
+                let runner = await runnerOnHostForLocalPi()
+                guard open() else { return }
+                guard let runner else {
+                    bus.setModel(view.paneName, "Runner not set up")
+                    start(view, Launcher.runnerRoleError(RunnerRoles.paneSetupSteps))
+                    return
+                }
+                model = runner.model
+                piRunnerURL = runner.url
                 bus.setModel(view.paneName, runner.model)
             case .blocked(let why):
                 bus.setModel(view.paneName, "Runner unavailable")
@@ -923,9 +884,11 @@ final class AppModel: NSObject, ObservableObject {
     /// The saved-pane button. Nothing reopens by itself. The coordinator mark and the read grants
     /// come back once every pane is open, since a grant names another pane.
     func reopenLast() {
+        guard !lastPanes.isEmpty else { return }
+        // A Runner pane of this Mac is not opened again: the Runner tab starts Runner here now.
+        var errors = lastPanes.filter(\.isLocalRunner).map { LocalRunner.notReopened($0.name) }
+        lastPanes.removeAll(where: \.isLocalRunner)
         let panes = lastPanes
-        guard !panes.isEmpty else { return }
-        var errors: [String] = []
         var restored: [SavedPane] = []
         let wasKeeping = keepingList
         keepingList = true

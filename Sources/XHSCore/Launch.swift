@@ -985,7 +985,7 @@ public enum Launcher {
                          and isinstance(m.get("id"), str) and m["id"] and m["id"].isprintable())
         except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, StopIteration):
             print("Runner is not answering at " + url + ".")
-            print("Add a Runner pane on this host. Then close this pane and add pi again.")
+            print("Open a Runner pane for this host in Dojo's Runner tab, under Runner on SSH hosts. Then close this pane and add pi again.")
             sys.exit(1)
         print(model)
         """
@@ -995,9 +995,10 @@ public enum Launcher {
         LaunchPlan(executable: "/bin/sh", args: ["-c", #"printf '%s\n' "$1""#, "dojo", RunnerControl.shown(why)], environment: [:])
     }
 
-    /// What a local coding pane shows when Runner does not answer.
+    /// What a local coding pane shows when Runner does not answer, in a Dojo without the Runner controller beside
+    /// it. With the controller, Runner on this computer is set up and started in the Runner tab instead.
     public static func runnerOfflinePlan(kind: HarnessKind) -> LaunchPlan {
-        let message = "Runner is not answering at \(runnerURL).\\nAdd a Runner pane (the + button): it fetches Runner if needed, picks a model that fits this machine and serves it.\\nThen close this pane and add \(kind.title) again.\\n"
+        let message = "Runner is not answering at \(runnerURL).\\nThis Dojo has no Runner controller beside it, so it starts no Runner here: serve one on that port yourself, or install Dojo with its controller and use the Runner tab.\\nThen close this pane and add \(kind.title) again.\\n"
         return LaunchPlan(executable: "/bin/sh", args: ["-c", "printf '\(message)'"], environment: [:])
     }
 

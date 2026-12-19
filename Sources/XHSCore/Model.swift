@@ -120,7 +120,33 @@ public enum Permissions {
 }
 
 /// A pane as it can be opened again. No token: a reopened pane gets a new one.
+/// Runner on this computer: started through the controller from the Runner tab, never as a pane. A Runner pane is
+/// only for an SSH host.
+public enum LocalRunner {
+    /// What a request for a Runner pane on this computer is told.
+    public static let refusal = "Runner on this computer starts from the Runner tab: choose Start Primary there."
+    /// What becomes of a saved Runner pane of this computer when the saved panes reopen.
+    public static func notReopened(_ name: String) -> String {
+        "\(name) was not reopened: Runner on this computer now starts from the Runner tab, with Start Primary."
+    }
+
+    /// The (+) sheet's one line for Pi and Deshi: which Runner the pane will use. Text, not a control. Empty for the
+    /// other agents. `hostPane` names the Runner pane open on that host, `controller` says the Runner tab is there.
+    public static func pickerLine(kind: HarnessKind, host: String, hostPane: String?, controller: Bool) -> String {
+        guard kind.usesRunner else { return "" }
+        if !host.isEmpty {
+            if let hostPane { return "Uses the Runner pane \(hostPane) on \(host)." }
+            return "Uses what answers on port 8080 of \(host). The Runner tab can open a Runner pane there."
+        }
+        guard controller else { return "Uses what answers on 127.0.0.1:8080." }
+        return "Uses the Primary role. Set it up and start it in the Runner tab."
+    }
+}
+
 public struct SavedPane: Codable, Equatable, Sendable {
+    /// A Runner pane of this computer, from before Runner started from the Runner tab. It is not opened again.
+    public var isLocalRunner: Bool { kind == .runner && host.isEmpty }
+
     public let kind: HarnessKind
     public let host: String
     public let directory: String
