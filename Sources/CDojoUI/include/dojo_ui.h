@@ -131,6 +131,8 @@ int dojo_app_shows_plan(DojoApp *app);
 // The Runner control plane: a tab of its own between the plan's and All, which only shows rows of text and
 // has one button, Refresh. Without this call the window has no such tab.
 void dojo_app_set_runner(DojoApp *app);
+void dojo_app_runner_badge(DojoApp *app, const char *label, int tone, const char *detail);
+const char *dojo_app_test_runner_badge(DojoApp *app);
 void dojo_app_show_runner(DojoApp *app);
 int dojo_app_shows_runner(DojoApp *app);
 // The tab's rows: none, then one after the other. `warns` is for a row the owner should not miss.

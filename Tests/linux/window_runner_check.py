@@ -407,6 +407,10 @@ def managing(dojo, env, display, folder, hands, port):
                     wait_for(ours, lambda s: all((s.get("runnerStatusLine") or {}).get(k) == v
                                                 for k, v in fields.items()), "status row missing %s" % fields)
 
+                def expect_badge(label):
+                    wait_for(ours, lambda s: s.get("runnerBadge") == label,
+                             "Runner tab did not show %r" % label)
+
                 managed = dict(instance_id=instance_id, name="example", state="serving", profile="example",
                                resident_model="Small", origin="managed")
                 roles = dict(revision=6, roles=dict(primary=dict(profile_id="example")))
@@ -422,11 +426,13 @@ def managing(dojo, env, display, folder, hands, port):
                 server_view["live"] = []
                 send_strip(event="telemetry", seq=3, data=server_view)
                 expect_strip(action="Yield GPU")
+                expect_badge("Running")
                 hands.click(place(ours, "runnerStatusAction", "no yield action"))
                 reply("instance.pause", dict(instance_id=instance_id), dict(operation_id="pause-1"))
                 paused = dict(managed, state="stopped", pause=dict(method="stop"))
                 send_strip(event="instance", seq=4, data=paused)
                 expect_strip(action="Resume")
+                expect_badge("Paused")
                 hands.click(place(ours, "runnerStatusAction", "no resume action"))
                 probe, _ = server.accept()
                 probe.settimeout(4)
@@ -440,6 +446,7 @@ def managing(dojo, env, display, folder, hands, port):
                 client, stream = main
                 send_strip(event="instance", seq=5, data=managed)
                 expect_strip(action="Yield GPU")
+                expect_badge("Running")
                 hands.click(place(ours, "allTab", "All missing"))
                 wait_for(ours, lambda s: s["shown"] == "panes", "All not shown with the status row")
                 expect_strip(scope="Primary · Small", action="Yield GPU")
@@ -447,6 +454,7 @@ def managing(dojo, env, display, folder, hands, port):
                 wait_for(ours, lambda s: s["shown"] == "runner", "status row did not open the Runner tab")
                 send_strip(event="role", seq=6, data=dict(revision=7, roles=dict(primary=None)))
                 wait_for(ours, lambda s: s.get("runnerStatusLine") is None, "removed role stayed visible")
+                expect_badge("Running")
                 hands.click(place(ours, "runnerManage", "update controls missing"))
                 def switch_menu(operations):
                     local = dict(managed, started_by="desktop")
@@ -635,6 +643,7 @@ def managing(dojo, env, display, folder, hands, port):
                 expect_strip(scope="Primary · Small")
                 strip.close()
                 wait_for(ours, lambda s: s.get("runnerStatusLine") is None, "lost status stayed visible")
+                expect_badge("")
                 print("%s: Live readings consumed split messages, removed a server and ended on hide" % NAME)
     finally:
         RUNNING[:] = []

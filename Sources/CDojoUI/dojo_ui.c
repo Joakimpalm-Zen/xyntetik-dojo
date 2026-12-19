@@ -40,7 +40,7 @@ struct DojoApp {
     // The plan's tab, NULL while the window has no plan.
     GtkWidget *plan_tab;
     // The Runner tab, its rows and its Refresh, NULL while the window has no control program to ask.
-    GtkWidget *runner_tab;
+    GtkWidget *runner_tab, *runner_badge;
     GtkWidget *runner_rows;
     GtkWidget *runner_refresh;
     GtkWidget *runner_actions;
@@ -1032,6 +1032,28 @@ static void runner_realized(GtkWidget *page, gpointer data) {
         g_signal_connect(surface, "notify::state", G_CALLBACK(runner_window_state), data);
 }
 
+static void runner_tone(GtkWidget *widget, int tone) {
+    static const char *TONES[4] = { "tone-ready", "tone-active", "tone-warning", "tone-muted" };
+    int tone_idx = CLAMP(tone, 0, 3);
+    for (int i = 0; i < 4; i++) {
+        if (i == tone_idx) gtk_widget_add_css_class(widget, TONES[i]);
+        else gtk_widget_remove_css_class(widget, TONES[i]);
+    }
+}
+
+void dojo_app_runner_badge(DojoApp *app, const char *label, int tone, const char *detail) {
+    if (!app->runner_badge) return;
+    gtk_label_set_text(GTK_LABEL(app->runner_badge), label);
+    runner_tone(app->runner_badge, tone);
+    gtk_widget_set_visible(app->runner_badge, *label != 0);
+    gtk_widget_set_tooltip_text(app->runner_tab, detail);
+}
+
+const char *dojo_app_test_runner_badge(DojoApp *app) {
+    return app->runner_badge && gtk_widget_get_visible(app->runner_badge)
+        ? gtk_label_get_text(GTK_LABEL(app->runner_badge)) : "";
+}
+
 void dojo_app_set_runner(DojoApp *app) {
     if (app->runner_tab) return;
     // The tab, after the plan's when there is one, and before All.
@@ -1043,6 +1065,10 @@ void dojo_app_set_runner(DojoApp *app) {
     GtkWidget *name = gtk_label_new("Runner");
     gtk_widget_add_css_class(name, "dojo-count");
     gtk_box_append(GTK_BOX(row), name);
+    app->runner_badge = gtk_label_new("");
+    gtk_widget_add_css_class(app->runner_badge, "dojo-status-cond");
+    gtk_widget_set_visible(app->runner_badge, FALSE);
+    gtk_box_append(GTK_BOX(row), app->runner_badge);
     gtk_button_set_child(GTK_BUTTON(app->runner_tab), row);
     gtk_widget_set_tooltip_text(app->runner_tab, "Local Runner status and controls");
     g_signal_connect(app->runner_tab, "clicked", G_CALLBACK(on_runner_tab_clicked), app);
@@ -3138,12 +3164,7 @@ void dojo_runner_status_set(DojoApp *app,
                             int action_busy,
                             const char *summary) {
     if (!app->status_bar) return;
-    static const char *TONES[4] = { "tone-ready", "tone-active", "tone-warning", "tone-muted" };
-    int tone_idx = CLAMP(tone, 0, 3);
-    for (int i = 0; i < 4; i++) {
-        if (i == tone_idx) gtk_widget_add_css_class(app->status_condition, TONES[i]);
-        else gtk_widget_remove_css_class(app->status_condition, TONES[i]);
-    }
+    runner_tone(app->status_condition, tone);
 
     gtk_label_set_text(GTK_LABEL(app->status_scope), scope ? scope : "");
     set_accessible(app->status_scope, scope);

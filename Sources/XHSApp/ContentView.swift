@@ -187,7 +187,7 @@ struct RunnerStatusBar: View {
     let line: RunnerStatusLine
     let busy: Bool
 
-    private static func toneColor(_ tone: RunnerStatusLine.Tone) -> NSColor {
+    fileprivate static func toneColor(_ tone: RunnerStatusLine.Tone) -> NSColor {
         switch tone {
         case .ready: return Theme.tealInk
         case .active: return Theme.blue
@@ -587,8 +587,14 @@ struct TabStrip: View {
                     TabButton(selected: model.shown == .runner, action: { model.show(.runner) }) {
                         RunnerMark().frame(width: 12, height: 12)
                         Text("Runner").bold()
+                        if let badge = model.runnerBadge {
+                            let ink = Color(RunnerStatusBar.toneColor(badge.tone))
+                            Text(verbatim: badge.label).font(.caption).bold()
+                                .foregroundStyle(ink).padding(.horizontal, 6)
+                                .background(ink.opacity(0.14), in: Capsule())
+                        }
                     }
-                    .help("Local Runner status and controls")
+                    .help(model.runnerBadge?.detail ?? "Local Runner status and controls")
                 }
                 TabButton(selected: model.shown == .all, action: { model.show(.all) }) {
                     EnsoMark().frame(width: 12, height: 12)

@@ -51,6 +51,7 @@ final class LinuxModel {
     private var screenPower = ScreenPower()
     private var windowVisible = false
     private var displayedStatusLine: RunnerStatusLine?
+    private var displayedBadge: RunnerStatusLine.Badge?
     private var displayedStatusBusy = false
     private let server = DesktopBus()
     private var timer: DispatchSourceTimer?
@@ -437,6 +438,7 @@ final class LinuxModel {
             "runnerGroups": runnerTab?.groups.map(\.title) ?? [],
             "runnerLooking": runnerTab?.looking ?? false,
             "runnerStatusLine": statusLineObject,
+            "runnerBadge": String(cString: dojo_app_test_runner_badge(app)),
             "panes": items.count,
             "hostRunnerProblem": hostRunnerProblem,
             "runnerHosts": items.filter { $0.kind == .runner }.map { bus.info($0.name)?.host ?? "" },
@@ -687,6 +689,12 @@ final class LinuxModel {
 
     private func renderRunnerStatus() {
         guard let app else { return }
+        let badge = runnerRoles.statusBadge
+        if displayedBadge != badge {
+            displayedBadge = badge
+            dojo_app_runner_badge(app, badge?.label ?? "", Int32(badge?.tone.rawValue ?? 0),
+                                  badge?.detail ?? "Local Runner status and controls")
+        }
         let line = runnerRoles.statusLine
         let busy = runnerRoles.statusActionBusy
         guard displayedStatusLine != line || displayedStatusBusy != busy else { return }

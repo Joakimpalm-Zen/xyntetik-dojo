@@ -72,6 +72,7 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var runnerGroups: [RunnerRoles.Group] = []
     @Published private(set) var runnerLooking = false
     @Published private(set) var runnerStatusLine: RunnerStatusLine?
+    @Published private(set) var runnerBadge: RunnerStatusLine.Badge?
     @Published private(set) var runnerStatusBusy = false
     /// The tabs before the panes' own: the plan's when there is a plan, the Runner's when there is a control
     /// program, then All.
@@ -190,6 +191,9 @@ final class AppModel: NSObject, ObservableObject {
             runnerRoles.onStatusLine = { [weak self] line in
                 guard let self else { return }
                 self.runnerStatusLine = line
+                if self.runnerBadge != self.runnerRoles.statusBadge {
+                    self.runnerBadge = self.runnerRoles.statusBadge
+                }
                 self.runnerStatusBusy = self.runnerRoles.statusActionBusy
             }
         }

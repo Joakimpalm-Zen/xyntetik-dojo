@@ -125,6 +125,7 @@ public final class RunnerRoles {
         }
     }
     public private(set) var statusLine: RunnerStatusLine?
+    public private(set) var statusBadge: RunnerStatusLine.Badge?
     public private(set) var statusActionBusy = false
     public var onStatusLine: ((RunnerStatusLine?) -> Void)?
     private var statusVisible = false
@@ -964,8 +965,10 @@ public final class RunnerRoles {
     private func publishStatusLine(at now: Date = Date(), force: Bool = false) {
         let busy = Set(registrations.values.compactMap { $0.busy ? $0.target.instance : nil })
         let next = statusSnapshot?.line(focus: statusFocus, at: now, busyInstances: busy)
-        if force || statusLine != next {
+        let badge = statusSnapshot?.badge
+        if force || statusLine != next || statusBadge != badge {
             statusLine = next
+            statusBadge = badge
             onStatusLine?(next)
         }
     }
@@ -1013,10 +1016,7 @@ public final class RunnerRoles {
         statusWatchPath = nil
         statusWatchEndedPath = nil
         statusSnapshot = nil
-        if statusLine != nil {
-            statusLine = nil
-            onStatusLine?(nil)
-        }
+        publishStatusLine()
         history = nil
         proposed = nil
         usage = [:]
