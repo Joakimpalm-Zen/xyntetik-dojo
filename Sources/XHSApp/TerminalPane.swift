@@ -129,8 +129,12 @@ final class TerminalPane: TerminalView, PaneIO {
         if process != nil { applyTheme() }
     }
 
+    private var usesDarkColors: Bool {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
     private func applyTheme() {
-        palette = Theme.TerminalPalette(dark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        palette = Theme.TerminalPalette(dark: usesDarkColors)
         nativeBackgroundColor = palette.ground(dimmed: dimmed)
         onGround?(nativeBackgroundColor)
         nativeForegroundColor = palette.ink
@@ -257,6 +261,8 @@ final class TerminalPane: TerminalView, PaneIO {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
+            // Hidden panes may have missed a change while another pane filled the window.
+            if palette.dark != usesDarkColors { applyTheme() }
             windowAttachCount &+= 1
             if !isUsingMetalRenderer { try? setUseMetal(true) }
             onLanded?()

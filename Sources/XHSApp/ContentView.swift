@@ -17,7 +17,13 @@ struct ContentView: View {
         }
         .background(Color(Theme.bg))
         .frame(minWidth: 720, minHeight: 440)
-        .toolbar { titleItem }
+        .toolbar {
+            if #available(macOS 26.0, *) {
+                titleItem.sharedBackgroundVisibility(.hidden)
+            } else {
+                titleItem
+            }
+        }
         // A smoke draws the picker in the window so AppKit never moves it onto the desktop.
         .sheet(isPresented: model.smoke ? .constant(false) : $model.picking) {
             PickerSheet().environmentObject(model)
@@ -100,7 +106,6 @@ struct ContentView: View {
     private var titleItem: some ToolbarContent {
         ToolbarItem(placement: .principal) {
             HStack(spacing: 8) {
-                EnsoMark().frame(width: 20, height: 20).accessibilityHidden(true)
                 Text("Xyntetik Dojo")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color(Theme.brand))
