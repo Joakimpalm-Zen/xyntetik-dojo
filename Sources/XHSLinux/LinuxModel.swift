@@ -11,7 +11,6 @@ import XHSCore
 final class LinuxModel {
     struct StatePaths {
         let root: URL
-        var runnerHome: URL { root.appendingPathComponent("runner") }
         var hostsFile: URL { root.appendingPathComponent("hosts") }
         var foldersFile: URL { root.appendingPathComponent("folders") }
         var panesFile: URL { root.appendingPathComponent("panes.json") }
@@ -71,13 +70,7 @@ final class LinuxModel {
     private var server: BusServer?
     private var timer: DispatchSourceTimer?
     private var ticks = 0
-    private var tokens: [String: String] = [:]
-    private var remoteShells: [String: RemoteShell] = [:]
-    /// Each remote pane's end of its own forward to the bus.
-    private var remotePorts: [ObjectIdentifier: Int] = [:]
-    /// D12: the port here where a remote Runner pane's forward brings its host's Runner.
-    private var runnerForwards: [ObjectIdentifier: Int] = [:]
-    private var piFlagCheck: Task<Bool, Never>?
+    private lazy var launcher = PaneLauncher(roster: roster, roles: runnerRoles, port: port, loginShell: loginShell)
     private lazy var roster = PaneRoster(bus: bus)
     private var lastPanes: [SavedPane] { roster.waiting }
     private var reopenProblem = ""
@@ -402,7 +395,7 @@ final class LinuxModel {
                 self.ticks += 1
                 if self.problem == LinuxModel.unsavedPlanEdit, self.plan?.unsavedEdits == nil { self.problem = "" }
                 if self.ticks % 5 == 0 {
-                    self.fillRunnerHeader()
+                    self.launcher.fillRunnerHeaders()
                     self.refreshOutside()
                 }
             }
@@ -767,25 +760,6 @@ final class LinuxModel {
 
     // MARK: Runner
 
-    /// Where this machine reaches a Runner pane's server: its own 8080, or a remote pane's forward (D12).
-    private func runnerURL(of pane: Bus.Info) -> String? {
-        guard !pane.host.isEmpty else { return Launcher.runnerURL }
-        guard let item = items.first(where: { $0.name == pane.name }), let port = runnerForwards[ObjectIdentifier(item.pane)] else { return nil }
-        return Launcher.runnerURL(forward: port)
-    }
-
-    /// A Runner pane shows the model it serves once its server answers, each at its own URL.
-    private func fillRunnerHeader() {
-        let waiting = bus.all.filter { $0.kind == .runner && $0.state == .running && ($0.model.isEmpty || $0.model.hasPrefix("fetching ")) }
-        for pane in waiting {
-            guard let url = runnerURL(of: pane) else { continue }
-            Task {
-                guard let served = await Launcher.fetchServed(at: url) else { return }
-                bus.setModel(pane.name, served.model)
-            }
-        }
-    }
-
     // MARK: panes
 
     /// The picker's Open: terminals only. The tick is remembered for the agent, as on the Mac (D21.1).
@@ -927,7 +901,6 @@ final class LinuxModel {
         pane.onOwnerInput = { [weak self, weak pane] key in if let pane { self?.bus.noteOwnerInput(pane.paneName, key) } }
         pane.onSendNow = { [weak self, weak pane] in if let pane { self?.bus.sendNow(pane.paneName) } }
         let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, assignment: linked?.assignment, io: pane)
-        tokens[name] = token
         if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { _ = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
         items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, pane: pane, issue: linked, directory: directory))
@@ -938,8 +911,7 @@ final class LinuxModel {
         // After the window has laid the pane out, so the program starts on a terminal of the pane's own size.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak pane] in
             guard let self, let pane else { return }
-            Task { await self.launch(pane, kind: kind, host: host, token: token, directory: directory, unrestricted: unrestricted, unattended: unattended,
-                                     saved: session, reopened: reopened) }
+            Task { await self.launch(pane, token: token, reopened: reopened) }
         }
         pane.focus()
         return nil
@@ -948,7 +920,7 @@ final class LinuxModel {
     private func moveSession(_ binding: RunnerRoles.Binding, to target: RunnerRoles.Target) -> Bool {
         guard let item = items.first(where: { $0.runnerPaneID == binding.id }), item.name == binding.name,
               item.runnerTarget == binding.target, let session = bus.sessionId(item.name),
-              tokens[item.name] != nil, bus.beginRunnerChange(item.name, session: session) else { return false }
+              bus.beginRunnerChange(item.name, session: session) else { return false }
         let terminal = item.pane
         let previous = terminal.onExit
         terminal.onExit = { [weak self, weak terminal] _ in
@@ -959,7 +931,6 @@ final class LinuxModel {
                 self.bus.setState(current.name, .exited)
                 return
             }
-            self.tokens[current.name] = token
             self.items[index].runnerTarget = target
             self.syncRunnerStatusScope()
             self.bus.setModel(current.name, target.role.capitalized + " · " + target.model)
@@ -973,85 +944,25 @@ final class LinuxModel {
         return true
     }
 
-    private func launch(_ pane: LinuxPane, kind: HarnessKind, host: String, token: String, directory: String, unrestricted: Bool, unattended: Bool,
-                        saved: String?, reopened: Bool) async {
-        var session = saved
-        if kind == .pi {
-            // Claude Code and Codex report their session through hooks; a pi that can take one is given it.
-            let listed = host.isEmpty ? await piListsSession() : false
-            guard items.contains(where: { $0.pane === pane }) else { return }
-            session = Launcher.piSession(saved: saved, host: host, listed: listed, newId: UUID().uuidString.lowercased())
-            bus.setSession(pane.paneName, session)
-            savePanes()
-        } else if kind == .deshi {
-            session = saved ?? UUID().uuidString.lowercased()
-            bus.setSession(pane.paneName, session)
-            savePanes()
-        }
-        if Launcher.startsFresh(kind: kind, reopened: reopened, saved: saved, session: session),
-           let index = items.firstIndex(where: { $0.pane === pane }) {
-            items[index].startedFresh = true
-            refreshHeaders()
-        }
-        // A smoke starts no coding agent and no Runner: what it checks of these panes is what the window shows.
-        if smoke, kind != .shell { return }
-        var model: String?
-        var piRunnerURL: String?
-        var runnerRole: String?
-        if kind.usesRunner, host.isEmpty {
-            let open = { self.items.contains(where: { $0.pane === pane }) }
-            let choice: RunnerRoles.Choice = !smoke
-                ? await runnerRoles.resolve(kind, stillOpen: open, loading: { self.bus.setModel(pane.paneName, $0) })
-                : .legacy
-            guard let route = await LocalRunner.route(kind, choice: choice, stillOpen: open,
-                                                      panes: { self.bus.all }, forward: runnerURL(of:)), open() else { return }
-            switch route {
-            case .refused(_, let plan):
-                bus.setModel(pane.paneName, route.header)
-                start(pane, plan)
-                return
-            case .ready(let served, let url, let target):
-                if let target, let index = items.firstIndex(where: { $0.pane === pane }) {
-                    items[index].runnerTarget = target
-                    syncRunnerStatusScope()
-                }
-                runnerRole = target?.role
-                model = served
-                piRunnerURL = url
-                bus.setModel(pane.paneName, route.header)
+    private func launch(_ terminal: LinuxPane, token: String, reopened: Bool) async {
+        guard let item = items.first(where: { $0.pane === terminal }) else { return }
+        let preview = smoke && item.kind != .shell
+        let plan = await launcher.prepare(terminal, pane: roster.saved(item), token: token, reopened: reopened,
+                                          previewOnly: preview) { update in
+            guard let index = items.firstIndex(where: { $0.pane === terminal }) else { return }
+            switch update {
+            case .session: savePanes()
+            case .startedFresh:
+                items[index].startedFresh = true
+                refreshHeaders()
+            case .target(let target):
+                items[index].runnerTarget = target
+                syncRunnerStatusScope()
+            case .remoteShell: break
+            case .note(let text): terminal.feed(text: text)
             }
         }
-        // A local-runner pane on a host with a Dojo Runner pane uses that Runner, on Dojo's port there (D12).
-        if kind.usesRunner, !host.isEmpty, roster.runnerPane(host: host) != nil { piRunnerURL = Launcher.hostRunnerURL }
-        // A remote host is asked which shell it runs commands in: cmd.exe (Windows) or a POSIX shell.
-        var remoteShell = RemoteShell.posix
-        var msysBash: String?
-        var note: String?
-        if !host.isEmpty {
-            (remoteShell, msysBash, note) = await Launcher.probeRemoteShell(host: host)
-            remoteShells[pane.paneName] = remoteShell
-        }
-        guard items.contains(where: { $0.pane === pane }) else { return }
-        var remotePort: Int?
-        if !host.isEmpty {
-            remotePort = Launcher.remotePort(taken: Set(remotePorts.values))
-            remotePorts[ObjectIdentifier(pane)] = remotePort
-        }
-        var runnerForward: Int?
-        if kind == .runner, !host.isEmpty {
-            guard let free = Launcher.runnerForwardPort(taken: Set(runnerForwards.values)) else {
-                pane.feed(text: "No port in \(Launcher.runnerForwardPorts) is free here for this host's Runner.\r\n")
-                return
-            }
-            runnerForward = free
-            runnerForwards[ObjectIdentifier(pane)] = free
-        }
-        if let note { pane.feed(text: note + "\r\n\r\n") }
-        start(pane, Launcher.plan(kind: kind, paneName: pane.paneName, host: host.isEmpty ? nil : host, port: port,
-                                  token: token, runnerModel: model, loginShell: loginShell, remoteShell: remoteShell,
-                                  directory: directory, unrestricted: unrestricted, unattended: unattended, remotePort: remotePort, session: session,
-                                  runnerForward: runnerForward, runnerURL: piRunnerURL, runnerRole: runnerRole, msysBash: msysBash,
-                                  runnerHome: state.runnerHome.path, issue: items.first { $0.pane === pane }?.issue))
+        if let plan { start(terminal, plan) }
     }
 
     private func start(_ pane: LinuxPane, _ plan: LaunchPlan) {
@@ -1071,8 +982,6 @@ final class LinuxModel {
         if let problem = roster.nameProblem(new, excluding: name) { return problem }
         if let problem = bus.rename(name, to: new) { return problem }
         withdraw(name)
-        tokens[new] = tokens.removeValue(forKey: name)
-        remoteShells[new] = remoteShells.removeValue(forKey: name)
         items[index].name = new
         items[index].pane.paneName = new
         roster.renamed(name, to: new)
@@ -1109,10 +1018,7 @@ final class LinuxModel {
         bus.remove(name)
         unseen.remove(id)
         withdraw(name)
-        remotePorts[id] = nil
-        runnerForwards[id] = nil
-        tokens[name] = nil
-        remoteShells[name] = nil
+        launcher.closed(item.pane)
         items.removeAll { $0.name == name }
         // The keys go to a pane that is left, or the next key would reach no pane at all.
         items.last { $0.kind != .runner }?.pane.focus()
@@ -1150,14 +1056,6 @@ final class LinuxModel {
     }
 
     // MARK: reopening
-
-    /// Whether the local pi knows --session-id, asked once per run.
-    private func piListsSession() async -> Bool {
-        let shell = loginShell
-        let check = piFlagCheck ?? Task { await Launcher.helpLists("--session-id", command: "pi --help", loginShell: shell) }
-        piFlagCheck = check
-        return await check.value
-    }
 
     private func savePanes() {
         guard !roster.keepingList, !smoke else { return }

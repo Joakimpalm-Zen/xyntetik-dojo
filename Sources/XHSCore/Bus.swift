@@ -404,6 +404,11 @@ public final class Bus {
     public var names: [String] { panes.map(\.name) }
     public var all: [Info] { panes.map(info) }
 
+    /// Asynchronous launch work follows the terminal across renames. A replacement
+    /// with the same name must never take the previous terminal's reply.
+    func name(of io: PaneIO) -> String? { panes.first { $0.io === io }?.name }
+    func terminal(_ name: String) -> PaneIO? { pane(named: name)?.io }
+
     public func info(_ name: String) -> Info? { pane(named: name).map(info) }
 
     /// Registers a pane and returns its token. Harness panes start as `starting` and change state from hooks.

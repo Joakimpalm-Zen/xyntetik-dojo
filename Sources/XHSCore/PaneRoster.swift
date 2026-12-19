@@ -3,7 +3,7 @@ import Foundation
 /// A window's open panes live on the bus. The ones still waiting to reopen
 /// reserve their names, including when a previous attempt partly succeeded.
 @MainActor public final class PaneRoster {
-    private let bus: Bus
+    let bus: Bus
     public private(set) var keepingList = false
     /// The reader has reopened but some of the panes it may read have not.
     private var pendingReads: [String: Set<String>] = [:]
@@ -100,7 +100,7 @@ extension PaneRoster {
         return body()
     }
 
-    private func saved(_ item: some RestorablePane) -> SavedPane {
+    public func saved(_ item: some RestorablePane) -> SavedPane {
         let info = bus.info(item.name)
         return SavedPane(kind: item.kind, host: info?.host ?? "", directory: item.directory, name: item.name,
                          unrestricted: item.unrestricted, unattended: item.unattended, session: bus.sessionId(item.name),
