@@ -625,6 +625,16 @@ const ORPHAN: &str = "it still runs, though the supervisor that started it is go
 
 const RECORDS_SCHEMA: &str = "dojo.runner.managed.v1";
 
+/// The source requested before a start has read the model or claimed a port.
+enum StartSource<'a> {
+    /// With no name, reuse the instance's profile.
+    Profile(Option<&'a str>),
+    /// A role switch must launch the exact profile it chose, including when restoring the old server.
+    Bound(&'a Profile),
+    /// Keep the role's profile alongside the override, which is read at launch.
+    Local(Option<String>),
+}
+
 /// What a launch serves: a profile, or the local override for Primary.
 enum Serves {
     Profile(Box<Profile>),
@@ -1362,46 +1372,40 @@ impl Supervisor {
             st.open()?;
         }
         st.not_held(st.instances.named(name), name)?;
-        self.start_locked(&mut st, name, profile, port, by)
+        self.start_locked(&mut st, name, StartSource::Profile(profile), port, by)
     }
 
     fn start_locked(
         self: &Arc<Self>,
         st: &mut St,
         name: &str,
-        profile: Option<&str>,
+        source: StartSource<'_>,
         port: Option<u16>,
         by: StartedBy,
-    ) -> Result<Operation, ApiError> {
-        self.start_bound_locked(st, name, profile, port, by, None)
-    }
-
-    /// A start held to `bound`, the profile as it was decided on: one that changed by the launch is refused, and
-    /// nothing else is started in its place. A role switch starts its new server and restores its old one so.
-    fn start_bound_locked(
-        self: &Arc<Self>,
-        st: &mut St,
-        name: &str,
-        profile: Option<&str>,
-        port: Option<u16>,
-        by: StartedBy,
-        bound: Option<Profile>,
     ) -> Result<Operation, ApiError> {
         let at = st.instances.named(name);
-        let profile = match (profile, at.and_then(|at| st.instances[at].p.profile.clone())) {
-            (Some(p), _) => p.to_string(),
-            (None, Some(p)) => p,
-            (None, None) => return Err(ApiError::new(Code::InvalidRequest, format!("{name} is new and needs a profile"))),
+        let local = matches!(source, StartSource::Local(_));
+        let (profile, bound) = match source {
+            StartSource::Local(profile) => (profile, None),
+            StartSource::Bound(p) => (Some(p.profile_id.clone()), Some(p)),
+            StartSource::Profile(id) => {
+                let profile = id
+                    .or_else(|| at.and_then(|at| st.instances[at].p.profile.as_deref()))
+                    .ok_or_else(|| ApiError::new(Code::InvalidRequest, format!("{name} is new and needs a profile")))?;
+                (Some(profile.to_owned()), None)
+            }
         };
-        Profile::load(&self.paths.profiles(), &profile)?;
+        if !local && let Some(id) = &profile {
+            Profile::load(&self.paths.profiles(), id)?;
+        }
         if let Some(at) = at {
             if let Some(pz) = &st.instances[at].p.pause {
                 return Err(paused_error(name, pz, "starting it"));
             }
             let i = &st.instances[at];
             // One that serves the override is not the profile, though it keeps the role's profile beside it.
-            let same = i.p.profile.as_deref() == Some(&profile)
-                && !i.serves_local
+            let same = i.serves_local == local
+                && (local || i.p.profile == profile)
                 && port.is_none_or(|p| i.fixed_port == Some(p) || i.p.port == Some(p));
             let running = i.running();
             if let Some(op) = st.current_op(at) {
@@ -1425,20 +1429,28 @@ impl Supervisor {
                 return Err(ApiError::new(Code::Busy, format!("{name} runs already. Stop it before it starts another way")));
             }
         }
+        if local
+            && let Some(other) =
+                st.instances.iter().find(|i| i.serves_local && i.p.name != name && (i.running() || i.p.operation_id.is_some()))
+        {
+            return Err(ApiError::new(Code::Busy, format!("the local override is served as {} already", other.p.name)));
+        }
         st.may_own(by)?;
         let at = at.unwrap_or_else(|| {
             let id = self.id(st, "i");
             st.instances.add(Inst::new(id, name, by))
         });
         let i = &mut st.instances[at];
-        i.p.profile = Some(profile);
-        // Started again on purpose: what displaced it is over.
-        (i.displaced, i.quiet_since, i.p.displaced_since) = (None, None, None);
-        // A start that does not say it is for Primary starts the profile, also while the override is there.
-        (i.serves_local, i.local_digest, i.p.local_override) = (false, None, None);
+        i.p.profile = profile;
+        i.serves_local = local;
+        if !local {
+            // An explicit profile start clears both displacement and any earlier override.
+            (i.displaced, i.quiet_since, i.p.displaced_since) = (None, None, None);
+            (i.local_digest, i.p.local_override) = (None, None);
+        }
         i.belongs_to(by);
         i.fixed_port = port.or(i.fixed_port);
-        let bound = bound.map(|p| (st.instances[at].p.instance_id.clone(), p));
+        let bound = bound.map(|p| (i.p.instance_id.clone(), p.clone()));
         Ok(self.begin(st, at, Kind::Start, false, None, move |me, op| me.do_start_checked(at, op, bound).map(|_| None)))
     }
 
@@ -3419,7 +3431,7 @@ impl Supervisor {
             }
             name
         };
-        let op = self.start_locked(&mut st, &name, Some(&profile), None, by)?;
+        let op = self.start_locked(&mut st, &name, StartSource::Profile(Some(&profile)), None, by)?;
         answer["instance_id"] = json!(op.target);
         answer["wait"] = json!(op.operation_id);
         asked_of_harness(&mut answer, Profile::load(&self.paths.profiles(), &profile).ok().as_ref());
@@ -3469,64 +3481,10 @@ impl Supervisor {
             }
             name
         };
-        let op = self.start_local_locked(st, &name, profile, None, by)?;
+        let op = self.start_locked(st, &name, StartSource::Local(profile), None, by)?;
         answer["instance_id"] = json!(op.target);
         answer["wait"] = json!(op.operation_id);
         Ok(answer)
-    }
-
-    /// Start `name` for Primary from the local override. It keeps the role's profile as `profile`; what it serves
-    /// is read from the file at its launch.
-    fn start_local_locked(
-        self: &Arc<Self>,
-        st: &mut St,
-        name: &str,
-        profile: Option<String>,
-        port: Option<u16>,
-        by: StartedBy,
-    ) -> Result<Operation, ApiError> {
-        let at = st.instances.named(name);
-        if let Some(at) = at {
-            if let Some(pz) = &st.instances[at].p.pause {
-                return Err(paused_error(name, pz, "starting it"));
-            }
-            let i = &st.instances[at];
-            let same = i.serves_local && port.is_none_or(|p| i.fixed_port == Some(p) || i.p.port == Some(p));
-            let running = i.running();
-            if let Some(op) = st.current_op(at) {
-                if op.p.kind == Kind::Start && !op.cancel && same {
-                    return Ok(op.p.clone());
-                }
-                let id = op.p.operation_id.clone();
-                return Err(ApiError::new(Code::Busy, format!("another operation runs on {name}")).retryable().with("operation_id", id));
-            }
-            if st.instances[at].stuck && running {
-                let m = format!("the last process of {name} could not be ended, and is there still. Stop {name} before it starts again");
-                return Err(ApiError::new(Code::Busy, m));
-            }
-            if running && same && st.instances[at].orphan.is_none() {
-                let op = self.begin(st, at, Kind::Start, false, None, |_, _| Ok(None));
-                st.settle(&op.operation_id);
-                return Ok(op);
-            }
-            if running {
-                return Err(ApiError::new(Code::Busy, format!("{name} runs already. Stop it before it starts another way")));
-            }
-        }
-        if let Some(other) = st.instances.iter().find(|i| i.serves_local && i.p.name != name && (i.running() || i.p.operation_id.is_some()))
-        {
-            return Err(ApiError::new(Code::Busy, format!("the local override is served as {} already", other.p.name)));
-        }
-        st.may_own(by)?;
-        let at = at.unwrap_or_else(|| {
-            let id = self.id(st, "i");
-            st.instances.add(Inst::new(id, name, by))
-        });
-        let i = &mut st.instances[at];
-        (i.p.profile, i.serves_local) = (profile, true);
-        i.belongs_to(by);
-        i.fixed_port = port.or(i.fixed_port);
-        Ok(self.begin(st, at, Kind::Start, false, None, move |me, op| me.do_start(at, op).map(|_| None)))
     }
 
     /// The resume of one that serves the local override: no profile to bind and no fit to check. The file is read
@@ -3626,14 +3584,16 @@ impl Supervisor {
         match crate::local::read(&self.paths) {
             crate::local::Found::Active(_) => {
                 let profile = primary.and_then(|t| t.profile_id);
-                self.start_local_locked(&mut st, name, profile, port, by)
+                self.start_locked(&mut st, name, StartSource::Local(profile), port, by)
             }
             crate::local::Found::Invalid(why) => Err(crate::local::invalid(&self.paths, &why)),
             crate::local::Found::Absent => match primary {
                 Some(t) if t.endpoint_id.is_some() => {
                     Err(ApiError::new(Code::InvalidRequest, "Primary is an attached server, which Dojo does not start"))
                 }
-                Some(crate::roles::Target { profile_id: Some(p), .. }) => self.start_locked(&mut st, name, Some(&p), port, by),
+                Some(crate::roles::Target { profile_id: Some(p), .. }) => {
+                    self.start_locked(&mut st, name, StartSource::Profile(Some(&p)), port, by)
+                }
                 _ => Err(ApiError::new(Code::RoleNotSet, "Primary is not set")),
             },
         }
@@ -3938,7 +3898,7 @@ impl Supervisor {
         let mut st = self.lock();
         self.switch_phase(&mut st, id, Phase::Loading, vec![]);
         let started = match self.switch_holds(&st, plan) {
-            Ok(()) => self.start_bound_locked(&mut st, &plan.new_name, Some(&plan.new.profile_id), None, plan.by, Some(plan.new.clone())),
+            Ok(()) => self.start_locked(&mut st, &plan.new_name, StartSource::Bound(&plan.new), None, plan.by),
             Err(e) => Err(e),
         };
         let failed = match started {
@@ -4043,14 +4003,7 @@ impl Supervisor {
             }
             let name = st.instances[at].p.name.clone();
             // It is started again as it was: its profile, its port, and its owner, whoever asked for the switch.
-            let op = self.start_bound_locked(
-                &mut st,
-                &name,
-                Some(&old.profile.profile_id),
-                old.port,
-                old.started_by,
-                Some(old.profile.clone()),
-            )?;
+            let op = self.start_locked(&mut st, &name, StartSource::Bound(&old.profile), old.port, old.started_by)?;
             if let Some(sw) = st.switching.as_mut() {
                 sw.children.push(op.operation_id.clone());
             }
