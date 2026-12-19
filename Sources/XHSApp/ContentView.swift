@@ -438,13 +438,19 @@ private struct RunnerStatusRowLayout: Layout {
     }
 }
 
+/// A single value owned by a view. StateObject also works with the Command Line Tools SDK.
+private final class ViewValue<Value>: ObservableObject {
+    @Published var value: Value
+    init(_ initial: Value) { value = initial }
+}
+
 /// What the Runner tab shows: Refresh above the rows the core made. The rows are plain text, drawn as
 /// they are: nothing in them is read as markup, whatever the control program said. Nothing here asks by
 /// itself: the tab asks when it is opened (`AppModel.show`) and when Refresh is pressed.
 struct RunnerRows: View {
     @EnvironmentObject private var model: AppModel
     /// The SSH host typed for a Runner pane there.
-    @State private var host = ""
+    @StateObject private var host = ViewValue("")
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -535,8 +541,8 @@ struct RunnerRows: View {
                             .fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Text("Host").foregroundStyle(Color(Theme.muted))
-                            TextField("user@box", text: $host).frame(maxWidth: 320)
-                            Button("Open Runner pane") { model.openHostRunner(host) }.buttonStyle(.quiet)
+                            TextField("user@box", text: $host.value).frame(maxWidth: 320)
+                            Button("Open Runner pane") { model.openHostRunner(host.value) }.buttonStyle(.quiet)
                         }
                         if !model.hostRunnerProblem.isEmpty {
                             Text(verbatim: model.hostRunnerProblem).foregroundStyle(Color(Theme.coralInk))
@@ -545,7 +551,7 @@ struct RunnerRows: View {
                 }
             }
         }
-        .onAppear { if host.isEmpty { host = model.recentHosts.first ?? "" } }
+        .onAppear { if host.value.isEmpty { host.value = model.recentHosts.first ?? "" } }
         .onDisappear { model.runnerTab?.stopMonitoring() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { _ in
             model.runnerTab?.stopMonitoring()
@@ -668,15 +674,10 @@ struct UsageStrip: View {
     }
 }
 
-/// Whether the pointer is over a tab. An object, not @State: see the note at the top of the file.
-final class HoverFlag: ObservableObject {
-    @Published var on = false
-}
-
 /// A tab as a button: a rounded sheet with a hairline edge, the selected one lifted on the lightest paper
 /// in ink with a teal line along its foot, the others muted on the surface and brighter under the pointer.
 struct TabButton<Content: View>: View {
-    @StateObject private var hover = HoverFlag()
+    @StateObject private var hover = ViewValue(false)
     let selected: Bool
     let action: () -> Void
     @ViewBuilder let content: () -> Content
@@ -687,14 +688,14 @@ struct TabButton<Content: View>: View {
             .foregroundStyle(Color(selected ? Theme.ink : Theme.muted))
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(shape.fill(Color(selected ? Theme.paper : hover.on ? Theme.surface : Theme.bg)))
+            .background(shape.fill(Color(selected ? Theme.paper : hover.value ? Theme.surface : Theme.bg)))
             .overlay(shape.stroke(Color(selected ? Theme.rule : Theme.line), lineWidth: 1))
             .overlay(alignment: .bottom) {
                 Capsule().fill(Color(selected ? Theme.teal : .clear)).frame(height: 2).padding(.horizontal, 8).padding(.bottom, 1)
             }
             .shadow(color: Color(Theme.ink).opacity(selected ? 0.12 : 0), radius: 1.5, y: 1)
             .contentShape(shape)
-            .onHover { hover.on = $0 }
+            .onHover { hover.value = $0 }
             .onTapGesture(perform: action)
     }
 }
@@ -753,19 +754,19 @@ private struct DeshiCommandButton: View {
     @EnvironmentObject private var model: AppModel
     let item: AppModel.Item
     let card: DeshiApproval
-    @State private var open = false
+    @StateObject private var open = ViewValue(false)
 
     private func choose(_ choice: DeshiApproval.Choice?) {
-        open = false
+        open.value = false
         if model.bus.decide(item.name, card: card.id, choice: choice), choice == nil {
             model.show(.pane(item.id))
         }
     }
 
     var body: some View {
-        Button("Review command") { open = true }
+        Button("Review command") { open.value = true }
             .fixedSize()
-            .popover(isPresented: $open) {
+            .popover(isPresented: $open.value) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Allow this shell command?").font(.headline)
                     Text(verbatim: "Starting folder  " + (item.directory.isEmpty ? NSHomeDirectory() : item.directory))
