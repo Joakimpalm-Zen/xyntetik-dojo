@@ -109,7 +109,7 @@ def up(ours):
 
 # The hands, once there are some: `place` scrolls with them to what is out of the window's sight.
 HANDS = []
-# The window opens at 1500 by 950 at the screen's corner: what is below this is not in sight.
+# Leave a margin for controls inside the scrolling view of the 1500 by 950 window.
 SIGHT = 930
 
 
@@ -124,6 +124,13 @@ def wheel(hands, at, down):
 
 def place(path, name, said):
     """Where a thing of the window is, once it is there, scrolled into sight first when it is not."""
+    # The status strip sits below the scrolling view. Its centre can land at
+    # or below SIGHT depending on the theme. Scrolling cannot move it.
+    if name in ("runnerStatus", "runnerStatusAction"):
+        def visible(s):
+            x, y = s["where"][name]
+            return 0 < x < 1500 and 0 < y < 950
+        return wait_for(path, visible, said)["where"][name]
     where = wait_for(path, lambda s: name in s["where"], said)["where"][name]
     for _ in range(60):
         if not HANDS or 10 < where[1] < SIGHT:

@@ -61,7 +61,10 @@ import Testing
         }
         #expect(accepted(lines, text, empty))
         #expect(!accepted(lines, text.replacingOccurrences(of: "line01", with: "edited"), empty))
-        #expect(!accepted(lines, text, .init(composer: "draft", under: [footer])))
+        // Keep the Bool outside the macro. Some Swift Testing versions infer
+        // a Void closure for this call and discard the result.
+        let acceptedOverDraft = accepted(lines, text, Composer.Look(composer: "draft", under: [footer]))
+        #expect(!acceptedOverDraft)
         #expect(!accepted(lines, text, nil))
         var edited = lines
         edited[3] += "x"
