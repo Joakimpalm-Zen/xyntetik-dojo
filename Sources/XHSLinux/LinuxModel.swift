@@ -1203,6 +1203,13 @@ final class LinuxModel {
             dojo_app_get_size(app, &width, &height, &maximized)
             if width > 0, height > 0 { try? "\(width) \(height) \(maximized)\n".write(to: state.windowFile, atomically: true, encoding: .utf8) }
             dojo_app_hold_awake(app, 0, "")
+            var recovered = false
+            for item in items {
+                if CodexResume.recover(item.name, bus: bus, lookup: {
+                    CodexResume.session(pid: item.pane.processID)
+                }) { recovered = true }
+            }
+            if recovered { savePanes() }
         }
         roster.preservingList { for item in items { close(item.name) } }
         server.stop()
