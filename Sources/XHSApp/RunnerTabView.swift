@@ -123,11 +123,16 @@ struct RunnerRows: View {
     }
 }
 
-/// The card at the top of the Runner tab: this computer's memory, the model and context lists, Runner's fit and the
-/// card's buttons. Every word and fraction is the core's (`RunnerLocalView`); this only draws them, as plain text.
+/// The card at the top of the Runner tab, in the Studio layout: Primary's header, a meter card for each memory pool
+/// and the disk, the model setup with Runner's estimated load, and the list of local models. Every word and fraction
+/// is the core's (`RunnerLocalView.Studio`); this only places them, as plain text.
 struct RunnerCard: View {
     @EnvironmentObject private var model: AppModel
     let card: RunnerLocalView
+    /// Runner's answer in full is folded until opened.
+    @State private var details = false
+
+    private typealias Studio = RunnerLocalView.Studio
 
     private func ink(_ tone: RunnerLocalView.Line.Tone) -> Color {
         switch tone {
@@ -137,80 +142,213 @@ struct RunnerCard: View {
         }
     }
 
-    private func line(_ line: RunnerLocalView.Line) -> some View {
+    private func ink(_ mood: Studio.Mood) -> Color {
+        switch mood {
+        case .good: return Color(Theme.tealInk)
+        case .plain: return Color(Theme.ink)
+        case .muted: return Color(Theme.muted)
+        case .warn: return Color(Theme.coralInk)
+        }
+    }
+
+    private func line(_ line: RunnerLocalView.Line, small: Bool = false) -> some View {
         Text(verbatim: line.text)
+            .font(small ? .caption : .body)
             .foregroundStyle(ink(line.tone))
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func panel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color(Theme.surface)))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(Theme.line)))
+    }
+
+    private func heading(_ text: String, aside: String, mood: Studio.Mood = .muted) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(verbatim: text).bold()
+            Spacer()
+            Text(verbatim: aside).font(.caption).foregroundStyle(ink(mood))
+        }
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(verbatim: text).font(.caption).bold().kerning(1).foregroundStyle(Color(Theme.muted))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Runner on this computer").bold()
-            line(card.status)
-            ForEach(Array(card.bars.enumerated()), id: \.offset) { _, bar in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: bar.title).fontWeight(.semibold)
-                    RunnerCardBar(bar: bar).frame(height: 12)
-                    ForEach(Array(bar.lines.enumerated()), id: \.offset) { _, text in line(text) }
+        let studio = card.studio
+        VStack(alignment: .leading, spacing: 12) {
+            panel {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 10) {
+                        Text(verbatim: studio.header.title).font(.title2).bold()
+                        if let state = studio.header.state {
+                            Text(verbatim: state).font(.caption).bold()
+                                .padding(.horizontal, 8).padding(.vertical, 2)
+                                .background(Capsule().fill(ink(studio.header.mood).opacity(0.14)))
+                                .foregroundStyle(ink(studio.header.mood))
+                        }
+                    }
+                    Text(verbatim: studio.header.detail).foregroundStyle(Color(Theme.muted))
+                }
+            }
+            HStack(alignment: .top, spacing: 14) {
+                ForEach(Array(studio.meters.enumerated()), id: \.offset) { _, meter in
+                    panel { meterCard(meter) }
                 }
             }
             if let note = card.readingsNote { line(note) }
-            if let disk = card.disk { line(disk) }
-            Divider().padding(.vertical, 2)
+            HStack(alignment: .top, spacing: 14) {
+                panel { setup(studio.setup) }
+                panel { models(studio) }
+            }
+        }
+    }
+
+    private func meterCard(_ meter: Studio.Meter) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            heading(meter.title, aside: meter.total ?? "")
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(verbatim: meter.figure ?? "–").font(.system(size: 26, weight: .semibold))
+                Text(verbatim: meter.figure == nil ? "not available" : meter.unit).foregroundStyle(Color(Theme.muted))
+            }
+            RunnerStudioMeter(meter: meter).frame(height: 10)
+            HStack(spacing: 12) {
+                ForEach(Array(meter.legend.enumerated()), id: \.offset) { _, item in
+                    HStack(spacing: 4) {
+                        Circle().fill(item.part == .runner ? Color(Theme.tealInk) : Color(Theme.rule)).frame(width: 7, height: 7)
+                        Text(verbatim: item.text).font(.caption).foregroundStyle(Color(Theme.muted))
+                    }
+                }
+            }
+            ForEach(Array(meter.notes.enumerated()), id: \.offset) { _, note in line(note, small: true) }
+        }
+    }
+
+    private func setup(_ setup: Studio.Setup) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            caption("MODEL SETUP")
             if !card.models.isEmpty {
+                heading("Model", aside: setup.modelHint, mood: setup.modelMood)
                 Picker("Model", selection: Binding(get: { card.model ?? "" }, set: { model.runnerTab?.chooseModel($0) })) {
                     ForEach(card.models, id: \.id) { option in Text(verbatim: option.title).tag(option.id) }
                 }
                 .pickerStyle(.menu)
-            }
-            if !card.contexts.isEmpty {
+                .labelsHidden()
+                heading("Context", aside: setup.contextHint)
                 Picker("Context", selection: Binding(get: { card.context }, set: { model.runnerTab?.chooseContext($0) })) {
                     ForEach(card.contexts, id: \.id) { option in Text(verbatim: option.title).tag(option.id) }
                 }
                 .pickerStyle(.menu)
+                .labelsHidden()
+                Text(verbatim: setup.explanation).font(.callout).foregroundStyle(Color(Theme.muted))
+                heading("Estimated load", aside: setup.tilesNote)
+                HStack(spacing: 10) {
+                    ForEach(Array(setup.tiles.enumerated()), id: \.offset) { _, tile in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: tile.title).font(.caption).foregroundStyle(Color(Theme.muted))
+                            Text(verbatim: tile.figure).font(.system(.title3, design: .monospaced)).bold()
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.paper)))
+                    }
+                }
+            } else if let note = card.modelsNote {
+                line(note)
             }
-            if let note = card.modelsNote { line(note) }
-            ForEach(Array(card.preview.enumerated()), id: \.offset) { _, text in line(text) }
-            if !card.actions.isEmpty {
+            ForEach(Array(setup.warnings.enumerated()), id: \.offset) { _, warning in line(warning) }
+            HStack {
+                Text(verbatim: setup.status).foregroundStyle(ink(setup.statusMood))
+                Spacer()
+                if let main = setup.primary {
+                    Button(main.title) { model.runnerTab?.localAction(main.id) }.buttonStyle(.primary).disabled(!main.enabled)
+                }
+            }
+            if !setup.details.isEmpty {
+                DisclosureGroup(isExpanded: $details) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(setup.details.enumerated()), id: \.offset) { _, detail in line(detail, small: true) }
+                    }
+                } label: { Text("Fit details").font(.callout) }
+            }
+            if !setup.more.isEmpty {
                 HStack {
-                    ForEach(card.actions, id: \.id) { action in
+                    ForEach(setup.more, id: \.id) { action in
                         Button(action.title) { model.runnerTab?.localAction(action.id) }.disabled(!action.enabled)
                     }
                 }
                 .buttonStyle(.quiet)
             }
-            if let note = card.note { line(.init(note, tone: .muted)) }
+            if let note = card.note { line(.init(note, tone: .muted), small: true) }
             ForEach(Array(card.receipt.enumerated()), id: \.offset) { _, text in line(.init(text)) }
+        }
+    }
+
+    private func models(_ studio: Studio) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                caption("LOCAL MODELS")
+                Spacer()
+                Text(verbatim: studio.modelsCount).font(.caption).foregroundStyle(Color(Theme.muted))
+            }
+            ForEach(studio.models, id: \.id) { item in
+                Button { model.runnerTab?.chooseModel(item.id) } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: item.title).bold().foregroundStyle(item.selected ? Color(Theme.tealInk) : Color(Theme.ink))
+                            Text(verbatim: item.detail).font(.caption)
+                                .foregroundStyle(item.mood == .warn ? Color(Theme.coralInk) : Color(Theme.muted))
+                        }
+                        Spacer()
+                        Text(verbatim: item.size).font(.caption).foregroundStyle(Color(Theme.muted)).fixedSize()
+                        Image(systemName: item.selected ? "checkmark" : "arrow.right")
+                            .foregroundStyle(item.selected ? Color(Theme.tealInk) : Color(Theme.muted))
+                    }
+                    .padding(8)
+                    .contentShape(Rectangle())
+                    .background(RoundedRectangle(cornerRadius: 10).fill(item.selected ? Color(Theme.tealInk).opacity(0.12) : Color.clear))
+                }
+                .buttonStyle(.plain)
+            }
+            if studio.models.isEmpty {
+                Text("Listed when you press List models.").foregroundStyle(Color(Theme.muted))
+            }
         }
     }
 }
 
-/// One memory pool: measured use filled (Runner's share teal, the rest grey), Runner's estimate for the choice as an
-/// outline from where the use ends (coral when Runner's fit says it does not fit, with a mark where it runs past the
-/// end), and a pool without numbers as an empty dashed track.
-private struct RunnerCardBar: View {
-    let bar: RunnerLocalView.Bar
+/// One pool's meter: measured use from the left (Runner's share teal, the rest in the rule colour) on a track,
+/// Runner's estimate for the choice as a dashed outline from where the use ends (coral when Runner's fit says it does
+/// not fit, with a mark where it runs past the end), and a pool without numbers as an empty dashed track.
+private struct RunnerStudioMeter: View {
+    let meter: RunnerLocalView.Studio.Meter
 
     var body: some View {
         Canvas { context, size in
-            let whole = CGRect(origin: .zero, size: size)
-            context.fill(Path(whole), with: .color(.secondary.opacity(0.18)))
-            guard bar.drawn else {
-                context.stroke(Path(whole.insetBy(dx: 0.5, dy: 0.5)), with: .color(Color(Theme.muted).opacity(0.6)),
-                               style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
+            guard !meter.segments.isEmpty else {
+                context.stroke(track, with: .color(Color(Theme.rule)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 return
             }
-            let runner = min(1, max(0, bar.runner ?? 0))
-            let other = min(1 - runner, max(0, bar.other))
-            let a = size.width * runner, b = size.width * other
-            context.fill(Path(CGRect(x: 0, y: 0, width: a, height: size.height)), with: .color(Color(Theme.teal)))
-            context.fill(Path(CGRect(x: a, y: 0, width: b, height: size.height)), with: .color(.secondary.opacity(0.6)))
-            if let estimate = bar.estimate {
-                let x = a + b, width = size.width * max(0, estimate)
+            context.fill(track, with: .color(Color(Theme.line)))
+            context.clip(to: track)
+            var x: CGFloat = 0
+            for segment in meter.segments {
+                let width = min(size.width - x, size.width * max(0, segment.fraction))
+                let ink = segment.part == .runner ? Color(Theme.tealInk) : Color(Theme.rule)
+                context.fill(Path(CGRect(x: x, y: 0, width: width, height: size.height)), with: .color(ink))
+                x += width
+            }
+            if let estimate = meter.estimate {
+                let width = size.width * max(0, estimate)
                 let end = min(size.width, x + width)
-                let ink = Color(bar.estimateFits ? Theme.tealInk : Theme.coral)
+                let ink = Color(meter.estimateFits ? Theme.tealInk : Theme.coralInk)
                 let outline = CGRect(x: x + 0.75, y: 0.75, width: max(1, end - x - 1.5), height: size.height - 1.5)
                 context.stroke(Path(outline), with: .color(ink), style: StrokeStyle(lineWidth: 1.5, dash: [4, 2]))
                 if x + width > size.width {

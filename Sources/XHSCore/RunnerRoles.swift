@@ -978,9 +978,11 @@ public final class RunnerRoles {
 
     /// Save as Primary, one explicit press: a new profile for the model file when no saved one is reused, then Primary
     /// set to it against the roles' revision. Nothing is started.
-    func saveLocal(reuse: String?, newName: String?, path: String, context: RunnerLocal.Context, revision: UInt64) async -> Checked<String> {
+    func saveLocal(reuse: String?, checked: UInt64?, newName: String?, path: String, context: RunnerLocal.Context,
+                   revision: UInt64) async -> Checked<String> {
         guard let connection else { return .failure("The connection to the local controller ended. List models again.") }
         do {
+            if let reuse, let refusal = try await changed(reuse, since: checked, on: connection) { return .failure(refusal) }
             var id = reuse
             if id == nil, let newName {
                 guard path.hasPrefix("/"), !path.contains("="), path.rangeOfCharacter(from: .controlCharacters) == nil else {
@@ -1005,6 +1007,44 @@ public final class RunnerRoles {
         }
     }
 
+    /// Why a saved profile is not the one whose fit was checked: gone, unreadable, or at another revision. Nil when
+    /// it is the same.
+    private func changed(_ profile: String, since checked: UInt64?, on connection: RunnerConnection) async throws -> String? {
+        let list = try await connection.ask("profile.list", [:])
+        let name = RunnerControl.shown(profile)
+        guard let now = list.profiles?.first(where: { $0.profile_id == profile }), now.error == nil else {
+            return "Profile " + name + " is gone or cannot be read. List models again."
+        }
+        guard let checked, now.revision == checked else {
+            return "Profile " + name + " changed since its fit was checked. Check fit again."
+        }
+        return nil
+    }
+
+    /// The card's Start Primary, one explicit press: only while Primary is still the profile whose fit was checked,
+    /// at the revision checked, and then by the roles' revision. Its server, if one is up, loads its model again.
+    func startLocal(profile: String, checked: UInt64?) async -> Checked<String> {
+        guard let connection else { return .failure("The connection to the local controller ended. List models again.") }
+        do {
+            let status = try await connection.ask("status", [:])
+            guard status.local_override?.takesPrimary != true, status.roles?.roles?.primary?.profile_id == profile,
+                  let revision = status.roles?.revision else {
+                return .failure("Primary changed since its fit was checked. List models again.")
+            }
+            if let refusal = try await changed(profile, since: checked, on: connection) { return .failure(refusal) }
+            let started = try await connection.ask("role.resolve", ["role": "primary"], revision: revision)
+            let name = RunnerControl.shown(profile)
+            if let id = started.wait, !id.isEmpty {
+                return .success("Starting Primary, profile " + name + ". Operation " + RunnerControl.shown(id) + " requested.")
+            }
+            return .success("Primary, profile " + name + ", is serving.")
+        } catch Failure.refused(let why) {
+            return .failure(RunnerControl.shown(why))
+        } catch {
+            return .failure("Cannot confirm the start. List models again to see what runs.")
+        }
+    }
+
     private static func primary(_ status: Reply.Result) -> RunnerLocal.Primary {
         let binding = status.roles?.roles?.primary
         var elsewhere: String?
@@ -1015,11 +1055,13 @@ public final class RunnerRoles {
             elsewhere = "the attached server " + name
         }
         let profile = elsewhere == nil ? binding?.profile_id : nil
-        let serving = profile.flatMap { p in
+        let server = profile.flatMap { p in
             status.instances?.first { $0.profile == p && $0.override == nil && $0.pause == nil
-                && ["serving", "unloaded", "loading"].contains($0.state) }?.name
+                && ["serving", "unloaded", "loading", "starting"].contains($0.state) }
         }
-        return .init(profile: profile, elsewhere: elsewhere, revision: status.roles?.revision, serving: serving)
+        var primary = RunnerLocal.Primary(profile: profile, elsewhere: elsewhere, revision: status.roles?.revision, serving: server?.name)
+        if let server { primary.state = server.state }
+        return primary
     }
 
     public func setStatusLineVisible(_ visible: Bool) {

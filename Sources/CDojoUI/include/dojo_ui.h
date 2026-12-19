@@ -167,6 +167,9 @@ void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title
 // goes back to the one before. Line tones as above, and 4 good, 5 a caption, 6 a title, 7 small.
 void dojo_app_runner_card_push(DojoApp *app, int kind);
 void dojo_app_runner_card_pop(DojoApp *app);
+// A part that opens and closes, with a title: what is added next goes into it, until pop. It stays open or closed
+// as the owner left it when the card is drawn again.
+void dojo_app_runner_card_disclosure(DojoApp *app, const char *title);
 // A heading with words at its right, such as a pool's size or a hint.
 void dojo_app_runner_card_heading(DojoApp *app, const char *text, const char *aside, int tone, int aside_tone);
 // A title with a state beside it: mood 0 plain or good, 1 muted, 2 a warning.

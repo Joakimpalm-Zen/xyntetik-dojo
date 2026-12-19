@@ -459,17 +459,22 @@ final class LinuxModel {
             dojo_app_runner_card_heading(app, "Context", setup.contextHint, 3, 1)
             choice("context", view.contexts, view.context)
             dojo_app_runner_card_line(app, setup.explanation, 1)
-            dojo_app_runner_card_heading(app, "Estimated load", "GiB", 3, 1)
+            dojo_app_runner_card_heading(app, "Estimated load", setup.tilesNote, 3, 1)
             for tile in setup.tiles { dojo_app_runner_card_tile(app, tile.title, tile.figure) }
-            dojo_app_runner_card_line(app, setup.tilesNote, 1)
-            for line in view.preview { dojo_app_runner_card_line(app, line.text, Self.tone(line.tone, small: true)) }
         } else if let note = view.modelsNote {
             dojo_app_runner_card_line(app, note.text, Self.tone(note.tone))
         }
+        // What must not be missed stays in sight; Runner's answer in full is folded.
+        for warning in setup.warnings { dojo_app_runner_card_line(app, warning.text, Self.tone(warning.tone)) }
         dojo_app_runner_card_push(app, 3)
         dojo_app_runner_card_line(app, setup.status, Self.tone(setup.statusMood))
         if let main = setup.primary { dojo_app_runner_card_action(app, main.id, main.title, main.enabled ? 1 : 0) }
         dojo_app_runner_card_pop(app)
+        if !setup.details.isEmpty {
+            dojo_app_runner_card_disclosure(app, "Fit details")
+            for line in setup.details { dojo_app_runner_card_line(app, line.text, Self.tone(line.tone, small: true)) }
+            dojo_app_runner_card_pop(app)
+        }
         for action in setup.more { dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0) }
         if let note = view.note { dojo_app_runner_card_line(app, note, 1) }
         for line in view.receipt { dojo_app_runner_card_line(app, line, 0) }
@@ -573,7 +578,7 @@ final class LinuxModel {
         for what in ["panesTab", "appearance", "themeSystem", "themeLight", "themeDark", "planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "pane", "paneClose", "close", "issue", "runnerAdvanced",
                      "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
                      "runnerCard:start", "runnerCard:model", "runnerCard:context", "runnerCard:row0", "runnerCard:row1",
-                     "runnerCard:row2", "runnerCard:row3"] {
+                     "runnerCard:row2", "runnerCard:row3", "runnerCard:details"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
@@ -630,6 +635,8 @@ final class LinuxModel {
                              "estimate": m.estimate ?? -1, "notes": m.notes.map(\.text)]
                         },
                         "tiles": card.studio.setup.tiles.map { $0.title + " " + $0.figure },
+                        "warnings": card.studio.setup.warnings.map(\.text),
+                        "details": card.studio.setup.details.map(\.text),
                         "status": card.studio.setup.status,
                         "primary": card.studio.setup.primary.map { ["id": $0.id, "enabled": $0.enabled] } ?? NSNull(),
                         "models": card.studio.models.map { [$0.title, $0.detail, $0.size, $0.selected ? "selected" : ""] },

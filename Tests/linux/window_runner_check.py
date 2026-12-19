@@ -736,7 +736,7 @@ def measure(value, state="measured", unit="bytes", reason=None):
 
 def machine(vram_used):
     off = lambda unit: measure(None, "unavailable", unit, "not watched")
-    card = dict(index=0, name="Test GPU", vram_total_bytes=measure(32 * GIB), vram_used_bytes=measure(vram_used * GIB),
+    card = dict(index=0, name="Test GPU", vram_total_bytes=measure(48 * GIB), vram_used_bytes=measure(vram_used * GIB),
                 utilization_pct=off("percent"), power_w=off("watts"), temperature_c=off("celsius"))
     return dict(gpus=[card], ram_total_bytes=measure(64 * GIB), ram_available_bytes=measure(40 * GIB),
                 load_1m=measure(0.5, unit="load"), cores=measure(16, unit="cores"))
@@ -879,8 +879,9 @@ def card(dojo, env, display, folder, hands, port):
                     short_bytes=short * GIB if short else None, short_message="%d GiB too much" % short if short else None,
                     parts=[dict(code=code, bytes=n * GIB) for code, n in parts])
 
-    def preview(params, verdict, context, chosen, steps, vram=29):
-        bars = [bar("vram", "Test GPU", 32, vram, [("weights", vram - 5), ("cache_and_buffers", 5)]),
+    # The card has 48 GiB, of which Primary's server holds 20 and others 6: 22 are free. What fits needs less.
+    def preview(params, verdict, context, chosen, steps, vram=20):
+        bars = [bar("vram", "Test GPU", 22, vram, [("weights", vram - 5), ("cache_and_buffers", 5)]),
                 bar("host_ram", None, 40, 3, [("host_required", 3)])]
         sup.previews[json.dumps(params, sort_keys=True)] = dict(
             answer=verdict, checked_at="2026-12-19T10:04:00Z", runner_version="1.27.0", context=context, kv_format="q8",
@@ -891,8 +892,9 @@ def card(dojo, env, display, folder, hands, port):
             [dict(context=131072, answer="partial_gpu", kv_format="f16", auto_takes=False),
              dict(context=65536, answer="fits_with_kv", kv_format="q8", auto_takes=True)])
     preview(dict(path="/m/big.gguf", context=131072), "partial_gpu", 131072, None,
-            [dict(context=131072, answer="partial_gpu", kv_format="f16", auto_takes=None)], vram=38)
-    preview(dict(profile_id="coder"), "pages", 16384, dict(tokens=16384, kv="q8", may_page=True), [])
+            [dict(context=131072, answer="partial_gpu", kv_format="f16", auto_takes=None)], vram=30)
+    # Primary's own model: its server holds the memory the fit counts as taken, so no size fits beside it.
+    preview(dict(profile_id="coder"), "pages", 16384, dict(tokens=16384, kv="q8", may_page=True), [], vram=24)
     preview(dict(path="/m/huge.gguf", context="auto"), "pages", 16384, dict(tokens=16384, kv="q8", may_page=True), [], vram=60)
 
     ours = os.path.join(folder, "card.json")
@@ -904,7 +906,7 @@ def card(dojo, env, display, folder, hands, port):
                        and len(s["runnerCard"]["bars"]) == 2, "opening the tab did not watch the running supervisor's readings")
         ram, vram = now["runnerCard"]["bars"]
         if (ram["lines"][0], vram["lines"][0]) != ("Runner 2.00 GiB · other 22.00 GiB · available 40.00 GiB of 64.00 GiB",
-                                                   "Runner 20.00 GiB · other 6.00 GiB · available 6.00 GiB of 32.00 GiB"):
+                                                   "Runner 20.00 GiB · other 6.00 GiB · available 22.00 GiB of 48.00 GiB"):
             failed("the memory with Primary running: %s" % now["runnerCard"]["bars"])
         if calls(helper) != [ASKED] or set(sup.ops()) != {"watch"}:
             failed("opening the tab asked more than the look and a watch: calls %s, requests %s" % (calls(helper), sup.ops()))
@@ -918,7 +920,7 @@ def card(dojo, env, display, folder, hands, port):
         # Paused: Primary's server holds nothing, and says so; running again, its share is back.
         sup.push("telemetry", primary_server(True))
         sup.push("machine", machine(6))
-        wanted = "Runner 0 B · other 6.00 GiB · available 26.00 GiB of 32.00 GiB"
+        wanted = "Runner 0 B · other 6.00 GiB · available 42.00 GiB of 48.00 GiB"
         paused = wait_for(ours, lambda s: "primary paused, holds no memory" in s["runnerCard"]["readings"]
                           and s["runnerCard"]["bars"][1]["lines"][0] == wanted, "a paused server was not shown as holding no memory")
         if paused["runnerCard"]["bars"][1]["runner"] != 0 or paused["runnerCard"]["studio"]["meters"][1]["legend"] != ["Runner 0.0", "Other 6.0"]:
@@ -972,6 +974,19 @@ def card(dojo, env, display, folder, hands, port):
         picture("model-auto")
         print("%s: choosing a model asked Runner's fit about it at Auto and changed nothing" % NAME)
 
+        # A choice that fits is said in one line, with nothing to warn of and Runner's answer in full folded; the
+        # main button is in sight without scrolling.
+        studio = now["runnerCard"]["studio"]
+        if studio["warnings"] or not studio["details"] or not studio["details"][0].startswith("Runner's fit · Fits"):
+            failed("the compact choice: warnings %s, details %s" % (studio["warnings"], studio["details"]))
+        save = state(ours)["where"].get("runnerCard:save")
+        if not save or not 10 < save[1] < SIGHT:
+            failed("Save as Primary is not in sight at the window's size: %s" % save)
+        hands.click(place(ours, "runnerCard:details", "no Fit details"))
+        picture("fit-details-open")
+        hands.click(place(ours, "runnerCard:details", "no Fit details"))
+        print("%s: a fitting choice is one line, Runner's answer in full folds open, and Save as Primary is in sight" % NAME)
+
         # A manual size, then Auto again: each asked, each said in its own words.
         now = choose("context", "Down", "choosing a size did not ask about it",
                      lambda c: c["context"] == "131072" and c["preview"][0].startswith("Runner's fit"))
@@ -1024,7 +1039,7 @@ def card(dojo, env, display, folder, hands, port):
         wait_for(ours, lambda s: s["runnerCard"]["model"] == "/m/big.gguf" and s["runnerCard"]["studio"]["status"].startswith("Fits"),
                  "the first row did not choose big again")
         studio = state(ours)["runnerCard"]["studio"]
-        if studio["tiles"] != ["RAM 3.0", "VRAM 29.0", "Disk 40.0"] or studio["meters"][2]["legend"] != ["Used 600.0"]:
+        if studio["tiles"] != ["RAM 3.0", "VRAM 20.0", "Disk 40.0"] or studio["meters"][2]["legend"] != ["Used 600.0"]:
             failed("the Studio figures for big: %s" % studio)
         print("%s: rows of the list choose their model; tiles show Runner's estimate and the disk its use" % NAME)
 

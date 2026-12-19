@@ -107,6 +107,9 @@ public struct RunnerLocal: Sendable {
         let estimated_bars: [Need]
         let missing: [Missing]
         let fit: Fit?
+        /// What was asked about: a saved profile at its revision, or a file (`profile_id` "preview").
+        struct Question: Decodable, Sendable { let profile_id: String?; let revision: UInt64? }
+        var question: Question? = nil
     }
 
     /// Primary as the controller's status has it, for the card's buttons and words.
@@ -119,6 +122,11 @@ public struct RunnerLocal: Sendable {
         let revision: UInt64?
         /// The server running Primary's profile now, by its name.
         let serving: String?
+        /// That server's state: `serving` (its model loaded), `loading`, or `unloaded` (it loads on the next request).
+        var state = "serving"
+
+        var loaded: Bool { serving != nil && state == "serving" }
+        var loading: Bool { serving != nil && ["loading", "starting"].contains(state) }
     }
 
     /// What List models brought: the raw `model.choices` answer, and Primary from the status beside it.
@@ -153,11 +161,16 @@ public struct RunnerLocal: Sendable {
 
     /// The question `fit.preview` is asked for the choice: the model's own saved profile when one has the context
     /// chosen (its settings are what a start uses), else the file as Save as Primary would save it.
+    /// The saved profile a choice is: one of the model's own, readable, with the context chosen; Primary's when it
+    /// is one of those, since its settings (cache format, limits) are what a start of Primary uses.
+    func savedProfile(path: String, context: Context) -> Choices.Profile? {
+        guard let m = choices?.models.first(where: { $0.path == path }) else { return nil }
+        let matches = choices?.profiles.filter { m.profiles.contains($0.profile_id) && $0.error == nil && $0.context == context } ?? []
+        return matches.first { $0.profile_id == primary?.profile } ?? matches.first
+    }
+
     func question(path: String, context: Context) -> [String: Any] {
-        let saved = choices?.models.first { $0.path == path }.flatMap { m in
-            choices?.profiles.first { p in m.profiles.contains(p.profile_id) && p.error == nil && p.context == context }
-        }
-        if let saved { return ["profile_id": saved.profile_id] }
+        if let saved = savedProfile(path: path, context: context) { return ["profile_id": saved.profile_id] }
         switch context {
         case .auto: return ["path": path, "context": "auto"]
         case .tokens(let n): return ["path": path, "context": n]
@@ -620,7 +633,7 @@ public struct RunnerLocal: Sendable {
         if let at = Self.clock(p.checked_at) { source += " at " + at }
         source += ", against the memory free then: what running servers hold counts as taken."
         lines.append(.init(source, tone: .muted))
-        if let serving = primary?.serving {
+        if let serving = primary?.serving, primary?.loaded == true || primary?.loading == true {
             lines.append(.init(RunnerControl.shown(serving) + " keeps its memory until it is stopped.", tone: .muted))
         }
         return lines
@@ -664,8 +677,10 @@ public struct RunnerLocal: Sendable {
             guard let serving = primary.serving else {
                 return .init(title: title, state: "Not running", mood: .muted, detail: "Profile " + RunnerControl.shown(profile) + " · saved as Primary")
             }
-            var detail = ["Profile " + RunnerControl.shown(profile), "serving as " + RunnerControl.shown(serving)]
+            var detail = ["Profile " + RunnerControl.shown(profile), "server " + RunnerControl.shown(serving)]
             var state = "Running", mood = Studio.Mood.good
+            if primary.loading { state = "Loading"; mood = .plain }
+            if primary.state == "unloaded" { state = "Unloaded"; mood = .muted; detail.append("its model loads on the next request") }
             if let server = primaryServer() {
                 switch server.condition.code {
                 case "paused": state = "Paused"; mood = .muted
@@ -787,28 +802,30 @@ public struct RunnerLocal: Sendable {
         }
         let auto = context == .auto
         let explanation = auto
-            ? "Auto takes the largest preset size that fits the memory free now, up to the model's trained context, and is chosen again at each start."
-            : "A fixed size is started as asked, whatever the fit says."
+            ? "Auto: the largest preset size that fits the memory free now, chosen again at each start."
+            : "A fixed size starts as asked, whatever the fit says."
         let ram = p.flatMap { needIn(p: $0, unified ? "unified" : "host_ram") }
         let vram = p.flatMap { needIn(p: $0, "vram") }
         var tiles = [Studio.Tile(title: unified ? "Unified" : "RAM", figure: ram.map(Self.gib) ?? "–")]
         if !unified { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? "–")) }
         tiles.append(.init(title: "Disk", figure: m.flatMap { $0.bytes }.map { Self.gib(Double($0)) } ?? "–"))
-        var tilesNote = "GiB · memory figures are Runner's estimate"
-        if let p, let at = Self.clock(p.checked_at) { tilesNote += " at " + at + ", against the memory free then" }
-        else { tilesNote += " once its fit is checked" }
-        tilesNote += "; disk is the model's size."
+        var tilesNote = "GiB · check fit for Runner's estimate"
+        if p != nil { tilesNote = "GiB · Runner's estimate" + (Self.clock(p?.checked_at).map { " at " + $0 } ?? "") }
         let (status, mood) = studioStatus(p)
+        // The first line of an answer is the status's, said again: the rest is warnings, shown, or details, folded.
+        let lines = Array(previewLines().dropFirst(p == nil ? 0 : 1))
+        let warnings = lines.filter { $0.tone == .warn }
+        let details = p == nil ? [] : previewLines().filter { $0.tone != .warn || $0 == previewLines().first }
         let all = controls ? actions() : []
         let save = all.first { $0.id == "save" }
         let start = all.first { $0.id == "start" }
         var primaryAction: RunnerLocalView.Action? = start ?? save
-        // The choice is what Primary serves now: nothing to save or start.
-        if primary?.serving != nil, primary?.profile != nil, reusableProfile() == primary?.profile, primary?.elsewhere == nil {
-            primaryAction = controls ? .init(id: "loaded", title: "Loaded", enabled: false) : nil
-        }
+        // The choice is what Primary serves now, or is loading: nothing to save or start.
+        if choiceIsPrimary, primary?.loaded == true { primaryAction = controls ? .init(id: "loaded", title: "Loaded", enabled: false) : nil }
+        if choiceIsPrimary, primary?.loading == true { primaryAction = controls ? .init(id: "loaded", title: "Loading", enabled: false) : nil }
         return .init(modelHint: modelHint, modelMood: modelMood, contextHint: auto ? "Largest fit" : "Fixed size",
                      explanation: explanation, tiles: tiles, tilesNote: tilesNote, status: status, statusMood: mood,
+                     warnings: warnings, details: details,
                      primary: choices == nil ? nil : primaryAction,
                      more: all.filter { !["save", "start"].contains($0.id) })
     }
@@ -821,7 +838,8 @@ public struct RunnerLocal: Sendable {
 
     private func studioStatus(_ p: Preview?) -> (String, Studio.Mood) {
         guard choices != nil, let m = selectedModel else { return ("Models are listed on a press", .muted) }
-        if primary?.serving != nil, primary?.profile != nil, reusableProfile() == primary?.profile { return ("Already loaded", .good) }
+        if choiceIsPrimary, primary?.loaded == true { return ("Already loaded", .good) }
+        if choiceIsPrimary, primary?.loading == true { return ("Primary is loading", .muted) }
         if !m.complete { return ("Files missing on disk", .warn) }
         switch check {
         case .checking(let a) where a == Asked(path: m.path, context: context): return ("Asking Runner's fit…", .muted)
@@ -870,8 +888,19 @@ public struct RunnerLocal: Sendable {
 
     /// The profile a save would use as it is: one of the model's own whose context is the one chosen.
     func reusableProfile() -> String? {
-        guard let m = selectedModel else { return nil }
-        return choices?.profiles.first { p in m.profiles.contains(p.profile_id) && p.error == nil && p.context == context }?.profile_id
+        guard let model else { return nil }
+        return savedProfile(path: model, context: context)?.profile_id
+    }
+
+    /// The choice is what Primary is: its profile, with Primary not elsewhere.
+    var choiceIsPrimary: Bool {
+        primary?.elsewhere == nil && primary?.profile != nil && reusableProfile() == primary?.profile
+    }
+
+    /// The revision of the saved profile that the current answer was asked about, to be found unchanged at a press.
+    var checkedRevision: UInt64? {
+        guard let q = answer?.question, q.profile_id == reusableProfile() else { return nil }
+        return q.revision
     }
 
     /// The name a new profile from the tab gets: the file's name without `.gguf`, in the letters a profile's name may
@@ -910,7 +939,7 @@ public struct RunnerLocal: Sendable {
         let checked = saveRefusal() == nil
         out.append(.init(id: "save", title: "Save as Primary", enabled: complete && !blocked && checked && !busy && newOrReused != nil))
         // Start goes with the choice only when that choice is Primary already and its fit was checked as above.
-        if let profile = primary?.profile, primary?.serving == nil, primary?.elsewhere == nil, reusableProfile() == profile {
+        if choiceIsPrimary, primary?.loaded != true, primary?.loading != true {
             out.append(.init(id: "start", title: "Start Primary", enabled: checked && !busy))
         }
         return out
@@ -937,6 +966,8 @@ public struct RunnerLocal: Sendable {
     func note() -> String? {
         guard choices != nil, selectedModel?.complete == true else { return nil }
         if case .checking = check { return "Choosing a model or a context asks Runner's fit about it and changes nothing." }
+        if choiceIsPrimary, primary?.loaded == true { return "This is what Primary serves now." }
+        if choiceIsPrimary, primary?.loading == true { return "Primary is loading this now." }
         if let elsewhere = primary?.elsewhere {
             return "Save as Primary is off while Primary is " + RunnerControl.shown(elsewhere) + ". Change that in Advanced controls."
         }
@@ -952,7 +983,9 @@ public struct RunnerLocal: Sendable {
             return "No free profile name for this model. Save one in Advanced controls."
         }
         text += " Nothing starts"
-        if let serving = primary?.serving { text += ", and " + RunnerControl.shown(serving) + " keeps running for its panes" }
+        if let serving = primary?.serving, primary?.loaded == true || primary?.loading == true {
+            text += ", and " + RunnerControl.shown(serving) + " keeps running for its panes"
+        }
         return text + "."
     }
 }
@@ -1064,9 +1097,14 @@ extension RunnerLocalView {
             public let contextHint: String
             public let explanation: String
             public let tiles: [Tile]
+            /// Beside the tiles' heading: whose estimate, and when.
             public let tilesNote: String
             public let status: String
             public let statusMood: Mood
+            /// What must not be missed about the choice, shown always.
+            public let warnings: [Line]
+            /// Runner's answer in full, for a part that opens: the sizes asked, the estimate's parts and its source.
+            public let details: [Line]
             /// The main button: Save as Primary, Start Primary, or Loaded (off) when the choice is what runs.
             public let primary: Action?
             /// The others: List, Check fit, Check fits or Stop checking.

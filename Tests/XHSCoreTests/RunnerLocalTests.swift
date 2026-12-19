@@ -382,12 +382,16 @@ import Testing
         #expect(setup.tiles.map(\.figure) == ["3.0", "29.0", "18.0"])
         #expect(setup.status == "Fits at 65536 tokens" && setup.statusMood == .good)
         #expect(setup.primary?.id == "start" && setup.primary?.enabled == true, "the choice is Primary's own profile, not running")
-        #expect(setup.tilesNote.contains("Runner's estimate at"))
+        #expect(setup.tilesNote == "GiB · Runner's estimate at " + setup.tilesNote.suffix(5) && setup.warnings.isEmpty)
+        #expect(setup.details.first?.text.hasPrefix("Runner's fit · Fits with a compressed KV cache") == true)
+        #expect(setup.details.contains { $0.text.hasPrefix("Estimated by Runner 1.27.0's fit at") })
         // Nothing fits: no normal quick start.
         card.check = .answer(.init(path: "/m/coder.gguf", context: .auto),
                              try Self.preview(answer: "pages", context: 16384, chosen: ["tokens": 16384, "kv": "q8", "may_page": true], steps: []))
         setup = card.view().studio.setup
         #expect(setup.modelHint == "No preset size fits now" && setup.statusMood == .warn && setup.primary?.enabled == false)
+        #expect(setup.warnings.map(\.text) == ["No size fits in memory now. A start would take 16384 tokens with KV q8 and may page from disk, which is slow."])
+        #expect(!setup.details.contains { $0.tone == .warn && $0 != setup.details.first })
         // What Primary serves now is loaded already.
         card.primary = .init(profile: "coder", elsewhere: nil, revision: 4, serving: "primary")
         setup = card.view().studio.setup
@@ -395,7 +399,7 @@ import Testing
         // A manual size says what a fixed size does.
         card.context = .tokens(8192)
         #expect(card.view().studio.setup.contextHint == "Fixed size")
-        #expect(card.view().studio.setup.explanation.hasPrefix("A fixed size is started as asked"))
+        #expect(card.view().studio.setup.explanation == "A fixed size starts as asked, whatever the fit says.")
     }
 
     @Test func studioHeaderAndModelsList() throws {
@@ -407,7 +411,7 @@ import Testing
         let running = try Self.server("primary", code: "ok", ram: Self.measure(2 * Self.gib), vram: nil)
         card.readings = .live(RunnerReadings(telemetry: [running], machine: try Self.machine()))
         #expect(card.view().studio.header == .init(title: "coder", state: "Running", mood: .good,
-                                                   detail: "Profile coder · serving as primary · 0 active requests"))
+                                                   detail: "Profile coder · server primary · 0 active requests"))
         let paused = try Self.server("primary", code: "paused", ram: Self.measure(nil, "unavailable", reason: "Runner is not running"), vram: nil)
         card.readings = .live(RunnerReadings(telemetry: [paused], machine: try Self.machine()))
         #expect(card.view().studio.header.state == "Paused" && card.view().studio.header.mood == .muted)
@@ -427,5 +431,50 @@ import Testing
         card.readings = .once(try Self.machine())
         #expect(card.view().studio.meters.map(\.title) == ["Unified memory", "Disk"])
         #expect(card.view().studio.setup.tiles.map(\.title) == ["Unified", "Disk"])
+    }
+
+    @Test func theSavedProfileOfAChoiceIsPrimarysWhenSeveralMatch() throws {
+        var json = Self.choicesJSON
+        var models = json["models"] as! [[String: Any]]
+        models[1]["profiles"] = ["coder", "coder-q8"]
+        json["models"] = models
+        var profiles = json["profiles"] as! [[String: Any]]
+        profiles.append(["profile_id": "coder-q8", "path": "/m/coder.gguf", "context": "auto", "kv": "q8", "error": NSNull()])
+        json["profiles"] = profiles
+        var card = RunnerLocal(unified: false)
+        card.choices = try Self.decode(RunnerLocal.Choices.self, json)
+        card.model = "/m/coder.gguf"
+        card.primary = .init(profile: "coder-q8", elsewhere: nil, revision: 4, serving: nil)
+        #expect(card.reusableProfile() == "coder-q8")
+        #expect(card.question(path: "/m/coder.gguf", context: .auto) as NSDictionary == ["profile_id": "coder-q8"])
+        card.primary = .init(profile: "coder", elsewhere: nil, revision: 4, serving: nil)
+        #expect(card.reusableProfile() == "coder" && card.choiceIsPrimary)
+        card.primary = .init(profile: "big", elsewhere: nil, revision: 4, serving: nil)
+        #expect(card.reusableProfile() == "coder" && !card.choiceIsPrimary, "no match is Primary: the first")
+    }
+
+    @Test func onlyAServingServerIsLoadedAndTheCheckedRevisionIsTheAnswers() throws {
+        var card = try Self.listed()
+        var p = try Self.preview(answer: "fits", context: 65536, chosen: ["tokens": 65536, "kv": NSNull(), "may_page": false], steps: [])
+        p.question = try Self.decode(RunnerLocal.Preview.Question.self, ["profile_id": "coder", "revision": 7])
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), p)
+        #expect(card.checkedRevision == 7)
+        var primary = RunnerLocal.Primary(profile: "coder", elsewhere: nil, revision: 4, serving: "primary")
+        primary.state = "unloaded"
+        card.primary = primary
+        var setup = card.view().studio.setup
+        #expect(setup.status == "Fits at 65536 tokens" && setup.primary == .init(id: "start", title: "Start Primary", enabled: true))
+        #expect(card.view().studio.header.state == "Unloaded")
+        primary.state = "loading"
+        card.primary = primary
+        setup = card.view().studio.setup
+        #expect(setup.status == "Primary is loading" && setup.primary == .init(id: "loaded", title: "Loading", enabled: false))
+        primary.state = "serving"
+        card.primary = primary
+        #expect(card.view().studio.setup.status == "Already loaded")
+        // An answer about a file is no answer about a saved profile's revision.
+        p.question = try Self.decode(RunnerLocal.Preview.Question.self, ["profile_id": "preview", "revision": 0])
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), p)
+        #expect(card.checkedRevision == nil)
     }
 }

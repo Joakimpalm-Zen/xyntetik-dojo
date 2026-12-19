@@ -60,6 +60,8 @@ struct DojoApp {
     GtkWidget *runner_card_run;
     int runner_card_run_kind;
     int runner_card_rows;
+    // Whether the card's Fit details are open, kept across the card's redraws.
+    gboolean runner_details_open;
     GtkWidget *runner_advanced;
     GtkWidget *runner_refresh;
     GtkWidget *runner_actions;
@@ -928,6 +930,26 @@ void dojo_app_runner_card_push(DojoApp *app, int kind) {
     app->runner_card_target = box;
 }
 
+static void runner_details_toggled(GObject *expander, GParamSpec *spec, gpointer data) {
+    ((DojoApp *)data)->runner_details_open = gtk_expander_get_expanded(GTK_EXPANDER(expander));
+}
+
+void dojo_app_runner_card_disclosure(DojoApp *app, const char *title) {
+    if (!app->runner_card_target || app->runner_card_depth >= (int)G_N_ELEMENTS(app->runner_card_stack)) return;
+    GtkWidget *label = runner_card_label(title, 0);
+    GtkWidget *expander = gtk_expander_new(NULL);
+    gtk_expander_set_label_widget(GTK_EXPANDER(expander), label);
+    gtk_widget_add_css_class(expander, "runner-card-details");
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_margin_top(box, 4);
+    gtk_expander_set_child(GTK_EXPANDER(expander), box);
+    gtk_expander_set_expanded(GTK_EXPANDER(expander), app->runner_details_open);
+    g_signal_connect(expander, "notify::expanded", G_CALLBACK(runner_details_toggled), app);
+    runner_card_add(app, expander);
+    app->runner_card_stack[app->runner_card_depth++] = app->runner_card_target;
+    app->runner_card_target = box;
+}
+
 void dojo_app_runner_card_pop(DojoApp *app) {
     if (app->runner_card_depth <= 0) return;
     app->runner_card_target = app->runner_card_stack[--app->runner_card_depth];
@@ -1340,7 +1362,8 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
 
 static GtkWidget *test_find_class(GtkWidget *widget, const char *css_class) {
     if (!gtk_widget_get_mapped(widget)) return NULL;
-    if ((GTK_IS_BUTTON(widget) || GTK_IS_ENTRY(widget) || GTK_IS_DROP_DOWN(widget)) && gtk_widget_has_css_class(widget, css_class)) return widget;
+    if ((GTK_IS_BUTTON(widget) || GTK_IS_ENTRY(widget) || GTK_IS_DROP_DOWN(widget) || GTK_IS_EXPANDER(widget))
+        && gtk_widget_has_css_class(widget, css_class)) return widget;
     for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
         GtkWidget *found = test_find_class(child, css_class);
         if (found) return found;
@@ -1383,6 +1406,10 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "runnerChoice") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-choice");
     else if (g_strcmp0(what, "runnerRefresh") == 0) widget = app->runner_refresh;
     else if (g_strcmp0(what, "runnerAdvanced") == 0 && app->runner_advanced) widget = gtk_expander_get_label_widget(GTK_EXPANDER(app->runner_advanced));
+    else if (g_strcmp0(what, "runnerCard:details") == 0 && app->runner_card[1]) {
+        GtkWidget *row = test_find_class(app->runner_card[1], "runner-card-details");
+        widget = row ? gtk_expander_get_label_widget(GTK_EXPANDER(row)) : NULL;
+    }
     else if (g_str_has_prefix(what, "runnerCard:") && app->runner_card[0]) {
         // "runnerCard:<id>": a button of the card, or its "model" or "context" list.
         const char *id = what + strlen("runnerCard:");

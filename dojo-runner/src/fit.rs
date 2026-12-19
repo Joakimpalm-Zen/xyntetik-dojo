@@ -1422,11 +1422,11 @@ fn no_model_file(profile: &Profile) -> Option<(&'static str, String)> {
 /// What a start of a saved profile, or of a model file, would ask Runner and choose now, for the Runner tab's
 /// preview: the fit answer of `fit.check`, and beside it `chosen`, `trained_context` and `steps`.
 ///
-/// For an `auto` context, `steps` are the sizes asked, largest first (262144 down to 16384, none above the trained
-/// context, the trained context itself when it is below them all), each with Runner's answer and `auto_takes`:
+/// For an `auto` context, `steps` are the sizes asked, largest first (262144 down to 4096, none above the trained
+/// context, the trained context itself when it lies between them or below them), each with Runner's answer and `auto_takes`:
 /// whether a start takes it, which is a fit (with the profile's cache format or a smaller one) and, on a card with
-/// memory of its own, every layer on the card. `chosen` is the first taken, or with `may_page` the smallest when
-/// none is. For a fixed context there is one step, with `auto_takes` null and `chosen` null: a start asks for that
+/// memory of its own, every layer on the card. `chosen` is the first taken, or when none is, `PAGE_FALLBACK` (16384,
+/// or the trained context when smaller) with `may_page`. For a fixed context there is one step, with `auto_takes` null and `chosen` null: a start asks for that
 /// context whatever the fit says.
 ///
 /// It runs Runner's fit and nothing else: no server is started, nothing is fetched, and nothing is written, not even

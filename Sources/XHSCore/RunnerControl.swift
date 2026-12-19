@@ -595,7 +595,7 @@ public final class RunnerTab {
         case "checkAll": checkAll()
         case "stopChecks": stopChecks()
         case "save": saveAsPrimary()
-        case "start": startPrimary()
+        case "start": startChoice()
         default: break
         }
     }
@@ -710,14 +710,18 @@ public final class RunnerTab {
     private func saveAsPrimary() {
         guard let roles, let model = local.selectedModel, model.complete, let revision = local.primary?.revision,
               local.primary?.elsewhere == nil else { return }
+        // What is saved is the choice whose fit was checked, as it was checked.
+        guard local.saveRefusal() == nil else { return }
         let reuse = local.reusableProfile()
+        let checked = local.checkedRevision
         let name = reuse == nil ? local.newProfileName() : nil
         guard reuse != nil || name != nil else { return }
         let context = local.context
         local.receipt = ["Saving…"]
         localChanged()
         localTask = Task { [weak self] in
-            let saved = await roles.saveLocal(reuse: reuse, newName: name, path: model.path, context: context, revision: revision)
+            let saved = await roles.saveLocal(reuse: reuse, checked: checked, newName: name, path: model.path, context: context,
+                                              revision: revision)
             guard let self, !Task.isCancelled else { return }
             switch saved {
             case .success(let id):
@@ -730,6 +734,24 @@ public final class RunnerTab {
             case .failure(let why):
                 self.local.receipt = ["Not saved: " + why]
             }
+            self.localChanged()
+        }
+    }
+
+    /// The card's Start Primary: the checked choice, which is Primary's own profile, and nothing else.
+    private func startChoice() {
+        guard let roles, local.choiceIsPrimary, local.saveRefusal() == nil, let profile = local.reusableProfile() else { return }
+        let checked = local.checkedRevision
+        local.receipt = ["Starting…"]
+        localChanged()
+        localTask = Task { [weak self] in
+            let started = await roles.startLocal(profile: profile, checked: checked)
+            guard let self, !Task.isCancelled else { return }
+            switch started {
+            case .success(let words): self.local.receipt = [words]
+            case .failure(let why): self.local.receipt = ["Not started: " + why]
+            }
+            if let primary = await roles.localPrimary() { self.local.primary = primary }
             self.localChanged()
         }
     }
