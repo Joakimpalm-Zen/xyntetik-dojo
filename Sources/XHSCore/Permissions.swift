@@ -4,7 +4,10 @@ import Foundation
 public enum Permissions {
     /// The harness has permission prompts the tick can switch off.
     public static func canAsk(_ kind: HarnessKind) -> Bool {
-        kind == .claude || kind == .codex || kind == .agy || kind == .deshi
+        switch kind {
+        case .claude, .codex, .agy, .deshi: true
+        case .pi, .runner, .shell: false
+        }
     }
 
     /// An unattended worker refuses prompts. Never turn a disabled picker
