@@ -1062,12 +1062,16 @@ public final class RunnerRoles {
             elsewhere = "the attached server " + name
         }
         let profile = elsewhere == nil ? binding?.profile_id : nil
-        let server = profile.flatMap { p in
-            status.instances?.first { $0.profile == p && $0.override == nil && $0.pause == nil
-                && ["serving", "unloaded", "loading", "starting"].contains($0.state) }
-        }
+        let local = status.local_override?.state == "active" ? status.local_override?.file : nil
+        let matches = status.instances?.filter { instance in
+            if let local { return instance.override?.file == local }
+            return profile != nil && instance.profile == profile && instance.override == nil
+        } ?? []
+        let server = matches.first { ["serving", "unloaded", "loading", "starting"].contains($0.state) }
+            ?? matches.first { $0.pause != nil }
         var primary = RunnerLocal.Primary(profile: profile, elsewhere: elsewhere, revision: status.roles?.revision, serving: server?.name)
-        if let server { primary.state = server.state }
+        primary.localFile = local
+        if let server { primary.state = server.pause != nil && server.state == "stopped" ? "paused" : server.state }
         return primary
     }
 

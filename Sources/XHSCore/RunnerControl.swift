@@ -641,7 +641,7 @@ public final class RunnerTab {
                 if !choices.models.contains(where: { $0.path == self.local.model }) {
                     // Primary's model is shown first; then the first complete one. No fit is asked for it.
                     let primary = answer.primary.profile.flatMap { id in choices.profiles.first { $0.profile_id == id } }
-                    let path = primary?.path.flatMap { p in choices.models.first { $0.path == p }?.path }
+                    let path = (answer.primary.localFile ?? primary?.path).flatMap { p in choices.models.first { $0.path == p }?.path }
                     self.local.model = path ?? choices.models.first { $0.complete }?.path ?? choices.models.first?.path
                     self.local.context = path != nil ? (primary?.context ?? .auto) : .auto
                     self.local.check = .none
