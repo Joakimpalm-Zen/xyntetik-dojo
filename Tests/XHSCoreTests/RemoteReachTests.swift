@@ -246,7 +246,7 @@ import Testing
                 for shim in [nil] + Shim.allCases.map({ Optional($0) }) {
                     try Self.install(shim, on: host)
                     let ended = try TestProgram.run(shell, ["-c", Launcher.reachCheck], environment: [
-                        "PATH": host.remoteHome.appendingPathComponent(".dojo/bin").path + ":/usr/bin:/bin",
+                        "PATH": host.remoteHome.appendingPathComponent(".dojo/bin").path + ":" + host.systemBin.path,
                         "DOJO_PANE": "claude-1", "DOJO_PORT": "50001", "DOJO_TOKEN": "tok", "DOJO_TEST_SEEN": host.seen.path])
                     results.append((shell, shim, ended.status, ended.said))
                 }
