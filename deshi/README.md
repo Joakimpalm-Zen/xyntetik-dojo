@@ -10,7 +10,7 @@ Unit tests and scripted checks with mock Runner and MCP servers run without a GP
 * **Native single binary, tiny RAM footprint:** Zero Node.js/Python runtime so local models keep maximum unified memory / KV cache.
 * **Exact Runner wire telemetry:** Reads `runner_telemetry` directly (`generation_tok_s`, `prefill_tok_s`, `prompt_cached_tokens`, `prompt_reuse`, `first_visible_seconds`, `reasoning_budget`, `loop_guard`, `closure`, `speculation`) and falls back cleanly to standard OpenAI/vLLM `usage` + wall-clock timing.
 * **Encapsulated thinking:** Demuxes structured `reasoning_content` / `thinking` deltas AND inline `<think>...</think>` tags into a collapsible dimmed block (`collapsed`, `expanded`, or `hidden`) without replaying stale thinking text into later turns.
-* **Pinned bottom composer & telemetry:** Keeps the bracketed input box and live status bar docked at the bottom of the pane while conversation, streaming markdown, live phase spinners, tool output, and boxed per-turn stats scroll above into native terminal scrollback.
+* **Terminal layout.** The input field stays below the conversation as the pane resizes. In Dojo, one line shows permission mode, context use and decoding speed. Warnings stay with the reply. Use `/stats` for session details. Standalone Deshi keeps its per-turn statistics.
 * **Context-aware discipline:**
   * Soft working context cap scales to 85% of the model's real `context_window` (or custom `--soft-context`), calibrated on real server `prompt_tokens`.
   * **KV-cache-aware hysteresis batch pruning:** Leaves history untouched until hitting the high watermark, then supersedes stale file reads and batch-prunes down to the low watermark in one shot so subsequent turns stay `prompt_reuse: extended`.

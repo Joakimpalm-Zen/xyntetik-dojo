@@ -98,8 +98,8 @@ use crate::tools::{
 };
 use crate::ui::{
     Approval, BannerInfo, MarkdownStreamer, PhaseSpinner, StatusLineInfo, TerminalEchoGuard, Theme,
-    ThinkingRenderer, format_session_summary, format_statusline, format_token_count,
-    format_turn_footer, print_banner, print_tool_call, print_tool_result_expanded,
+    ThinkingRenderer, format_session_summary, format_statusline_for, format_token_count,
+    format_turn_footer, turn_warnings, print_banner, print_tool_call, print_tool_result_expanded,
     print_tool_result_preview, print_user_prompt, prompt_permission, prompt_permission_with, stdin_is_tty,
 };
 use anyhow::{Result, Context, anyhow};
@@ -1780,14 +1780,19 @@ Suggest a short session title.")),
         msg
     }
 
+    // Only the interactive reader keeps a footer visible throughout the turn.
+    fn has_pane_footer(&self) -> bool {
+        self.dojo.is_enabled() && self.live_input_rx.is_some()
+    }
+
     pub fn render_statusline(&self) -> String {
         let active_mcp = self
             .tools
             .iter()
             .filter(|t| t.function.name.starts_with("mcp__"))
             .count();
-        let mut line = String::from("Deshi · ");
-        line.push_str(&format_statusline(
+        let in_pane = self.dojo.is_enabled();
+        let mut line = format_statusline_for(
             self.theme,
             &StatusLineInfo {
                 model: &self.model,
@@ -1804,14 +1809,18 @@ Suggest a short session title.")),
                 pinned: self.pinned_context_id.is_some(),
                 mcp_active: active_mcp,
             },
-        ));
+            in_pane,
+        );
+        if !in_pane {
+            line.insert_str(0, "Deshi · ");
+        }
         if let Some(summary) = self.tasks.format_status_summary() {
             line.push_str(&format!(" · {summary}"));
         }
         if let Some(goal) = &self.goal {
             line.push_str(&format!(" · {}", goal.format_status_summary()));
         }
-        if let Some(cwd) = self.persistent_shell.cwd() {
+        if let Some(cwd) = self.persistent_shell.cwd().filter(|cwd| !in_pane || *cwd != self.cwd) {
             line.push_str(&format!(" · shell cwd: {}", cwd.display()));
         }
         let running_jobs = self.shell_jobs.running_ids()
@@ -3120,13 +3129,16 @@ Suggest a short session title.")),
             self.session.append_telemetry(&turn_metrics);
 
             if self.output_mode == OutputMode::Text {
-                let footer = format_turn_footer(
-                    self.theme,
-                    &turn_metrics,
-                    self.context_window,
-                    self.soft_context,
-                );
-                println!("{footer}");
+                if self.has_pane_footer() {
+                    let warnings = turn_warnings(&turn_metrics);
+                    if !warnings.is_empty() {
+                        println!("{}", self.theme.yellow(&warnings));
+                    }
+                } else {
+                    println!("{}", format_turn_footer(
+                        self.theme, &turn_metrics, self.context_window, self.soft_context,
+                    ));
+                }
                 if !completion.content.is_empty() {
                     self.record_rendered_line(completion.content.clone());
                 }
@@ -7194,6 +7206,7 @@ Suggest a short session title.")),
             phase.start("prefilling");
         }
         let mut thinking = ThinkingRenderer::new(self.thinking_display, self.theme);
+        thinking.transient = self.has_pane_footer();
         let mut md = MarkdownStreamer::new(self.theme);
         let started = Instant::now();
         let mut ttft_client: Option<f64> = None;

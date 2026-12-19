@@ -349,6 +349,7 @@ pub struct ThinkingRenderer {
     chars: usize,
     tick: usize,
     last_render: Option<Instant>,
+    pub(crate) transient: bool,
 }
 
 impl ThinkingRenderer {
@@ -362,6 +363,7 @@ impl ThinkingRenderer {
             chars: 0,
             tick: 0,
             last_render: None,
+            transient: false,
         }
     }
 
@@ -423,6 +425,10 @@ impl ThinkingRenderer {
 
         match self.display {
             ThinkingDisplay::Hidden => {}
+            ThinkingDisplay::Collapsed if self.transient => {
+                print!("\r\x1b[2K");
+                let _ = io::stdout().flush();
+            }
             ThinkingDisplay::Collapsed => {
                 let summary = format!("Thought for {secs:.1}s (~{tok} tok)");
                 println!(
@@ -729,28 +735,32 @@ pub struct BannerInfo<'a> {
 }
 
 pub fn print_banner(theme: Theme, info: &BannerInfo<'_>) {
-    let backend = if info.is_runner {
-        theme.green("Xyntetik Runner")
+    if info.dojo_bus {
+        println!("{}", theme.dim("/help  commands    /stats  session details    @  attach a file"));
     } else {
-        theme.cyan("OpenAI/vLLM")
-    };
-    println!(
-        "{} {} {}",
-        theme.bold_blue("deshi"),
-        theme.dim(&format!("v{}", env!("CARGO_PKG_VERSION"))),
-        theme.dim(&format!("({backend})"))
-    );
-    println!(
-        "{}",
-        theme.dim(&format!(
-            "model: {}  ctx: {}  mode: {}  thinking: {}  session: {}",
-            info.model,
-            info.ctx_window,
-            info.mode.as_str(),
-            info.think.as_str(),
-            info.session_id
-        ))
-    );
+        let backend = if info.is_runner {
+            theme.green("Xyntetik Runner")
+        } else {
+            theme.cyan("OpenAI/vLLM")
+        };
+        println!(
+            "{} {} {}",
+            theme.bold_blue("deshi"),
+            theme.dim(&format!("v{}", env!("CARGO_PKG_VERSION"))),
+            theme.dim(&format!("({backend})"))
+        );
+        println!(
+            "{}",
+            theme.dim(&format!(
+                "model: {}  ctx: {}  mode: {}  thinking: {}  session: {}",
+                info.model,
+                info.ctx_window,
+                info.mode.as_str(),
+                info.think.as_str(),
+                info.session_id
+            ))
+        );
+    }
 
     let mut extras = Vec::new();
     if !info.context_files.is_empty() {
@@ -758,9 +768,6 @@ pub fn print_banner(theme: Theme, info: &BannerInfo<'_>) {
     }
     if let Some(tok) = info.pinned_tokens {
         extras.push(format!("kv-pinned: {tok} tok"));
-    }
-    if info.dojo_bus {
-        extras.push("dojo-bus: connected".into());
     }
     if info.hooks_count > 0 {
         extras.push(format!("hooks: {}", info.hooks_count));
@@ -784,14 +791,16 @@ pub fn print_banner(theme: Theme, info: &BannerInfo<'_>) {
         println!("{}", theme.dim(&format!("extra dirs: {dirs_str}")));
     }
 
-    println!(
-        "{}",
-        theme.dim(&format!(
-            "server: {}  (/help for commands, /stats for telemetry, @file to attach, Ctrl+D to exit)",
-            info.base_url
-        ))
-    );
-    println!();
+    if !info.dojo_bus {
+        println!(
+            "{}",
+            theme.dim(&format!(
+                "server: {}  (/help for commands, /stats for telemetry, @file to attach, Ctrl+D to exit)",
+                info.base_url
+            ))
+        );
+        println!();
+    }
 }
 
 pub fn print_tool_call(theme: Theme, name: &str, summary: &str) {
@@ -854,6 +863,33 @@ pub fn render_unified_diff(theme: Theme, path: &str, old: &str, new: &str) -> St
         }
     }
     out
+}
+
+pub(crate) fn turn_warnings(t: &TurnMetrics) -> String {
+    let mut warns = Vec::new();
+    if t.paging_detected {
+        warns.push("paging!");
+    }
+    if t.reasoning_forced_close {
+        warns.push("reasoning-budget-closed");
+    }
+    if t.loop_guard_interventions > 0 {
+        warns.push("loop-guard");
+    }
+    if t.closure_synthesized {
+        warns.push("closure-synthesized");
+    }
+    if t.repeated_tool_calls {
+        warns.push("repeated-tool-call");
+    }
+    match t.prompt_reuse.as_deref() {
+        Some("mismatch") => warns.push("kv-prefix-mismatch"),
+        Some("recurrent_reset") => warns.push("recurrent-reset"),
+        Some("rope_set") => warns.push("rope-reset"),
+        _ => {}
+    }
+
+    warns.join(", ")
 }
 
 pub fn format_turn_footer(
@@ -919,40 +955,13 @@ pub fn format_turn_footer_with_width(
 
     let stats_plain = parts.join(" · ");
 
-    let mut warns = Vec::new();
-    if t.paging_detected {
-        warns.push("paging!");
-    }
-    if t.reasoning_forced_close {
-        warns.push("reasoning-budget-closed");
-    }
-    if t.loop_guard_interventions > 0 {
-        warns.push("loop-guard");
-    }
-    if t.closure_synthesized {
-        warns.push("closure-synthesized");
-    }
-    if t.repeated_tool_calls {
-        warns.push("repeated-tool-call");
-    }
-    match t.prompt_reuse.as_deref() {
-        Some("mismatch") => warns.push("kv-prefix-mismatch"),
-        Some("recurrent_reset") => warns.push("recurrent-reset"),
-        Some("rope_set") => warns.push("rope-reset"),
-        _ => {}
-    }
-
-    let warn_plain = if warns.is_empty() {
-        String::new()
-    } else {
-        format!(" [{}]", warns.join(", "))
-    };
+    let warnings = turn_warnings(t);
+    let warn_plain = if warnings.is_empty() { String::new() } else { format!(" [{warnings}]") };
     let content_width = stats_plain.chars().count() + warn_plain.chars().count();
 
     let mut inner_styled = theme.dim(&stats_plain);
     if !warn_plain.is_empty() {
-        inner_styled.push(' ');
-        inner_styled.push_str(&theme.yellow(&format!("[{}]", warns.join(", "))));
+        inner_styled.push_str(&theme.yellow(&warn_plain));
     }
 
     // Box geometry: `│ ` (2) + inner_w + ` │` (2) = inner_w + 4 total columns.
@@ -989,9 +998,12 @@ pub struct StatusLineInfo<'a> {
     pub mcp_active: usize,
 }
 
-/// Compact inline statusline printed above the interactive prompt so CTX, speed,
-/// cache hit %, thinking tokens, mode, and KV-pin state are always visible at a glance.
+/// Standalone terminals show the model name and usage in the status line.
 pub fn format_statusline(theme: Theme, info: &StatusLineInfo<'_>) -> String {
+    format_statusline_for(theme, info, false)
+}
+
+pub(crate) fn format_statusline_for(theme: Theme, info: &StatusLineInfo<'_>, in_pane: bool) -> String {
     let win = info.ctx_window.max(1) as f64;
     let pct = (info.ctx_tokens as f64 / win) * 100.0;
     let ctx_raw = if info.soft_ctx < ((info.ctx_window as f64) * 0.80) as u32 {
@@ -1018,18 +1030,6 @@ pub fn format_statusline(theme: Theme, info: &StatusLineInfo<'_>) -> String {
         theme.dim(&ctx_raw)
     };
 
-    let mut segs = vec![theme.bold_cyan(info.model), ctx_colored];
-    if info.avg_decode_tok_s > 0.0 {
-        segs.push(theme.dim(&format!("{:.1} tok/s", info.avg_decode_tok_s)));
-    }
-    if info.total_tokens > 0 {
-        segs.push(theme.dim(&format!(
-            "{} tok ({} think · {:.0}% cached)",
-            fmt_k(info.total_tokens),
-            fmt_k(info.thinking_tokens),
-            info.cache_hit_pct
-        )));
-    }
     let mode_label = format!("mode:{}", info.mode.as_str());
     let mode_colored = match info.mode {
         PermissionMode::Plan => theme.blue(&mode_label),
@@ -1037,7 +1037,27 @@ pub fn format_statusline(theme: Theme, info: &StatusLineInfo<'_>) -> String {
         PermissionMode::AcceptEdits | PermissionMode::AutoReview => theme.cyan(&mode_label),
         PermissionMode::Auto => theme.green(&mode_label),
     };
-    segs.push(mode_colored);
+    // The pane header already identifies the model. Put permissions and
+    // context first so they survive a narrow split. Full usage is in /stats.
+    let mut segs = if in_pane {
+        vec![mode_colored.clone(), ctx_colored]
+    } else {
+        vec![theme.bold_cyan(info.model), ctx_colored]
+    };
+    if info.avg_decode_tok_s > 0.0 {
+        segs.push(theme.dim(&format!("{:.1} tok/s", info.avg_decode_tok_s)));
+    }
+    if !in_pane && info.total_tokens > 0 {
+        segs.push(theme.dim(&format!(
+            "{} tok ({} think · {:.0}% cached)",
+            fmt_k(info.total_tokens),
+            fmt_k(info.thinking_tokens),
+            info.cache_hit_pct
+        )));
+    }
+    if !in_pane {
+        segs.push(mode_colored);
+    }
     if let Some(level) = info.thinking_level {
         let label = format!("thinking:{}", level.as_str());
         let colored = match level {
@@ -1047,7 +1067,9 @@ pub fn format_statusline(theme: Theme, info: &StatusLineInfo<'_>) -> String {
         };
         segs.push(colored);
     }
-    segs.push(theme.dim(&format!("think:{}", info.think.as_str())));
+    if !in_pane || info.think != ThinkingDisplay::Collapsed {
+        segs.push(theme.dim(&format!("think:{}", info.think.as_str())));
+    }
     if info.pinned {
         segs.push(theme.green("kv-pin"));
     }

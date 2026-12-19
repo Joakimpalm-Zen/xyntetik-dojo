@@ -628,7 +628,7 @@ impl Dock {
             return;
         }
         let w = self.cols.saturating_sub(1);
-        let rule = self.theme.dim_blue(&"─".repeat(w));
+        let rule = self.theme.dim(&"─".repeat(w));
         let fitted_status = truncate_ansi(&self.statusline, w);
         let input_preview = if busy && buffer.is_empty() {
             format!(

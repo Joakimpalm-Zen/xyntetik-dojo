@@ -275,6 +275,25 @@ class Worker(unittest.TestCase):
 
         return master, proc, until
 
+    def test_dojo_pane_layout_keeps_stats_on_demand(self):
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='72', DOJO_TOKEN='local-test',
+                        DOJO_PORT=str(self.server.server_port), DOJO_PANE='worker')
+        turn = reply('ANSWER', repeated_tool_calls=True)
+        turn['choices'][0]['delta']['reasoning_content'] = 'sample'
+        self.play(turn)
+        master, _, until = self.open_terminal(['--permission-mode', 'manual', 'start'])
+        until(b'ANSWER')
+        screen = bytes(until(b'\x1b[?2004h', 2))
+        self.assertIn(b'mode:manual', screen)
+        self.assertIn(b'ctx ', screen)
+        self.assertIn(b'repeated-tool-call', screen)
+        self.assertNotIn(b' stats ', screen)
+        self.assertNotIn(b'Thought for', screen)
+        self.assertNotIn(MODEL.encode(), screen)
+        os.write(master, b'/stats\r')
+        self.assertIn(MODEL.encode(), until(b'tokens:'))
+
     def test_composer_survives_resize_and_keeps_a_live_draft(self):
         import fcntl
         import signal
