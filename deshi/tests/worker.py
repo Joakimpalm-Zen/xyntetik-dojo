@@ -305,6 +305,21 @@ class Worker(unittest.TestCase):
         until(b'RESULT')
         self.assertIn('red green blue!\nsecond', self.requests[0]['messages'][-1]['content'])
 
+    def test_composer_menu_fills_the_draft_without_running_a_command(self):
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80')
+        master, _, until = self.open_terminal([])
+        until(b'\x1b[?2004h').clear()
+        os.write(master, b'/com')
+        until(b' /com\x1b[').clear()
+        os.write(master, b'\x1b[B\t')
+        screen = until(b'\x1b[22;12H')
+        self.assertIn(b'/compact ', screen)
+        self.assertIn(b'\x1b[1;20r', screen)
+        self.assertNotIn(b'matches:', screen)
+        self.assertNotIn(b'\x1b[?2004l', screen)
+        self.assertFalse(self.requests)
+
     def test_composer_survives_resize_and_keeps_a_live_draft(self):
         import fcntl
         import signal

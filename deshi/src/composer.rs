@@ -1,3 +1,5 @@
+mod menu;
+use menu::Menu;
 mod layout;
 use layout::{Layout, Window};
 use crate::context::{format_at_mention, fuzzy_search_files};
@@ -388,7 +390,8 @@ impl LineBuffer {
 
         if let Some(query_raw) = token.strip_prefix('@') {
             let query = query_raw.trim_matches('"');
-            let matches = fuzzy_search_files(cwd, query, 12);
+            let mut matches = fuzzy_search_files(cwd, query, 12);
+            matches.retain(|name| !name.chars().any(char::is_control));
             if matches.is_empty() {
                 return Vec::new();
             }
@@ -475,7 +478,7 @@ pub fn complete_fs_path(cwd: &Path, token: &str) -> Vec<String> {
     let mut out = Vec::new();
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == ".git" {
+        if name == ".git" || name.chars().any(char::is_control) {
             continue;
         }
         if file_prefix.is_empty() && name.starts_with('.') {
@@ -637,6 +640,7 @@ struct Dock {
     statusline: String,
     task_lines: Vec<String>,
     extra_rows: usize,
+    menu_rows: usize,
 }
 
 /// Keep native scrollback above the input field without using an alternate screen.
@@ -646,6 +650,7 @@ pub struct PinnedComposer {
     buffer: LineBuffer,
     keybindings: Keybindings,
     commands: Vec<(String, String)>,
+    menu: Menu,
     cwd: PathBuf,
 }
 
@@ -659,7 +664,7 @@ impl Dock {
     }
 
     fn dock_bottom_row(&self) -> usize {
-        self.rows.saturating_sub(1)
+        self.rows.saturating_sub(1 + self.menu_rows)
     }
 
     fn status_row(&self) -> usize {
@@ -772,10 +777,11 @@ impl PinnedComposer {
         let (rows, cols) = terminal_size();
         let mut this = Self {
             enabled: enabled && rows >= 8,
-            dock: Dock { theme, rows, cols, statusline: String::new(), task_lines: Vec::new(), extra_rows: 0 },
+            dock: Dock { theme, rows, cols, statusline: String::new(), task_lines: Vec::new(), extra_rows: 0, menu_rows: 0 },
             buffer: LineBuffer::new(),
             keybindings,
             commands: Vec::new(),
+            menu: Menu::default(),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         };
         if this.enabled {
@@ -980,17 +986,28 @@ impl PinnedComposer {
     fn paint_input(&mut self, continuation: bool) {
         let resized = self.dock.resized();
         let window = self.dock.window(&self.buffer);
-        let extra = window.lines.len() - 1;
-        if resized || self.dock.extra_rows != extra {
+        let room = self.dock.rows.saturating_sub(6 + self.dock.task_panel_rows() + window.lines.len());
+        let choices = self.menu.rows(room.min(5));
+        let extra = window.lines.len() - 1 + choices.len();
+        if resized || self.dock.extra_rows != extra || self.dock.menu_rows != choices.len() {
             // Recover the saved chat cursor before changing the scrolling region.
             print!("\x1b8");
             self.dock.extra_rows = extra;
+            self.dock.menu_rows = choices.len();
             self.dock.reserve();
             self.dock.draw(&self.buffer, false);
             print!("\x1b7");
         }
         if self.dock.rows >= 8 {
             self.dock.draw_lines(&window, continuation);
+            for (i, (selected, name, help)) in choices.enumerate() {
+                let row = self.dock.dock_bottom_row() + i + 1;
+                let label = if selected { self.dock.theme.bold_cyan(&format!("→ {name}")) }
+                    else { format!("  {name}") };
+                let text = format!("{label}  {}", self.dock.theme.dim(help));
+                let fitted = truncate_ansi(&text, self.dock.cols.saturating_sub(1));
+                print!("\x1b[{row};1H\x1b[2K{fitted}");
+            }
             print!("\x1b[{};{}H", self.dock.input_row() + window.row, 3 + window.column);
         }
         let _ = io::stdout().flush();
@@ -1084,7 +1101,12 @@ impl PinnedComposer {
                 continue;
             }
 
+            let mut refresh_menu = true;
             match b {
+                b'\r' if self.menu.moved => {
+                    // Fill the selected entry for review. Only an explicit submit runs it.
+                    self.menu.accept(&mut self.buffer);
+                }
                 b'\n' => self.buffer.insert('\n'),
                 0x19 if self.keybindings.resolve_ctrl_byte(b).is_none() => self.buffer.yank(false),
                 b'\r' => {
@@ -1106,16 +1128,13 @@ impl PinnedComposer {
                     }
                 }
                 0x09 => {
-                    // Tab: complete filesystem path or @fuzzy workspace file mention
-                    let candidates = self.buffer.complete_at_cursor(&self.cwd);
-                    if !candidates.is_empty() {
-                        print!("\x1b8");
-                        println!(
-                            "{}",
-                            self.dock.theme.dim(&format!("  matches: {}", candidates.join("  ")))
-                        );
-                        print!("\x1b7\x1b[{};1H", self.dock.input_row());
+                    if self.menu.active() {
+                        self.menu.accept(&mut self.buffer);
+                        self.menu = Menu::default();
+                    } else {
+                        self.menu = Menu::paths(&mut self.buffer, &self.cwd);
                     }
+                    refresh_menu = false;
                 }
                 0x7f | 0x08 => {
                     // Both DEL (0x7f) and BS (^H / 0x08) delete backwards cleanly!
@@ -1149,7 +1168,16 @@ impl PinnedComposer {
                     let seq = read_escape_tail();
                     match classify_escape_sequence(&seq) {
                         LiveEscapeAction::AltUp => break ComposerEvent::RecallQueued,
-                        LiveEscapeAction::PasteStart => in_paste = true,
+                        LiveEscapeAction::PasteStart | LiveEscapeAction::Stop => {
+                            in_paste = seq == b"[200~";
+                            self.menu = Menu::default();
+                            refresh_menu = false;
+                        }
+                        action @ (LiveEscapeAction::HistoryPrev | LiveEscapeAction::HistoryNext)
+                            if self.menu.active() => {
+                            self.menu.step(action == LiveEscapeAction::HistoryPrev);
+                            refresh_menu = false;
+                        }
                         LiveEscapeAction::Ignore if seq == b"[Z" => break ComposerEvent::CycleThinking,
                         action => self.buffer.edit(action),
                     }
@@ -1159,13 +1187,18 @@ impl PinnedComposer {
                 }
                 _ => {}
             }
+            if refresh_menu {
+                self.menu = Menu::commands(&self.buffer, &self.commands);
+            }
             self.paint_input(continuation);
         };
 
         drop(_guard);
         // Restore chat cursor into the scrolling viewport above the dock.
         print!("\x1b8");
+        self.menu = Menu::default();
         if self.dock.extra_rows > 0 {
+            self.dock.menu_rows = 0;
             self.dock.extra_rows = 0;
             self.dock.reserve();
         }

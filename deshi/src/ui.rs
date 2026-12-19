@@ -111,12 +111,13 @@ pub fn truncate_ansi(s: &str, max_cols: usize) -> String {
             out.push(ch);
             continue;
         }
-        if visible + 1 >= max_cols {
+        let cells = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(1);
+        if visible + cells >= max_cols {
             truncated = true;
             break;
         }
         out.push(ch);
-        visible += 1;
+        visible += cells;
     }
     if truncated {
         out.push('…');
