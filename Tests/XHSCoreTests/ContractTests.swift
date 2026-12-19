@@ -71,6 +71,7 @@ import Testing
         let plan = root.appendingPathComponent("plan").path
         let path = Self.environment["PATH"] ?? "/usr/bin:/bin"
         let plain = ["PATH": path, "HOME": root.path, "BOCKA_CONFIG_DIR": root.appendingPathComponent("config").path,
+                     "BOCKA_CACHE_DIR": root.appendingPathComponent("cache").path,
                      "BOCKA_LOCK_DIR": root.appendingPathComponent("locks").path, "BOCKA_STORE": plan]
         #expect(try await SuitePrograms.run(bocka, ["init", plan, "--name", "Contract"], plain).code == 0)
         #expect(try await SuitePrograms.run(bocka, ["project", "new", "T", "Test"], plain).code == 0)
@@ -84,6 +85,7 @@ import Testing
         let script = """
         #!/bin/sh
         BOCKA_STORE='\(plan)' BOCKA_CONFIG_DIR='\(plain["BOCKA_CONFIG_DIR"]!)' BOCKA_LOCK_DIR='\(plain["BOCKA_LOCK_DIR"]!)' \\
+          BOCKA_CACHE_DIR='\(plain["BOCKA_CACHE_DIR"]!)' \\
           exec '\(bin.appendingPathComponent("bocka-relay").path)' "$@"
 
         """

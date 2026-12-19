@@ -20,6 +20,7 @@ class IssueWorker(unittest.TestCase):
         (root / "bin/bocka").symlink_to(cli)
         plan = str(root / "linked plan")
         session.env.update(BOCKA_STORE=plan, BOCKA_ITEM="T1", BOCKA_ACTOR="worker",
+                           BOCKA_CACHE_DIR=str(root / "cache"),
                            BOCKA_LOCK_DIR=str(root / "locks"), BOCKA_CONFIG_DIR=str(root / "config"),
                            PATH=str(root / "bin") + os.pathsep + session.env["PATH"])
 

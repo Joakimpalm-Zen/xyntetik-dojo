@@ -31,6 +31,7 @@ import Testing
         let picture = root.appendingPathComponent("dot.png")
         try Self.dot.write(to: picture)
         let environment = ["PATH": Self.path, "HOME": root.path, "BOCKA_CONFIG_DIR": root.appendingPathComponent("config").path,
+                           "BOCKA_CACHE_DIR": root.appendingPathComponent("cache").path,
                            "BOCKA_LOCK_DIR": root.appendingPathComponent("locks").path, "BOCKA_STORE": plan]
         func run(_ program: String, _ words: String...) async throws -> SuitePrograms.Ran {
             try await SuitePrograms.run(program, words, environment)
