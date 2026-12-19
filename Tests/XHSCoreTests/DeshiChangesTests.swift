@@ -95,6 +95,7 @@ extension DeshiChangesTests {
         let script = #"""
         #!/bin/sh
         set -eu
+        test "$DESHI_SESSION_DIR" = "/workspace with spaces/custom sessions" || exit 1
         test -z "${DOJO_TOKEN:-}${BOCKA_STORE:-}${DOJO_RUNNER_ROLE:-}" || exit 1
         test "$1" = changes && test "$2" = --session-id && test "$3" = worker_1 || exit 1
         test "$4" = -C && test "$5" = "/workspace with spaces" && test "$6" = --json || exit 1
@@ -104,7 +105,8 @@ extension DeshiChangesTests {
         """#
         try Data(script.utf8).write(to: program)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
-        let env = ["HOME": root.path, "DOJO_TOKEN": secret, "BOCKA_STORE": "/private", "DOJO_RUNNER_ROLE": "helper"]
+        let env = ["HOME": root.path, "DESHI_SESSION_DIR": "custom sessions",
+                   "DOJO_TOKEN": secret, "BOCKA_STORE": "/private", "DOJO_RUNNER_ROLE": "helper"]
         for diff in [false, true] {
             let result = await DeshiChanges.load(program: program, workspace: "/workspace with spaces", session: session,
                                                  diff: diff, tokens: [], environment: env)

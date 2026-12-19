@@ -92,7 +92,12 @@ public struct DeshiChanges: Sendable, Equatable {
         guard SessionId.isValid(session), workspace.hasPrefix("/"), !workspace.utf8.contains(0),
               !Task.isCancelled else { return .unavailable }
         let words = words(session: session, workspace: workspace, diff: diff)
-        let env = environment.filter { ["HOME", "DESHI_SESSION_DIR", "XDG_DATA_HOME", "LANG"].contains($0.key) }
+        var env = environment.filter { ["HOME", "DESHI_SESSION_DIR", "LANG"].contains($0.key) }
+        // Deshi runs in the checkout. Its history reader runs in the desktop's
+        // directory, and -C selects a workspace without changing directories.
+        if let folder = env["DESHI_SESSION_DIR"], !folder.hasPrefix("/") {
+            env["DESHI_SESSION_DIR"] = workspace + "/" + folder
+        }
         let result = await Launcher.invoke(helper: program, words: words, timeout: 5, answerMax: maxBytes, environment: env)
         guard !Task.isCancelled, case .response(let bytes, let exit) = result else { return .unavailable }
         return read(bytes, exit: exit, session: session, diff: diff, tokens: tokens)
