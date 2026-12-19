@@ -276,11 +276,26 @@ deshi doctor                                           # checks the server and i
 <a id="local-runner-controller"></a>
 ## <img src="packaging/readme/section.svg" width="8" height="24" alt=""> Local models with Runner
 
-Runner on this computer starts from the **Runner** tab, through the controller, never from the plus sign: that only opens terminals. Pi and Deshi share the one model set up for Primary, unless you give one of them Helper.
+Open **Runner** in the sidebar to see which model is running and how much memory is free. Pi and Deshi share the Primary model unless you assign one of them to Helper. **New pane** opens terminals.
 
-The **Runner** tab shows the local supervisor, its instances and any servers you attached for monitoring. Opening the tab or pressing **Refresh** checks status once. Neither action starts a supervisor or loads a model. From a terminal, use `dojo runner status --if-running` for the same check. Add `--json` for scripts.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="packaging/readme/runner-dark.png">
+    <img src="packaging/readme/runner.png" alt="Runner shows free RAM, VRAM and disk space. The selected model fits at 65,536 tokens, with an estimated 3 GiB of RAM and 20 GiB of VRAM." width="960">
+  </picture>
+</p>
+<p align="center"><sub>Sample models and simulated readings. The solid segments show current use. The dashed outlines show what the selected model would need.</sub></p>
 
-**Start Primary** loads the model set up for Primary, or says that it is serving. The first time, with no role set up, it restores the model and context the previous local picker remembered when Runner has that model cached, as **Manage** does. With still no Primary it says how to set one up: under **Manage**, choose **List cached models** or **New profile**, then **Use for Primary**. A Pi or Deshi pane opened before that says the same and starts nothing.
+Opening **Runner** or pressing **Refresh** checks the machine without starting a supervisor or loading a model. If the supervisor is running, the view follows its readings. On Apple silicon, look for unified memory. To check the supervisor from a terminal, run `dojo runner status --if-running`. Add `--json` for scripts.
+
+1. Choose **List models** to see local files and saved profiles. This can start the controller. **Check fits** checks the list at Auto, one model at a time.
+2. Select a model and a **Context** size. **Auto** checks presets from 262,144 down to 4,096 tokens, including the trained limit when it falls below the top preset. It chooses the largest tested size that fits and checks again at startup. Choose a fixed token count for a manual size.
+3. Review the estimated load and **Fit details**. A selection runs a fit check. It leaves the running model and saved settings alone. The disk figure shows the size of the model on disk.
+4. Choose **Save as Primary** to use the checked settings for new panes. **Start Primary** loads the model. Existing panes keep their connection until you reconnect them.
+
+Open **Advanced controls** for profiles, roles, downloads and server management.
+
+On first use, **Start Primary** and **Manage** can restore the model and context from the previous local picker if the model is still cached. If Primary is unset, choose **Manage**, then **List cached models** or **New profile**, and **Use for Primary**.
 
 Choose **Manage** to connect to the supervisor or start it. Assign a saved profile or an attached endpoint to Primary or Helper. Choose which role Pi and Deshi use for new panes. **Start** loads the role's model if needed. For a managed server, you can pause when idle, resume, stop or restart it. **Update controls** shows current progress and any panes a pause is waiting for. **Refresh** returns to the status view. Attached servers stay under their original owner's control.
 
@@ -298,7 +313,7 @@ The controller is bundled with Dojo. The inference engine and model files are se
 
 Choose **Live readings** under **Manage** to see current requests, memory use, CPU load and GPU readings when available. The coloured part of a memory bar shows the server's share. The darker grey part shows other use. On Apple silicon, Dojo estimates available memory from free and inactive pages. A fit check shows a separate estimate of the memory a profile would need. Missing readings stay blank or say why they are unavailable. Stale readings show their age when known. Leaving the view stops the live feed.
 
-While connected to the local supervisor, the **Runner** tab shows **Running** even when the model is idle. It counts all serving local Runners managed by Dojo, including those outside the focused pane. An idle model can still hold GPU memory. **Yield GPU** pauses the selected Runner. Check the tab for any others still running.
+While connected to the local supervisor, the **Runner** sidebar badge shows **Running** even when the model is idle. It counts all serving local Runners managed by Dojo, including those outside the focused pane. An idle model can still hold GPU memory. **Yield GPU** pauses the selected Runner. Check the tab for any others still running.
 
 A compact status row at the bottom of the window tracks the local Runner of the focused pane, or the Primary role when the focused view uses none. It shows the role and model, condition, live memory bar, last decode rate with a bounded trend across recent turns, prompt reuse, busy slots and a managed-only **Yield GPU** or **Resume** button. Narrow windows drop trailing figures from right to left while keeping the role, condition and action; hiding or minimizing the window stops the status feed.
 
