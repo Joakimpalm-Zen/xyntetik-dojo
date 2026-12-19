@@ -598,3 +598,23 @@ fn the_earlier_runner_is_not_read_through_a_linked_folder() {
     assert!(left(&h).is_empty());
     s.shutdown(true).unwrap();
 }
+
+#[test]
+fn a_folder_swapped_for_a_link_to_itself_is_seen_at_the_next_look() {
+    let (mut h, _m) = empty();
+    let bytes = program("1.25.1");
+    put_earlier(&h, &bytes);
+    pinned(&mut h, "1.25.1", &bytes);
+    let s = h.supervisor();
+    assert_eq!(s.versions()["earlier"]["usable"], json!(true));
+    // The same folder, the same file and its inode, now behind a link in the folder's place.
+    let folder = h.paths.local_folder();
+    let moved = h.dir.path().join("moved");
+    std::fs::rename(&folder, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &folder).unwrap();
+    h.made(&moved.join("runner"));
+    let v = s.versions();
+    assert_eq!(v["earlier"]["usable"], json!(false), "{v}");
+    assert!(v["earlier"]["reason"].as_str().unwrap().contains("link"), "{v}");
+    s.shutdown(true).unwrap();
+}

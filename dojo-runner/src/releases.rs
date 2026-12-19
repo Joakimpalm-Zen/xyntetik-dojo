@@ -488,11 +488,21 @@ pub struct Earlier {
 }
 
 const EARLIER_STAGING: &str = ".earlier.part";
-/// What the earlier file looks like without reading it: to know when it has to be read again.
+
+/// What the earlier file and its folder look like without reading either: to know when the file has to be read
+/// again. The folder's own entry counts as well, never one that a link leads to: a link put in the folder's place,
+/// even to the same folder, reads again.
 pub fn earlier_stamp(paths: &Paths) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
-    let m = earlier_place(paths).symlink_metadata().ok()?;
-    Some(format!("{:o} {} {} {} {}.{} {}.{}", m.mode(), m.uid(), m.len(), m.ino(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()))
+    let at = earlier_place(paths);
+    let one = |m: std::fs::Metadata| {
+        let (mt, mtn, ct, ctn) = (m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
+        format!("{:o} {} {} {} {} {mt}.{mtn} {ct}.{ctn}", m.mode(), m.uid(), m.dev(), m.ino(), m.len())
+    };
+    let folder = at.parent()?.symlink_metadata().ok()?;
+    // The file is looked at only in a folder that is one: through a link it would be another's.
+    let file = if folder.is_dir() { at.symlink_metadata().map(one).unwrap_or_default() } else { String::new() };
+    Some(format!("{} / {file}", one(folder)))
 }
 
 /// The earlier file, opened to be read: a file of this user's under that very name, in a folder of this user's
