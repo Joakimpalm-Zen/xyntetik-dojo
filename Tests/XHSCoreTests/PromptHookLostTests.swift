@@ -143,7 +143,8 @@ import Testing
     }
 
     @Test func aTerminalMayOmitZeroWidthFormattingFromItsEcho() {
-        for mark in ["\u{200b}", "\u{200e}", "\u{200f}", "\u{2060}", "\u{feff}", "\u{061c}"] {
+        for mark in ["\u{200b}", "\u{200e}", "\u{200f}", "\u{2060}", "\u{feff}", "\u{061c}",
+                     "\u{180e}", "\u{2061}", "\u{2062}", "\u{2063}", "\u{2064}", "\u{fe0f}"] {
             for kind in [HarnessKind.claude, .codex] {
                 let rig = Rig(kind: kind, submitDelay: 0.15)
                 let empty = kind == .claude ? Self.claudeComposer : Self.codexComposer
@@ -167,8 +168,10 @@ import Testing
             #expect(Composer.holds("first\nzero" + mark + "width\nlast",
                                    rows: ["first", "zerowidth", "last"], standIn: "[paste]"))
         }
+        #expect(!Composer.sameText("✈\u{fe0f}", "✈"))
+        #expect(!Composer.sameText("1\u{fe0f}\u{20e3}", "1\u{20e3}"))
         // Keep meaningful joiners, variation selectors and combining marks distinct.
-        for mark in ["\u{200c}", "\u{200d}", "\u{fe0f}", "\u{301}"] {
+        for mark in ["\u{200c}", "\u{200d}", "\u{301}"] {
             #expect(!Composer.sameText("a" + mark + "b", "ab"))
         }
     }

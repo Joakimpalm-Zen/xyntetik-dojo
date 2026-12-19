@@ -206,16 +206,21 @@ public enum Composer {
         return (0...(b.count - editedRun)).contains { runs.contains(Array(b[$0..<($0 + editedRun)])) }
     }
 
-    /// Terminals can omit these zero-width breaks, direction marks and the BOM
-    /// from screen cells. Compare what can be echoed, keeping the paste itself
-    /// and meaningful joiners, variation selectors and combining marks intact.
+    /// Match the visible echo without changing what the receiving pane gets.
+    /// Keep joiners, combining marks and emoji presentation sequences distinct.
     private static func echoScalars(_ text: String) -> [Unicode.Scalar] {
-        text.unicodeScalars.filter { scalar in
+        var visible: [Unicode.Scalar] = []
+        for scalar in text.unicodeScalars {
             switch scalar.value {
-            case 0x061C, 0x200B, 0x200E, 0x200F, 0x2060, 0xFEFF: false
-            default: !scalar.properties.isWhitespace
+            case 0x061C, 0x180E, 0x200B, 0x200E, 0x200F, 0x2060...0x2064, 0xFEFF:
+                continue   // zero-width formatting and invisible math operators
+            case 0xFE0F where visible.last?.properties.isEmoji != true:
+                continue   // SwiftTerm drops VS16 after a non-emoji base
+            default:
+                if !scalar.properties.isWhitespace { visible.append(scalar) }
             }
         }
+        return visible
     }
 
     public static func sameText(_ a: String, _ b: String) -> Bool {
