@@ -78,8 +78,11 @@ final class LinuxModel {
     /// D12: the port here where a remote Runner pane's forward brings its host's Runner.
     private var runnerForwards: [ObjectIdentifier: Int] = [:]
     private var piFlagCheck: Task<Bool, Never>?
-    /// Saved panes not opened yet, offered until they reopen or the owner dismisses them.
-    private var lastPanes: [SavedPane] = []
+    private lazy var roster = PaneRoster(bus: bus)
+    private var lastPanes: [SavedPane] {
+        get { roster.waiting }
+        set { roster.waiting = newValue }
+    }
     private var reopenProblem = ""
     /// Saved read grants whose owner is open but whose target is still waiting to reopen.
     private var pendingReads: [String: Set<String>] = [:]
@@ -771,11 +774,6 @@ final class LinuxModel {
 
     // MARK: Runner
 
-    /// The Runner pane starting or serving on `host` ("" for this machine). One a machine (D12).
-    private func runnerPane(host: String) -> Bus.Info? {
-        bus.all.last { $0.kind == .runner && $0.host == host && $0.state != .exited }
-    }
-
     /// Where this machine reaches a Runner pane's server: its own 8080, or a remote pane's forward (D12).
     private func runnerURL(of pane: Bus.Info) -> String? {
         guard !pane.host.isEmpty else { return Launcher.runnerURL }
@@ -797,19 +795,6 @@ final class LinuxModel {
 
     // MARK: panes
 
-    private func takenPaneNames(excludingLive: Set<String> = [], claiming saved: String? = nil) -> Set<String> {
-        var pending = lastPanes
-        if let saved, let index = pending.firstIndex(where: { $0.name == saved }) { pending.remove(at: index) }
-        return Set(bus.names.filter { !excludingLive.contains($0) } + pending.map(\.name))
-    }
-
-    private func paneNameProblem(_ name: String, excludingLive: Set<String> = [], claiming saved: String? = nil) -> String? {
-        guard PaneNames.isValid(name) else { return PaneNames.rule }
-        guard takenPaneNames(excludingLive: excludingLive, claiming: saved).contains(name) else { return nil }
-        return bus.names.contains(name) && !excludingLive.contains(name) ? "\(name) is already open."
-            : "Reopen or dismiss the saved pane named \(name) first."
-    }
-
     /// The picker's Open: terminals only. The tick is remembered for the agent, as on the Mac (D21.1).
     private func picked(kind: HarnessKind, host: String, name: String, directory: String, unrestricted: Bool, unattended: Bool) -> String? {
         let ticked = Permissions.canAsk(kind) && unrestricted && !unattended
@@ -830,7 +815,7 @@ final class LinuxModel {
         info.ticked = Permissions.remembered(state.unrestrictedFile).contains(kind) ? 1 : 0
         info.recent_hosts = strdup(RecentHosts.load(state.hostsFile).joined(separator: "\n"))
         info.recent_folders = strdup(RecentHosts.load(state.foldersFile, valid: RecentHosts.isFolder).joined(separator: "\n"))
-        let hostPane = host.isEmpty ? nil : runnerPane(host: host)?.name
+        let hostPane = host.isEmpty ? nil : roster.runnerPane(host: host)?.name
         info.runner_line = strdup(LocalRunner.pickerLine(kind: kind, host: host, hostPane: hostPane, controller: runnerTab != nil))
     }
 
@@ -892,34 +877,12 @@ final class LinuxModel {
                  unrestricted: Bool = false, unattended: Bool = false, session: String? = nil, reopened: Bool = false, claiming saved: String? = nil, issue: IssueLink? = nil) -> String? {
         let (unrestricted, unattended) = Permissions.launchModes(kind, unrestricted: unrestricted, unattended: unattended)
         guard let app else { return "The window is not up yet." }
-        let host = rawHost.trimmingCharacters(in: .whitespaces)
-        if let issue, !issue.valid || !host.isEmpty || kind != .deshi { return "Invalid plan link for this pane." }
-        if !host.isEmpty, !Hosts.isValid(host) {
-            return "Host is an ssh destination such as box or user@box."
-        }
-        // Runner on this computer is the controller's, started from the Runner tab, never a pane.
-        if kind == .runner, host.isEmpty { return LocalRunner.refusal }
-        if kind == .runner, let pane = runnerPane(host: host) {
-            return "Runner is already \(pane.state == .running ? "serving" : "starting") in \(pane.name) on \(host)."
-        }
-        // Plan a stopped Runner's replacement, but validate before closing anything.
-        let replacing = kind == .runner ? items.filter {
-            $0.kind == .runner && bus.info($0.name)?.state == .exited && bus.info($0.name)?.host == host
-        }.map(\.name) : []
-        var directory = rawDirectory.trimmingCharacters(in: .whitespaces)
-        if host.isEmpty, !directory.isEmpty {
-            directory = (directory as NSString).expandingTildeInPath
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDir), isDir.boolValue else {
-                return "No folder at \(directory)."
-            }
-        }
-        var name = rawName.trimmingCharacters(in: .whitespaces).lowercased()
-        if name.isEmpty {
-            name = PaneNames.next(for: kind, taken: takenPaneNames(excludingLive: Set(replacing), claiming: saved))
-        }
-        if let problem = paneNameProblem(name, excludingLive: Set(replacing), claiming: saved) { return problem }
-        for name in replacing { close(name) }
+        let opening: PaneRoster.Opening
+        do {
+            opening = try roster.opening(kind, host: rawHost, name: rawName, directory: rawDirectory, claiming: saved, issue: issue)
+        } catch { return error.reason }
+        let (host, name, directory, linked) = (opening.host, opening.name, opening.directory, opening.issue)
+        for name in opening.replacing { close(name) }
         let pane = LinuxPane(app: app, name: name, kind: kind, local: host.isEmpty)
         pane.onExit = { [weak self, weak pane] _ in if let pane { self?.bus.setState(pane.paneName, .exited) } }
         pane.onClose = { [weak self, weak pane] in if let pane { self?.close(pane.paneName) } }
@@ -970,7 +933,6 @@ final class LinuxModel {
         // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
         pane.onOwnerInput = { [weak self, weak pane] key in if let pane { self?.bus.noteOwnerInput(pane.paneName, key) } }
         pane.onSendNow = { [weak self, weak pane] in if let pane { self?.bus.sendNow(pane.paneName) } }
-        let linked = kind == .deshi && host.isEmpty && issue?.valid == true ? issue?.assigned() : nil
         let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, assignment: linked?.assignment, io: pane)
         tokens[name] = token
         if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }
@@ -1068,7 +1030,7 @@ final class LinuxModel {
             }
         }
         // A local-runner pane on a host with a Dojo Runner pane uses that Runner, on Dojo's port there (D12).
-        if kind.usesRunner, !host.isEmpty, runnerPane(host: host) != nil { piRunnerURL = Launcher.hostRunnerURL }
+        if kind.usesRunner, !host.isEmpty, roster.runnerPane(host: host) != nil { piRunnerURL = Launcher.hostRunnerURL }
         // A remote host is asked which shell it runs commands in: cmd.exe (Windows) or a POSIX shell.
         var remoteShell = RemoteShell.posix
         var msysBash: String?
@@ -1114,7 +1076,7 @@ final class LinuxModel {
         let new = rawNew.trimmingCharacters(in: .whitespaces).lowercased()
         guard let index = items.firstIndex(where: { $0.name == name }) else { return "no pane named '\(name)'" }
         if new == name { return nil }
-        if let problem = paneNameProblem(new, excludingLive: [name]) { return problem }
+        if let problem = roster.nameProblem(new, excluding: name) { return problem }
         if let problem = bus.rename(name, to: new) { return problem }
         withdraw(name)
         tokens[new] = tokens.removeValue(forKey: name)
