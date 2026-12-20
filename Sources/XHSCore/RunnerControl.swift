@@ -549,23 +549,9 @@ public final class RunnerTab {
             }
             local.readings = .asking
             if local.choices == nil { listModels(runningSocket: socket) }
-            let stream = roles.passiveReadings(socket: socket)
-            localReadings = Task { [weak self] in
-                do {
-                    for try await snapshot in stream {
-                        guard !Task.isCancelled, let self else { return }
-                        let old = self.local.transportServer?.condition.code
-                        self.local.readings = .live(snapshot)
-                        if !self.local.transportBusy && old != self.local.transportServer?.condition.code { self.local.transportNote = nil }
-                        self.localChanged()
-                        try await Task.sleep(nanoseconds: 250_000_000)
-                    }
-                } catch {}
-                guard !Task.isCancelled, let self else { return }
-                self.local.readings = .failed("the supervisor's readings stopped. Refresh reads again")
-                self.localChanged()
-            }
+            watchLocal(roles.passiveReadings(socket: socket))
         case .noSupervisor:
+            local.primary = nil
             local.controllerRunning = false
             local.readings = .asking
             localReadings = Task { [weak self, timeout] in
@@ -585,6 +571,26 @@ public final class RunnerTab {
         default:
             local.controllerRunning = nil
             local.readings = .none
+        }
+    }
+
+    private func watchLocal(_ stream: AsyncThrowingStream<RunnerReadings, Error>) {
+        stopLocalReadings()
+        local.readings = .asking
+        localReadings = Task { [weak self] in
+            do {
+                for try await snapshot in stream {
+                    guard !Task.isCancelled, let self else { return }
+                    let old = self.local.transportServer?.condition.code
+                    self.local.readings = .live(snapshot)
+                    if !self.local.transportBusy && old != self.local.transportServer?.condition.code { self.local.transportNote = nil }
+                    self.localChanged()
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                }
+            } catch {}
+            guard !Task.isCancelled, let self else { return }
+            self.local.readings = .failed("the supervisor's readings stopped. Refresh reads again")
+            self.localChanged()
         }
     }
 
@@ -737,6 +743,7 @@ public final class RunnerTab {
         stopChecks()
         checkTask?.cancel()
         local.check = .none
+        local.receipt = []
         local.verdicts.removeAll()
         cancelCatalog()
         local.browser = RunnerBrowser()
@@ -752,6 +759,12 @@ public final class RunnerTab {
                 guard let choices = RunnerLocal.decodeChoices(answer.choices) else {
                     self.local.listProblem = "The local controller's model list is not in the form this Dojo reads."
                     break
+                }
+                // An explicit list can start a controller or replace a dead socket.
+                // Keep the controls and readings on that same controller, unless hidden.
+                if runningSocket == nil, self.localReadings != nil, let stream = roles.readings() {
+                    self.local.controllerRunning = true
+                    self.watchLocal(stream)
                 }
                 self.local.choices = choices
                 self.local.primary = answer.primary
@@ -784,18 +797,7 @@ public final class RunnerTab {
         checkTask = Task { [weak self] in
             let answer = await roles.previewLocal(question)
             guard let self, !Task.isCancelled else { return }
-            switch answer {
-            case .success(let data):
-                if let preview = RunnerLocal.decodePreview(data) {
-                    if let info = preview.fit?.model { self.local.metadata[path] = info }
-                    self.local.check = .answer(asked, preview)
-                    if asked.context == .auto { self.local.verdicts[path] = preview }
-                } else {
-                    self.local.check = .failed(asked, "its answer is not in the form this Dojo reads")
-                }
-            case .failure(let why):
-                self.local.check = .failed(asked, why)
-            }
+            self.local.receive(answer, for: asked)
             self.localChanged()
         }
     }
@@ -812,14 +814,7 @@ public final class RunnerTab {
                 guard let question = self?.local.question(path: model.path, context: .auto) else { return }
                 let answer = await roles.previewLocal(question)
                 guard let self, !Task.isCancelled else { return }
-                if case .success(let data) = answer, let preview = RunnerLocal.decodePreview(data) {
-                    if let info = preview.fit?.model { self.local.metadata[model.path] = info }
-                    self.local.verdicts[model.path] = preview
-                } else if self.local.model == model.path && self.local.context == .auto {
-                    let why: String
-                    if case .failure(let message) = answer { why = message } else { why = "Invalid fit report" }
-                    self.local.check = .failed(.init(path: model.path, context: .auto), why)
-                }
+                self.local.receive(answer, for: .init(path: model.path, context: .auto))
                 self.local.checkingAll = (n + 1, models.count)
                 self.localChanged()
             }

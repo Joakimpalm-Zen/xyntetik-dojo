@@ -536,6 +536,18 @@ import Testing
         #expect(card.view().studio.browser.rows.isEmpty)
     }
 
+    @Test func aProfileEditedDuringFitCannotSupplyAnotherFilesEstimate() throws {
+        var card = try Self.listed()
+        let asked = RunnerLocal.Asked(path: "/m/coder.gguf", context: .auto)
+        var payload: [String: Any] = ["answer": "fits", "steps": [], "estimated_bars": [], "missing": []]
+        for (file, cuda, expected) in [(asked.path, false, true), ("/m/other.gguf", false, false), (asked.path, true, false)] {
+            payload["question"] = ["model_path": file, "inkling2_cuda": cuda] as [String: Any]
+            card.receive(.success(try JSONSerialization.data(withJSONObject: payload)), for: asked)
+            #expect((card.answer != nil) == expected)
+            #expect((card.atAuto(asked.path) != nil) == expected)
+        }
+    }
+
     @Test func aNewAnalysisInvalidatesAnOlderIndividualEstimate() throws {
         var card = RunnerLocal(unified: false)
         card.model = "/m/coder.gguf"

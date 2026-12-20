@@ -1170,7 +1170,19 @@ def card(dojo, env, display, folder, hands, port):
         wait_for(ours, lambda s: sup.asked("fit.check"), "no header check request")
         if sup.asked("fit.check") != [dict(model="org/mixed:mixed", context=4096)] or sup.asked("model.pull"):
             failed("the header probe downloaded a model or verified a different selection")
-        print("%s: catalog filter and explicit header checks, with no automatic download" % NAME)
+        wait_for(ours, lambda s: "runnerCard:verifyCatalog" in s["where"], "header probe did not finish")
+        # Only the checked local MoE and this catalogue entry are visible.
+        hands.click(place(ours, "runnerCard:row1", "no catalogue row"))
+        wait_for(ours, lambda s: len(sup.asked("fit.check")) == 2 and "runnerCard:download" in s["where"],
+                 "the selected model did not get a verified download action")
+        if sup.asked("model.pull"):
+            failed("selecting a catalogue row downloaded it")
+        sup.answers["model.pull"] = dict(operation_id="download")
+        hands.click(place(ours, "runnerCard:download", "no verified download button"))
+        wait_for(ours, lambda s: sup.asked("model.pull"), "download was not requested")
+        if sup.asked("model.pull") != [sup.answers["fit.check"]["question"]]:
+            failed("the download changed the reviewed revision or files")
+        print("%s: catalog filter, explicit check and revision-pinned download" % NAME)
 
         # A previous controller may survive the app update. Keep the last list and explain how to reconnect.
         choices = sup.answers.pop("model.choices")
@@ -1187,6 +1199,7 @@ def card(dojo, env, display, folder, hands, port):
         next_sock = sock + ".new"
         replacement = Supervisor(next_sock)
         try:
+            replacement.initial = dict(telemetry=[primary_server(True)], machine=machine(6))
             replacement.answers["status"] = sup.answers["status"]
             replacement.answers["model.choices"] = dict(choices, models=[], profiles=[])
             with open(helper + ".answer.ensure", "w") as f:
@@ -1194,8 +1207,10 @@ def card(dojo, env, display, folder, hands, port):
             hands.click(place(ours, "runnerCard:list", "no retry button"))
             wait_for(ours, lambda s: "No local models found" in s["runnerCard"]["modelsNote"]
                      and not s["runnerCard"]["models"], "Load local models did not recover after controller shutdown")
-            if set(replacement.ops()) != {"status", "model.choices"}:
-                failed("reconnecting asked for more than a catalogue: %s" % replacement.ops())
+            wait_for(ours, lambda s: s["runnerCard"]["studio"]["header"][1] == "Paused"
+                     and "watch" in replacement.ops(), "reconnecting kept the previous server's live status")
+            if set(replacement.ops()) != {"status", "model.choices", "watch"}:
+                failed("reconnecting started something other than a catalogue and watch: %s" % replacement.ops())
             print("%s: old controller explained, Load local models reconnected and showed an empty cache without a start" % NAME)
         finally:
             replacement.close()

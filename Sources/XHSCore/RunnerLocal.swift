@@ -118,7 +118,12 @@ public struct RunnerLocal: Sendable {
         let missing: [Missing]
         let fit: Fit?
         /// What was asked about: a saved profile at its revision, or a file (`profile_id` "preview").
-        struct Question: Decodable, Sendable { let profile_id: String?; let revision: UInt64?; var inkling2_cuda: Bool? = nil }
+        struct Question: Decodable, Sendable {
+            let profile_id: String?
+            let revision: UInt64?
+            let model_path: String?
+            let inkling2_cuda: Bool?
+        }
         var question: Question? = nil
     }
 
@@ -199,6 +204,32 @@ public struct RunnerLocal: Sendable {
         verdicts[model] = nil
         check = .none
         receipt = []
+    }
+
+    /// Both individual and batch checks must describe the file that the owner
+    /// selected. A profile can be edited between listing and previewing it.
+    mutating func receive(_ reply: Checked<Data>, for asked: Asked) {
+        let current = asked.path == model && asked.context == context
+        let why: String
+        switch reply {
+        case .failure(let message): why = message
+        case .success(let data):
+            if let preview = Self.decodePreview(data) {
+                let paths = [preview.question?.model_path, preview.fit?.path].compactMap { $0 }
+                let deviceMatches = preview.question?.inkling2_cuda.map { $0 == usesCUDA(asked.path) } ?? true
+                if paths.allSatisfy({ $0 == asked.path }) && deviceMatches {
+                    if let info = preview.fit?.model { metadata[asked.path] = info }
+                    if asked.context == .auto { verdicts[asked.path] = preview }
+                    if current { check = .answer(asked, preview) }
+                    return
+                }
+                why = "The file or CUDA setting changed. Refresh local models before rechecking."
+            } else {
+                why = "Invalid fit report"
+            }
+        }
+        if asked.context == .auto { verdicts[asked.path] = nil }
+        if current { check = .failed(asked, why) }
     }
 
     mutating func beginAnalysis() {
