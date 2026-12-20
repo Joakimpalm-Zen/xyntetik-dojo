@@ -310,7 +310,7 @@ final class LinuxModel {
     /// has no such tab, and nothing here runs. Nothing is asked now either: the look waits for the tab to be
     /// opened or its Refresh to be pressed (`RunnerTab`), and this only draws the rows it has.
     private func addRunnerTab(_ app: OpaquePointer) {
-        guard let tab = RunnerTab(beside: RunnerControl.ownProgram(), roles: smoke && !driven ? nil : runnerRoles) else { return }
+        guard let tab = RunnerTab(beside: RunnerControl.ownProgram(), roles: smoke && !driven ? nil : runnerRoles, preferences: state) else { return }
         runnerTab = tab
         // GTK can map the window before the activation callback creates the tab.
         syncRunnerStatusVisibility()
@@ -360,7 +360,11 @@ final class LinuxModel {
         let meters: [RunnerLocalView.Studio.Meter]
         let note: RunnerLocalView.Line?
     }
+    private var drawnDiagnostics = ""
+    private var drawnTransfers: [RunnerLocalView.Studio.Transfer] = []
     private struct CardControls: Equatable {
+        let modelFolder, cacheFolder: URL?
+        let downloadNotice: String?
         let browser: RunnerLocalView.Studio.Browser
         let setup: RunnerLocalView.Studio.Setup
         let list: [RunnerLocalView.Studio.Model]
@@ -432,10 +436,29 @@ final class LinuxModel {
             drawnPlayback = studio.playback
             for action in drawnPlayback { dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0) }
         }
-        let controls = CardControls(browser: studio.browser, setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
+        func drawTransfers(create: Bool) {
+            guard create || drawnTransfers != studio.transfers else { return }
+            drawnTransfers = studio.transfers
+            dojo_app_runner_transfers(app, create ? 1 : 0)
+            for item in drawnTransfers {
+                dojo_app_runner_transfer(app, item.title, item.detail, item.fraction ?? -1)
+            }
+        }
+        func drawDiagnostics(create: Bool) {
+            guard create || drawnDiagnostics != studio.diagnostics else { return }
+            drawnDiagnostics = studio.diagnostics
+            dojo_app_runner_diagnostics(app, drawnDiagnostics, create ? 1 : 0)
+        }
+        let controls = CardControls(modelFolder: studio.modelFolder, cacheFolder: studio.cacheFolder,
+                                    downloadNotice: studio.downloadNotice, browser: studio.browser, setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
                                     models: view.models, contexts: view.contexts, model: view.model, context: view.context,
                                     preview: view.preview, note: view.note, receipt: view.receipt)
-        guard controls != drawnControls else { return }
+        guard controls != drawnControls else {
+            drawTransfers(create: false)
+            drawDiagnostics(create: false)
+            return
+        }
+        let catalogOffset = drawnControls?.browser.scrollKey == studio.browser.scrollKey ? dojo_app_runner_catalog_offset(app) : 0
         drawnControls = controls
         dojo_app_runner_card_begin(app, 1)
         func choice(_ key: String, _ options: [RunnerLocalView.Option], _ selected: String?) {
@@ -455,6 +478,7 @@ final class LinuxModel {
         }
         let setup = studio.setup
         dojo_app_runner_card_push(app, 1)
+        dojo_app_runner_card_push(app, 2)
         dojo_app_runner_card_push(app, 0)
         dojo_app_runner_card_heading(app, "MODEL SETUP", "", 5, 1)
         if !view.models.isEmpty {
@@ -468,9 +492,6 @@ final class LinuxModel {
             choice("context", view.contexts, view.context)
             dojo_app_runner_card_pop(app)
             dojo_app_runner_card_pop(app)
-            if let cuda = setup.cuda {
-                dojo_app_runner_card_action(app, cuda ? "cudaOff" : "cudaOn", "Use CUDA for Inkling (opt in)", 1)
-            }
             dojo_app_runner_card_line(app, setup.explanation, 1)
             dojo_app_runner_card_heading(app, "Estimated load", setup.tilesNote, 3, 1)
             for tile in setup.tiles { dojo_app_runner_card_tile(app, tile.title, tile.figure) }
@@ -491,9 +512,18 @@ final class LinuxModel {
         for line in view.receipt { dojo_app_runner_card_line(app, line, 0) }
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_push(app, 0)
+        dojo_app_runner_card_heading(app, "RUNNER TELEMETRY", "", 5, 1)
+        drawDiagnostics(create: true)
+        dojo_app_runner_card_pop(app)
+        dojo_app_runner_card_pop(app)
+        dojo_app_runner_card_push(app, 0)
         let browser = studio.browser
         func button(_ action: RunnerLocalView.Action) {
             dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0)
+        }
+        if let cuda = setup.cuda {
+            dojo_app_runner_card_action(app, cuda ? "cudaOff" : "cudaOn", "Use CUDA for all Inkling models (opt in)", 1)
+            dojo_app_runner_card_line(app, "Applies to fit checks and new profiles. Existing profiles keep their settings.", 1)
         }
         if let analyze = browser.analyze { button(analyze) }
         dojo_app_runner_card_push(app, 4)
@@ -501,11 +531,19 @@ final class LinuxModel {
         choice("order", browser.orders, browser.order)
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_heading(app, "LOCAL MODELS", studio.modelsCount, 5, 1)
+        drawTransfers(create: true)
+        if let notice = studio.downloadNotice { dojo_app_runner_card_line(app, notice, 0) }
         for model in studio.models {
             dojo_app_runner_card_model(app, model.id, model.title, model.detail, model.size, model.selected ? 1 : 0, model.mood == .warn ? 2 : 0)
         }
         if studio.models.isEmpty, let note = view.modelsNote {
             dojo_app_runner_card_line(app, note.text, Self.tone(note.tone))
+        }
+        if let folder = studio.modelFolder {
+            dojo_app_runner_folder(app, "runner-card-folder", "Open selected model folder", folder.path)
+        }
+        if let folder = studio.cacheFolder, folder != studio.modelFolder {
+            dojo_app_runner_folder(app, "runner-card-cacheFolder", "Open download cache", folder.path)
         }
         if browser.family != "All" {
             dojo_app_runner_card_line(app, "Analyze local files to identify any unknown model types.", 1)
@@ -514,10 +552,11 @@ final class LinuxModel {
         dojo_app_runner_card_line(app, browser.hint, 1)
         for action in browser.checks { button(action) }
         if let notice = browser.notice { dojo_app_runner_card_line(app, notice, 0) }
+        if !browser.rows.isEmpty { dojo_app_runner_catalog(app, catalogOffset, Int32(browser.rows.count)) }
         for item in browser.rows {
             dojo_app_runner_card_model(app, item.id, item.title, item.detail, item.size, item.selected ? 1 : 0, 0)
         }
-        for action in browser.navigation { button(action) }
+        if !browser.rows.isEmpty { dojo_app_runner_card_pop(app) }
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_pop(app)
     }
@@ -623,7 +662,7 @@ final class LinuxModel {
                      "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
                      "runnerCard:start", "runnerCard:model", "runnerCard:context", "runnerCard:row0", "runnerCard:row1",
                      "runnerCard:row2", "runnerCard:row3", "runnerCard:details", "runnerCard:MoE", "runnerCard:Dense", "runnerCard:All", "runnerCard:order",
-                     "runnerCard:download", "runnerCard:verifyCatalog"] {
+                     "runnerCard:catalog", "runnerCard:download", "runnerCard:verifyCatalog", "runnerCard:folder", "runnerCard:cacheFolder"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
@@ -673,6 +712,12 @@ final class LinuxModel {
                     "actions": card.actions.map { ["id": $0.id, "title": $0.title, "enabled": $0.enabled] },
                     "note": card.note ?? "",
                     "receipt": card.receipt,
+                    "transfers": card.studio.transfers.map {
+                        ["title": $0.title, "detail": $0.detail, "fraction": $0.fraction ?? -1] as [String: Any]
+                    },
+                    "downloadNotice": card.studio.downloadNotice ?? "",
+                    "diagnostics": drawnDiagnostics,
+                    "catalogOffset": dojo_app_runner_catalog_offset(app),
                     "catalog": card.studio.browser.rows.map(\.title),
                     "studio": [
                         "header": [card.studio.header.title, card.studio.header.state ?? "", card.studio.header.detail],

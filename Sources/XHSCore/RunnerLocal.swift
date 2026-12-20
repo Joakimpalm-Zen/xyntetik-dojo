@@ -64,6 +64,7 @@ public struct RunnerLocal: Sendable {
         let runner_version: String?
         let free_disk_bytes: UInt64?
         var total_disk_bytes: UInt64? = nil
+        var cache_root: String? = nil
         let models: [Model]
         let profiles: [Profile]
         let errors: [String]
@@ -123,6 +124,16 @@ public struct RunnerLocal: Sendable {
             let revision: UInt64?
             let model_path: String?
             let inkling2_cuda: Bool?
+            let context_mode: String?
+            let context: Int?
+
+            func matches(_ requested: Context) -> Bool {
+                switch requested {
+                case .auto: return context_mode == nil || context_mode == "auto"
+                case .tokens(let n):
+                    return (context_mode == nil || context_mode == "fixed") && (context == nil || context == n)
+                }
+            }
         }
         var question: Question? = nil
     }
@@ -175,35 +186,34 @@ public struct RunnerLocal: Sendable {
 
     struct MachineProblem: Error { let why: String }
 
-    /// The question `fit.preview` is asked for the choice: the model's own saved profile when one has the context
-    /// chosen (its settings are what a start uses), else the file as Set as default model would save it.
-    /// The saved profile a choice is: one of the model's own, readable, with the context chosen; Primary's when it
-    /// is one of those, since its settings (cache format, limits) are what a start of Primary uses.
-    var deviceChoices: [String: Bool] = [:]
     var metadata: [String: Preview.Fit.Model] = [:]
+    // CUDA consent belongs to the desktop. Only Inkling needs Runner's special flag.
+    var cudaEnabled = false
 
-    func usesCUDA(_ path: String) -> Bool {
-        if let choice = deviceChoices[path] { return choice }
-        return choices?.profiles.contains { $0.path == path && $0.profile_id == primary?.profile && $0.inkling2_cuda == true } == true
+    func isInkling(_ path: String) -> Bool {
+        // A GGUF can be renamed, or replaced under an old profile's path.
+        // Discover the architecture from the report before requesting a device plan.
+        metadata[path]?.architecture == "inkling2_loop"
     }
+
+    func usesCUDA(_ path: String) -> Bool { cudaChoice == true && isInkling(path) }
 
     var cudaChoice: Bool? {
         #if os(Linux)
-        guard let model else { return nil }
-        let name = URL(fileURLWithPath: model).lastPathComponent.lowercased()
-        let known = metadata[model]?.architecture
-        let inkling = known.map { $0 == "inkling2_loop" } ?? (name.hasPrefix("inkling-2") || name.hasPrefix("inkling2"))
-        if inkling || usesCUDA(model) { return usesCUDA(model) }
+        cudaEnabled
+        #else
+        nil
         #endif
-        return nil
     }
 
     mutating func setCUDA(_ enabled: Bool) {
-        guard let model, let was = cudaChoice, was != enabled else { return }
-        deviceChoices[model] = enabled
-        verdicts[model] = nil
-        check = .none
-        receipt = []
+        guard cudaEnabled != enabled else { return }
+        cudaEnabled = enabled
+        verdicts = verdicts.filter { !isInkling($0.key) }
+        if let model, isInkling(model) {
+            check = .none
+            receipt = []
+        }
     }
 
     /// Both individual and batch checks must describe the file that the owner
@@ -217,13 +227,13 @@ public struct RunnerLocal: Sendable {
             if let preview = Self.decodePreview(data) {
                 let paths = [preview.question?.model_path, preview.fit?.path].compactMap { $0 }
                 let deviceMatches = preview.question?.inkling2_cuda.map { $0 == usesCUDA(asked.path) } ?? true
-                if paths.allSatisfy({ $0 == asked.path }) && deviceMatches {
+                if paths.allSatisfy({ $0 == asked.path }) && deviceMatches && preview.question?.matches(asked.context) != false {
                     if let info = preview.fit?.model { metadata[asked.path] = info }
                     if asked.context == .auto { verdicts[asked.path] = preview }
                     if current { check = .answer(asked, preview) }
                     return
                 }
-                why = "The file or CUDA setting changed. Refresh local models before rechecking."
+                why = "The file, context or CUDA setting changed. Refresh local models before rechecking."
             } else {
                 why = "Invalid fit report"
             }
@@ -289,6 +299,10 @@ public struct RunnerLocal: Sendable {
     var readings: Readings = .none
     var choices: Choices?
     var browser = RunnerBrowser()
+    var pulls: [RunnerOperation] = []
+    var submitting = Set<String>()
+    var indexing = Set<String>()
+    var downloadNotice: String?
     var listing = false
     var listProblem: String?
     private var listedPrimary: Primary?
@@ -328,13 +342,12 @@ public struct RunnerLocal: Sendable {
     static let sharedMemory = false
     #endif
 
-    /// The preset sizes the controller's automatic context asks about, largest first: none above the model's trained
-    /// context, and the trained context itself between them when it is below the largest.
+    /// Auto checks the presets. The manual list also offers the exact trained limit.
     static let presets = [262_144, 131_072, 65_536, 32_768, 16_384, 8_192, 4_096]
 
     static func sizes(trained: Int?) -> [Int] {
         var sizes = presets.filter { s in trained.map { s <= $0 } ?? true }
-        if let t = trained, t > 0, t < presets[0], !presets.contains(t) { sizes.append(t) }
+        if let t = trained, t > 0, t <= Int(Int32.max), !presets.contains(t) { sizes.append(t) }
         return sizes.sorted(by: >)
     }
 
@@ -954,7 +967,7 @@ public struct RunnerLocal: Sendable {
         }
         let auto = context == .auto
         var explanation = auto
-            ? "Auto: the largest preset size that fits the memory free now, chosen again at each start."
+            ? "Auto checks presets up to 262144 tokens and chooses the largest fit at each start."
             : "A fixed size starts as asked, whatever the fit says."
         let cpu = p?.fit?.verdict?.plan == "host"
         var settings: [String] = []
@@ -974,7 +987,7 @@ public struct RunnerLocal: Sendable {
         // The first line of an answer is the status's, said again: the rest is warnings, shown, or details, folded.
         let lines = Array(previewLines().dropFirst(p == nil ? 0 : 1))
         var warnings = lines.filter { $0.tone == .warn }
-        if cudaChoice == true && vram != nil && ram == nil {
+        if let model, usesCUDA(model), vram != nil, ram == nil {
             warnings.append(.init("Runner reports VRAM only for this CUDA plan. Host RAM use is unknown.", tone: .muted))
         }
         if choices?.models.isEmpty == false, let note = modelsNote(), note.tone == .warn { warnings.append(note) }
@@ -1031,7 +1044,7 @@ public struct RunnerLocal: Sendable {
             if let kind = family(m) { detail.append(kind) }
             if let repo = m.repo { detail.append(RunnerControl.shown(repo)) }
             let verdict = atAuto(m.path)
-            if let trained = verdict?.trained_context { detail.append(String(trained / 1024) + "k max") }
+            if let trained = verdict?.trained_context { detail.append("trained for " + String(trained) + " tokens") }
             detail.append(modelWords(m))
             let mood: Studio.Mood
             switch rank(m) {
@@ -1046,8 +1059,15 @@ public struct RunnerLocal: Sendable {
 
     func studio(at now: Date, controls: Bool) -> Studio {
         let count = choices.map { c in String(c.models.count) + (c.models.count == 1 ? " model" : " models") + " on this computer" } ?? ""
-        return .init(browser: browserView(controls: controls), playback: controls ? playback : [], header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
-                     models: studioModels(), modelsCount: count)
+        func folder(_ path: String?, file: Bool) -> URL? {
+            guard let path, path.hasPrefix("/"), path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+            let url = URL(fileURLWithPath: path, isDirectory: !file)
+            return file ? url.deletingLastPathComponent() : url
+        }
+        return .init(modelFolder: folder(selectedModel?.path, file: true), cacheFolder: folder(choices?.cache_root, file: false),
+                     transfers: transfers, downloadNotice: downloadNotice, browser: browserView(controls: controls),
+                     playback: controls ? playback : [], header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
+                     models: studioModels(), modelsCount: count, diagnostics: diagnostics(at: now))
     }
 
     // MARK: buttons
@@ -1289,6 +1309,9 @@ extension RunnerLocalView {
             public let mood: Mood
         }
 
+        public let modelFolder, cacheFolder: URL?
+        public let transfers: [Transfer]
+        public let downloadNotice: String?
         public let browser: Browser
         public let playback: [Action]
         public let header: Header
@@ -1296,5 +1319,6 @@ extension RunnerLocalView {
         public let setup: Setup
         public let models: [Model]
         public let modelsCount: String
+        public let diagnostics: String
     }
 }

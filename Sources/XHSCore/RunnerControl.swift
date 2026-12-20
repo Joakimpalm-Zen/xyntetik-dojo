@@ -409,13 +409,18 @@ public final class RunnerTab {
     private func localChanged() { (onLocalChange ?? onChange)?() }
     private var localReadings: Task<Void, Never>?
     private var localTask: Task<Void, Never>?
+    private let cudaFile: URL?
+    private var inventoryTask: Task<Void, Never>?
+    private var downloadIDs: [String: String] = [:]
     private var catalogTask: Task<Void, Never>?
     private var checkTask: Task<Void, Never>?
 
     /// The tab for the control program beside `program`. Nil where nothing has its name: then a window has no
     /// such tab. `timeout` is for a test.
-    public init?(beside program: URL?, timeout: TimeInterval = RunnerControl.timeout, roles: RunnerRoles? = nil) {
+    public init?(beside program: URL?, timeout: TimeInterval = RunnerControl.timeout, roles: RunnerRoles? = nil, preferences: StatePaths? = nil) {
         guard let program, RunnerControl.helper(beside: program) != nil else { return nil }
+        cudaFile = preferences?.root.appendingPathComponent("runner-cuda")
+        if let cudaFile { local.cudaEnabled = (try? String(contentsOf: cudaFile, encoding: .utf8)) == "on" }
         self.roles = roles
         self.program = program
         self.timeout = timeout
@@ -549,8 +554,12 @@ public final class RunnerTab {
             }
             local.readings = .asking
             if local.choices == nil { listModels(runningSocket: socket) }
-            watchLocal(roles.passiveReadings(socket: socket))
+            watchLocal(roles.passiveReadings(socket: socket), socket: socket)
         case .noSupervisor:
+            local.pulls = []
+            downloadIDs.removeAll()
+            local.submitting.removeAll()
+            local.indexing.removeAll()
             local.primary = nil
             local.controllerRunning = false
             local.readings = .asking
@@ -574,7 +583,7 @@ public final class RunnerTab {
         }
     }
 
-    private func watchLocal(_ stream: AsyncThrowingStream<RunnerReadings, Error>) {
+    private func watchLocal(_ stream: AsyncThrowingStream<RunnerReadings, Error>, socket: String) {
         stopLocalReadings()
         local.readings = .asking
         localReadings = Task { [weak self] in
@@ -583,6 +592,7 @@ public final class RunnerTab {
                     guard !Task.isCancelled, let self else { return }
                     let old = self.local.transportServer?.condition.code
                     self.local.readings = .live(snapshot)
+                    self.followDownloads(snapshot.pulls, socket: socket)
                     if !self.local.transportBusy && old != self.local.transportServer?.condition.code { self.local.transportNote = nil }
                     self.localChanged()
                     try await Task.sleep(nanoseconds: 250_000_000)
@@ -595,6 +605,8 @@ public final class RunnerTab {
     }
 
     private func stopLocalReadings() {
+        inventoryTask?.cancel()
+        inventoryTask = nil
         localReadings?.cancel()
         localReadings = nil
     }
@@ -604,19 +616,28 @@ public final class RunnerTab {
         guard roles != nil else { return }
         switch id {
         case "play", "pause", "stop": playback(id)
-        case "prev": local.browser.page = max(0, local.browser.page - 1); localChanged()
-        case "next": local.browser.page += 1; localChanged()
         case "confirmed":
             local.browser.confirmedOnly.toggle()
-            local.browser.page = 0
             localChanged()
         case "verifyCatalog": verify(local.candidates, batch: true)
         case "cancelCatalog": cancelCatalog(); localChanged()
         case "download": downloadSelected()
         case "cudaOn", "cudaOff":
             guard local.cudaChoice != nil else { return }
-            local.setCUDA(id == "cudaOn")
-            checkChoice()
+            let enabled = id == "cudaOn"
+            do {
+                if let cudaFile {
+                    try FileManager.default.createDirectory(at: cudaFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try (enabled ? "on" : "off").write(to: cudaFile, atomically: true, encoding: .utf8)
+                }
+            } catch {
+                local.receipt = ["Could not save the CUDA preference."]
+                localChanged()
+                return
+            }
+            local.setCUDA(enabled)
+            if let path = local.model, local.isInkling(path) { checkChoice() }
+            else { localChanged() }
         case "list": listModels()
         case "check": checkChoice()
         case "checkAll": checkAll()
@@ -633,7 +654,6 @@ public final class RunnerTab {
         case "order" where RunnerBrowser.orders.contains(id): local.browser.order = id
         default: return
         }
-        local.browser.page = 0
         local.browser.selected = nil
         local.browser.notice = nil
         localChanged()
@@ -678,14 +698,71 @@ public final class RunnerTab {
               local.candidates.contains(where: { $0.spec == key && $0.files == request.files }),
               local.browser.progress == nil else { return }
         local.browser.selected = nil
-        local.browser.notice = "Requesting download of " + RunnerControl.shown(key)
+        local.browser.notice = nil
+        local.downloadNotice = nil
+        local.submitting.insert(key)
         localChanged()
-        catalogTask = Task { [weak self] in
-            let result = await roles.manage(.init("Download", "model.pull", download: request))
-            guard let self, !Task.isCancelled else { return }
-            self.local.browser.notice = result.first?.title
-            self.groups = result
-            self.onChange?()
+        // Once submitted, a change of filter or a new header check must not
+        // discard the acknowledgment. The watch can arrive before it.
+        Task { [weak self] in
+            let result = await roles.requestDownload(request)
+            guard let self else { return }
+            switch result {
+            case .success(let id):
+                if self.local.pulls.contains(where: { $0.operation_id == id }) {
+                    self.local.submitting.remove(key)
+                } else {
+                    self.downloadIDs[id] = key
+                }
+            case .failure(let why):
+                self.local.submitting.remove(key)
+                self.local.downloadNotice = why
+            }
+            self.localChanged()
+        }
+    }
+
+    /// The watch initially includes recent history. Fold it by operation ID,
+    /// including transfers that finished while the tab was hidden.
+    private func followDownloads(_ pulls: [RunnerOperation], socket: String) {
+        let finished = Set(local.pulls.filter(\.finished).map(\.operation_id))
+        let previous = local.downloading
+        local.pulls = pulls
+        // The tab may have closed between the last byte and the inventory reply.
+        var refresh = inventoryTask == nil && !local.indexing.isEmpty
+        for op in pulls {
+            if let key = downloadIDs.removeValue(forKey: op.operation_id) { local.submitting.remove(key) }
+            guard op.finished, !finished.contains(op.operation_id), let key = op.target else { continue }
+            let name = RunnerControl.shown(key)
+            if op.phase == "done" {
+                if previous.contains(key) {
+                    let check = op.result?.check == "sha256" ? "Checksum verified" : "Checksum unavailable"
+                    local.downloadNotice = "Downloaded " + name + ". " + check + "."
+                }
+                if previous.contains(key) || (local.choices != nil && !local.listing) {
+                    local.indexing.insert(key)
+                    refresh = true
+                }
+            } else if previous.contains(key) {
+                let reason = op.error?.message ?? op.phase
+                local.downloadNotice = name + " · " + RunnerControl.shown(reason)
+            }
+        }
+        guard refresh, let roles else { return }
+        // Only refresh the inventory. Keep the current choice, fit, sort,
+        // catalogue filter and any other active download intact.
+        inventoryTask?.cancel()
+        inventoryTask = Task { [weak self] in
+            let result = await roles.listLocal(runningSocket: socket)
+            guard !Task.isCancelled, let self else { return }
+            self.inventoryTask = nil
+            self.local.indexing.removeAll()
+            if case .success(let listed) = result, let choices = RunnerLocal.decodeChoices(listed.choices) {
+                self.local.choices = choices
+            } else {
+                self.local.downloadNotice = "Download finished. Refresh local models to see the file."
+            }
+            self.localChanged()
         }
     }
 
@@ -762,14 +839,13 @@ public final class RunnerTab {
                 }
                 // An explicit list can start a controller or replace a dead socket.
                 // Keep the controls and readings on that same controller, unless hidden.
-                if runningSocket == nil, self.localReadings != nil, let stream = roles.readings() {
+                if runningSocket == nil, self.localReadings != nil, let socket = roles.connectedSocket, let stream = roles.readings() {
                     self.local.controllerRunning = true
-                    self.watchLocal(stream)
+                    self.watchLocal(stream, socket: socket)
                 }
                 self.local.choices = choices
                 self.local.primary = answer.primary
                 self.local.metadata.removeAll()
-                self.local.deviceChoices = self.local.deviceChoices.filter { path, _ in choices.models.contains { $0.path == path } }
                 if !choices.models.contains(where: { $0.path == self.local.model }) {
                     // Primary's model is shown first; then the first complete one. No fit is asked for it.
                     let primary = answer.primary.profile.flatMap { id in choices.profiles.first { $0.profile_id == id } }
@@ -785,18 +861,30 @@ public final class RunnerTab {
         }
     }
 
+    /// A renamed file can first reveal its architecture in the fit reply.
+    /// Discard the first estimate if discovering it changes the device plan.
+    private func preview(_ asked: RunnerLocal.Asked, using roles: RunnerRoles) async -> Checked<Data> {
+        let path = asked.path
+        let cuda = local.usesCUDA(path)
+        let reply = await roles.previewLocal(local.question(path: path, context: asked.context))
+        guard !Task.isCancelled, case .success(let data) = reply,
+              let fit = RunnerLocal.decodePreview(data), let model = fit.fit?.model,
+              [fit.question?.model_path, fit.fit?.path].compactMap({ $0 }).allSatisfy({ $0 == path }) else { return reply }
+        local.metadata[path] = model
+        if cuda == local.usesCUDA(path) { return reply }
+        return await roles.previewLocal(local.question(path: path, context: asked.context))
+    }
+
     private func checkChoice() {
         guard let roles, let path = local.model, local.selectedModel?.complete == true else { localChanged(); return }
         stopChecks()
         checkTask?.cancel()
         let asked = RunnerLocal.Asked(path: path, context: local.context)
-        let question = local.question(path: path, context: local.context)
         if asked.context == .auto { local.verdicts[path] = nil }
         local.check = .checking(asked)
         localChanged()
         checkTask = Task { [weak self] in
-            let answer = await roles.previewLocal(question)
-            guard let self, !Task.isCancelled else { return }
+            guard let answer = await self?.preview(asked, using: roles), let self, !Task.isCancelled else { return }
             self.local.receive(answer, for: asked)
             self.localChanged()
         }
@@ -811,10 +899,9 @@ public final class RunnerTab {
         localChanged()
         localTask = Task { [weak self] in
             for (n, model) in models.enumerated() {
-                guard let question = self?.local.question(path: model.path, context: .auto) else { return }
-                let answer = await roles.previewLocal(question)
-                guard let self, !Task.isCancelled else { return }
-                self.local.receive(answer, for: .init(path: model.path, context: .auto))
+                let asked = RunnerLocal.Asked(path: model.path, context: .auto)
+                guard let answer = await self?.preview(asked, using: roles), let self, !Task.isCancelled else { return }
+                self.local.receive(answer, for: asked)
                 self.local.checkingAll = (n + 1, models.count)
                 self.localChanged()
             }

@@ -213,7 +213,21 @@ struct RunnerCard: View {
             }
             if let note = card.readingsNote { line(note) }
             columns {
-                panel { setup(studio.setup, wide: width >= 1080) }
+                VStack(spacing: 10) {
+                    panel { setup(studio.setup, wide: width >= 1080) }
+                    panel {
+                        VStack(alignment: .leading, spacing: 8) {
+                            caption("RUNNER TELEMETRY")
+                            ScrollView(.vertical) {
+                                Text(verbatim: studio.diagnostics)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(height: 190)
+                        }
+                    }
+                }
                 panel { models(studio) }
             }
         }
@@ -338,7 +352,21 @@ struct RunnerCard: View {
                 Spacer()
                 Text(verbatim: studio.modelsCount).font(.caption).foregroundStyle(Color(Theme.muted))
             }
+            ForEach(studio.transfers, id: \.id) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: item.title).bold()
+                    if let fraction = item.fraction { ProgressView(value: fraction) }
+                    Text(verbatim: item.detail).font(.caption)
+                }
+            }
+            if let notice = studio.downloadNotice { Text(verbatim: notice) }
             modelRows(studio.models)
+            if let folder = studio.modelFolder {
+                Button("Open selected model folder") { NSWorkspace.shared.open(folder) }.help(folder.path)
+            }
+            if let folder = studio.cacheFolder, folder != studio.modelFolder {
+                Button("Open download cache") { NSWorkspace.shared.open(folder) }.help(folder.path)
+            }
             if studio.models.isEmpty, let note = card.modelsNote { line(note) }
             if browser.family != "All" { Text("Analyze local files to identify unknown model types.").font(.caption) }
             Divider()
@@ -346,8 +374,13 @@ struct RunnerCard: View {
             Text(verbatim: browser.hint).font(.caption)
             ForEach(browser.checks, id: \.id) { item in cardAction(item) }
             if let notice = browser.notice { Text(verbatim: notice) }
-            modelRows(browser.rows)
-            HStack { ForEach(browser.navigation, id: \.id) { item in cardAction(item) } }
+            if !browser.rows.isEmpty {
+                ScrollView(.vertical) {
+                    modelRows(browser.rows)
+                }
+                .frame(height: min(340, CGFloat(browser.rows.count) * 70))
+                .id(browser.scrollKey)
+            }
         }
     }
 

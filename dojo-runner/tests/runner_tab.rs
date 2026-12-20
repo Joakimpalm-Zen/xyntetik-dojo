@@ -379,6 +379,30 @@ if [ "$RUNNER_INKLING2_CUDA" = 1 ]; then echo '{gpu}'; else echo '{cpu}'; fi"#
 }
 
 #[test]
+fn inkling_auto_checks_actual_expert_placement_and_the_cache_it_will_use() {
+    use dojo_runner::fit::{fits_at, interpret_fit_v1};
+    let mut raw = fit("fits", "f32", 0, 262144);
+    raw["model"]["architecture"] = json!("inkling2_loop");
+    raw["plans"]["device"] = json!({"placement":{"budget_bytes":32000,"backend":"cuda"}});
+    raw["detail"] = json!({"inkling2_loop":{"cache_kv_format":"f32",
+        "device":{"placed":"all_weights","device_weight_bytes":12000,"non_weight_bytes":4000,"ladder_stacks":3,"ladder_bytes":2000}}});
+    // Runner can say all_weights when some expert stacks still live on the host.
+    assert_eq!(fits_at(&raw, None), None);
+    let shown = interpret_fit_v1(json!({}), "1.26.0".into(), vec![], raw.clone());
+    assert_eq!(shown["answer"], "partial_gpu");
+    raw["verdict"] = json!({"plan":"device","code":"fits_with_kv","kv_format":"q8"});
+    assert_eq!(fits_at(&raw, None), Some(Some("q8".into())));
+    assert_eq!(fits_at(&raw, Some("f32")), None);
+    raw["detail"]["inkling2_loop"]["cache_kv_format"] = json!("q8");
+    assert_eq!(fits_at(&raw, Some("q8")), None);
+    raw["detail"]["inkling2_loop"]["device"]["ladder_stacks"] = json!(0);
+    raw["detail"]["inkling2_loop"]["device"]["ladder_bytes"] = json!(0);
+    assert_eq!(fits_at(&raw, Some("q8")), Some(None));
+    raw["detail"]["inkling2_loop"]["device"]["placed"] = json!("experts_on_host");
+    assert_eq!(fits_at(&raw, None), None);
+}
+
+#[test]
 fn auto_uses_only_an_advertised_full_offload_format_and_reports_its_own_bytes() {
     use dojo_runner::fit::{fits_at, interpret_fit_v1};
     let mut raw = fit("fits", "f16", 35, 65536);

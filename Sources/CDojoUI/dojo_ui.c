@@ -51,6 +51,9 @@ struct DojoApp {
     // The card above the rows: its two parts, the part being drawn, the row of buttons being filled, and the
     // part that holds the rows, which opens and closes.
     GtkWidget *runner_card[2];
+    GtkWidget *runner_transfers;
+    GtkWidget *runner_catalog;
+    GtkWidget *runner_diagnostics;
     GtkAdjustment *runner_width;
     GtkWidget *runner_card_target;
     GtkWidget *runner_card_actions;
@@ -323,6 +326,7 @@ static const char *STYLE =
     ".dojo-wordmark { font-weight: 600; font-size: 1.9em; letter-spacing: -1px; }"
     ".dojo-sub { font-weight: 500; font-size: 1.1em; color: @dojo_muted; }"
     ".dojo-muted { color: @dojo_muted; }"
+    ".dojo-runner-log { font-family: monospace; background: @dojo_inset; border-radius: 8px; padding: 8px; }"
     ".dojo-runner-heading { font-weight: bold; }"
     ".dojo-runner-card { background: @dojo_panel; border: 1px solid @dojo_line; border-radius: 12px; padding: 14px 16px; }"
     ".dojo-runner-caption { font-size: 0.82em; font-weight: bold; letter-spacing: 1px; color: @dojo_muted; }"
@@ -941,6 +945,11 @@ const char *dojo_app_runner_value(DojoApp *app, const char *key) {
 
 void dojo_app_runner_card_begin(DojoApp *app, int part) {
     if (part < 0 || part > 1 || !app->runner_card[part]) return;
+    if (part == 1) {
+        app->runner_transfers = NULL;
+        app->runner_catalog = NULL;
+        app->runner_diagnostics = NULL;
+    }
     GtkWidget *box = app->runner_card[part];
     GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(app->window));
     if (focus && gtk_widget_is_ancestor(focus, box)) gtk_widget_grab_focus(app->runner_refresh);
@@ -981,6 +990,58 @@ void dojo_app_runner_card_line(DojoApp *app, const char *text, int tone) {
     runner_card_add(app, row);
 }
 
+// Byte updates must leave the pickers, disclosures and keyboard focus alone.
+void dojo_app_runner_transfers(DojoApp *app, int create) {
+    if (create) {
+        app->runner_transfers = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        runner_card_add(app, app->runner_transfers);
+    }
+    GtkWidget *box = app->runner_transfers;
+    if (!box) return;
+    GtkWidget *row;
+    while ((row = gtk_widget_get_first_child(box))) gtk_box_remove(GTK_BOX(box), row);
+    gtk_widget_set_visible(box, FALSE);
+}
+
+void dojo_app_runner_transfer(DojoApp *app, const char *title, const char *detail, double fraction) {
+    if (!app->runner_transfers) return;
+    GtkBox *box = GTK_BOX(app->runner_transfers);
+    GtkWidget *name = runner_card_label(title, 0);
+    gtk_widget_add_css_class(name, "dojo-runner-model-name");
+    gtk_box_append(box, name);
+    if (fraction >= 0) {
+        GtkWidget *bar = gtk_progress_bar_new();
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), fraction);
+        gtk_box_append(box, bar);
+    }
+    gtk_box_append(box, runner_card_label(detail, 1));
+    gtk_widget_set_visible(app->runner_transfers, TRUE);
+}
+
+static void runner_open_folder(GtkButton *button, gpointer data) {
+    DojoApp *app = data;
+    const char *path = g_object_get_data(G_OBJECT(button), "folder");
+    if (!g_file_test(path, G_FILE_TEST_IS_DIR)) {
+        gtk_button_set_label(button, "Folder unavailable");
+        return;
+    }
+    GFile *folder = g_file_new_for_path(path);
+    char *uri = g_file_get_uri(folder);
+    gtk_show_uri(GTK_WINDOW(app->window), uri, GDK_CURRENT_TIME);
+    g_free(uri);
+    g_object_unref(folder);
+}
+
+void dojo_app_runner_folder(DojoApp *app, const char *id, const char *title, const char *path) {
+    GtkWidget *button = gtk_button_new_with_label(title);
+    gtk_widget_set_halign(button, GTK_ALIGN_START);
+    gtk_widget_set_tooltip_text(button, path);
+    gtk_widget_add_css_class(button, id);
+    g_object_set_data_full(G_OBJECT(button), "folder", g_strdup(path), g_free);
+    g_signal_connect(button, "clicked", G_CALLBACK(runner_open_folder), app);
+    runner_card_add(app, button);
+}
+
 void dojo_app_runner_card_push(DojoApp *app, int kind) {
     if (!app->runner_card_target || app->runner_card_depth >= (int)G_N_ELEMENTS(app->runner_card_stack)) return;
     gboolean row = kind == 1 || kind == 3 || kind == 4;
@@ -991,6 +1052,63 @@ void dojo_app_runner_card_push(DojoApp *app, int kind) {
     gtk_widget_set_hexpand(box, TRUE);
     if (kind == 0) gtk_widget_set_valign(box, GTK_ALIGN_START);
     runner_card_add(app, box);
+    app->runner_card_stack[app->runner_card_depth++] = app->runner_card_target;
+    app->runner_card_target = box;
+}
+
+// Readings may arrive several times a second. Leave the scroller and all
+// model controls in place while replacing the text.
+void dojo_app_runner_diagnostics(DojoApp *app, const char *text, int create) {
+    if (create) {
+        GtkWidget *scroll = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 190);
+        GtkWidget *label = runner_card_label(text, 7);
+        gtk_widget_add_css_class(label, "dojo-runner-log");
+        gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+        gtk_label_set_yalign(GTK_LABEL(label), 0);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), label);
+        runner_card_add(app, scroll);
+        app->runner_diagnostics = label;
+    } else if (app->runner_diagnostics) {
+        gtk_label_set_text(GTK_LABEL(app->runner_diagnostics), text);
+    }
+}
+
+double dojo_app_runner_catalog_offset(DojoApp *app) {
+    if (!app->runner_catalog) return 0;
+    GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(app->runner_catalog));
+    return gtk_adjustment_get_value(v);
+}
+
+// GTK only knows the new list height after allocating its rows.
+static void runner_catalog_allocated(GtkAdjustment *v, gpointer data) {
+    if (gtk_adjustment_get_page_size(v) <= 0 || gtk_adjustment_get_upper(v) <= 0) return;
+    double offset = *(double *)data;
+    g_signal_handlers_disconnect_by_func(v, runner_catalog_allocated, data);
+    gtk_adjustment_set_value(v, offset);
+}
+
+void dojo_app_runner_catalog(DojoApp *app, double offset, int rows) {
+    if (!app->runner_card_target || app->runner_card_depth >= (int)G_N_ELEMENTS(app->runner_card_stack)) return;
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    GtkScrolledWindow *window = GTK_SCROLLED_WINDOW(scroll);
+    gtk_widget_add_css_class(scroll, "runner-card-catalog");
+    gtk_scrolled_window_set_policy(window, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_height(window, TRUE);
+    gtk_scrolled_window_set_max_content_height(window, 340);
+    gtk_scrolled_window_set_min_content_height(window, MIN(5, rows) * 64);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_scrolled_window_set_child(window, box);
+    if (offset > 0) {
+        GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(window);
+        double *wanted = g_new(double, 1);
+        *wanted = offset;
+        g_object_set_data_full(G_OBJECT(v), "catalog-offset", wanted, g_free);
+        g_signal_connect(v, "changed", G_CALLBACK(runner_catalog_allocated), wanted);
+    }
+    app->runner_catalog = scroll;
+    runner_card_add(app, scroll);
     app->runner_card_stack[app->runner_card_depth++] = app->runner_card_target;
     app->runner_card_target = box;
 }
@@ -1594,6 +1712,7 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "runnerChoice") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-choice");
     else if (g_strcmp0(what, "runnerRefresh") == 0) widget = app->runner_refresh;
     else if (g_strcmp0(what, "runnerAdvanced") == 0 && app->runner_advanced) widget = gtk_expander_get_label_widget(GTK_EXPANDER(app->runner_advanced));
+    else if (g_strcmp0(what, "runnerCard:catalog") == 0) widget = app->runner_catalog;
     else if (g_strcmp0(what, "runnerCard:details") == 0 && app->runner_card[1]) {
         GtkWidget *row = test_find_class(app->runner_card[1], "runner-card-details");
         widget = row ? gtk_expander_get_label_widget(GTK_EXPANDER(row)) : NULL;

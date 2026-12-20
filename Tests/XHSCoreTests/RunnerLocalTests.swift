@@ -420,6 +420,20 @@ import Testing
         #expect(!card.view().actions.contains { $0.enabled && ["save", "start"].contains($0.id) })
     }
 
+    @Test func theSelectedModelAndTheDownloadCacheMayBeInDifferentFolders() throws {
+        var card = try Self.listed()
+        card.choices?.cache_root = "/another cache/hf"
+        let studio = card.view().studio
+        #expect(studio.modelFolder?.path == "/m")
+        #expect(studio.cacheFolder?.path == "/another cache/hf")
+        card.model = nil
+        #expect(card.view().studio.modelFolder == nil)
+        for value in ["relative", "https://example.test", "/bad\npath"] {
+            card.choices?.cache_root = value
+            #expect(card.view().studio.cacheFolder == nil)
+        }
+    }
+
     @Test func studioHeaderAndModelsList() throws {
         var card = RunnerLocal(unified: false)
         card.controllerRunning = false
@@ -437,7 +451,7 @@ import Testing
                                                         steps: [], trained: 131_072)
         let models = card.view().studio.models
         #expect(models.map(\.title) == ["big", "coder", "gone"])
-        #expect(models[0].detail == "org/big · 128k max · fits, Auto 32768" && models[0].mood == .good && models[0].size == "60.0 GiB")
+        #expect(models[0].detail == "org/big · trained for 131072 tokens · fits, Auto 32768" && models[0].mood == .good && models[0].size == "60.0 GiB")
         #expect(models[1].selected && models[1].mood == .muted && models[1].detail == "org/coder · fit not checked")
         #expect(models[2].mood == .warn && models[2].size == "size not known")
         #expect(card.view().studio.modelsCount == "3 models on this computer")
@@ -508,6 +522,23 @@ import Testing
         }
     }
 
+    @Test func allMatchingDownloadsAreAvailableForScrolling() throws {
+        var card = try Self.listed()
+        card.choices?.catalog = (1...42).map { n in
+            .init(spec: "org/test:file-\(n)", files: ["file-\(n).gguf"], bytes: UInt64(n),
+                  architecture: "test", sparse: n.isMultiple(of: 2))
+        }
+        let all = card.view().studio.browser
+        #expect(all.rows.count == 42)
+        #expect(all.count == "42")
+        card.browser.family = "Dense"
+        card.browser.order = "Largest"
+        let filtered = card.view().studio.browser
+        #expect(filtered.rows.count == 21)
+        #expect(filtered.rows.first?.title == "file-41")
+        #expect(filtered.rows.last?.title == "file-1")
+    }
+
     @Test func catalogFiltersBothListsAndKeepsEstimatesSeparateFromVerifiedFits() throws {
         var card = try Self.listed()
         func model(_ name: String, _ size: Int, _ sparse: Bool) -> RunnerCatalogModel {
@@ -548,6 +579,19 @@ import Testing
         }
     }
 
+    @Test func aProfileWithAChangedContextCannotSupplyAnOldEstimate() throws {
+        var card = try Self.listed()
+        let ask = RunnerLocal.Asked(path: "/m/coder.gguf", context: .auto)
+        var payload: [String: Any] = ["answer": "fits", "steps": [], "estimated_bars": [], "missing": []]
+        payload["question"] = ["context_mode": "fixed", "context": 8192] as [String: Any]
+        card.receive(.success(try JSONSerialization.data(withJSONObject: payload)), for: ask)
+        #expect(card.answer == nil)
+        #expect(card.atAuto(ask.path) == nil)
+        card.context = .tokens(4096)
+        card.receive(.success(try JSONSerialization.data(withJSONObject: payload)), for: .init(path: ask.path, context: .tokens(4096)))
+        #expect(card.answer == nil)
+    }
+
     @Test func aNewAnalysisInvalidatesAnOlderIndividualEstimate() throws {
         var card = RunnerLocal(unified: false)
         card.model = "/m/coder.gguf"
@@ -560,8 +604,12 @@ import Testing
         #expect(card.answer?.context == 65536)
     }
 
+    @Test func theTrainingLimitCanBeCheckedWithoutClaimingItFits() {
+        #expect(RunnerLocal.sizes(trained: 1_048_576).prefix(2) == [1_048_576, 262_144])
+    }
+
     #if os(Linux)
-    @Test func inklingCUDAIsExplicitAndSpecificToOneFile() throws {
+    @Test func inklingCUDAIsGlobalButAppliesOnlyToInkling() throws {
         var card = RunnerLocal(unified: false)
         let path = "/m/coder.gguf"
         card.model = path
@@ -574,10 +622,18 @@ import Testing
         #expect(card.reusableProfile() == nil)
         #expect(card.question(path: path, context: .auto)["inkling2_cuda"] as? Bool == true)
         card.model = "/m/big.gguf"
-        #expect(card.cudaChoice == nil)
+        #expect(card.cudaChoice == true)
         #expect(card.question(path: "/m/big.gguf", context: .auto)["inkling2_cuda"] == nil)
-        card.model = path
+        let second = "/m/Inkling-2-new.gguf"
+        // The name is not proof of architecture, even when it resembles a known model.
+        #expect(!card.usesCUDA(second))
+        card.metadata[second] = .init(architecture: "inkling2_loop", sparse: true)
+        #expect(card.usesCUDA(second))
+        card.verdicts[second] = try Self.preview(answer: "fits", context: 65536, chosen: nil, steps: [])
         card.setCUDA(false)
+        #expect(card.verdicts[second] == nil)
+        #expect(!card.usesCUDA(second))
+        card.model = path
         #expect(card.reusableProfile() == "coder")
     }
     #endif

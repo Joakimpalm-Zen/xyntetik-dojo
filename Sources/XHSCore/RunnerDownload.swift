@@ -66,3 +66,69 @@ struct RunnerDownload: Codable, Equatable, Sendable {
         }
     }
 }
+
+/// The same operation record arrives in status and in the live watch.
+struct RunnerOperation: Decodable, Sendable {
+    struct Problem: Decodable {
+        let message: String
+        let code: String?
+        let part: Int?
+        struct Details: Decodable {
+            struct Recovery: Decodable {
+                struct Reason: Decodable { let message: String? }
+                let rollback: String?
+                let restore_error, cleanup_error: Reason?
+            }
+            let `switch`: Recovery?
+        }
+        let details: Details?
+    }
+    let operation_id, phase: String
+    let waiting_for: [String]?
+    let kind, target: String?
+    struct Progress: Decodable { let done_bytes: UInt64; let total_bytes: UInt64? }
+    let progress: Progress?
+    var finished: Bool { ["done", "cancelled", "failed"].contains(phase) }
+    let result: RunnerDownload.Receipt?
+    let error: Problem?
+}
+
+extension RunnerLocalView.Studio {
+    public struct Transfer: Sendable, Equatable {
+        public let id, title, detail: String
+        public let fraction: Double?
+    }
+}
+
+extension RunnerLocal {
+    var downloading: Set<String> {
+        submitting.union(indexing).union(pulls.compactMap { $0.finished ? nil : $0.target })
+    }
+
+    var transfers: [Studio.Transfer] {
+        downloading.sorted().map { key in
+            let op = pulls.last { $0.target == key && !$0.finished }
+            let title = choices?.catalog?.first { $0.spec == key }?.title ?? key
+            var fraction: Double?
+            var detail = op?.phase == "queued" ? "Queued" : "Starting download"
+            if let progress = op?.progress {
+                let bytes = Double(progress.done_bytes)
+                detail = "Downloaded " + Self.size(bytes)
+                if let total = progress.total_bytes, total > 0 {
+                    let part = min(1, bytes / Double(total))
+                    fraction = part
+                    detail += " of " + Self.size(Double(total)) + " · " + String(Int(part * 100)) + "%"
+                    if part == 1 { detail += " · Verifying files" }
+                }
+            } else if op?.phase == "fetching" { detail = "Downloading" }
+            if indexing.contains(key) {
+                detail = "Download complete · Updating local models"
+                fraction = 1
+            } else if case .failed = readings {
+                detail = "Progress unavailable. Refresh to reconnect."
+                fraction = nil
+            }
+            return .init(id: key, title: RunnerControl.shown(title), detail: detail, fraction: fraction)
+        }
+    }
+}

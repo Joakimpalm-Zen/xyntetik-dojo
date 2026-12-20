@@ -27,13 +27,11 @@ struct RunnerBrowser: Sendable {
 
     var family = "All"
     var order = "Fit first"
-    var page = 0
     var results: [String: Result] = [:]
     var selected: String?
     var progress: String?
     var notice: String?
     var confirmedOnly = false
-    static let pageSize = 5
     static let families = ["All", "MoE", "Dense"]
     static let orders = ["Fit first", "Name", "Smallest", "Largest"]
 
@@ -59,8 +57,10 @@ extension RunnerLocalView.Studio {
         public let analyze: RunnerLocalView.Action?
         public let rows: [Model]
         public let count, hint: String
+        public let confirmedOnly: Bool
+        public var scrollKey: String { family + "/" + order + (confirmedOnly ? "/verified" : "") }
         public let notice: String?
-        public let navigation, checks: [RunnerLocalView.Action]
+        public let checks: [RunnerLocalView.Action]
     }
 }
 
@@ -85,7 +85,9 @@ extension RunnerLocal {
             return max(0, total - used)
         }.max() ?? 0
         let capacity = machine?.ram_available_bytes.bytes().map { $0 + gpu }
+        let active = downloading
         return entries.filter { item in
+            if active.contains(item.spec) { return false }
             if browser.family != "All" && item.family != browser.family { return false }
             if let free = choices.free_disk_bytes, item.bytes > free { return false }
             if let capacity, Double(item.bytes) > capacity { return false }
@@ -104,21 +106,13 @@ extension RunnerLocal {
             b.earlier((a.title, a.bytes, b.results[a.spec]?.download == nil ? 1 : 0),
                       (c.title, c.bytes, b.results[c.spec]?.download == nil ? 1 : 0))
         }
-        let size = RunnerBrowser.pageSize
-        let page = min(b.page, max(0, visible.count - 1) / size)
-        let rows: [Studio.Model] = visible.dropFirst(page * size).prefix(size).map { item in
+        let rows: [Studio.Model] = visible.map { item in
             let result = b.results[item.spec]
             return .init(id: "hub:" + item.spec, title: RunnerControl.shown(item.title),
                          detail: item.family + " · " + (result?.detail ?? "Check headers for fit"),
                          size: Self.gib(Double(item.bytes)) + " GiB", selected: b.selected == item.spec,
                          mood: result?.download != nil ? .good : .muted)
         }
-        var navigation: [Action] = []
-        if visible.count > size {
-            navigation.append(.init(id: "prev", title: "Previous", enabled: page > 0))
-            navigation.append(.init(id: "next", title: "Next", enabled: (page + 1) * size < visible.count))
-        }
-        let shown = visible.count > size ? "\(page * size + 1)–\(page * size + rows.count) of " : ""
         var checks: [Action] = []
         if let progress = b.progress {
             checks.append(.init(id: "cancelCatalog", title: "Cancel · " + progress, enabled: true))
@@ -135,7 +129,7 @@ extension RunnerLocal {
                      orders: RunnerBrowser.orders.map { .init(id: $0, title: "Sort · " + $0) },
                      family: b.family, order: b.order,
                      analyze: controls ? actions().first { ["checkAll", "stopChecks"].contains($0.id) } : nil,
-                     rows: rows, count: shown + String(visible.count), hint: hint, notice: b.notice,
-                     navigation: navigation, checks: checks)
+                     rows: rows, count: String(visible.count), hint: hint, confirmedOnly: b.confirmedOnly,
+                     notice: b.notice, checks: checks)
     }
 }

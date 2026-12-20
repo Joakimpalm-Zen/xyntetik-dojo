@@ -69,6 +69,10 @@ A local Pi or Deshi pane uses the Runner role set up in the Runner tab, Primary 
 
 Open [Runner](../README.md#local-runner-controller) to check free memory and see which local models fit. **Load local models** shows the local choices. Pick a model and use **Context** to choose Auto or a fixed size. **Fit details** gives the estimate behind the preview. **Set as default model** sets the choice for new panes. **Start default model** starts it. Open **Developer/advanced options** for the full list of actions.
 
+On Linux, **Use CUDA for all Inkling models (opt in)** applies to all Inkling fit checks and new profiles. Dojo remembers the setting. The trained context in the list is the model’s limit. Use **Fit details** to check what fits in memory now.
+
+Choose **Download selected** after checking a catalogue entry. Follow progress and verification under **Local models**. Use **Open selected model folder** or **Open download cache** to manage disk space, then **Refresh local models**.
+
 While connected, the sidebar shows **Running** for a local model that is still serving, even when it has no requests. Use **Yield GPU** in the status bar to pause the selected instance. See [local models with Runner](../README.md#local-runner-controller).
 
 ### Following a Bocka task in Deshi
