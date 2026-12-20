@@ -3252,7 +3252,7 @@ Suggest a short session title.")),
                         &completion.content.chars().take(240).collect::<String>(),
                     )
                     .await;
-                self.dojo.agent_stopped(&self.session.id, StopKind::TurnEnded);
+                self.dojo.agent_answered(&self.session.id, &completion.content);
                 return Ok(());
             }
 

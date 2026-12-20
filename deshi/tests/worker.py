@@ -175,6 +175,17 @@ class Worker(unittest.TestCase):
         self.assertNotIn('secret text', json.dumps(hooks))
         self.assertNotIn('free text', json.dumps(hooks))
 
+    def test_studio_only_adds_the_final_answer_when_requested(self):
+        port, hooks = self.bus('pane-token')
+        self.env.update(DOJO_TOKEN='pane-token', DOJO_PORT=str(port), DOJO_PANE='worker')
+        for studio in ('0', '1'):
+            hooks.clear()
+            self.env['DOJO_STUDIO'] = studio
+            self.play(reply('Ready'))
+            self.assertEqual(self.prompt().returncode, 0)
+            answers = [h['last_assistant_message'] for h in hooks if 'last_assistant_message' in h]
+            self.assertEqual(answers, ['Ready'] if studio == '1' else [])
+
     def desktop(self, answer, name='desk'):
         """Dojo's decision listener, played by this test process: Deshi's parent, as Dojo is. `answer(offer)` gives
         the decision to send back, None to close without one, or 'hold' to keep the connection until Deshi ends it.
@@ -352,6 +363,8 @@ class Worker(unittest.TestCase):
         self.assertFalse(self.requests)
 
     def test_dojo_transcript_groups_a_tool_and_renders_markdown(self):
+        import termios
+
         self.cmd.remove('--no-color')
         self.env.update(LINES='24', COLUMNS='80', DOJO_TOKEN='local-test',
                         DOJO_PORT=str(self.server.server_port), DOJO_PANE='worker')
@@ -359,6 +372,9 @@ class Worker(unittest.TestCase):
                   reply('## Heading\n> Quote\n#define\n>literal'))
         master, _, until = self.open_terminal(['--permission-mode', 'auto'])
         until(b'\x1b[?2004h')
+        flags = termios.tcgetattr(master)
+        self.assertFalse(flags[0] & termios.ICRNL)
+        self.assertFalse(flags[3] & termios.ICANON)
         os.write(master, b'check\r')
         screen = bytes(until(b'>literal'))
         for label in ('❯ check', '$ printf', '   output', '✓ exit 0'):
@@ -427,7 +443,8 @@ class Worker(unittest.TestCase):
         import termios
 
         self.cmd.remove('--no-color')
-        self.env.update(LINES='24', COLUMNS='80')
+        # Force more startup output than a small PTY output queue holds.
+        self.env.update(LINES='24', COLUMNS='4096')
         self.env.update(DOJO_TOKEN='local-test', DOJO_PORT=str(self.server.server_port), DOJO_PANE='worker')
         ready = threading.Event()
         release = threading.Event()
@@ -440,6 +457,8 @@ class Worker(unittest.TestCase):
         self.server.respond = respond
         master, proc, until = self.open_terminal(['start'])
         self.addCleanup(release.set)
+        # Drain the banner and wait for the live reader before typing.
+        until(b'\x1b[?2004h').clear()
         self.assertTrue(ready.wait(5))
         os.write(master, b'draft')
 

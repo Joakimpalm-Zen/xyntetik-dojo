@@ -240,6 +240,7 @@ pub(crate) fn mark_tool_child(command: &mut Command) {
     command
         .env_remove("DOJO_ASSIGNMENT")
         .env_remove("DOJO_RUNNER_ROLE")
+        .env_remove("DOJO_STUDIO")
         .env_remove(crate::decide::SOCKET_ENV)
         .env(CHILD_MARK, "1");
 }
