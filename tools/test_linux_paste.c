@@ -57,19 +57,87 @@ static void check_reopen(DojoApp *app) {
     g_object_unref(pane->box);
 }
 
+static void studio_collect(void *ctx, int action, const char *text) {
+    if (action == 0) g_string_append(ctx, text);
+}
+
+static void check_studio(DojoApp *app) {
+    g_test_message("Studio, theme %d", app->preference);
+    app->tabs = g_object_ref_sink(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0));
+    DojoPane *p = g_new0(DojoPane, 1);
+    p->app = app;
+    p->live = TRUE;
+    p->initials = "CD";
+    GString *seen = g_string_new(NULL);
+    p->cb.ctx = seen;
+    p->cb.studio = studio_collect;
+    build_cell(p, FALSE);
+    g_object_ref_sink(p->box);
+    g_assert_true(pane_input(p) == p->term);
+    dojo_pane_set_header(p, "test", "", "", "idle", "idle", 0, 0);
+    g_assert_true(pane_input(p) == p->editor);
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(p->editor));
+    g_assert_false(gtk_widget_get_sensitive(p->submit));
+    gtk_text_buffer_set_text(buffer, "one\ntwo", -1);
+    g_assert_false(studio_key(NULL, GDK_KEY_Return, 0, GDK_SHIFT_MASK, p));
+    studio_preedit(NULL, "a", p);
+    g_assert_false(studio_key(NULL, GDK_KEY_Return, 0, 0, p));
+    studio_preedit(NULL, "", p);
+    g_assert_cmpuint(seen->len, ==, 0);
+    studio_view(p, FALSE, FALSE);
+    studio_view(p, TRUE, FALSE);
+    g_assert_true(studio_key(NULL, GDK_KEY_Return, 0, 0, p));
+    dojo_studio_status(p, "Pending", 1, 0, 0);
+    g_assert_true(studio_key(NULL, GDK_KEY_Return, 0, 0, p));
+    g_assert_cmpstr(seen->str, ==, "one\ntwo");
+    dojo_studio_status(p, "", 0, 1, 0);
+    g_assert_cmpuint(gtk_text_buffer_get_char_count(buffer), ==, 0);
+    GFile *file = g_file_new_for_path("/tmp/one two");
+    GValue files = G_VALUE_INIT;
+    g_value_init(&files, GDK_TYPE_FILE_LIST);
+    g_value_take_boxed(&files, gdk_file_list_new_from_array(&file, 1));
+    g_assert_true(on_drop(NULL, &files, 0, 0, p));
+    g_value_unset(&files);
+    g_object_unref(file);
+    g_string_truncate(seen, 0);
+    studio_send(NULL, p);
+    g_assert_cmpstr(seen->str, ==, "'/tmp/one two' ");
+    dojo_pane_set_header(p, "test", "", "", "prompt", "prompt", 0, 0);
+    g_assert_true(pane_input(p) == p->term);
+    g_assert_true(gtk_text_buffer_get_char_count(buffer) > 0);
+    dojo_studio_entry(p, 1, "## Title\n**bold** <a href='a'>test</a> & `x`\n```\na < b\n```");
+    GtkWidget *block = gtk_widget_get_first_child(p->feed);
+    GtkWidget *code = gtk_widget_get_last_child(block);
+    g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(code)), ==, "a < b");
+    g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(gtk_widget_get_prev_sibling(code))), ==, "bold <a href='a'>test</a> & x");
+    for (int i = 0; i < 100; i++) dojo_studio_entry(p, 2, "read");
+    int count = 0;
+    for (GtkWidget *w = gtk_widget_get_first_child(p->feed); w; w = gtk_widget_get_next_sibling(w)) count++;
+    g_assert_cmpint(count, ==, 80);
+    g_object_unref(app->tabs);
+    app->tabs = NULL;
+    g_object_unref(p->box);
+    g_string_free(seen, TRUE);
+}
+
 int main(int argc, char **argv) {
     g_assert_cmpstr(g_getenv("DOJO_TEST_DISPLAY"), ==, "private");
     gtk_init();
     DojoApp app = { .font_points = 12, .panes = g_ptr_array_new() };
     app.style = gtk_css_provider_new();
+    app.all_count = g_object_ref_sink(gtk_label_new(""));
+    app.all_waiting = g_object_ref_sink(gtk_label_new(""));
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(app.style),
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
     for (app.preference = 1; app.preference <= 2; ++app.preference) {
         apply_appearance(&app);
         check_reopen(&app);
+        check_studio(&app);
     }
     gtk_style_context_remove_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(app.style));
     g_object_unref(app.style);
+    g_object_unref(app.all_count);
+    g_object_unref(app.all_waiting);
     GString *seen = g_string_new(NULL);
     DojoPane pane = { .app = &app, .live = TRUE, .cb = { .ctx = seen, .input = collect } };
     GtkWidget *window = gtk_window_new();

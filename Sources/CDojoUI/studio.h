@@ -1,12 +1,14 @@
 // The terminal stays mapped at its full allocation. Neither the message box
 // growing nor switching views should rewrap the PTY or restart a harness.
 static void studio_view(DojoPane *p, gboolean on, gboolean focus) {
+    gboolean was_editing = gtk_widget_has_focus(p->editor);
     gtk_widget_set_visible(p->studio, on);
     gtk_widget_set_can_target(p->term, !on);
     gtk_widget_set_focusable(p->term, !on);
     gtk_button_set_icon_name(GTK_BUTTON(p->mode), on ? "utilities-terminal-symbolic" : "mail-message-new-symbolic");
     gtk_widget_set_tooltip_text(p->mode, on ? "Open Terminal" : "Open Studio");
     if (focus) gtk_widget_grab_focus(pane_input(p));
+    else if (!on && was_editing) gtk_window_set_focus(GTK_WINDOW(p->app->window), NULL);
 }
 
 static void studio_toggle(GtkButton *button, DojoPane *p) {
@@ -101,6 +103,73 @@ static GtkWidget *studio_text(const char *text, const char *style) {
     return label;
 }
 
+// Treat replies as data. Only insert our own markup, even for HTML in a reply.
+// Keep inline parsing bounded. The rest always stays readable as plain text.
+static void studio_prose(GtkWidget *block, GString *part) {
+    if (!part->len) return;
+    char *raw = g_strstrip(part->str);
+    if (*raw) {
+        char *safe = g_markup_escape_text(raw, -1);
+        GString *markup = g_string_new(NULL);
+        char *start = safe;
+        for (int i = 0; *start && i < 128; i++) {
+            char *bold = strstr(start, "**"), *mono = strchr(start, '`');
+            gboolean code = mono && (!bold || mono < bold);
+            char *left = code ? mono : bold;
+            if (!left) break;
+            char *body = left + (code ? 1 : 2);
+            char *right = strstr(body, code ? "`" : "**");
+            if (!right) break;
+            g_string_append_len(markup, start, left - start);
+            g_string_append(markup, code ? "<tt>" : "<b>");
+            g_string_append_len(markup, body, right - body);
+            g_string_append(markup, code ? "</tt>" : "</b>");
+            start = right + (code ? 1 : 2);
+        }
+        g_string_append(markup, start);
+        GtkWidget *label = studio_text("", "dojo-message");
+        gtk_label_set_markup(GTK_LABEL(label), markup->str);
+        gtk_box_append(GTK_BOX(block), label);
+        g_string_free(markup, TRUE);
+        g_free(safe);
+    }
+    g_string_truncate(part, 0);
+}
+
+static void studio_code(GtkWidget *block, GString *part) {
+    if (part->len && part->str[part->len-1] == '\n') g_string_truncate(part, part->len-1);
+    GtkWidget *label = studio_text(part->str, "dojo-code");
+    gtk_widget_add_css_class(label, "dojo-tool");
+    gtk_box_append(GTK_BOX(block), label);
+    g_string_truncate(part, 0);
+}
+
+static void studio_reply(GtkWidget *block, const char *text) {
+    char **lines = g_strsplit(text, "\n", -1);
+    gboolean code = FALSE;
+    GString *part = g_string_new(NULL);
+    int parts = 0;
+    for (char **line = lines; *line; line++) {
+        if (g_str_has_prefix(*line, "```") && (code || parts < 20)) {
+            if (code) studio_code(block, part);
+            else studio_prose(block, part);
+            code = !code;
+            parts++;
+        } else if (!code && parts < 20 && **line == '#' && (*line)[strspn(*line, "#")] == ' ') {
+            studio_prose(block, part);
+            gtk_box_append(GTK_BOX(block), studio_text(*line + strspn(*line, "#") + 1, "dojo-heading"));
+            parts++;
+        } else {
+            g_string_append(part, *line);
+            g_string_append_c(part, '\n');
+        }
+    }
+    if (code) studio_code(block, part);
+    else studio_prose(block, part);
+    g_string_free(part, TRUE);
+    g_strfreev(lines);
+}
+
 // Follow new entries only while at the bottom. A reader can scroll back.
 static void studio_scrolled(GtkAdjustment *scroll, DojoPane *p) {
     double end = gtk_adjustment_get_upper(scroll) - gtk_adjustment_get_page_size(scroll);
@@ -125,7 +194,8 @@ void dojo_studio_entry(DojoPane *p, int kind, const char *text) {
         gtk_widget_add_css_class(caption, kind ? "dojo-author" : "dojo-owner");
         gtk_label_set_xalign(GTK_LABEL(caption), 0);
         gtk_box_append(GTK_BOX(block), caption);
-        gtk_box_append(GTK_BOX(block), studio_text(text, "dojo-message"));
+        if (kind) studio_reply(block, text);
+        else gtk_box_append(GTK_BOX(block), studio_text(text, "dojo-message"));
     }
     gtk_box_append(GTK_BOX(p->feed), block);
     if (++p->entries > 80) gtk_box_remove(GTK_BOX(p->feed), gtk_widget_get_first_child(p->feed));
@@ -164,7 +234,8 @@ static void studio_build(DojoPane *p) {
     GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_add_css_class(content, "dojo-conversation");
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), content);
-    p->welcome = gtk_label_new("New conversation");
+    p->welcome = gtk_label_new("Messages from this window appear here. Open Terminal for earlier output.");
+    gtk_label_set_wrap(GTK_LABEL(p->welcome), TRUE);
     gtk_label_set_xalign(GTK_LABEL(p->welcome), 0);
     gtk_widget_add_css_class(p->welcome, "dojo-owner");
     gtk_box_append(GTK_BOX(content), p->welcome);
@@ -197,6 +268,12 @@ static void studio_build(DojoPane *p) {
     gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(clip), 26);
     gtk_overlay_set_child(GTK_OVERLAY(field), clip);
     p->editor = gtk_text_view_new();
+    gtk_widget_set_tooltip_text(p->editor, "Enter to send · Shift+Enter for a new line · Esc for Terminal");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(p->editor), GTK_ACCESSIBLE_PROPERTY_LABEL, "Message", -1);
+    GtkDropTarget *files = gtk_drop_target_new(GDK_TYPE_FILE_LIST, GDK_ACTION_COPY);
+    gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(files), GTK_PHASE_CAPTURE);
+    g_signal_connect(files, "drop", G_CALLBACK(on_drop), p);
+    gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(files));
     gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(p->editor), GTK_WRAP_WORD_CHAR);
     gtk_text_view_set_accepts_tab(GTK_TEXT_VIEW(p->editor), FALSE);
     gtk_text_view_set_top_margin(GTK_TEXT_VIEW(p->editor), 4);
@@ -216,6 +293,9 @@ static void studio_build(DojoPane *p) {
     gtk_widget_set_can_target(p->placeholder, FALSE);
     gtk_widget_add_css_class(p->placeholder, "dojo-words");
     gtk_overlay_add_overlay(GTK_OVERLAY(field), p->placeholder);
+    p->studio_spinner = gtk_spinner_new();
+    gtk_widget_add_css_class(p->studio_spinner, "dojo-author");
+    gtk_box_append(GTK_BOX(row), p->studio_spinner);
     p->stop = studio_button("media-playback-stop-symbolic", "Interrupt this turn", G_CALLBACK(studio_stop), p);
     gtk_widget_set_visible(p->stop, FALSE);
     gtk_box_append(GTK_BOX(row), p->stop);
@@ -233,6 +313,8 @@ static void studio_state(DojoPane *p, const char *name, const char *state) {
     g_free(hint);
     gboolean running = !strcmp(state, "running");
     gtk_widget_set_visible(p->stop, running);
+    gtk_spinner_set_spinning(GTK_SPINNER(p->studio_spinner), running);
+    gtk_widget_set_visible(p->studio_spinner, running);
     if (!p->locked) gtk_widget_set_tooltip_text(p->submit, running ? "Queue for the next turn" : "Send message (Enter)");
     if (strcmp(state, p->state) == 0) return;
     if (!strcmp(state, "prompt") || !strcmp(state, "exited")) {

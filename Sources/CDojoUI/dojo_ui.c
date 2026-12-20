@@ -145,7 +145,7 @@ struct DojoPane {
     GtkWidget *mark;
     GtkWidget *state_word;
     GtkWidget *reopen;
-    GtkWidget *studio, *mode, *editor, *feed, *submit, *stop, *hint, *welcome, *placeholder;
+    GtkWidget *studio, *mode, *editor, *feed, *submit, *stop, *studio_spinner, *hint, *welcome, *placeholder;
     gboolean locked, manual_mode, preedit, following;
     guint entries;
     const char *initials;
@@ -262,9 +262,11 @@ static const char *STYLE =
     ".dojo-header button.dojo-quiet:hover { background: @dojo_tint; }"
     ".dojo-initials { font-weight: bold; font-size: 0.81em; border-radius: 8px; padding: 5px; background: @dojo_tint; color: @dojo_accent; }"
     ".dojo-initials.CL { color: @dojo_warning; background: alpha(@dojo_alert, 0.13); }"
-    ".dojo-initials.DE { color: @dojo_blue; background: alpha(@dojo_blue, 0.12); }"
+    ".dojo-initials.DE { color: mix(@dojo_blue, #bd6bfa, 0.6); background: alpha(#b085ed, 0.15); }"
+    ".dojo-initials.pi { color: @dojo_blue; background: alpha(@dojo_blue, 0.12); }"
     ".dojo-studio { background: @dojo_panel; padding: 0 12px 12px; }"
     ".dojo-conversation { padding: 14px 6px; }"
+    ".dojo-heading { color: @dojo_ink; font-size: 1.12em; font-weight: bold; }"
     ".dojo-message { color: @dojo_ink; }"
     ".dojo-author { color: @dojo_accent; font-weight: bold; }"
     ".dojo-owner { color: @dojo_muted; font-weight: 600; }"
@@ -1870,18 +1872,29 @@ static gboolean on_pane_key(GtkEventControllerKey *controller, guint keyval, gui
 static gboolean on_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data) {
     DojoPane *pane = data;
     if (!G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST)) return FALSE;
+    gboolean studio = pane->studio && gtk_widget_get_visible(pane->studio);
+    if (!pane->live || (studio && pane->locked)) return FALSE;
     GString *paths = g_string_new(NULL);
-    for (GSList *item = g_value_get_boxed(value); item; item = item->next) {
+    for (GSList *item = gdk_file_list_get_files(g_value_get_boxed(value)); item; item = item->next) {
         char *path = g_file_get_path(G_FILE(item->data));
         if (!path) continue;
-        if (paths->len) g_string_append_c(paths, '\n');
-        g_string_append(paths, path);
+        if (studio) {
+            char *quoted = g_shell_quote(path);
+            g_string_append_printf(paths, "%s ", quoted);
+            g_free(quoted);
+        } else {
+            if (paths->len) g_string_append_c(paths, '\n');
+            g_string_append(paths, path);
+        }
         g_free(path);
     }
     gboolean taken = paths->len > 0;
     if (taken) {
         gtk_widget_grab_focus(pane_input(pane));
-        if (pane->live && pane->cb.dropped) pane->cb.dropped(pane->cb.ctx, paths->str);
+        if (studio) {
+            GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(pane->editor));
+            gtk_text_buffer_insert_at_cursor(buffer, paths->str, -1);
+        } else if (pane->cb.dropped) pane->cb.dropped(pane->cb.ctx, paths->str);
     }
     g_string_free(paths, TRUE);
     return taken;
@@ -2467,7 +2480,7 @@ static void build_cell(DojoPane *pane, gboolean review) {
     if (pane->initials) {
         GtkWidget *badge = gtk_label_new(pane->initials);
         gtk_widget_add_css_class(badge, "dojo-initials");
-        gtk_widget_add_css_class(badge, pane->initials);
+        gtk_widget_add_css_class(badge, !strcmp(pane->initials, "π") ? "pi" : pane->initials);
         gtk_box_append(GTK_BOX(pane->header), badge);
     }
     gtk_box_append(GTK_BOX(pane->header), pane->dot);
