@@ -745,7 +745,7 @@ impl Dock {
     }
 
     fn input_row(&self) -> usize {
-        self.dock_top_row() + 1
+        if self.rows < 8 { self.rows } else { self.dock_top_row() + 1 }
     }
 
     fn dock_bottom_row(&self) -> usize {
@@ -765,6 +765,9 @@ impl Dock {
     }
 
     fn scroll_bottom(&self) -> usize {
+        if self.rows < 8 {
+            return self.rows.saturating_sub(1).max(1);
+        }
         self.rows
             .saturating_sub(4 + self.extra_rows + self.task_panel_rows())
             .max(1)
@@ -775,15 +778,15 @@ impl Dock {
     /// the column intact even in the middle of a streamed line.
     fn reserve(&self) {
         print!("\x1b7\x1b[r\x1b8\x1b[J");
-        if self.rows >= 8 {
-            let room = 4 + self.extra_rows + self.task_panel_rows();
+        if self.rows >= 3 {
+            let room = if self.rows < 8 { 1 } else { 4 + self.extra_rows + self.task_panel_rows() };
             print!("{}\x1b[{room}A\x1b7\x1b[1;{}r\x1b8", "\x1bD".repeat(room), self.scroll_bottom());
         }
         let _ = io::stdout().flush();
     }
 
     fn window(&self, buffer: &LineBuffer) -> Window {
-        let limit = (self.rows / 3).clamp(1, 10);
+        let limit = if self.rows < 8 { 1 } else { (self.rows / 3).min(10) };
         let width = self.cols.saturating_sub(4);
         let mut window = Layout::new(buffer, width).window(buffer, limit);
         // Keep enough of a long paste visible for Dojo to check the
@@ -815,6 +818,10 @@ impl Dock {
     /// preserving the chat viewport cursor position via DECSC/DECRC (`\x1b7` / `\x1b8`).
     fn draw(&self, buffer: &LineBuffer, busy: bool) {
         if self.rows < 8 {
+            print!("\x1b7");
+            self.draw_lines(&self.window(buffer), false);
+            print!("\x1b8");
+            let _ = io::stdout().flush();
             return;
         }
         let w = self.cols.saturating_sub(1);
@@ -990,12 +997,10 @@ impl PinnedComposer {
                     dock.reserve();
                     dock.draw(buf, true);
                 }
-                if dock.rows >= 8 {
-                    print!("\x1b7");
-                    dock.draw_lines(&window, false);
-                    print!("\x1b8");
-                    let _ = io::stdout().flush();
-                }
+                print!("\x1b7");
+                dock.draw_lines(&window, false);
+                print!("\x1b8");
+                let _ = io::stdout().flush();
             };
 
             run_live_reader_loop(
@@ -1099,18 +1104,16 @@ impl PinnedComposer {
             self.dock.draw(&self.buffer, false);
             print!("\x1b7");
         }
-        if self.dock.rows >= 8 {
-            self.dock.draw_lines(&window, continuation);
-            for (i, (selected, name, help)) in choices.enumerate() {
-                let row = self.dock.dock_bottom_row() + i + 1;
-                let label = if selected { self.dock.theme.bold_cyan(&format!("→ {name}")) }
-                    else { format!("  {name}") };
-                let text = format!("{label}  {}", self.dock.theme.dim(help));
-                let fitted = truncate_ansi(&text, self.dock.cols.saturating_sub(1));
-                print!("\x1b[{row};1H\x1b[2K{fitted}");
-            }
-            print!("\x1b[{};{}H", self.dock.input_row() + window.row, 3 + window.column);
+        self.dock.draw_lines(&window, continuation);
+        for (i, (selected, name, help)) in choices.enumerate() {
+            let row = self.dock.dock_bottom_row() + i + 1;
+            let label = if selected { self.dock.theme.bold_cyan(&format!("→ {name}")) }
+                else { format!("  {name}") };
+            let text = format!("{label}  {}", self.dock.theme.dim(help));
+            let fitted = truncate_ansi(&text, self.dock.cols.saturating_sub(1));
+            print!("\x1b[{row};1H\x1b[2K{fitted}");
         }
+        print!("\x1b[{};{}H", self.dock.input_row() + window.row, 3 + window.column);
         let _ = io::stdout().flush();
     }
 

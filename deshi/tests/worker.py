@@ -436,6 +436,24 @@ class Worker(unittest.TestCase):
         self.assertFalse(self.server.lookups)
         self.assertFalse(self.requests)
 
+    def test_composer_shows_a_draft_after_shrinking_below_eight_rows(self):
+        import fcntl
+        import signal
+        import struct
+        import termios
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80')
+        self.play(reply('Ready'))
+        master, proc, until = self.open_terminal(['start'])
+        until(b'Ready')
+        until(b'\x1b[22;3H').clear()
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 5, 32, 0, 0))
+        proc.send_signal(signal.SIGWINCH)
+        until(b'\x1b[J').clear()
+        os.write(master, b'my draft')
+        self.assertIn(b'\x1b[5;1H', until(b'my draft', timeout=2))
+        os.write(master, b'\x03')
+
     def test_composer_survives_resize_and_keeps_a_live_draft(self):
         import fcntl
         import signal
