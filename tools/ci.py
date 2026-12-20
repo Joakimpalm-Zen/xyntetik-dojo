@@ -17,7 +17,8 @@ def select(paths, present, public, full):
         name = path.split("/")[-1]
         if root in present:
             components.add(root)
-            if path in {"bocka/Package.swift", "bocka/Package.resolved"} or path.startswith("bocka/Sources/"):
+            if (path in {"bocka/Package.swift", "bocka/Package.resolved"} or
+                    path.startswith(("bocka/Sources/", "dojo-runner/tests/contract/"))):
                 components.add("dojo")
         elif root in {".github", "bocka", "deshi", "dojo-runner"} or root == "Makefile":
             full = True
