@@ -477,19 +477,25 @@ final class LinuxModel {
             }
         }
         let setup = studio.setup
+        let browser = studio.browser
         dojo_app_runner_card_push(app, 1)
         dojo_app_runner_card_push(app, 2)
         dojo_app_runner_card_push(app, 0)
         dojo_app_runner_card_heading(app, "MODEL SETUP", "", 5, 1)
-        if !view.models.isEmpty {
+        if let title = browser.selection {
             dojo_app_runner_card_push(app, 4)
             dojo_app_runner_card_push(app, 2)
             dojo_app_runner_card_heading(app, "Model", setup.modelHint, 3, Self.tone(setup.modelMood))
-            choice("model", view.models, view.model)
+            if browser.discover, browser.variants.count > 1 {
+                choice("variant", browser.variants, browser.selected)
+            } else {
+                dojo_app_runner_selection(app, title)
+            }
             dojo_app_runner_card_pop(app)
             dojo_app_runner_card_push(app, 2)
             dojo_app_runner_card_heading(app, "Context", setup.contextHint, 3, 1)
-            choice("context", view.contexts, view.context)
+            if browser.discover { choice("onlineContext", browser.contexts, browser.context) }
+            else { choice("context", view.contexts, view.context) }
             dojo_app_runner_card_pop(app)
             dojo_app_runner_card_pop(app)
             dojo_app_runner_card_line(app, setup.explanation, 1)
@@ -508,8 +514,10 @@ final class LinuxModel {
             dojo_app_runner_card_pop(app)
         }
         for action in setup.more { dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0) }
-        if let note = view.note { dojo_app_runner_card_line(app, note, 1) }
-        for line in view.receipt { dojo_app_runner_card_line(app, line, 0) }
+        if !browser.discover {
+            if let note = view.note { dojo_app_runner_card_line(app, note, 1) }
+            for line in view.receipt { dojo_app_runner_card_line(app, line, 0) }
+        }
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_push(app, 0)
         dojo_app_runner_card_heading(app, "RUNNER TELEMETRY", "", 5, 1)
@@ -517,7 +525,6 @@ final class LinuxModel {
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_push(app, 0)
-        let browser = studio.browser
         func button(_ action: RunnerLocalView.Action) {
             dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0)
         }
@@ -525,38 +532,48 @@ final class LinuxModel {
             dojo_app_runner_card_action(app, cuda ? "cudaOff" : "cudaOn", "Enable CUDA where opt-in is required", 1)
             dojo_app_runner_card_line(app, "Applies to fit checks and new profiles. Models with automatic CUDA keep using it either way.", 1)
         }
-        if let analyze = browser.analyze { button(analyze) }
+        choice("tab", browser.tabs, browser.discover ? "discover" : "local")
+        dojo_app_runner_search(app, browser.search)
         dojo_app_runner_card_push(app, 4)
         choice("family", browser.families, browser.family)
         choice("order", browser.orders, browser.order)
         dojo_app_runner_card_pop(app)
-        dojo_app_runner_card_heading(app, "LOCAL MODELS", studio.modelsCount, 5, 1)
         drawTransfers(create: true)
         if let notice = studio.downloadNotice { dojo_app_runner_card_line(app, notice, 0) }
-        for model in studio.models {
-            dojo_app_runner_card_model(app, model.id, model.title, model.detail, model.size, model.selected ? 1 : 0, model.mood == .warn ? 2 : 0)
+        for action in browser.transfers { button(action) }
+        if !browser.discover {
+            if let analyze = browser.analyze { button(analyze) }
+            dojo_app_runner_card_heading(app, "LOCAL MODELS", studio.modelsCount, 5, 1)
+            for model in studio.models {
+                dojo_app_runner_card_model(app, model.id, model.title, model.detail, model.size, model.selected ? 1 : 0, model.mood == .warn ? 2 : 0)
+            }
+            if studio.models.isEmpty, let note = view.modelsNote {
+                dojo_app_runner_card_line(app, note.text, Self.tone(note.tone))
+            }
+            if let folder = studio.modelFolder {
+                dojo_app_runner_folder(app, "runner-card-folder", "Open selected model folder", folder.path)
+            }
+            if let folder = studio.cacheFolder, folder != studio.modelFolder {
+                dojo_app_runner_folder(app, "runner-card-cacheFolder", "Open download cache", folder.path)
+            }
+            if browser.family != "All" {
+                dojo_app_runner_card_line(app, "Analyze local files to identify any unknown model types.", 1)
+            }
+            if browser.analyze != nil { dojo_app_runner_card_action(app, "import", "Link existing GGUF…", 1) }
+        } else {
+            dojo_app_runner_card_heading(app, "DISCOVER", browser.count, 5, 1)
+            dojo_app_runner_card_line(app, browser.hint, 1)
+            for action in browser.checks { button(action) }
+            if let notice = browser.notice { dojo_app_runner_card_line(app, notice, 0) }
+            if !browser.rows.isEmpty { dojo_app_runner_catalog(app, catalogOffset, Int32(browser.rows.count)) }
+            for item in browser.rows {
+                dojo_app_runner_card_model(app, item.id, item.title, item.detail, item.size, item.selected ? 1 : 0, 0)
+            }
+            if !browser.rows.isEmpty { dojo_app_runner_card_pop(app) }
         }
-        if studio.models.isEmpty, let note = view.modelsNote {
-            dojo_app_runner_card_line(app, note.text, Self.tone(note.tone))
+        if browser.discover ? browser.rows.isEmpty : studio.models.isEmpty && !view.models.isEmpty {
+            dojo_app_runner_card_line(app, "No matches. Try a different name or filter.", 1)
         }
-        if let folder = studio.modelFolder {
-            dojo_app_runner_folder(app, "runner-card-folder", "Open selected model folder", folder.path)
-        }
-        if let folder = studio.cacheFolder, folder != studio.modelFolder {
-            dojo_app_runner_folder(app, "runner-card-cacheFolder", "Open download cache", folder.path)
-        }
-        if browser.family != "All" {
-            dojo_app_runner_card_line(app, "Analyze local files to identify any unknown model types.", 1)
-        }
-        dojo_app_runner_card_heading(app, "UNDOWNLOADED MODELS", browser.count, 5, 1)
-        dojo_app_runner_card_line(app, browser.hint, 1)
-        for action in browser.checks { button(action) }
-        if let notice = browser.notice { dojo_app_runner_card_line(app, notice, 0) }
-        if !browser.rows.isEmpty { dojo_app_runner_catalog(app, catalogOffset, Int32(browser.rows.count)) }
-        for item in browser.rows {
-            dojo_app_runner_card_model(app, item.id, item.title, item.detail, item.size, item.selected ? 1 : 0, 0)
-        }
-        if !browser.rows.isEmpty { dojo_app_runner_card_pop(app) }
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_pop(app)
     }
@@ -659,6 +676,8 @@ final class LinuxModel {
         var places: [String: [Double]] = [:]
         for what in ["panesTab", "appearance", "themeSystem", "themeLight", "themeDark", "planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "visibleTab", "pane", "focusPane", "restoreGrid", "paneClose", "close", "issue", "runnerAdvanced",
                      "runnerCard:play", "runnerCard:pause", "runnerCard:stop", "runnerCard:cudaOn", "runnerCard:cudaOff",
+                     "runnerCard:local", "runnerCard:discover", "runnerCard:search", "runnerCard:variant", "runnerCard:run",
+                     "runnerCard:checkOnline", "runnerCard:onlineContext", "runnerCard:retry", "runnerCard:confirmed", "runnerCard:import",
                      "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
                      "runnerCard:start", "runnerCard:model", "runnerCard:context", "runnerCard:row0", "runnerCard:row1",
                      "runnerCard:row2", "runnerCard:row3", "runnerCard:details", "runnerCard:MoE", "runnerCard:Dense", "runnerCard:All", "runnerCard:order",

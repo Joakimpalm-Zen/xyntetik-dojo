@@ -846,7 +846,7 @@ public struct RunnerLocal: Sendable {
         return (g >= 10 ? String(format: "%.0f", g) : String(format: "%.1f", g)) + " GiB"
     }
 
-    private static func name(_ m: Choices.Model) -> String {
+    static func name(_ m: Choices.Model) -> String {
         let file = RunnerControl.shown(m.name ?? URL(fileURLWithPath: m.path).lastPathComponent)
         return file.hasSuffix(".gguf") ? String(file.dropLast(5)) : file
     }

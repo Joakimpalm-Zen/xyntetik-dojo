@@ -100,6 +100,10 @@ struct RunnerBrowser: Sendable {
 extension RunnerLocalView.Studio {
     public struct Browser: Equatable, Sendable {
         public let discover: Bool
+        public let selection: String?
+        public var tabs: [RunnerLocalView.Option] {
+            [.init(id: "local", title: "On device"), .init(id: "discover", title: "Discover")]
+        }
         public let search: String
         public let selected: String?
         public let variants, contexts: [RunnerLocalView.Option]
@@ -221,7 +225,8 @@ extension RunnerLocal {
             Action(id: "cancel:" + op.operation_id, title: "Cancel " + RunnerControl.shown(String((op.target ?? "download").split(separator: ":").last ?? "download")), enabled: true)
         }
         if retryDownload != nil { transfers.append(.init(id: "retry", title: "Retry download", enabled: true)) }
-        return .init(discover: b.discover, search: b.search, selected: b.selected, variants: variants,
+        let selection = b.discover ? onlineItem.map { RunnerControl.shown($0.title) } : selectedModel.map { Self.name($0) }
+        return .init(discover: b.discover, selection: selection, search: b.search, selected: b.selected, variants: variants,
                      contexts: contexts, context: b.context.id,
                      families: RunnerBrowser.families.map { .init(id: $0, title: $0) },
                      orders: RunnerBrowser.orders.map { .init(id: $0, title: "Sort · " + $0) },

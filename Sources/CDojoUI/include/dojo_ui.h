@@ -158,6 +158,8 @@ void dojo_app_runner_line(DojoApp *app, const char *text, int warns);
 // and has the calls after it add to it. All text is plain: no markup is read.
 void dojo_app_runner_card_begin(DojoApp *app, int part);
 // tone: 0 plain, 1 muted, 2 a warning, 3 a heading.
+void dojo_app_runner_search(DojoApp *app, const char *query);
+void dojo_app_runner_selection(DojoApp *app, const char *text);
 void dojo_app_runner_card_line(DojoApp *app, const char *text, int tone);
 // One memory pool: fractions of its total. runner < 0 is a share not known; estimate < 0 is none; drawn 0 is a
 // pool with no numbers, an empty track.

@@ -669,7 +669,7 @@ public final class RunnerTab {
             }
             cancelCatalog()
             local.setCUDA(enabled)
-            if let path = local.model, local.hasCUDAOption(path) || local.metadata[path] == nil { checkChoice() }
+            if !local.browser.discover, let path = local.model, local.hasCUDAOption(path) || local.metadata[path] == nil { checkChoice() }
             else { localChanged() }
         case "list": listModels()
         case "check": checkChoice()
@@ -689,7 +689,9 @@ public final class RunnerTab {
             if local.browser.discover { focusDownload = nil }
         case "import": linkFile(id); return
         case "variant": chooseModel("hub:" + id); return
-        case "search": local.browser.search = id
+        case "search":
+            guard local.browser.search != id else { return }
+            local.browser.search = id
         case "onlineContext":
             guard let context = RunnerLocal.Context(id: id), let key = local.browser.selected else { return }
             local.browser.context = context
