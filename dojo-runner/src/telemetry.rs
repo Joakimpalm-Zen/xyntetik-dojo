@@ -1331,19 +1331,9 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
         let detail_dev = raw["detail"]["inkling2_loop"]["device"].as_object().or_else(|| raw["detail"]["device"].as_object());
 
         if let Some(budget_bytes) = budget {
-            if let Some(pkv) = per_kv {
-                if let (Some(dev_total), Some(dev_weights)) = (pkv["device_bytes"].as_u64(), pkv["device_weight_bytes"].as_u64()) {
-                    let raw_headroom = placement["headroom_bytes"].as_u64().unwrap_or(0);
-                    let rest = dev_total.saturating_sub(dev_weights);
-                    let headroom = raw_headroom.min(rest);
-                    let cache_and_buffers = rest.saturating_sub(headroom);
-                    let mut parts = vec![EstimatedBarPart { code: "weights".into(), bytes: dev_weights }];
-                    if cache_and_buffers > 0 {
-                        parts.push(EstimatedBarPart { code: "cache_and_buffers".into(), bytes: cache_and_buffers });
-                    }
-                    if headroom > 0 {
-                        parts.push(EstimatedBarPart { code: "headroom".into(), bytes: headroom });
-                    }
+            if let Some(sized) = per_kv.or_else(|| crate::fit::direct_placement(raw)) {
+                if let Some(dev_total) = sized["device_bytes"].as_u64() {
+                    let parts = device_parts(dev_total, sized["device_weight_bytes"].as_u64(), placement["headroom_bytes"].as_u64());
                     bars.push(finish_estimated_bar(
                         MemorySpace::Vram,
                         gpu_name.clone(),
@@ -1358,16 +1348,8 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
                 && let (Some(dev_weights), Some(non_weights)) =
                     (det.get("device_weight_bytes").and_then(Value::as_u64), det.get("non_weight_bytes").and_then(Value::as_u64))
             {
-                let reserve = det.get("reserve_bytes").and_then(Value::as_u64).unwrap_or(0);
-                let cache_and_buffers = non_weights.saturating_sub(reserve);
-                let mut parts = vec![EstimatedBarPart { code: "weights".into(), bytes: dev_weights }];
-                if cache_and_buffers > 0 {
-                    parts.push(EstimatedBarPart { code: "cache_and_buffers".into(), bytes: cache_and_buffers });
-                }
-                if reserve > 0 {
-                    parts.push(EstimatedBarPart { code: "headroom".into(), bytes: reserve });
-                }
-                let needed = dev_weights.saturating_add(cache_and_buffers).saturating_add(reserve);
+                let needed = dev_weights.saturating_add(non_weights);
+                let parts = device_parts(needed, Some(dev_weights), det.get("reserve_bytes").and_then(Value::as_u64));
                 bars.push(finish_estimated_bar(
                     MemorySpace::Vram,
                     gpu_name.clone(),
@@ -1407,6 +1389,22 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
     }
 
     bars
+}
+
+fn device_parts(total: u64, weights: Option<u64>, reserve: Option<u64>) -> Vec<EstimatedBarPart> {
+    let Some(weights) = weights.filter(|w| *w <= total) else {
+        return vec![EstimatedBarPart { code: "device_total".into(), bytes: total }];
+    };
+    let rest = total - weights;
+    let headroom = reserve.unwrap_or(0).min(rest);
+    let mut parts = vec![EstimatedBarPart { code: "weights".into(), bytes: weights }];
+    if rest > headroom {
+        parts.push(EstimatedBarPart { code: "cache_and_buffers".into(), bytes: rest - headroom });
+    }
+    if headroom > 0 {
+        parts.push(EstimatedBarPart { code: "headroom".into(), bytes: headroom });
+    }
+    parts
 }
 
 fn finish_estimated_bar(

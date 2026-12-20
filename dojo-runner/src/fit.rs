@@ -372,7 +372,7 @@ const KV_ORDER: [&str; 4] = ["f16", "q8", "k8v4", "fp4"];
 
 /// What a start chose for a context of `auto`: the largest size of `auto_sizes` that fits, and the cache format it
 /// fits with when the profile leaves that to Runner. When none fits, `PAGE_FALLBACK` (or the trained context when
-/// smaller), with `q8` when the format is Runner's choice, and `may_page` said.
+/// smaller), with `may_page` set. A native byte placement keeps its own cache even on fallback.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Chosen {
     pub tokens: u32,
@@ -399,8 +399,15 @@ fn fit_code(raw: &Value) -> &str {
     code
 }
 
-/// Whether a fit lets a start run: with `kv` as the profile asks it (None for Runner's choice), and on a card with
-/// memory of its own with every layer on it. Some(the format to ask for) when it does.
+/// Some planners place tensors directly across two memory pools. There is
+/// no layer count or menu of cache formats for these plans.
+pub(crate) fn direct_placement(raw: &Value) -> Option<&Value> {
+    let placement = &raw["plans"]["device"]["placement"];
+    (raw["verdict"]["plan"] == "device" && placement["per_kv_format"].is_null() && placement["device_bytes"].is_u64()).then_some(placement)
+}
+
+/// Whether Auto takes this size. Some(None) leaves the cache to Runner.
+/// Layered plans prefer full offload. A native placement has its own budget for each pool.
 pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
     let code = raw["verdict"]["code"].as_str()?;
     if code != "fits" && code != "fits_with_kv" {
@@ -419,6 +426,21 @@ pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
         if dev["placed"] != "all_weights" || inkling_split(raw) || kv.is_some_and(|want| actual != Some(want)) {
             return None;
         }
+        return Some(None);
+    }
+    if let Some(placement) = direct_placement(raw) {
+        let device = &raw["plans"]["device"];
+        let host = device["available_host_bytes"].as_u64().or_else(|| raw["machine"]["available_ram_bytes"].as_u64())?;
+        if code != "fits"
+            || kv.is_some_and(|want| want != first)
+            || device["kv_format"].as_str().is_some_and(|used| used != first)
+            || placement["device_bytes"].as_u64()? > placement["budget_bytes"].as_u64()?
+            || device["required_host_bytes"].as_u64()? > host
+        {
+            return None;
+        }
+        // The format (e.g. FP8) describes the native cache. It need not
+        // even be a valid --kv argument.
         return Some(None);
     }
     let at = |k: &str| KV_ORDER.iter().position(|x| *x == k);
@@ -624,7 +646,10 @@ fn profile_plan_steps(
             }
         }
         let smallest = limit.map_or(PAGE_FALLBACK, |t| t.min(PAGE_FALLBACK));
-        let chosen = found.unwrap_or_else(|| Chosen { tokens: smallest, kv: kv.is_none().then(|| "q8".to_string()), may_page: true });
+        let chosen = found.unwrap_or_else(|| {
+            let native = answers.iter().any(|(_, raw)| direct_placement(raw).is_some());
+            Chosen { tokens: smallest, kv: (kv.is_none() && !native).then(|| "q8".to_string()), may_page: true }
+        });
         let last = match answers.iter().position(|(asked, _)| *asked == chosen.tokens) {
             Some(i) => answers.swap_remove(i).1,
             None => answers.pop().map_or(Value::Null, |(_, raw)| raw),
