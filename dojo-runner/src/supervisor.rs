@@ -5555,7 +5555,7 @@ impl Supervisor {
             }
             self.changed.notify_all();
         };
-        // Where Runner keeps it, as Runner says. Without that there is no progress, and the pull goes on.
+        // Where Runner keeps it, as Runner says. If inventory fails, the pull watches the configured or default cache.
         if cancel() {
             return Err(cancelled());
         }

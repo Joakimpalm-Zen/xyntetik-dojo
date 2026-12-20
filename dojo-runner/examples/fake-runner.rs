@@ -160,7 +160,10 @@ fn pull(target: &str, args: &[String]) -> ! {
     }
     let ran = |child: Option<u32>| {
         let said = json!({"args": args, "pid": std::process::id(), "child": child});
-        std::fs::write(cache.join(".fake-pull-ran"), said.to_string()).unwrap();
+        // The polling test must never see a partially written report.
+        let pending = cache.join(".fake-pull-ran.tmp");
+        std::fs::write(&pending, said.to_string()).unwrap();
+        std::fs::rename(pending, cache.join(".fake-pull-ran")).unwrap();
     };
     ran(None);
     let repo = target.split(':').next().unwrap().replace('/', "--");

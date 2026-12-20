@@ -61,6 +61,11 @@ fn profile_model_usage(profiles_dir: &Path) -> BTreeMap<PathBuf, Vec<String>> {
     map
 }
 
+pub(crate) fn cache_root(env: &Env) -> Option<PathBuf> {
+    let get = |key: &str| env.get(OsStr::new(key)).filter(|v| !v.is_empty()).map(PathBuf::from);
+    get("RUNNER_HF_CACHE").map(|p| Path::new("/").join(p)).or_else(|| get("HOME").map(|h| h.join(".cache/xyntetik-runner/hf")))
+}
+
 /// Ask the selected Runner for `cached --json --sizes-only` (or `cached --json` when `digests` is set).
 pub fn inventory(paths: &Paths, env: &Env, limits: &Limits, digests: bool) -> Result<Value, ApiError> {
     process::cpu_runs_runner()?;
@@ -73,6 +78,14 @@ pub fn inventory(paths: &Paths, env: &Env, limits: &Limits, digests: bool) -> Re
         cmd.arg("--sizes-only");
     }
     cmd.env_clear().envs(env).current_dir("/");
+    // Runner refuses links during inventory. Resolve only the user-selected
+    // root, keeping the no-follow rule for everything inside it.
+    if let Some(root) = cache_root(env)
+        && root.is_symlink()
+        && let Ok(real) = root.canonicalize()
+    {
+        cmd.env("RUNNER_HF_CACHE", real);
+    }
     let timeout = if digests { limits.inventory_digest_timeout } else { limits.inventory_timeout };
     let (ended, out) = process::output_within(cmd, timeout)
         .map_err(|e| ApiError::new(Code::Internal, e).with("runner_version", runner_version.as_str()))?;

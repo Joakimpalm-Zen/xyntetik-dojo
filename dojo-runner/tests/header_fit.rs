@@ -825,6 +825,29 @@ fn a_failed_pull_shows_nothing_that_runner_said() {
     }
 }
 
+#[test]
+fn a_stalled_pull_times_out_and_releases_the_repository() {
+    let hub = StandIn::new();
+    let names = split_model(&hub, &[2 * MIB], true);
+    let mut how = instructions(&names, &[2 * MIB], 0);
+    how["hang"] = json!(true);
+    let (_h, s, _ends, cache) = pulling_with(&hub, &how, |l| l.download_stall = Duration::from_secs(2));
+    let op = s.pull("o/m:Q4", REV, None).unwrap();
+    until("pull started", Duration::from_secs(10), || ran(&cache).is_some_and(|r| r["child"].is_u64()));
+    let ids = ran(&cache).unwrap();
+    until("pull timed out", Duration::from_secs(6), || s.operation(&op.operation_id, false).unwrap().phase.over());
+    let failure = done(&s, &op).error.unwrap();
+    assert_eq!(failure.code, Code::DownloadFailed);
+    assert!(failure.retryable && failure.message.contains("stalled"));
+    for key in ["pid", "child"] {
+        until("process exited", Duration::from_secs(5), || !alive(ids[key].as_u64().unwrap() as u32));
+    }
+    how["hang"] = json!(false);
+    std::fs::write(cache.join(".fake-pull.json"), how.to_string()).unwrap();
+    let next = s.pull("o/m:Q4", REV, None).unwrap();
+    assert_eq!(done(&s, &next).phase, Phase::Done);
+}
+
 /// A cancel ends Runner and what it started, and what was fetched stays in Runner's cache.
 #[test]
 fn a_cancelled_pull_ends_runner_and_its_child_and_keeps_what_was_fetched() {

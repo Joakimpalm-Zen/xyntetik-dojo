@@ -334,6 +334,24 @@ fn the_sizes_of_an_automatic_context() {
 }
 
 #[test]
+fn inventory_follows_a_link_only_at_the_cache_root() {
+    let h = Home::new();
+    let storage = h.dir.path().join("drive");
+    std::fs::create_dir(&storage).unwrap();
+    let link = h.dir.path().join(".cache/xyntetik-runner/hf");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&storage, &link).unwrap();
+    let mut env = h.outside().around;
+    for explicit in [false, true] {
+        if explicit {
+            env.insert("RUNNER_HF_CACHE".into(), link.clone().into_os_string());
+        }
+        let inventory = dojo_runner::fit::inventory(&h.paths, &env, &h.limits, false).unwrap();
+        assert_eq!(inventory["cache_root"], json!(storage.canonicalize().unwrap()));
+    }
+}
+
+#[test]
 fn the_model_picker_includes_the_default_cache_without_redirecting_downloads() {
     let h = Home::new();
     let local = h.dir.path().join("old/ink.gguf");
