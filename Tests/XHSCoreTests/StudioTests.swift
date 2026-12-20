@@ -137,4 +137,48 @@ import Testing
         #expect(editor.received(text, screen: screen, columns: 44))
         #expect(!editor.received("x" + text, screen: screen, columns: 44))
     }
+
+    @Test func aPeerCannotSlipIntoTheOwnerPaste() {
+        let peer = MockIO()
+        let key = bus.add(name: "peer", kind: .claude, io: peer)
+        var pending: (() -> Void)?
+        bus.schedule = { _, work in pending = work }
+        bus.studioSend("worker", text: "owner") { #expect($0 == .submitted) }
+        let request = body(["pane": "worker", "text": "test"])
+        #expect(bus.handle(path: "/send", token: key, body: request).status == 200)
+        #expect(io.written.count == 1)
+        io.screen = ComposerTests.codex("› owner")
+        pending?()
+        #expect(io.written == [Delivery.bytes("owner", bracketedPaste: true), Delivery.enter])
+    }
+
+    @Test func onlyDeliveredPeerTextReachesTheFeed() {
+        let peer = MockIO()
+        let key = bus.add(name: "peer", kind: .claude, io: peer)
+        var text = [String]()
+        bus.onStudioEntry = { _, entry in text.append(entry.text) }
+        bus.submitDelay = 0
+        bus.setState("worker", .prompt)
+        let request = body(["pane": "worker", "text": "review " + key])
+        #expect(bus.handle(path: "/send", token: key, body: request).status == 200)
+        #expect(text.isEmpty)
+        bus.setState("worker", .idle)
+        #expect(text.count == 1)
+        #expect(text.first?.hasPrefix("[from: peer] review") == true)
+        #expect(!text.joined().contains(key))
+    }
+
+    @Test func aPendingOwnerPasteBlocksRunnerReplacement() {
+        let client = MockIO(kind: .pi)
+        client.bracketedPasteEnabled = true
+        client.snapshot = PaneScreen(lines: ["─────────", "", "─────────", "10% used"], cursorLine: 1)
+        _ = bus.add(name: "local", kind: .pi, io: client)
+        bus.setSession("local", "sample")
+        bus.setState("local", .idle)
+        bus.schedule = { _, _ in }
+        bus.studioSend("local", text: "test") { _ in }
+        #expect(client.written.count == 1)
+        let changed = bus.beginRunnerChange("local", session: "sample")
+        #expect(!changed)
+    }
 }

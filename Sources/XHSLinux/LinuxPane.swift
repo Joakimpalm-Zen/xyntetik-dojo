@@ -159,8 +159,13 @@ final class LinuxPane: PaneIO {
 
     func receive(_ entry: StudioEntry) {
         guard let ui else { return }
-        if !entry.tool { awaitingReply = false }
-        dojo_studio_entry(ui, entry.tool ? 2 : 1, entry.text)
+        switch entry.kind {
+        case .reply:
+            awaitingReply = false
+            dojo_studio_entry(ui, 1, entry.text)
+        case .tool: dojo_studio_entry(ui, 2, entry.text)
+        case .peer: dojo_studio_entry(ui, 3, entry.text)
+        }
     }
 
     private func studioAction(_ action: Int32, _ text: String) {
@@ -188,20 +193,33 @@ final class LinuxPane: PaneIO {
     private func studioTransition(_ state: PaneState) {
         guard let ui, state != lastState else { return }
         lastState = state
-        if state == .prompt || state == .exited {
+        if state == .idle && awaitingReply {
+            // An unhooked CLI eventually goes quiet. Do not lose its output or
+            // keep a draft locked forever. SessionStart can also look idle.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, self.awaitingReply, self.lastState == .idle,
+                      self.studioBus?.hasOpenTurn(self.paneName) == false else { return }
+                self.showUnreportedTurn()
+            }
+        }
+        if state == .prompt || state == .exited || state == .starting {
             queued = nil
             dojo_studio_status(ui, "Check Terminal. Draft kept.", 0, 0, 0)
         }
     }
 
+    private func showUnreportedTurn() {
+        guard let ui else { return }
+        awaitingReply = false
+        queued = nil
+        dojo_studio_status(ui, "No reply hook. Check Terminal.", 0, 0, 1)
+    }
+
     // Codex can report SessionStart between Enter and UserPromptSubmit.
     // Only the actual end hook can release a queued draft.
     func studioTurnEnded() {
-        guard let ui else { return }
         if awaitingReply {
-            awaitingReply = false
-            queued = nil
-            dojo_studio_status(ui, "No reply hook. Check Terminal.", 0, 0, 1)
+            showUnreportedTurn()
         } else if let text = queued {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 guard let self, self.queued == text, self.lastState == .idle else { return }

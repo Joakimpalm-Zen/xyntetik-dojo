@@ -72,20 +72,26 @@ struct StudioEditor {
 
 /// Live display only. Do not copy hook envelopes, tool arguments or reasoning into the feed.
 public struct StudioEntry {
-    public let tool: Bool
+    public enum Kind { case reply, tool, peer }
+    public let kind: Kind
     public let text: String
+
+    init(delivered: String, tokens: [String]) {
+        kind = .peer
+        text = Redact.apply(delivered, tokens: tokens).text
+    }
 
     init?(_ event: [String: Any], tokens: [String]) {
         let raw: String
         switch event["hook_event_name"] as? String {
         case "Stop":
             guard let reply = event["last_assistant_message"] as? String, reply.utf8.count <= 32768 else { return nil }
-            tool = false
+            kind = .reply
             raw = reply
         case "PostToolUse":
             guard let name = (event["tool_name"] ?? event["tool"]) as? String, name.utf8.count <= 96,
                   name.allSatisfy({ $0.isLetter || $0.isNumber || "_.:-".contains($0) }) else { return nil }
-            tool = true
+            kind = .tool
             raw = name
         default: return nil
         }

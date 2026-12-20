@@ -271,6 +271,7 @@ static const char *STYLE =
     ".dojo-heading { color: @dojo_ink; font-size: 1.12em; font-weight: bold; }"
     ".dojo-message { color: @dojo_ink; }"
     ".dojo-author { color: @dojo_accent; font-weight: bold; }"
+    ".dojo-peer { background: @dojo_tint; border-radius: 9px; padding: 9px 12px; }"
     ".dojo-owner { color: @dojo_muted; font-weight: 600; }"
     ".dojo-tool { background: @dojo_inset; border-radius: 9px; padding: 9px 12px; }"
     ".dojo-code { color: @dojo_ink; font-family: monospace; font-size: 0.94em; }"

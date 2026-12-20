@@ -559,7 +559,7 @@ public final class Bus {
     /// to exit. The terminal, session, grants and queued messages belong to the pane.
     public func beginRunnerChange(_ name: String, session: String) -> Bool {
         guard let p = pane(named: name), p.host.isEmpty, p.kind.usesRunner, p.sessionId == session, !session.isEmpty,
-              !p.switchingRunner, p.state == .idle, !p.turnOpen, !p.hasDraft, !p.enterPending, !p.enterOwed, p.pastedCount == 0,
+              !p.switchingRunner, !p.studioPending, p.state == .idle, !p.turnOpen, !p.hasDraft, !p.enterPending, !p.enterOwed, p.pastedCount == 0,
               p.queue.isEmpty || runnerHold?(p.name) != nil,
               let io = p.io, readyForPaste(p, io),
               p.kind == .pi || Composer.shownEmpty(kind: p.kind, screen: io.liveScreen(), columns: io.columns) else { return false }
@@ -1220,7 +1220,7 @@ public final class Bus {
             }
             if let reason = runnerHold?(target.name) { return error(409, reason) }
             readUsage(target)
-            guard target.state == .idle, !target.turnOpen, target.queue.isEmpty, !target.hasDraft,
+            guard target.state == .idle, !target.turnOpen, !target.studioPending, target.queue.isEmpty, !target.hasDraft,
                   let io = target.io, readyForPaste(target, io),
                   target.kind == .pi || Composer.shownEmpty(kind: target.kind, screen: io.liveScreen(), columns: io.columns) else {
                 return error(409, "Compact only between jobs with a free, empty composer")
@@ -1769,6 +1769,11 @@ public final class Bus {
         var line: [String: Any] = ["pane": p.name, "senders": senders, "messages": count, "message_ids": batch.map(\.id)]
         switch disposition {
         case .delivered:
+            if let onStudioEntry, let paste = p.pasted, !batch.contains(where: { $0.compact }) {
+                // Use the sender label that reached the terminal, even across a rename.
+                let message = p.tasks[paste] ?? paste
+                onStudioEntry(p.name, StudioEntry(delivered: message, tokens: secretTokens))
+            }
             line["op"] = "deliver"
             line["chars"] = p.pasted?.count
             line["posture"] = p.posture
@@ -2255,7 +2260,12 @@ extension Bus {
                       p.io === io, p.token == token, !p.studioCancelled,
                       p.state == .idle, !p.turnOpen, !p.switchingRunner,
                       self.runnerHold?(p.name) == nil, io.bracketedPasteEnabled else {
-                    p?.studioPending = false
+                    if let p, p.studioPending {
+                        p.studioPending = false
+                        // A cancelled paste can still be in the terminal. Protect it
+                        // until the editor is proven empty or the owner clears it.
+                        if p.token == token && p.state != .exited { p.hasDraft = true }
+                    }
                     completion(.inspectTerminal)
                     return
                 }

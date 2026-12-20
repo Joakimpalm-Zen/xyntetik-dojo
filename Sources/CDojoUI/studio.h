@@ -196,7 +196,10 @@ void dojo_studio_entry(DojoPane *p, int kind, const char *text) {
     if (!p->live || !p->studio) return;
     gtk_widget_set_visible(p->welcome, FALSE);
     GtkWidget *block = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
-    if (kind == 2) {
+    if (kind == 3) {
+        gtk_widget_add_css_class(block, "dojo-peer");
+        gtk_box_append(GTK_BOX(block), studio_text(text, "dojo-message"));
+    } else if (kind == 2) {
         gtk_widget_add_css_class(block, "dojo-tool");
         char *title = g_strdup_printf("❯_  %s", text);
         gtk_box_append(GTK_BOX(block), studio_text(title, "dojo-code"));
