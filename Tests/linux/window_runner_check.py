@@ -133,6 +133,14 @@ def place(path, name, said):
         return wait_for(path, visible, said)["where"][name]
     where = wait_for(path, lambda s: name in s["where"], said)["where"][name]
     for _ in range(60):
+        if name.startswith("runnerCard:"):
+            # GTK can still be allocating the card after replacing its rows.
+            # Check the target against a second sample of the driven window.
+            time.sleep(0.15)
+            latest = wait_for(path, lambda s: name in s["where"], said)["where"][name]
+            if latest != where:
+                where = latest
+                continue
         if not HANDS or 10 < where[1] < SIGHT:
             return where
         wheel(HANDS[0], (900, 520), where[1] >= SIGHT)
@@ -1193,7 +1201,11 @@ def card(dojo, env, display, folder, hands, port):
             failed("selecting a catalogue row downloaded it")
         sup.answers["model.pull"] = dict(operation_id="download")
         hands.click(place(ours, "runnerCard:download", "no verified download button"))
-        wait_for(ours, lambda s: sup.asked("model.pull"), "download was not requested")
+        # A request reaching the socket does not mean the reply has been
+        # drawn. The reply expands the server controls and moves the card.
+        wait_for(ours, lambda s: s["runnerAdvancedOpen"] and "runnerCard:download" not in s["where"]
+                 and any(row.startswith("Operation download requested") for row in s["runnerGroups"]),
+                 "the window did not show the requested download")
         if sup.asked("model.pull") != [sup.answers["fit.check"]["question"]]:
             failed("the download changed the reviewed revision or files")
         print("%s: catalog filter, explicit check and revision-pinned download" % NAME)
