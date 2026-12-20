@@ -58,7 +58,7 @@ import Testing
     ]
 
     static func preview(answer: String, context: Int?, chosen: [String: Any]?, steps: [[String: Any]], trained: Int = 131_072,
-                        vram: Double? = 29, ram: Double = 3) throws -> RunnerLocal.Preview {
+                        vram: Double? = 29, ram: Double = 3, launch: [String: Any]? = nil) throws -> RunnerLocal.Preview {
         var bars: [[String: Any]] = [["memory": "host_ram", "device": NSNull(), "parts": [["code": "host_required", "bytes": ram * gib]]]]
         if let vram {
             bars.insert(["memory": "vram", "device": "Test GPU", "parts": [["code": "weights", "bytes": (vram - 5) * gib],
@@ -66,6 +66,7 @@ import Testing
         }
         let none: Any = NSNull()
         let fields: [String: Any] = [
+            "launch": launch.map { $0 as Any } ?? none,
             "answer": answer, "checked_at": "2026-12-19T10:04:00Z", "runner_version": "1.27.0", "context": context.map { $0 as Any } ?? none,
             "kv_format": "q8", "gpu_layers": 48, "layers": 48, "chosen": chosen.map { $0 as Any } ?? none, "trained_context": trained,
             "steps": steps, "estimated_bars": bars, "missing": [] as [Any], "fit": ["refusal": none],
@@ -475,6 +476,7 @@ import Testing
         #expect(view.studio.models.first(where: { $0.selected })?.detail.contains("CPU and GPU") == true)
         #expect(view.contexts.first?.title.contains("GPU") == true)
         #expect(!view.preview.contains { $0.text.contains("No size fits") })
+        #expect(view.preview.contains { $0.text.contains("could not confirm") })
         card.observe(.init(telemetry: [paused], machine: try Self.machine()))
         #expect(card.answer == nil && card.atAuto(path) == nil)
         #expect(card.atAuto("other") != nil)
@@ -594,7 +596,8 @@ import Testing
         }
         let first = model("small", 2, false)
         let second = model("medium", 5, true)
-        card.choices?.catalog = [first, second, model("coder", 18, false), model("big", 60, true), model("oversize", 500, true)]
+        card.choices?.total_disk_bytes = 400 * 1_073_741_824
+        card.choices?.catalog = [first, second, model("too-dense", 120, false), model("coder", 18, false), model("big", 60, true), model("oversize", 500, true)]
         card.readings = .once(try Self.machine(free: 10))
         card.browser.order = "Largest"
         #expect(card.view().studio.browser.rows.map(\.title) == ["medium", "small"])
@@ -635,6 +638,100 @@ import Testing
         #expect(panel.rows.count == 1 && panel.variants.map(\.id) == [big.spec])
         card.browser.search = "coDER"
         #expect(card.view().studio.models.map(\.title) == ["coder"])
+    }
+
+    @Test func launchTextKeepsArgumentsSeparateAndHidesPrivateValues() throws {
+        let launch = RunnerLocal.Preview.Launch(binary: "/tools/runner",
+            arguments: ["--serve", "-m", "/models/$(echo one).gguf", "https://private@host/path?api_key=secret-value"],
+            environment: ["RUNNER_QWEN4_CTX_CAP": "1048576", "RUNNER_INKLING2_CUDA": "bad value"])
+        let command = try #require(launch.command)
+        #expect(command.hasPrefix("RUNNER_QWEN4_CTX_CAP=1048576 /tools/runner --serve -m '/models/$(echo one).gguf'"))
+        #expect(!command.contains("private") && !command.contains("secret-value") && !command.contains("bad value"))
+    }
+
+    @Test func launchPreviewQuotesTheCurrentChoiceAndNeverInheritsAnotherCheck() throws {
+        var card = try Self.listed()
+        let asked = RunnerLocal.Asked(path: "/m/coder.gguf", context: .auto)
+        let args = ["--serve", "--port", "PORT", "--parent-pid", "PID", "-m", "/m/O'Brien  model.gguf", "-c", "8192", "--ttl", "120"]
+        let launch: [String: Any] = ["binary": "/tools with spaces/runner", "arguments": args,
+                                     "environment": ["RUNNER_INKLING2_CUDA": "1", "PRIVATE": "never-display"]]
+        let preview = try Self.preview(answer: "fits", context: 8192, chosen: ["tokens": 8192, "may_page": false], steps: [], launch: launch)
+        card.check = .answer(asked, preview)
+        let command = try #require(card.view().studio.command)
+        #expect(command == "RUNNER_INKLING2_CUDA=1 '/tools with spaces/runner' --serve --port PORT --parent-pid PID -m " + Shell.quote(args[6]) + " -c 8192 --ttl 120")
+        card.browser.discover = true
+        #expect(card.view().studio.command == nil)
+        card.browser.discover = false
+        card.context = .tokens(4096)
+        #expect(card.view().studio.command == nil)
+        card.context = .auto
+        card.check = .checking(asked)
+        #expect(card.view().studio.command == nil)
+        card.check = .answer(asked, try Self.preview(answer: "fits", context: 8192, chosen: nil, steps: []))
+        #expect(card.view().studio.command == nil)
+    }
+
+    @Test func aCheckedSplitIsAnAutoFitAndSparseDiskSizeIsNotResidentRam() throws {
+        var card = try Self.listed()
+        let split = try Self.preview(answer: "partial_gpu", context: 32768, chosen: ["tokens": 32768, "may_page": false], steps: [])
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), split)
+        card.verdicts["/m/coder.gguf"] = split
+        let view = card.view()
+        #expect(view.contexts.first?.title.contains("32768") == true)
+        #expect(view.studio.models.first?.detail.contains("Auto 32768") == true)
+        #expect(view.preview.contains { $0.text.contains("CPU and GPU together at 32768") })
+        #expect(view.studio.models.first?.detail.contains("fixed size") == false)
+        #expect(card.saveRefusal() == nil)
+        card.readings = .once(try Self.machine())
+        card.choices?.catalog = [RunnerCatalogModel(spec: "org/test:file", files: ["file.gguf"], bytes: 120 * 1_073_741_824,
+                                                   architecture: "test", sparse: true)]
+        card.browser.discover = true
+        #expect(card.view().studio.browser.rows.first?.detail.contains("working set") == true)
+        card.browser.confirmedOnly = true
+        #expect(card.view().studio.browser.rows.isEmpty)
+    }
+
+    @Test func nativeExpertPlacementAndShortfallsFollowTheDisplayedModel() throws {
+        var card = try Self.listed()
+        card.readings = .once(try Self.machine())
+        func report(short: Bool) throws -> RunnerLocal.Preview {
+            let device: [String: Any] = ["placement": ["experts_on_host": "exps_warm_mlock"]]
+            let gpu: [String: Any] = ["memory": "vram", "budget_bytes": (short ? 11 : 15) * Self.gib,
+                                      "short_bytes": (short ? Self.gib : 0), "parts": [["code": "weights", "bytes": 12 * Self.gib]]]
+            let host: [String: Any] = ["memory": "host_ram", "parts": [["code": "host_required", "bytes": 39 * Self.gib]]]
+            return try Self.decode(RunnerLocal.Preview.self, [
+                "answer": short ? "pages" : "fits", "context": 16384, "steps": [], "missing": [], "kv_format": "fp8",
+                "chosen": ["tokens": 16384, "may_page": short] as [String: Any],
+                "estimated_bars": [gpu, host], "fit": ["plans": ["device": device], "verdict": ["plan": "device"]],
+            ])
+        }
+        card.choices?.total_disk_bytes = 1024 * 1_073_741_824
+        let fits = try report(short: false)
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), fits)
+        #expect(card.view().studio.setup.status.contains("GPU + RAM"))
+        #expect(card.saveRefusal() == nil)
+        let item = RunnerCatalogModel(spec: "org/test:file", files: ["file.gguf"], bytes: 51 * 1_073_741_824, architecture: "test", sparse: true)
+        card.choices?.catalog = [item]
+        card.browser.selected = item.spec
+        card.browser.discover = true
+        let pull = RunnerDownload(model: item.spec, revision: String(repeating: "a", count: 40), files: item.files)
+        card.browser.results[item.spec] = .init(detail: fits.placement, download: pull, preview: fits, downloadBytes: 49 * 1_073_741_824)
+        let setup = card.view().studio.setup
+        #expect(setup.primary?.id == "download" && setup.status.contains("GPU + RAM"))
+        #expect(setup.tiles.map(\.figure) == ["39.0", "12.0", "51.0"])
+        #expect(card.diskMeter().estimate == 49.0 / 1024)
+        #expect(card.diskMeter().notes.contains { $0.text.contains("49.00 GiB") })
+        #expect(setup.details.contains { $0.text.contains("15.00 GiB") && $0.text.contains("VRAM") })
+        let limited = try report(short: true)
+        card.browser.results[item.spec] = .init(detail: "Insufficient memory", rejected: true, preview: limited)
+        let view = card.view()
+        #expect(view.bars[0].estimateFits && !view.bars[1].estimateFits)
+        #expect(view.studio.setup.status.contains("1.00 GiB") && view.studio.setup.status.contains("VRAM"))
+        #expect(view.studio.setup.primary?.id == "checkOnline")
+        card.browser.discover = false
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), limited)
+        #expect(card.view().studio.setup.status.contains("VRAM"))
+        #expect(card.saveRefusal() != nil)
     }
 
     @Test func headerChecksKeepTheContextAndForgetOldDevicePlans() throws {

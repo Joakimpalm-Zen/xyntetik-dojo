@@ -366,6 +366,7 @@ final class LinuxModel {
         let modelFolder, cacheFolder: URL?
         let downloadNotice: String?
         let browser: RunnerLocalView.Studio.Browser
+        let command: String?
         let setup: RunnerLocalView.Studio.Setup
         let list: [RunnerLocalView.Studio.Model]
         let count: String
@@ -450,7 +451,7 @@ final class LinuxModel {
             dojo_app_runner_diagnostics(app, drawnDiagnostics, create ? 1 : 0)
         }
         let controls = CardControls(modelFolder: studio.modelFolder, cacheFolder: studio.cacheFolder,
-                                    downloadNotice: studio.downloadNotice, browser: studio.browser, setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
+                                    downloadNotice: studio.downloadNotice, browser: studio.browser, command: studio.command, setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
                                     models: view.models, contexts: view.contexts, model: view.model, context: view.context,
                                     preview: view.preview, note: view.note, receipt: view.receipt)
         guard controls != drawnControls else {
@@ -519,6 +520,13 @@ final class LinuxModel {
             for line in view.receipt { dojo_app_runner_card_line(app, line, 0) }
         }
         dojo_app_runner_card_pop(app)
+        if let command = studio.command {
+            dojo_app_runner_card_push(app, 0)
+            dojo_app_runner_card_heading(app, "LAUNCH COMMAND", "Preview", 5, 1)
+            dojo_app_runner_card_line(app, command, 8)
+            dojo_app_runner_card_line(app, studio.commandNote, 1)
+            dojo_app_runner_card_pop(app)
+        }
         dojo_app_runner_card_push(app, 0)
         dojo_app_runner_card_heading(app, "RUNNER TELEMETRY", "", 5, 1)
         drawDiagnostics(create: true)
@@ -735,6 +743,7 @@ final class LinuxModel {
                         ["title": $0.title, "detail": $0.detail, "fraction": $0.fraction ?? -1] as [String: Any]
                     },
                     "downloadNotice": card.studio.downloadNotice ?? "",
+                    "command": drawnControls?.command ?? "",
                     "diagnostics": drawnDiagnostics,
                     "catalogOffset": dojo_app_runner_catalog_offset(app),
                     "catalog": card.studio.browser.rows.map(\.title),

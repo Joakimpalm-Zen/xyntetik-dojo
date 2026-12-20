@@ -614,8 +614,12 @@ impl Profile {
     }
 
     pub fn arguments_with(&self, port: u16, parent: u32, chosen: Option<(u32, Option<&str>)>) -> Vec<OsString> {
-        let mut a: Vec<OsString> =
-            vec!["--serve".into(), "--port".into(), port.to_string().into(), "--parent-pid".into(), parent.to_string().into()];
+        self.serve_arguments(port.to_string(), parent.to_string(), chosen)
+    }
+
+    /// The preview uses placeholders until the supervisor has claimed a port.
+    pub(crate) fn serve_arguments(&self, port: String, parent: String, chosen: Option<(u32, Option<&str>)>) -> Vec<OsString> {
+        let mut a: Vec<OsString> = vec!["--serve".into(), "--port".into(), port.into(), "--parent-pid".into(), parent.into()];
         a.extend(self.words(true, chosen));
         a
     }

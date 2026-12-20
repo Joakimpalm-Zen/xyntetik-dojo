@@ -262,7 +262,25 @@ fn preview_then_start(h: &Home, s: &Arc<Supervisor>, name: &str, model: &Path) -
     assert_eq!(done(s, &op).phase, dojo_runner::contract::Phase::Done, "{name}");
     let listed = serde_json::to_value(instance(s, name)).unwrap();
     let _ = h;
-    (v, words_of(model), listed)
+    let words = words_of(model);
+    let launch = &v["launch"];
+    assert!(Path::new(launch["binary"].as_str().unwrap()).is_absolute());
+    let args = launch["arguments"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap()).collect::<Vec<_>>().join(" ");
+    let expected = args
+        .replace("--port PORT", &format!("--port {}", listed["port"]))
+        .replace("--parent-pid PID", &format!("--parent-pid {}", std::process::id()));
+    assert_eq!(expected, words);
+    (v, words, listed)
+}
+
+#[test]
+fn the_preview_includes_settings_only_used_when_serving() {
+    let h = Home::new();
+    let s = h.supervisor();
+    let how = json!({"fit":fit("fits", "f16", 40, 32768)});
+    let model = h.profile("idle", how, json!({"context":{"mode":"fixed","tokens":8192}, "idle_unload_s":120}));
+    let (_, words, _) = preview_then_start(&h, &s, "idle", &model);
+    assert!(words.ends_with("-c 8192 --ttl 120"));
 }
 
 #[test]
@@ -374,6 +392,8 @@ if [ "$RUNNER_INKLING2_CUDA" = 1 ]; then echo '{gpu}'; else echo '{cpu}'; fi"#
     let b = preview(&s, json!({"path":path,"inkling2_cuda":true}));
     let global = preview(&s, json!({"path":path,"cuda_opt_in":true}));
     assert_eq!(global["question"]["inkling2_cuda"], true);
+    assert_eq!(a["launch"]["environment"], json!({}));
+    assert_eq!(global["launch"]["environment"], json!({"RUNNER_INKLING2_CUDA":"1"}));
     assert_eq!(global["chosen"], b["chosen"]);
     assert_eq!(b["chosen"]["tokens"], 131072);
     assert_eq!(b["chosen"]["may_page"], false);
@@ -496,6 +516,7 @@ fn an_extended_window_needs_a_matching_plan_at_preview_and_start() {
     let (v, words, _) = preview_then_start(&h, &s, "wide", &path);
     assert_eq!(v["question"]["qwen4_extended_context"], true);
     assert!(words.ends_with("-c 1048576"));
+    assert_eq!(v["launch"]["environment"], json!({"RUNNER_QWEN4_CTX_CAP":"1048576"}));
     let env = std::fs::read_to_string(path.with_extension("gguf.env")).unwrap();
     assert!(env.contains("RUNNER_QWEN4_CTX_CAP=1048576"));
     assert!(!env.contains("RUNNER_INKLING2_CUDA"));
@@ -513,4 +534,98 @@ fn an_extended_window_needs_a_matching_plan_at_preview_and_start() {
         assert!(words_of(&model).is_empty());
     }
     assert!(s.fit_preview_until(&ask(json!({"path":path, "context":"auto", "qwen4_extended_context":true})), &|| false).is_err());
+}
+
+fn byte_plan(code: &str) -> Value {
+    json!({
+        "schema_version": "xyntetik.runner.fit.v1",
+        "model": {"architecture": "nemochonk", "layers": 40, "sparse": true},
+        "context": {"effective": 131072, "trained": 1048576},
+        "verdict": {"code":code, "plan":"device", "kv_format":"fp8"},
+        "estimate": {"kv_flat_bytes": {"fp8":100}},
+        "plans": {"device": {
+            "code":code, "kv_format":"fp8", "required_host_bytes":4000, "available_host_bytes":4500,
+            "placement":{"backend":"cuda","device":"Test GPU","budget_bytes":1500,
+                         "device_bytes":1300,"device_weight_bytes":1100,"headroom_bytes":50,
+                         "per_kv_format":null,"experts_on_host":"exps_warm_mlock"}
+        }}
+    })
+}
+
+#[test]
+fn byte_placement_preview_and_start_keep_runners_native_cache() {
+    let h = Home::new();
+    let s = h.supervisor();
+    let mut pages = byte_plan("pages");
+    pages["plans"]["device"]["placement"]["device_bytes"] = json!(1600);
+    let how = json!({"fit":pages, "fit_at":{"131072":byte_plan("fits")}});
+    let model = h.profile("hybrid", how, json!({"context":{"mode":"auto"}}));
+    let (v, words, _) = preview_then_start(&h, &s, "hybrid", &model);
+    assert_eq!(v["chosen"], json!({"tokens":131072,"may_page":false,"kv":null}));
+    assert_eq!(v["steps"][1]["auto_takes"], true);
+    assert_eq!(v["kv_format"], "fp8");
+    assert!(words.ends_with("-c 131072") && !words.contains("--kv"), "{words}");
+    let over = h.profile("over", json!({"fit":pages}), json!({"context":{"mode":"auto"}}));
+    let v = preview(&s, json!({"path":over}));
+    assert_eq!(v["chosen"]["may_page"], true);
+    assert_eq!(v["chosen"]["kv"], Value::Null);
+    assert_eq!(v["estimated_bars"][0]["short_bytes"], 100);
+}
+
+#[test]
+fn byte_placement_counts_device_and_host_separately_and_checks_budgets() {
+    use dojo_runner::fit::{fits_at, interpret_fit_v1};
+    let mut raw = byte_plan("fits");
+    let v = interpret_fit_v1(json!({}), "1.26.0".into(), vec![], raw.clone());
+    let bars = &v["estimated_bars"];
+    assert_eq!(bars[0]["memory"], "vram");
+    assert_eq!(
+        bars[0]["parts"],
+        json!([{"code":"weights","bytes":1100},{"code":"cache_and_buffers","bytes":150},{"code":"headroom","bytes":50}])
+    );
+    assert_eq!(bars[1]["memory"], "host_ram");
+    assert_eq!(bars[1]["parts"][0]["bytes"], 4000);
+    assert!(v["gpu_layers"].is_null());
+    assert_eq!(fits_at(&raw, None), Some(None));
+    assert_eq!(fits_at(&raw, Some("q8")), None);
+    assert_eq!(fits_at(&byte_plan("pages"), None), None);
+    raw["plans"]["device"]["placement"]["device_weight_bytes"] = Value::Null;
+    let totals = interpret_fit_v1(json!({}), "1.26.0".into(), vec![], raw.clone());
+    assert_eq!(totals["estimated_bars"][0]["parts"], json!([{"code":"device_total","bytes":1300}]));
+    assert_eq!(totals["estimated_bars"][1]["memory"], "host_ram");
+    raw["plans"]["device"]["available_host_bytes"] = json!(3999);
+    assert_eq!(fits_at(&raw, None), None);
+    raw["plans"]["device"]["available_host_bytes"] = json!(4000);
+    raw["plans"]["device"]["placement"]["budget_bytes"] = json!(1299);
+    assert_eq!(fits_at(&raw, None), None);
+    raw["plans"]["device"]["placement"]["device_bytes"] = Value::Null;
+    assert_eq!(fits_at(&raw, None), None);
+}
+
+#[test]
+fn auto_prefers_full_layers_but_can_use_a_measured_split_without_paging() {
+    let h = Home::new();
+    let s = h.supervisor();
+    let mut split = fit("fits_with_kv", "q8", 18, 65536);
+    split["context"]["effective"] = json!(32768);
+    split["plans"]["device"]["placement"]["budget_bytes"] = json!(1500);
+    split["plans"]["device"]["placement"]["per_kv_format"]["q8"] =
+        json!({"gpu_layers":18,"layers":40,"host_bytes":3500,"device_bytes":1400,"device_weight_bytes":1200});
+    let mut short = split.clone();
+    short["plans"]["device"]["available_host_bytes"] = json!(3400);
+    short["context"]["effective"] = json!(65536);
+    let params = json!({"context":{"mode":"auto"}});
+    let model = h.profile("mixed", json!({"fit":short,"fit_at":{"32768":split}}), params.clone());
+    let (answer, words, _) = preview_then_start(&h, &s, "mixed", &model);
+    assert_eq!(answer["chosen"], json!({"tokens":32768,"kv":"q8","may_page":false}));
+    assert_eq!(answer["answer"], "partial_gpu");
+    assert_eq!(answer["steps"][1]["auto_takes"], true);
+    assert_eq!(answer["steps"][1]["answer"], "partial_gpu");
+    assert!(words.ends_with("-c 32768 --kv q8"), "{words}");
+    let m = h.profile("prefer", json!({"fit":short,"fit_at":{"32768":split,"8192":fit("fits","f16",40,65536)}}), params.clone());
+    let answer = preview(&s, json!({"path":m}));
+    assert_eq!(answer["chosen"]["tokens"], 8192);
+    assert_eq!(answer["steps"][1]["auto_takes"], false);
+    let m = h.profile("short", json!({"fit":short}), params);
+    assert_eq!(preview(&s, json!({"path":m}))["chosen"]["may_page"], true);
 }

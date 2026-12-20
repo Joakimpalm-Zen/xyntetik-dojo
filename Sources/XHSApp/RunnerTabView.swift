@@ -214,6 +214,19 @@ struct RunnerCard: View {
             columns {
                 VStack(spacing: 10) {
                     panel { setup(studio.setup, wide: width >= 1080) }
+                    if let command = studio.command {
+                        panel {
+                            VStack(alignment: .leading, spacing: 8) {
+                                heading("LAUNCH COMMAND", aside: "Preview")
+                                Text(verbatim: command)
+                                    .font(.system(.callout, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(verbatim: studio.commandNote).font(.caption).foregroundStyle(Color(Theme.muted))
+                            }
+                        }
+                    }
                     panel {
                         VStack(alignment: .leading, spacing: 8) {
                             caption("RUNNER TELEMETRY")

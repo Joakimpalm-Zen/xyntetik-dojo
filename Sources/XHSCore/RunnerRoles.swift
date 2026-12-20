@@ -1016,23 +1016,27 @@ public final class RunnerRoles {
                   q.qwen4_extended_context == browser.extended, q.inkling2_cuda == (cuda && p.cuda_opt_in == true) else {
                 return .init(detail: "Cannot confirm this context and device plan. Refresh Runner and check again.")
             }
+            let bytes = answer.download_bytes ?? item.bytes
             if answer.disk_short == true {
-                return .init(detail: "Free up disk space", rejected: true, preview: p)
+                return .init(detail: "Free up disk space", rejected: true, preview: p, downloadBytes: bytes)
+            }
+            if let why = p.shortage {
+                return .init(detail: why, rejected: true, preview: p, downloadBytes: bytes)
             }
             let size = p.context.map { " · " + String($0) + " tokens" } ?? ""
-            let bytes = answer.download_bytes ?? item.bytes
             switch p.answer {
             case "fits", "fits_with_kv", "partial_gpu":
                 if p.chosen?.may_page == true {
-                    return .init(detail: "No full fit now. Try a fixed size for GPU + CPU.", rejected: true, preview: p)
+                    let why = p.answer == "partial_gpu" ? RunnerLocal.unconfirmedSplit : "Auto could not confirm a fit. Check a fixed size."
+                    return .init(detail: why, rejected: true, preview: p, downloadBytes: bytes)
                 }
                 guard let tokens = p.context, tokens > 0, q.context == tokens,
                       tokens <= (p.trained_context ?? Int.max) else {
-                    return .init(detail: "Choose a supported context.", rejected: true, preview: p)
+                    return .init(detail: "Choose a supported context.", rejected: true, preview: p, downloadBytes: bytes)
                 }
                 return .init(detail: p.placement + size, download: selection, preview: p, downloadBytes: bytes)
             case "pages", "does_not_fit", "will_not_load":
-                return .init(detail: "Insufficient memory now" + size, rejected: true, preview: p)
+                return .init(detail: "Insufficient memory now" + size, rejected: true, preview: p, downloadBytes: bytes)
             default:
                 return .init(detail: p.missing.first.map { RunnerControl.shown($0.message) } ?? "Fit unknown. Retry the header check.", preview: p)
             }
