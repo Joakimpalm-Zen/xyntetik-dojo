@@ -559,6 +559,7 @@ public final class RunnerTab {
             local.pulls = []
             downloadIDs.removeAll()
             local.submitting.removeAll()
+            local.indexing.removeAll()
             local.primary = nil
             local.controllerRunning = false
             local.readings = .asking
@@ -731,7 +732,8 @@ public final class RunnerTab {
         let finished = Set(local.pulls.filter(\.finished).map(\.operation_id))
         let previous = local.downloading
         local.pulls = pulls
-        var refresh = false
+        // The tab may have closed between the last byte and the inventory reply.
+        var refresh = inventoryTask == nil && !local.indexing.isEmpty
         for op in pulls {
             if let key = downloadIDs.removeValue(forKey: op.operation_id) { local.submitting.remove(key) }
             guard op.finished, !finished.contains(op.operation_id), let key = op.target else { continue }
@@ -741,7 +743,10 @@ public final class RunnerTab {
                     let check = op.result?.check == "sha256" ? "Checksum verified" : "Checksum unavailable"
                     local.downloadNotice = "Downloaded " + name + ". " + check + "."
                 }
-                if previous.contains(key) || (local.choices != nil && !local.listing) { refresh = true }
+                if previous.contains(key) || (local.choices != nil && !local.listing) {
+                    local.indexing.insert(key)
+                    refresh = true
+                }
             } else if previous.contains(key) {
                 let reason = op.error?.message ?? op.phase
                 local.downloadNotice = name + " · " + RunnerControl.shown(reason)
@@ -754,6 +759,8 @@ public final class RunnerTab {
         inventoryTask = Task { [weak self] in
             let result = await roles.listLocal(runningSocket: socket)
             guard !Task.isCancelled, let self else { return }
+            self.inventoryTask = nil
+            self.local.indexing.removeAll()
             if case .success(let listed) = result, let choices = RunnerLocal.decodeChoices(listed.choices) {
                 self.local.choices = choices
             } else {

@@ -102,7 +102,7 @@ extension RunnerLocalView.Studio {
 
 extension RunnerLocal {
     var downloading: Set<String> {
-        submitting.union(pulls.compactMap { $0.finished ? nil : $0.target })
+        submitting.union(indexing).union(pulls.compactMap { $0.finished ? nil : $0.target })
     }
 
     var transfers: [Studio.Transfer] {
@@ -121,7 +121,13 @@ extension RunnerLocal {
                     if part == 1 { detail += " · Verifying files" }
                 }
             } else if op?.phase == "fetching" { detail = "Downloading" }
-            if case .failed = readings { detail = "Progress unavailable. Refresh to reconnect."; fraction = nil }
+            if indexing.contains(key) {
+                detail = "Download complete · Updating local models"
+                fraction = 1
+            } else if case .failed = readings {
+                detail = "Progress unavailable. Refresh to reconnect."
+                fraction = nil
+            }
             return .init(id: key, title: RunnerControl.shown(title), detail: detail, fraction: fraction)
         }
     }

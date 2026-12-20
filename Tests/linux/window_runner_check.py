@@ -781,6 +781,8 @@ class Supervisor:
         self.requests = []
         self.watches = []
         self.desktops = []
+        self.hold_choices = threading.Event()
+        self.hold_choices.set()
         self.answers = {"desktop.hello": {}, "pane.use": {}, "pane.release": {}, "role.set": {}}
         self.previews = {}
         self.initial = {}
@@ -826,6 +828,8 @@ class Supervisor:
                     self.send(conn, msg, ok=True, result=self.initial if "machine" in topics else
                               dict(roles=self.answers["status"]["roles"], instances=self.answers["status"]["instances"]))
                     continue
+                if op == "model.choices":
+                    self.hold_choices.wait(timeout=5)
                 if op == "fit.preview":
                     result = self.previews.get(json.dumps(params, sort_keys=True))
                 elif op == "fit.check" and params.get("model") == "org/large:large":
@@ -1199,12 +1203,21 @@ def card(dojo, env, display, folder, hands, port):
                  "the selected model did not get a verified download action")
         if sup.asked("model.pull"):
             failed("selecting a catalogue row downloaded it")
+        # A failed attempt returns to the catalogue with a readable error.
+        sup.answers["model.pull"] = dict(operation_id="failed-attempt")
+        hands.click(place(ours, "runnerCard:download", "no verified download button"))
+        wait_for(ours, lambda s: sup.asked("model.pull") and s["runnerCard"]["transfers"], "no pending request")
+        sup.push("operation", dict(operation_id="failed-attempt", kind="pull", target="org/mixed:mixed",
+                                   phase="failed", error=dict(message="The disk is full")))
+        wait_for(ours, lambda s: not s["runnerCard"]["transfers"] and s["runnerCard"]["catalog"] == ["mixed"]
+                 and "disk is full" in s["runnerCard"]["downloadNotice"], "no visible error or no retry after failure")
+        hands.click(place(ours, "runnerCard:row1", "no catalogue row after failure"))
         sup.answers["model.pull"] = dict(operation_id="download")
         hands.click(place(ours, "runnerCard:download", "no verified download button"))
-        wait_for(ours, lambda s: sup.asked("model.pull") and s["runnerCard"]["transfers"]
+        wait_for(ours, lambda s: len(sup.asked("model.pull")) == 2 and s["runnerCard"]["transfers"]
                  and not s["runnerCard"]["catalog"] and not s["runnerAdvancedOpen"]
                  and "runnerCard:download" not in s["where"], "the request did not move to Local models")
-        if sup.asked("model.pull") != [sup.answers["fit.check"]["question"]]:
+        if sup.asked("model.pull") != [sup.answers["fit.check"]["question"]] * 2:
             failed("the download changed the reviewed revision or files")
         op = dict(operation_id="download", kind="pull", target="org/mixed:mixed")
         sup.push("operation", dict(op, phase="fetching", progress=dict(done_bytes=2 * GIB, total_bytes=8 * GIB)))
@@ -1218,7 +1231,13 @@ def card(dojo, env, display, folder, hands, port):
                  "100% must not count as a completed download")
         sup.answers["model.choices"]["models"].append(dict(path="/cache/mixed.gguf", name="mixed.gguf", repo="org/mixed",
                                                            bytes=8 * GIB, parts=1, complete=True, in_cache=True, profiles=[]))
+        sup.hold_choices.clear()
         sup.push("operation", dict(op, phase="done", result=dict(check="sha256", revision="a" * 40)))
+        waiting = wait_for(ours, lambda s: "Checksum verified" in s["runnerCard"]["downloadNotice"],
+                           "no verification result")
+        if not waiting["runnerCard"]["transfers"] or waiting["runnerCard"]["catalog"]:
+            failed("the model was offered for download again while refreshing the inventory")
+        sup.hold_choices.set()
         wait_for(ours, lambda s: not s["runnerCard"]["transfers"] and not s["runnerCard"]["catalog"]
                  and s["runnerCard"]["model"] == transferring["runnerCard"]["model"]
                  and "Checksum verified" in s["runnerCard"]["downloadNotice"]

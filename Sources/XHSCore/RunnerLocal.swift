@@ -292,6 +292,7 @@ public struct RunnerLocal: Sendable {
     var browser = RunnerBrowser()
     var pulls: [RunnerOperation] = []
     var submitting = Set<String>()
+    var indexing = Set<String>()
     var downloadNotice: String?
     var listing = false
     var listProblem: String?
