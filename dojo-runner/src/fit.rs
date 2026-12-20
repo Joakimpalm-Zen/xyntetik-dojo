@@ -454,6 +454,16 @@ pub fn gates(profile: &Profile, raw: &Value) -> Vec<(&'static str, String)> {
         return profile.gated().into_iter().map(|f| (f, format!("the fit could not read the model: {why}"))).collect();
     };
     let mut out = vec![];
+    if profile.qwen4_extended_context() {
+        let n = profile.context_tokens().map(u64::from);
+        let context = &raw["context"];
+        if arch != "qwen4exp" || context["effective"].as_u64() != n || context["trained"].as_u64() < n || context["cap"].as_u64() < n {
+            out.push((
+                "server.qwen4_extended_context",
+                "Runner did not confirm the requested Qwen4 context within its trained limit".into(),
+            ));
+        }
+    }
     if profile.inkling2_cuda() && arch != "inkling2_loop" {
         out.push((
             "server.inkling2_cuda",
@@ -574,18 +584,23 @@ fn profile_plan_steps(
     };
     let kv = profile.kv().filter(|k| *k != "auto");
     let (chosen, raw) = if auto {
-        let mut trained: Option<u32> = None;
+        let mut limit: Option<u32> = None;
         let mut found = None;
         // Every answer by the size it was asked at, so that the answer kept is the one for the size chosen.
         let mut answers: Vec<(u32, Value)> = vec![];
-        // The trained context is known from the first answer, so the sizes are worked out again after each one.
+        // Learn the training and runtime limits from each answer that reports them.
         // At most one question for each preset and one for the trained context, whatever Runner answers.
         while answers.len() <= LADDER.len()
-            && let Some(step) = auto_sizes(trained).into_iter().find(|s| !answers.iter().any(|(asked, _)| asked == s))
+            && let Some(step) = auto_sizes(limit).into_iter().find(|s| !answers.iter().any(|(asked, _)| asked == s))
         {
             let mut raw = ask(profile.fit_arguments_at(step))?;
-            trained = raw["context"]["trained"].as_u64().filter(|t| *t > 0).map(|t| t.min(u64::from(u32::MAX)) as u32);
-            let above = trained.is_some_and(|t| step > t);
+            // The runtime cap may be lower than the training window. An
+            // over-limit refusal can contain no metadata at all.
+            let reported = ["trained", "cap"].iter().filter_map(|k| raw["context"][*k].as_u64()).filter(|n| *n > 0).min();
+            if let Some(n) = reported {
+                limit = Some(n.min(u64::from(limit.unwrap_or(u32::MAX))) as u32);
+            }
+            let above = limit.is_some_and(|t| step > t);
             let mut fits = if above { None } else { fits_at(&raw, kv) };
             // Inkling reports byte counts for the requested cache, even when
             // the verdict suggests a different one. Measure that choice too.
@@ -608,7 +623,7 @@ fn profile_plan_steps(
                 break;
             }
         }
-        let smallest = trained.map_or(PAGE_FALLBACK, |t| t.min(PAGE_FALLBACK));
+        let smallest = limit.map_or(PAGE_FALLBACK, |t| t.min(PAGE_FALLBACK));
         let chosen = found.unwrap_or_else(|| Chosen { tokens: smallest, kv: kv.is_none().then(|| "q8".to_string()), may_page: true });
         let last = match answers.iter().position(|(asked, _)| *asked == chosen.tokens) {
             Some(i) => answers.swap_remove(i).1,
@@ -635,7 +650,7 @@ pub struct OptionsAsk {
 }
 
 /// The fields of a profile in the editor's order, and the choices of those that have a list.
-const FIELDS: [&str; 22] = [
+const FIELDS: [&str; 23] = [
     "model.path",
     "server.context",
     "server.kv",
@@ -648,6 +663,7 @@ const FIELDS: [&str; 22] = [
     "server.draft",
     "server.reasoning",
     "server.inkling2_cuda",
+    "server.qwen4_extended_context",
     "limits.reserve_vram_pct",
     "limits.reserve_ram_pct",
     "limits.vram_priority",
@@ -834,6 +850,8 @@ pub fn options(
                 e["choices"] = json!(choices);
                 e
             }
+            "server.qwen4_extended_context" if raw_model.is_none() => unknown("the model's architecture"),
+            "server.qwen4_extended_context" if arch != "qwen4exp" => option("no", Some("Requires Qwen4 sparse attention".into())),
             "server.inkling2_cuda" if raw_model.is_none() => unknown("the model's architecture"),
             "server.inkling2_cuda" if arch != "inkling2_loop" => option(
                 "no",
@@ -927,6 +945,32 @@ pub struct Ask {
     pub cpu_moe: Value,
     #[serde(default)]
     pub inkling2_cuda: Value,
+    /// The desktop's file picker uses the same planning path before and after a download.
+    #[serde(default)]
+    preview: Option<CatalogPreview>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogPreview {
+    context: Value,
+    #[serde(default)]
+    cuda_opt_in: bool,
+    #[serde(default)]
+    qwen4_extended_context: bool,
+}
+
+impl CatalogPreview {
+    fn file(&self, path: PathBuf) -> PreviewAsk {
+        PreviewAsk {
+            path: Some(path),
+            profile_id: None,
+            context: Some(self.context.clone()),
+            cuda_opt_in: self.cuda_opt_in,
+            qwen4_extended_context: self.qwen4_extended_context,
+            inkling2_cuda: false,
+        }
+    }
 }
 
 /// What a profile check says of `server.x`, said of `x`.
@@ -1082,6 +1126,18 @@ pub fn check_model(
     let spec = hub::parse_spec(&ask.model)?;
     // The settings are looked at before anybody is asked anything.
     ask.profile(Path::new("/fit.gguf"))?;
+    if let Some(settings) = &ask.preview {
+        if ask.context.is_some()
+            || ask.kv.is_some()
+            || ask.slots.is_some()
+            || ask.gpu.is_some()
+            || !ask.cpu_moe.is_null()
+            || !ask.inkling2_cuda.is_null()
+        {
+            return Err(ApiError::new(Code::InvalidRequest, "a catalogue preview cannot also set manual fit options"));
+        }
+        preview_profile(paths, &settings.file("/fit.gguf".into()))?;
+    }
     let mut question = ask.question();
     let incomplete = |q: &Value, rv: Option<String>, m: Missing| {
         let mut v = incomplete_fit(q.clone(), rv, running.clone(), m.code, m.message, m.part);
@@ -1145,8 +1201,25 @@ pub fn check_model(
         if cut_short(&raw) && !whole.iter().all(|w| *w) {
             continue;
         }
+        // The first read established that every header is present. Reuse these exact files
+        // for the whole ladder and any CUDA probe, without fetching a second revision.
+        let mut v = if let Some(settings) = &ask.preview {
+            let mut answer = preview(paths, env, limits, &settings.file(folder.0.join(names[0])), running, cancel)?;
+            for k in ["model", "revision", "files"] {
+                answer["question"][k] = question[k].take();
+            }
+            if let Some(fields) = answer["question"].as_object_mut() {
+                fields.remove("model_path");
+                fields.remove("profile_id");
+            }
+            if let Some(fields) = answer["fit"].as_object_mut() {
+                fields.remove("path");
+            }
+            answer
+        } else {
+            interpret_fit_v1(question, version, running, raw)
+        };
         drop((files, folder));
-        let mut v = interpret_fit_v1(question, version, running, raw);
         v["source"] = json!("header");
         v["header_bytes"] = json!(have.iter().sum::<u64>());
         let (download, free) = download_here(paths, env, limits, &spec.repo, &parts, &sizes);
@@ -1344,6 +1417,7 @@ fn saved_profiles(profiles_dir: &Path) -> Vec<Value> {
                     "context": context,
                     "kv": doc["server"]["kv"],
                     "inkling2_cuda": profile.inkling2_cuda(),
+                    "qwen4_extended_context": profile.qwen4_extended_context(),
                     "error": null,
                 })
             }
@@ -1442,11 +1516,16 @@ pub fn choices(paths: &Paths, env: &Env, limits: &Limits) -> Value {
 
 /// The parameters of `fit.preview`: a saved profile, or a model file as a new profile from the tab would hold it
 /// (Runner's choice of cache format and GPU layers, one slot), at a context of `auto` or a number of tokens.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewAsk {
+    /// A preference for new profiles. Resolve it only after Runner identifies the file.
+    #[serde(default)]
+    pub cuda_opt_in: bool,
     #[serde(default)]
     pub inkling2_cuda: bool,
+    #[serde(default)]
+    pub qwen4_extended_context: bool,
     #[serde(default)]
     pub profile_id: Option<String>,
     #[serde(default)]
@@ -1468,6 +1547,9 @@ fn preview_profile(paths: &Paths, ask: &PreviewAsk) -> Result<Profile, ApiError>
     };
     match (&ask.profile_id, &ask.path) {
         (Some(id), None) => {
+            if ask.qwen4_extended_context {
+                return Err(wrong("qwen4_extended_context", "a saved profile has its own setting"));
+            }
             if ask.inkling2_cuda {
                 return Err(wrong("inkling2_cuda", "a saved profile has its own setting"));
             }
@@ -1484,7 +1566,7 @@ fn preview_profile(paths: &Paths, ask: &PreviewAsk) -> Result<Profile, ApiError>
             if !path.is_absolute() {
                 return Err(wrong("path", "is an absolute path"));
             }
-            let server = json!({"context": context.unwrap_or_else(|| json!({"mode": "auto"})),"inkling2_cuda":ask.inkling2_cuda});
+            let server = json!({"context": context.unwrap_or_else(|| json!({"mode": "auto"})),"inkling2_cuda":ask.inkling2_cuda,"qwen4_extended_context":ask.qwen4_extended_context});
             let doc = json!({"schema": PROFILE_SCHEMA, "profile_id": "preview", "model": {"path": path}, "server": server});
             Profile::parse("preview", &doc.to_string()).map_err(as_request)
         }
@@ -1525,9 +1607,33 @@ pub fn preview(
     running: Vec<String>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, ApiError> {
+    if !ask.cuda_opt_in {
+        return preview_once(paths, env, limits, ask, running, cancel);
+    }
+    if ask.profile_id.is_some() || ask.inkling2_cuda {
+        return Err(ApiError::new(Code::InvalidRequest, "cuda_opt_in applies only to files without an explicit GPU setting"));
+    }
+    let baseline = preview_once(paths, env, limits, ask, running.clone(), cancel)?;
+    if baseline["cuda_opt_in"] != true {
+        return Ok(baseline);
+    }
+    // Only the controller maps a supported opt-in to a concrete Runner option.
+    let enabled = PreviewAsk { inkling2_cuda: true, cuda_opt_in: false, ..ask.clone() };
+    preview_once(paths, env, limits, &enabled, running, cancel)
+}
+
+fn preview_once(
+    paths: &Paths,
+    env: &Env,
+    limits: &Limits,
+    ask: &PreviewAsk,
+    running: Vec<String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Value, ApiError> {
     let profile = preview_profile(paths, ask)?;
     let mut question = profile.fit_question();
     question["inkling2_cuda"] = json!(profile.inkling2_cuda());
+    question["qwen4_extended_context"] = json!(profile.qwen4_extended_context());
     question["context_mode"] = json!(if profile.context_is_auto() { "auto" } else { "fixed" });
     let empty = |v: Value| {
         let mut v = v;
@@ -1567,6 +1673,11 @@ pub fn preview(
                     None,
                 )));
             }
+            if profile.qwen4_extended_context()
+                && let Some((field, why)) = gates(&profile, &raw).into_iter().next()
+            {
+                return Err(unavailable(field, why));
+            }
             let trained = raw["context"]["trained"].clone();
             if let Some(choice) = &chosen {
                 question["context"] = json!(choice.tokens);
@@ -1576,6 +1687,13 @@ pub fn preview(
             }
             let mut v = interpret_fit_v1(question, runner_version, running, raw);
             v["chosen"] = json!(chosen);
+            // Opt-in capabilities come from the backend's checked model,
+            // independent of its file name or which desktop requested it.
+            v["cuda_opt_in"] = json!(v["fit"]["model"]["architecture"] == "inkling2_loop");
+            v["extended_context"] = json!(
+                v["fit"]["model"]["architecture"] == "qwen4exp"
+                    && v["fit"]["context"]["cap"].as_u64().is_some_and(|cap| Some(cap) < trained.as_u64())
+            );
             v["trained_context"] = trained;
             v["steps"] = json!(steps);
             Ok(v)

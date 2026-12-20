@@ -947,10 +947,12 @@ def card(dojo, env, display, folder, hands, port):
     preview(dict(path="/m/huge.gguf", context="auto"), "pages", 16384, dict(tokens=16384, kv="q8", may_page=True), [], vram=60)
 
     cpu = dict(path="/m/big.gguf", context="auto")
-    cuda = dict(cpu, inkling2_cuda=True)
+    cuda = dict(cpu, cuda_opt_in=True)
     file_fit = sup.previews[json.dumps(cpu, sort_keys=True)]
-    file_fit["fit"]["model"] = dict(architecture="inkling2_loop", sparse=True)
+    file_fit["cuda_opt_in"] = True
+    file_fit["fit"]["model"] = dict(architecture="opt_in_model", sparse=True)
     preview(cuda, "fits", 32768, dict(tokens=32768, kv=None, may_page=False), [], vram=12)
+    sup.previews[json.dumps(cuda, sort_keys=True)].update(cuda_opt_in=True, fit=file_fit["fit"])
     ours = os.path.join(folder, "card.json")
     shown = start(copy, env, display, ours, port)
     try:
@@ -1035,9 +1037,9 @@ def card(dojo, env, display, folder, hands, port):
             return wait_for(ours, lambda s: len(sup.asked("fit.preview")) == before + 1 and done(s["runnerCard"]), said)
 
         # A model chosen in its list: that choice is asked about, and nothing is changed.
-        now = choose("model", "Home", "choosing a model did not ask Runner's fit about it",
-                     lambda c: c["model"] == "/m/big.gguf" and c["preview"][:1] != ["Asking Runner's fit about big.gguf at Auto…"]
-                     and c["preview"][0].startswith("Runner's fit"))
+        hands.click(place(ours, "runnerCard:row0", "no first model"))
+        now = wait_for(ours, lambda s: s["runnerCard"]["model"] == "/m/big.gguf" and s["runnerCard"]["preview"]
+                       and s["runnerCard"]["preview"][0].startswith("Runner's fit"), "no local fit")
         if sup.asked("fit.preview")[-1] != dict(path="/m/big.gguf", context="auto") or now["runnerCard"]["model"] != "/m/big.gguf":
             failed("choosing big asked %s" % sup.asked("fit.preview"))
         if "Auto takes 65536 tokens, the largest size that fits (131072 did not)." not in now["runnerCard"]["preview"]:
@@ -1109,6 +1111,33 @@ def card(dojo, env, display, folder, hands, port):
         if {"profile.save", "role.set"} & set(sup.ops()):
             failed("a context choice changed something: %s" % sup.ops())
         print("%s: a manual size and then Auto were each asked about, said in their own words, and changed nothing" % NAME)
+
+        # A renamed Qwen4 file with a training window beyond the runtime limit.
+        # Recheck reads the new metadata. Only an explicit manual choice can lift the cap.
+        key = json.dumps(cpu, sort_keys=True)
+        preview(cpu, "fits", 32768, dict(tokens=32768, kv=None, may_page=False), [])
+        wide = dict(cpu, context=1048576, qwen4_extended_context=True)
+        preview(wide, "partial_gpu", 1048576, None, [])
+        for request, cap in [(cpu, 33215), (wide, 1048576)]:
+            ext = request == wide
+            sup.previews[json.dumps(request, sort_keys=True)].update(
+                trained_context=1048576, extended_context=not ext, cuda_opt_in=False,
+                fit=dict(model=dict(architecture="qwen4exp", sparse=True), context=dict(cap=cap)),
+                question=dict(model_path=cpu["path"], context_mode="fixed" if ext else "auto",
+                              context=1048576 if ext else 32768, qwen4_extended_context=ext))
+        hands.click(place(ours, "runnerCard:check", "no selected model check"))
+        wait_for(ours, lambda s: any("Auto takes 32768" in l for l in s["runnerCard"]["preview"]),
+                 "the normal context was not checked")
+        now = choose("context", "Down", "extended context was not asked about",
+                     lambda c: c["context"] == "1048576" and c["preview"][0].startswith("Runner's fit"))
+        if sup.asked("fit.preview")[-1] != wide or "CPU" not in now["runnerCard"]["studio"]["status"]:
+            failed("the extended preview missed the option or hid CPU placement")
+        sup.previews[key] = file_fit
+        choose("context", "Home", "Auto kept the experimental setting",
+               lambda c: any("Auto takes 65536" in l for l in c["preview"]))
+        if sup.asked("fit.preview")[-1] != cpu or {"profile.save", "role.set"} & set(sup.ops()):
+            failed("switching back to Auto did not clear the extended choice")
+        print("%s: only the explicit extended size raised the cap, mixed placement was visible" % NAME)
 
         # Check fits: every model at Auto; a model where no preset fits is never shown as fitting.
         before = len(sup.asked("fit.preview"))
@@ -1194,19 +1223,20 @@ def card(dojo, env, display, folder, hands, port):
 
         # Exercise the actual header controls against the live watch ID, even after
         # selecting a different model. No force flag or instance name substitution.
-        for button, op, paused in [("pause", "instance.pause", True), ("play", "instance.resume", False),
-                                   ("stop", "instance.stop", False)]:
+        for button, op, paused in [("pause", "instance.pause", True), ("play", "instance.resume", False)]:
             sup.answers[op] = dict(operation_id="operation")
             hands.click(place(ours, "runnerCard:" + button, "no " + button))
             wait_for(ours, lambda s: sup.asked(op) and not s["runnerLooking"], button + " did not finish")
             if sup.asked(op) != [dict(instance_id="inst-1")]:
                 failed("wrong control target: %s" % sup.asked(op))
-            if button != "stop":
-                sup.push("telemetry", primary_server(paused))
-                wait_for(ours, lambda s: s["runnerCard"]["studio"]["header"][1] == ("Paused" if paused else "Running"),
-                         "header did not follow " + button)
-        print("%s: Play, Pause and Stop targeted the watched server" % NAME)
+            sup.push("telemetry", primary_server(paused))
+            wait_for(ours, lambda s: s["runnerCard"]["studio"]["header"][1] == ("Paused" if paused else "Running"),
+                     "header did not follow " + button)
+        if "runnerCard:stop" in state(ours)["where"] or sup.asked("instance.stop"):
+            failed("the header still offers a second way to stop the server")
+        print("%s: Play and Pause targeted the watched server" % NAME)
 
+        hands.click(place(ours, "runnerCard:discover", "no Discover tab"))
         # Scroll well beyond the old first page and check a control redraw keeps the offset.
         wait_for(ours, lambda s: len(s["runnerCard"]["catalog"]) == 33, "catalogue was truncated")
         at = place(ours, "runnerCard:catalog", "no scrollable catalogue")
@@ -1215,54 +1245,60 @@ def card(dojo, env, display, folder, hands, port):
         time.sleep(.5)
         offset = state(ours)["runnerCard"]["catalogOffset"]
         picture("catalog-scroll")
-        # Receipt by the controller can precede both redraws. Hold the reply until
-        # the pending preview is on screen, then use the finished controls.
-        def at_offset(s, prefix):
-            card = s["runnerCard"]
-            return (card["preview"] and card["preview"][0].startswith(prefix) and
-                    "runnerCard:catalog" in s["where"] and abs(card["catalogOffset"] - offset) < 3)
-
-        sup.hold_preview.clear()
-        hands.click(place(ours, "runnerCard:check", "no selected model check"))
-        wait_for(ours, lambda s: at_offset(s, "Asking Runner's fit"), "starting a recheck lost the catalogue position")
-        sup.hold_preview.set()
-        wait_for(ours, lambda s: at_offset(s, "Runner's fit ·"), "finishing a recheck lost the catalogue position")
+        hands.click(place(ours, "runnerCard:cudaOn", "no global CUDA preference"))
+        wait_for(ours, lambda s: "runnerCard:cudaOff" in s["where"] and abs(s["runnerCard"]["catalogOffset"] - offset) < 3,
+                 "changing CUDA lost the catalogue position")
         # No catalogue contact until the owner asks. Confirm exact files before download.
         if sup.asked("fit.check") or sup.asked("model.pull"):
             failed("opening the catalogue contacted the Hub")
-        sup.answers["fit.check"] = dict(answer="fits", disk_short=False,
-                                         question=dict(model="org/mixed:mixed", revision="a" * 40, files=["mixed.gguf"]))
+        pinned = dict(model="org/mixed:mixed", revision="a" * 40, files=["mixed.gguf"])
+        sup.answers["fit.check"] = dict(file_fit, answer="fits", disk_short=False, download_bytes=8 * GIB,
+                                         question=dict(pinned, context_mode="auto", context=65536,
+                                                       inkling2_cuda=True, qwen4_extended_context=False))
+        hands.click(place(ours, "runnerCard:search", "no model search"))
+        for letter in "mix":
+            hands.press(letter)
+            time.sleep(.25)
+        wait_for(ours, lambda s: s["runnerCard"]["catalog"] == ["mixed"], "search lost focus between letters")
+        hands.press("Escape")
+        wait_for(ours, lambda s: len(s["runnerCard"]["catalog"]) == 33, "search did not clear")
         hands.click(place(ours, "runnerCard:MoE", "no model type filter"))
-        wait_for(ours, lambda s: s["runnerCard"]["catalog"] == ["large", "mixed"] and s["runnerCard"]["catalogOffset"] == 0, "MoE filter did not filter the catalogue")
+        wait_for(ours, lambda s: s["runnerCard"]["catalog"] == ["large", "mixed"] and s["runnerCard"]["catalogOffset"] == 0,
+                 "MoE filter did not filter the catalogue")
+        hands.click(place(ours, "runnerCard:row1", "no mixed model"))
+        wait_for(ours, lambda s: "runnerCard:checkOnline" in s["where"], "no explicit online check offered")
+        if sup.asked("fit.check") or sup.asked("model.pull"):
+            failed("browsing contacted the Hub")
         hands.click(place(ours, "runnerCard:verifyCatalog", "no header check"))
-        # The check button exists before the batch as well. Wait for the window
-        # to remove the rejected candidate before using the new row positions.
-        wait_for(ours, lambda s: s["runnerCard"]["catalog"] == ["mixed"] and "runnerCard:verifyCatalog" in s["where"],
-                 "the batch did not finish and remove the model that does not fit")
-        probes = [dict(model=name, context=4096) for name in ("org/large:large", "org/mixed:mixed")]
+        wait_for(ours, lambda s: "runnerCard:download" in s["where"] and "runnerCard:verifyCatalog" in s["where"],
+                 "the batch did not finish")
+        hands.click(place(ours, "runnerCard:confirmed", "no verified filter"))
+        wait_for(ours, lambda s: s["runnerCard"]["catalog"] == ["mixed"], "verified filter kept a rejected model")
+        opts = dict(context="auto", cuda_opt_in=True, qwen4_extended_context=False)
+        probes = [dict(model=name, preview=opts) for name in ("org/large:large", "org/mixed:mixed")]
         if sup.asked("fit.check") != probes or sup.asked("model.pull"):
-            failed("the header probe downloaded a model or verified a different selection")
-        # Only the checked local MoE and this catalogue entry are visible.
-        hands.click(place(ours, "runnerCard:row1", "no catalogue row"))
-        wait_for(ours, lambda s: sup.asked("fit.check") == probes + [probes[-1]] and "runnerCard:download" in s["where"],
-                 "the selected model did not get a verified download action")
-        if sup.asked("model.pull"):
-            failed("selecting a catalogue row downloaded it")
+            failed("wrong online plan: %s" % sup.asked("fit.check"))
+        picture("online-review")
         # A failed attempt returns to the catalogue with a readable error.
         sup.answers["model.pull"] = dict(operation_id="failed-attempt")
         hands.click(place(ours, "runnerCard:download", "no verified download button"))
         wait_for(ours, lambda s: sup.asked("model.pull") and s["runnerCard"]["transfers"], "no pending request")
+        sup.answers["operation.cancel"] = dict(operation_id="failed-attempt")
+        sup.push("operation", dict(operation_id="failed-attempt", kind="pull", target="org/mixed:mixed", phase="fetching"))
+        hands.click(place(ours, "runnerCard:cancelDownload", "no cancel on a running transfer"))
+        wait_for(ours, lambda s: sup.asked("operation.cancel") == [dict(operation_id="failed-attempt")],
+                 "cancel did not target the displayed transfer")
+        # A failure can win the race with cancellation.
         sup.push("operation", dict(operation_id="failed-attempt", kind="pull", target="org/mixed:mixed",
                                    phase="failed", error=dict(message="The disk is full")))
-        wait_for(ours, lambda s: not s["runnerCard"]["transfers"] and s["runnerCard"]["catalog"] == ["mixed"]
+        wait_for(ours, lambda s: not s["runnerCard"]["transfers"] and "runnerCard:retry" in s["where"]
                  and "disk is full" in s["runnerCard"]["downloadNotice"], "no visible error or no retry after failure")
-        hands.click(place(ours, "runnerCard:row1", "no catalogue row after failure"))
         sup.answers["model.pull"] = dict(operation_id="download")
-        hands.click(place(ours, "runnerCard:download", "no verified download button"))
+        hands.click(place(ours, "runnerCard:retry", "no retry button"))
         wait_for(ours, lambda s: len(sup.asked("model.pull")) == 2 and s["runnerCard"]["transfers"]
                  and not s["runnerCard"]["catalog"] and not s["runnerAdvancedOpen"]
                  and "runnerCard:download" not in s["where"], "the request did not move to Local models")
-        if sup.asked("model.pull") != [sup.answers["fit.check"]["question"]] * 2:
+        if sup.asked("model.pull") != [pinned] * 2:
             failed("the download changed the reviewed revision or files")
         op = dict(operation_id="download", kind="pull", target="org/mixed:mixed")
         sup.push("operation", dict(op, phase="fetching", progress=dict(done_bytes=2 * GIB, total_bytes=8 * GIB)))
@@ -1277,18 +1313,34 @@ def card(dojo, env, display, folder, hands, port):
         sup.answers["model.choices"]["models"].append(dict(path="/cache/mixed.gguf", name="mixed.gguf", repo="org/mixed",
                                                            bytes=8 * GIB, parts=1, complete=True, in_cache=True, profiles=[]))
         sup.hold_choices.clear()
-        sup.push("operation", dict(op, phase="done", result=dict(check="sha256", revision="a" * 40)))
+        downloaded = dict(path="/cache/mixed.gguf", context="auto", cuda_opt_in=True)
+        preview(downloaded, "fits", 65536, dict(tokens=65536, kv="q8", may_page=False), [])
+        sup.push("operation", dict(op, phase="done", result=dict(check="sha256", revision="a" * 40, path=downloaded["path"])))
         waiting = wait_for(ours, lambda s: "Checksum verified" in s["runnerCard"]["downloadNotice"],
                            "no verification result")
         if not waiting["runnerCard"]["transfers"] or waiting["runnerCard"]["catalog"]:
             failed("the model was offered for download again while refreshing the inventory")
         sup.hold_choices.set()
         wait_for(ours, lambda s: not s["runnerCard"]["transfers"] and not s["runnerCard"]["catalog"]
-                 and s["runnerCard"]["model"] == transferring["runnerCard"]["model"]
+                 and s["runnerCard"]["model"] == downloaded["path"] and sup.asked("fit.preview")[-1] == downloaded
                  and "Checksum verified" in s["runnerCard"]["downloadNotice"]
                  and any("mixed" in row[0] for row in s["runnerCard"]["studio"]["models"]),
-                 "the finished model did not appear locally with the prior selection preserved")
+                 "the verified file did not get a local recheck")
         print("%s: catalog filter, explicit check, pinned download, live progress and local inventory" % NAME)
+
+        # Pause the previous server, then load the checked download without
+        # changing the default or reconnecting existing panes.
+        sup.push("telemetry", primary_server(True))
+        wait_for(ours, lambda s: s["runnerCard"]["studio"]["primary"] == dict(id="run", enabled=True),
+                 "no direct start for a verified local file")
+        before_default = list(sup.asked("role.set"))
+        sup.answers["instance.start"] = dict(operation_id="temporary")
+        hands.click(place(ours, "runnerCard:run", "no direct Start model button"))
+        wait_for(ours, lambda s: sup.asked("instance.start") == [dict(name="mixed", profile="mixed")]
+                 and "Default unchanged" in " ".join(s["runnerCard"]["receipt"]), "direct start did not load the checked profile")
+        if sup.asked("role.set") != before_default or sup.asked("role.switch"):
+            failed("a direct start changed the default")
+        print("%s: a checked file starts independently of the default" % NAME)
 
         # A previous controller may survive the app update. Keep the last list and explain how to reconnect.
         choices = sup.answers.pop("model.choices")
@@ -1307,7 +1359,7 @@ def card(dojo, env, display, folder, hands, port):
         try:
             replacement.initial = dict(telemetry=[primary_server(True)], machine=machine(6))
             replacement.answers["status"] = sup.answers["status"]
-            replacement.answers["model.choices"] = dict(choices, models=[], profiles=[])
+            replacement.answers["model.choices"] = dict(choices, runner_version=None, models=[], profiles=[])
             with open(helper + ".answer.ensure", "w") as f:
                 f.write(answer({"socket": next_sock, "protocol": 1}))
             hands.click(place(ours, "runnerCard:list", "no retry button"))
@@ -1318,6 +1370,20 @@ def card(dojo, env, display, folder, hands, port):
             if set(replacement.ops()) != {"status", "model.choices", "watch"}:
                 failed("reconnecting started something other than a catalogue and watch: %s" % replacement.ops())
             print("%s: old controller explained, Load local models reconnected and showed an empty cache without a start" % NAME)
+            replacement.answers["version.check"] = dict(version="1.27.0", size_bytes=12 * 1024 * 1024,
+                                                          installed=False, built_in_digest=True)
+            replacement.answers["profile.list"] = dict(profiles=[])
+            hands.click(place(ours, "runnerCard:versions", "no first-run release check"))
+            wait_for(ours, lambda s: "runnerCard:install" in s["where"] and
+                     any("12.0 MiB" in row and "built-in digest" in row for row in s["runnerCard"]["receipt"]),
+                     "version, download size and verification were not shown for review")
+            if replacement.asked("version.install"):
+                failed("checking the release installed it")
+            replacement.answers["version.install"] = dict(operation_id="install")
+            hands.click(place(ours, "runnerCard:install", "no reviewed install"))
+            wait_for(ours, lambda s: replacement.asked("version.install") == [dict(version="1.27.0")],
+                     "the reviewed release was not used")
+            print("%s: first install named a version and checks before the install press" % NAME)
         finally:
             replacement.close()
     finally:

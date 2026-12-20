@@ -95,6 +95,44 @@ import Testing
         #expect(!entries.joined().contains(token))
     }
 
+    @Test func aLongToolRunOccupiesOneEntryAndNeverEchoesArguments() throws {
+        var activity = StudioActivity()
+        let shell = try #require(StudioEntry(["hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_input": ["command": "git status -- private"], "tool_response": "private"], tokens: []))
+        for index in 1...150 {
+            activity.record(shell)
+            #expect(activity.replacing == (index > 1))
+        }
+        #expect(activity.title == "150 tool calls · Git status")
+        #expect(activity.details == "Git status × 150")
+        let failed = try #require(StudioEntry(["hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+            "tool_input": ["command": "cargo test private"], "error": "private"], tokens: []))
+        activity.record(failed)
+        #expect(activity.title.contains("151 tool calls") && activity.title.contains("1 failed"))
+        #expect(activity.details.contains("Tests") && !activity.details.contains("private"))
+        activity.record(StudioEntry(delivered: "peer", tokens: []))
+        activity.record(shell)
+        #expect(!activity.replacing && activity.title == "Git status")
+        activity.record(try #require(StudioEntry(["hook_event_name": "Stop", "last_assistant_message": "done"], tokens: [])))
+        activity.record(shell)
+        #expect(!activity.replacing)
+    }
+
+    @Test func activityWithoutCommandMetadataIsBoundedAndHonest() throws {
+        var activity = StudioActivity()
+        for i in 0..<120 {
+            let item = try #require(StudioEntry(["hook_event_name": "PostToolUse", "tool_name": "plugin_\(i)"], tokens: []))
+            activity.record(item)
+        }
+        #expect(activity.details.split(separator: "\n").count <= 9)
+        activity = StudioActivity()
+        let bash = try #require(StudioEntry(["hook_event_name": "PostToolUse", "tool": "bash"], tokens: []))
+        activity.record(bash)
+        activity.record(bash)
+        #expect(activity.title == "2 shell commands")
+        #expect(activity.details == "Shell commands × 2")
+    }
+
     @Test func aLateSessionStartCannotReleaseQueuedOwnerInput() {
         var completions = 0
         bus.onStudioTurnEnded = { _ in completions += 1 }

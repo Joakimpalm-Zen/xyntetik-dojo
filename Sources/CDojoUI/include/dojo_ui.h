@@ -158,6 +158,8 @@ void dojo_app_runner_line(DojoApp *app, const char *text, int warns);
 // and has the calls after it add to it. All text is plain: no markup is read.
 void dojo_app_runner_card_begin(DojoApp *app, int part);
 // tone: 0 plain, 1 muted, 2 a warning, 3 a heading.
+void dojo_app_runner_search(DojoApp *app, const char *query);
+void dojo_app_runner_selection(DojoApp *app, const char *text);
 void dojo_app_runner_card_line(DojoApp *app, const char *text, int tone);
 // One memory pool: fractions of its total. runner < 0 is a share not known; estimate < 0 is none; drawn 0 is a
 // pool with no numbers, an empty track.
@@ -275,6 +277,7 @@ int dojo_app_screenshot(DojoApp *app, const char *png_path);
 DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallbacks callbacks);
 // Bytes from the program, to the screen.
 void dojo_studio_status(DojoPane *pane, const char *note, int locked, int clear, int reveal);
+void dojo_studio_activity(DojoPane *pane, const char *title, const char *details, int replacing);
 void dojo_studio_entry(DojoPane *pane, int kind, const char *text);
 void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
 // The header and the tab: the name; the words beside it and the note before the state, both as Pango

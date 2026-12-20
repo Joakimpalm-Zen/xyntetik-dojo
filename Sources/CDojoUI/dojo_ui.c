@@ -56,6 +56,9 @@ struct DojoApp {
     GtkWidget *runner_diagnostics;
     GtkAdjustment *runner_width;
     GtkWidget *runner_card_target;
+    GtkWidget *runner_search;
+    gboolean runner_refocus;
+    int runner_caret;
     GtkWidget *runner_card_actions;
     // The containers the part is being drawn into, the run of legend items or tiles being filled, and how
     // many model rows the part has.
@@ -946,6 +949,11 @@ const char *dojo_app_runner_value(DojoApp *app, const char *key) {
 void dojo_app_runner_card_begin(DojoApp *app, int part) {
     if (part < 0 || part > 1 || !app->runner_card[part]) return;
     if (part == 1) {
+        GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(app->window));
+        app->runner_refocus = app->runner_search && focus &&
+            (focus == app->runner_search || gtk_widget_is_ancestor(focus, app->runner_search));
+        if (app->runner_refocus) app->runner_caret = gtk_editable_get_position(GTK_EDITABLE(app->runner_search));
+        app->runner_search = NULL;
         app->runner_transfers = NULL;
         app->runner_catalog = NULL;
         app->runner_diagnostics = NULL;
@@ -1078,6 +1086,8 @@ void dojo_app_runner_diagnostics(DojoApp *app, const char *text, int create) {
 double dojo_app_runner_catalog_offset(DojoApp *app) {
     if (!app->runner_catalog) return 0;
     GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(app->runner_catalog));
+    double *pending = g_object_get_data(G_OBJECT(v), "catalog-offset");
+    if (pending) return *pending;
     return gtk_adjustment_get_value(v);
 }
 
@@ -1087,6 +1097,7 @@ static void runner_catalog_allocated(GtkAdjustment *v, gpointer data) {
     double offset = *(double *)data;
     g_signal_handlers_disconnect_by_func(v, runner_catalog_allocated, data);
     gtk_adjustment_set_value(v, offset);
+    g_object_set_data(G_OBJECT(v), "catalog-offset", NULL);
 }
 
 void dojo_app_runner_catalog(DojoApp *app, double offset, int rows) {
@@ -1478,16 +1489,52 @@ static void choice_label(GtkSignalListItemFactory *factory, GtkListItem *item, g
     gtk_list_item_set_child(item, label);
 }
 
+static void runner_search_changed(GtkSearchEntry *entry, gpointer data) {
+    RunnerCardChoice *choice = g_new(RunnerCardChoice, 1);
+    *choice = (RunnerCardChoice){ data, g_strdup("search"), g_strdup(gtk_editable_get_text(GTK_EDITABLE(entry))) };
+    g_idle_add(runner_choice_later, choice);
+}
+
+static void runner_search_clear(GtkSearchEntry *entry, gpointer data) {
+    gtk_editable_set_text(GTK_EDITABLE(entry), "");
+}
+
+void dojo_app_runner_search(DojoApp *app, const char *query) {
+    GtkWidget *entry = gtk_search_entry_new();
+    app->runner_search = entry;
+    g_object_set(entry, "placeholder-text", "Search models or publishers", NULL);
+    gtk_widget_add_css_class(entry, "runner-card-search");
+    gtk_editable_set_text(GTK_EDITABLE(entry), query);
+    runner_card_add(app, entry);
+    if (app->runner_refocus) {
+        gtk_widget_grab_focus(entry);
+        gtk_editable_set_position(GTK_EDITABLE(entry), app->runner_caret);
+    }
+    // GtkSearchEntry schedules search-changed even for initial text. Ignore
+    // that notification so restoring the field never starts a redraw loop.
+    g_signal_connect(entry, "search-changed", G_CALLBACK(runner_search_changed), app);
+    g_signal_connect(entry, "stop-search", G_CALLBACK(runner_search_clear), NULL);
+}
+
+void dojo_app_runner_selection(DojoApp *app, const char *text) {
+    GtkWidget *label = runner_card_label(text, 0);
+    gtk_widget_add_css_class(label, "runner-card-model");
+    gtk_widget_set_vexpand(label, TRUE);
+    gtk_widget_set_valign(label, GTK_ALIGN_CENTER);
+    gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+    runner_card_add(app, label);
+}
+
 static void runner_family_clicked(GtkButton *button, gpointer data) {
     RunnerCardChoice *choice = g_new(RunnerCardChoice, 1);
-    *choice = (RunnerCardChoice){ data, g_strdup("family"), g_strdup(g_object_get_data(G_OBJECT(button), "id")) };
+    *choice = (RunnerCardChoice){ data, g_strdup(g_object_get_data(G_OBJECT(button), "key")), g_strdup(g_object_get_data(G_OBJECT(button), "id")) };
     g_idle_add(runner_choice_later, choice);
 }
 
 void dojo_app_runner_card_choice(DojoApp *app, const char *key, const char *label, const char *const *ids,
                                  const char *const *titles, int count, int selected) {
     if (!app->runner_card_target || count <= 0) return;
-    if (g_str_equal(key, "family")) {
+    if (g_str_equal(key, "family") || g_str_equal(key, "tab")) {
         GtkWidget *group = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
         gtk_widget_add_css_class(group, "linked");
         gtk_box_set_homogeneous(GTK_BOX(group), TRUE);
@@ -1498,6 +1545,7 @@ void dojo_app_runner_card_choice(DojoApp *app, const char *key, const char *labe
             gtk_widget_add_css_class(option, css);
             g_free(css);
             g_object_set_data_full(G_OBJECT(option), "id", g_strdup(ids[i]), g_free);
+            g_object_set_data_full(G_OBJECT(option), "key", g_strdup(key), g_free);
             g_signal_connect(option, "clicked", G_CALLBACK(runner_family_clicked), app);
             gtk_box_append(GTK_BOX(group), option);
         }
@@ -1579,15 +1627,40 @@ void dojo_app_runner_card_model(DojoApp *app, const char *id, const char *title,
     runner_card_add(app, button);
 }
 
+static void runner_file_response(GtkNativeDialog *dialog, int response, gpointer data) {
+    if (response == GTK_RESPONSE_ACCEPT) {
+        GFile *file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
+        char *path = file ? g_file_get_path(file) : NULL;
+        if (path) {
+            RunnerCardChoice *choice = g_new(RunnerCardChoice, 1);
+            *choice = (RunnerCardChoice){ data, g_strdup("import"), path };
+            g_idle_add(runner_choice_later, choice);
+        }
+        g_clear_object(&file);
+    }
+    g_object_unref(dialog);
+}
+
 static void runner_card_clicked(GtkButton *button, gpointer data) {
     DojoApp *app = data;
     const char *id = g_object_get_data(G_OBJECT(button), "id");
+    if (id && g_str_equal(id, "import")) {
+        GtkFileChooserNative *chooser = gtk_file_chooser_native_new("Link GGUF in place", GTK_WINDOW(app->window),
+                                                                   GTK_FILE_CHOOSER_ACTION_OPEN, "Link file", "Cancel");
+        GtkFileFilter *filter = gtk_file_filter_new();
+        gtk_file_filter_add_suffix(filter, "gguf");
+        gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(chooser), filter);
+        gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(chooser), TRUE);
+        g_signal_connect(chooser, "response", G_CALLBACK(runner_file_response), app);
+        gtk_native_dialog_show(GTK_NATIVE_DIALOG(chooser));
+        return;
+    }
     if (id && app->cb.runner_card_action) app->cb.runner_card_action(app->cb.ctx, id);
 }
 
 void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title, int enabled) {
     if (!app->runner_card_target) return;
-    gboolean transport = g_str_equal(id, "play") || g_str_equal(id, "pause") || g_str_equal(id, "stop");
+    gboolean transport = g_str_equal(id, "play") || g_str_equal(id, "pause");
     if (transport && g_str_equal(id, "play")) {
         GtkWidget *old;
         while ((old = gtk_widget_get_first_child(app->runner_playback))) gtk_box_remove(GTK_BOX(app->runner_playback), old);
@@ -1600,18 +1673,18 @@ void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title
     gboolean cuda = g_str_equal(id, "cudaOn") || g_str_equal(id, "cudaOff");
     GtkWidget *button = cuda ? gtk_check_button_new_with_label(title) : gtk_button_new_with_label(title);
     if (cuda) gtk_check_button_set_active(GTK_CHECK_BUTTON(button), g_str_equal(id, "cudaOff"));
-    char *css = g_strconcat("runner-card-", id, NULL);
+    char *css = g_strconcat("runner-card-", g_str_has_prefix(id, "cancel:") ? "cancelDownload" : id, NULL);
     gtk_widget_add_css_class(button, css);
     g_free(css);
     // The main button of the model setup: Set as default model, Start Primary, or Loaded.
-    if (g_str_equal(id, "save") || g_str_equal(id, "start") || g_str_equal(id, "loaded")) gtk_widget_add_css_class(button, "dojo-runner-primary");
+    if (g_str_equal(id, "run") || g_str_equal(id, "download") || g_str_equal(id, "checkOnline") ||
+        g_str_equal(id, "start") || g_str_equal(id, "loaded") || (g_str_equal(id, "save") && app->runner_card_depth > 3)) gtk_widget_add_css_class(button, "dojo-runner-primary");
     g_object_set_data_full(G_OBJECT(button), "id", g_strdup(id), g_free);
     gtk_widget_set_sensitive(button, enabled);
     g_signal_connect(button, cuda ? "toggled" : "clicked", G_CALLBACK(runner_card_clicked), app);
     if (transport) {
         gtk_widget_set_tooltip_text(button, g_str_equal(id, "play") ? "Resume the paused server or start Primary" :
-            g_str_equal(id, "pause") ? "Wait for pending requests and release memory until Play" :
-            "Stop this server. A new request may start it again.");
+            "Wait for pending requests and release memory until Play");
     }
     gtk_box_append(GTK_BOX(transport ? app->runner_playback : app->runner_card_actions), button);
 }
@@ -1668,7 +1741,7 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
 
 static GtkWidget *test_find_class(GtkWidget *widget, const char *css_class) {
     if (!gtk_widget_get_mapped(widget)) return NULL;
-    if ((GTK_IS_BUTTON(widget) || GTK_IS_CHECK_BUTTON(widget) || GTK_IS_ENTRY(widget) || GTK_IS_DROP_DOWN(widget) || GTK_IS_EXPANDER(widget))
+    if ((GTK_IS_BUTTON(widget) || GTK_IS_CHECK_BUTTON(widget) || GTK_IS_ENTRY(widget) || GTK_IS_LABEL(widget) || GTK_IS_SEARCH_ENTRY(widget) || GTK_IS_DROP_DOWN(widget) || GTK_IS_EXPANDER(widget))
         && gtk_widget_has_css_class(widget, css_class)) return widget;
     for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
         GtkWidget *found = test_find_class(child, css_class);
@@ -1720,7 +1793,7 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_str_has_prefix(what, "runnerCard:") && app->runner_card[0]) {
         // "runnerCard:<id>": a button of the card, or its "model" or "context" list.
         const char *id = what + strlen("runnerCard:");
-        char *css = g_str_equal(id, "model") || g_str_equal(id, "context") || g_str_equal(id, "order") ? g_strconcat("runner-", id, "-choice", NULL)
+        char *css = g_str_equal(id, "variant") || g_str_equal(id, "onlineContext") || g_str_equal(id, "context") || g_str_equal(id, "order") ? g_strconcat("runner-", id, "-choice", NULL)
                                                                            : g_strconcat("runner-card-", id, NULL);
         widget = test_find_class(gtk_widget_get_parent(app->runner_card[0]), css);
         if (!widget) widget = test_find_class(app->runner_playback, css);

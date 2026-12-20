@@ -370,7 +370,11 @@ if [ "$RUNNER_INKLING2_CUDA" = 1 ]; then echo '{gpu}'; else echo '{cpu}'; fi"#
     let s = h.supervisor();
     let a = preview(&s, json!({"path":path}));
     assert_eq!(a["fit"]["verdict"]["plan"], "host");
+    assert_eq!(a["cuda_opt_in"], true);
     let b = preview(&s, json!({"path":path,"inkling2_cuda":true}));
+    let global = preview(&s, json!({"path":path,"cuda_opt_in":true}));
+    assert_eq!(global["question"]["inkling2_cuda"], true);
+    assert_eq!(global["chosen"], b["chosen"]);
     assert_eq!(b["chosen"]["tokens"], 131072);
     assert_eq!(b["chosen"]["may_page"], false);
     assert_eq!(b["estimated_bars"][0]["memory"], "vram");
@@ -445,4 +449,68 @@ fn the_catalog_names_exact_gguf_sets_accepted_by_the_header_check() {
         assert_eq!(select(&files, parsed.tag.as_deref()).unwrap(), files, "{name}");
         assert!(model["bytes"].as_u64().unwrap() > 0 && model["sparse"].is_boolean());
     }
+}
+
+#[test]
+fn the_fit_identifies_cuda_opt_in_and_keeps_context_extension_explicit() {
+    let h = Home::new();
+    let path = h.dir.path().join("renamed.gguf");
+    file(&h, &path, "gguf");
+    let mut normal = fit("fits", "f16", 40, 1048576);
+    normal["model"]["architecture"] = json!("qwen4exp");
+    normal["context"]["cap"] = json!(33215);
+    normal["context"]["effective"] = json!(33215);
+    let mut extended = normal.clone();
+    extended["context"]["cap"] = json!(1048576);
+    extended["context"]["effective"] = json!(1048576);
+    let script = format!(
+        r#"
+if [ "$1" = "--version" ]; then echo "runner 1.26.0"; exit 0; fi
+test -z "$RUNNER_INKLING2_CUDA" || exit 4
+if [ "$RUNNER_QWEN4_CTX_CAP" = "1048576" ] && [ "$8" = "1048576" ]; then echo '{extended}'; else echo '{normal}'; fi"#
+    );
+    install_script(&h, "1.26.0", &script);
+    let s = h.supervisor();
+    let v = preview(&s, json!({"path":path}));
+    assert_eq!(v["cuda_opt_in"], false);
+    assert_eq!(v["chosen"]["tokens"], 33215);
+    assert_eq!(v["extended_context"], true);
+    let global = preview(&s, json!({"path":path,"cuda_opt_in":true}));
+    assert_eq!(global["chosen"], v["chosen"]);
+    assert_eq!(global["question"]["inkling2_cuda"], false);
+    let x = preview(&s, json!({"path":path, "context":1048576,"qwen4_extended_context":true}));
+    assert_eq!(x["context"], 1048576);
+    assert_eq!(x["question"]["qwen4_extended_context"], true);
+}
+
+#[test]
+fn an_extended_window_needs_a_matching_plan_at_preview_and_start() {
+    let h = Home::new();
+    let s = h.supervisor();
+    let server = json!({"context":{"mode":"fixed", "tokens":1048576}, "qwen4_extended_context":true});
+    let mut plan = fit("fits", "f16", 40, 1048576);
+    plan["model"]["architecture"] = json!("qwen4exp");
+    plan["context"]["cap"] = json!(1048576);
+    plan["context"]["effective"] = json!(1048576);
+    let path = h.profile("wide", json!({"fit":plan}), server.clone());
+    let (v, words, _) = preview_then_start(&h, &s, "wide", &path);
+    assert_eq!(v["question"]["qwen4_extended_context"], true);
+    assert!(words.ends_with("-c 1048576"));
+    let env = std::fs::read_to_string(path.with_extension("gguf.env")).unwrap();
+    assert!(env.contains("RUNNER_QWEN4_CTX_CAP=1048576"));
+    assert!(!env.contains("RUNNER_INKLING2_CUDA"));
+    for (name, field, bad) in [
+        ("other", "/model/architecture", json!("qwen3")),
+        ("short", "/context/trained", json!(4096)),
+        ("clamped", "/context/effective", json!(33215)),
+        ("unsupported", "/context/cap", Value::Null),
+    ] {
+        let mut wrong = plan.clone();
+        *wrong.pointer_mut(field).unwrap() = bad;
+        let model = h.profile(name, json!({"fit":wrong}), server.clone());
+        let err = s.fit_preview_until(&ask(json!({"profile_id":name})), &|| false).unwrap_err();
+        assert_eq!(err.code, Code::OptionUnavailable);
+        assert!(words_of(&model).is_empty());
+    }
+    assert!(s.fit_preview_until(&ask(json!({"path":path, "context":"auto", "qwen4_extended_context":true})), &|| false).is_err());
 }

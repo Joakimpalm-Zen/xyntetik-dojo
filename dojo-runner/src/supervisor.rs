@@ -3220,8 +3220,12 @@ impl Supervisor {
     }
 
     /// What the running process's load runs with: only for the process and the start it was asked of.
+    fn current_load(i: &Inst) -> Option<&Effective> {
+        i.effective.as_ref().filter(|e| i.child.is_some() && i.p.pid == Some(e.pid) && i.p.started_at == e.started_at)
+    }
+
     fn effective_of(i: &Inst) -> Option<Value> {
-        let e = i.effective.as_ref().filter(|e| i.child.is_some() && i.p.pid == Some(e.pid) && i.p.started_at == e.started_at)?;
+        let e = Self::current_load(i)?;
         let (prov, word) = match &e.prov {
             Prov::Done(v) => (Some(v), "done"),
             Prov::Pending => (None, "pending"),
@@ -4594,7 +4598,13 @@ impl Supervisor {
             self.limits.missed_polls,
         );
 
+        let loaded = Self::current_load(i);
         TelemetryView {
+            loaded_context: loaded.and_then(|e| e.caps["context"].as_u64()),
+            loaded_gpu_layers: loaded.and_then(|e| match &e.prov {
+                Prov::Done(provenance) => provenance["gpu_layers"].as_u64(),
+                _ => None,
+            }),
             instance_id: Some(i.p.instance_id.clone()),
             endpoint_id: None,
             name: i.p.name.clone(),
@@ -4685,6 +4695,8 @@ impl Supervisor {
         );
 
         TelemetryView {
+            loaded_context: None,
+            loaded_gpu_layers: None,
             instance_id: None,
             endpoint_id: Some(e.endpoint_id.clone()),
             name: e.name.clone(),

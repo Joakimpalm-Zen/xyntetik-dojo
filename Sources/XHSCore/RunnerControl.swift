@@ -411,6 +411,13 @@ public final class RunnerTab {
     private var localTask: Task<Void, Never>?
     private let cudaFile: URL?
     private var inventoryTask: Task<Void, Never>?
+    private struct DownloadPlan {
+        let request: RunnerDownload
+        let context: RunnerLocal.Context
+        let extended: Bool
+    }
+    private var plans: [String: DownloadPlan] = [:]
+    private var focusDownload: String?
     private var downloadIDs: [String: String] = [:]
     private var catalogTask: Task<Void, Never>?
     private var checkTask: Task<Void, Never>?
@@ -591,7 +598,7 @@ public final class RunnerTab {
                 for try await snapshot in stream {
                     guard !Task.isCancelled, let self else { return }
                     let old = self.local.transportServer?.condition.code
-                    self.local.readings = .live(snapshot)
+                    self.local.observe(snapshot)
                     self.followDownloads(snapshot.pulls, socket: socket)
                     if !self.local.transportBusy && old != self.local.transportServer?.condition.code { self.local.transportNote = nil }
                     self.localChanged()
@@ -615,11 +622,46 @@ public final class RunnerTab {
     public func localAction(_ id: String) {
         guard roles != nil else { return }
         switch id {
-        case "play", "pause", "stop": playback(id)
+        case "versions", "install":
+            guard !looking, let roles, let choices = local.choices, choices.runner_version == nil else { return }
+            let review = id == "versions"
+            guard let request = review ? RunnerRoles.Control("Check latest", "version.check") : local.installer else { return }
+            local.installer = nil
+            local.receipt = [review ? "Checking the latest release…" : "Requesting installation…"]
+            set([], looking: true)
+            task = Task { [weak self] in
+                let rows = await roles.manage(request)
+                guard !Task.isCancelled, let self else { return }
+                if review, let offer = rows.first(where: { $0.actions.contains { $0.op == "version.install" } }) {
+                    self.local.installer = offer.actions.first { $0.op == "version.install" }
+                    self.local.receipt = [offer.title]
+                } else {
+                    self.local.receipt = rows.prefix(2).map(\.title)
+                    self.groups = rows
+                }
+                self.set([], looking: false)
+            }
+        case "retry":
+            if let request = local.retryDownload, let plan = plans[request.model], plan.request == request {
+                submit(plan)
+            }
+        case let key where key.hasPrefix("cancel:"):
+            let operation = String(key.dropFirst(7))
+            guard local.pulls.contains(where: { $0.operation_id == operation && !$0.finished }) else { return }
+            Task { [weak self] in
+                if let why = await self?.roles?.cancelDownload(operation) {
+                    self?.local.downloadNotice = why
+                    self?.localChanged()
+                }
+            }
+        case "play", "pause": playback(id)
         case "confirmed":
             local.browser.confirmedOnly.toggle()
             localChanged()
-        case "verifyCatalog": verify(local.candidates, batch: true)
+        case "verifyCatalog":
+            if !local.browser.extended { verify(local.candidates, batch: true) }
+        case "checkOnline":
+            if let item = local.onlineItem { verify([item], batch: false) }
         case "cancelCatalog": cancelCatalog(); localChanged()
         case "download": downloadSelected()
         case "cudaOn", "cudaOff":
@@ -635,14 +677,16 @@ public final class RunnerTab {
                 localChanged()
                 return
             }
+            cancelCatalog()
             local.setCUDA(enabled)
-            if let path = local.model, local.isInkling(path) { checkChoice() }
+            if !local.browser.discover, let path = local.model, local.hasCUDAOption(path) || local.metadata[path] == nil { checkChoice() }
             else { localChanged() }
         case "list": listModels()
         case "check": checkChoice()
         case "checkAll": checkAll()
         case "stopChecks": stopChecks()
-        case "save": saveAsPrimary()
+        case "save": saveChoice()
+        case "run": saveChoice(startOnly: true)
         case "start": startChoice()
         default: break
         }
@@ -650,13 +694,42 @@ public final class RunnerTab {
 
     public func browse(_ key: String, _ id: String) {
         switch key {
+        case "tab" where ["local", "discover"].contains(id):
+            if id == "discover", local.choices == nil {
+                local.receipt = ["Load local models to connect the controller before browsing."]
+            }
+            local.browser.discover = id == "discover" && local.choices != nil
+            if local.browser.discover { focusDownload = nil }
+        case "import": linkFile(id); return
+        case "variant": chooseModel("hub:" + id); return
+        case "search":
+            guard local.browser.search != id else { return }
+            local.browser.search = id
+        case "onlineContext":
+            guard let context = RunnerLocal.Context(id: id), let key = local.browser.selected else { return }
+            local.browser.context = context
+            let cap = local.browser.information[key]?.extendedAbove ?? Int.max
+            local.browser.extended = (Int(id) ?? 0) > cap
+            local.browser.invalidate()
         case "family" where RunnerBrowser.families.contains(id): local.browser.family = id
         case "order" where RunnerBrowser.orders.contains(id): local.browser.order = id
         default: return
         }
-        local.browser.selected = nil
+        cancelCatalog()
+        if let selected = local.browser.selected, !local.candidates.contains(where: { $0.spec == selected }) {
+            resetOnlineSelection()
+        }
         local.browser.notice = nil
         localChanged()
+    }
+
+    private func resetOnlineSelection() {
+        local.browser.selected = nil
+        if local.browser.extended {
+            local.browser.extended = false
+            local.browser.context = .auto
+            local.browser.invalidate()
+        }
     }
 
     private func cancelCatalog() {
@@ -669,16 +742,21 @@ public final class RunnerTab {
         guard let roles, !items.isEmpty else { return }
         cancelCatalog()
         local.browser.notice = nil
-        local.browser.selected = batch ? nil : items.first?.spec
+        let browser = local.browser
+        let cuda = local.cudaChoice == true
         local.browser.progress = "Checking headers"
         localChanged()
         catalogTask = Task { [weak self] in
             var fits = 0
             for (index, item) in items.enumerated() {
                 guard !Task.isCancelled else { return }
-                let result = await roles.verifyCatalog(item)
+                let result = await roles.verifyCatalog(item, browser: browser, cuda: cuda)
                 guard !Task.isCancelled, let self else { return }
                 self.local.browser.results[item.spec] = result
+                if var info = result.preview?.metadata {
+                    if browser.extended { info.extendedAbove = browser.information[item.spec]?.extendedAbove }
+                    self.local.browser.information[item.spec] = info
+                }
                 if result.download != nil { fits += 1 }
                 self.local.browser.progress = "\(index + 1) of \(items.count)"
                 if !batch, self.local.browser.selected == item.spec {
@@ -694,11 +772,24 @@ public final class RunnerTab {
     }
 
     private func downloadSelected() {
-        guard let roles, let key = local.browser.selected, let request = local.browser.results[key]?.download,
+        guard let key = local.browser.selected, let request = local.browser.results[key]?.download,
               local.candidates.contains(where: { $0.spec == key && $0.files == request.files }),
               local.browser.progress == nil else { return }
-        local.browser.selected = nil
+        submit(DownloadPlan(request: request, context: local.browser.context, extended: local.browser.extended))
+    }
+
+    private func submit(_ plan: DownloadPlan) {
+        let request = plan.request
+        let key = request.model
+        guard let roles, !local.downloading.contains(key) else { return }
+        plans[key] = plan
+        focusDownload = key
+        resetOnlineSelection()
+        local.browser.discover = false
+        local.browser.search = ""
+        local.browser.family = "All"
         local.browser.notice = nil
+        local.retryDownload = nil
         local.downloadNotice = nil
         local.submitting.insert(key)
         localChanged()
@@ -717,6 +808,7 @@ public final class RunnerTab {
             case .failure(let why):
                 self.local.submitting.remove(key)
                 self.local.downloadNotice = why
+                self.local.retryDownload = request
             }
             self.localChanged()
         }
@@ -746,6 +838,7 @@ public final class RunnerTab {
             } else if previous.contains(key) {
                 let reason = op.error?.message ?? op.phase
                 local.downloadNotice = name + " · " + RunnerControl.shown(reason)
+                local.retryDownload = plans[key]?.request
             }
         }
         guard refresh, let roles else { return }
@@ -759,6 +852,17 @@ public final class RunnerTab {
             self.local.indexing.removeAll()
             if case .success(let listed) = result, let choices = RunnerLocal.decodeChoices(listed.choices) {
                 self.local.choices = choices
+                if let key = self.focusDownload, let plan = self.plans[key],
+                   let op = self.local.pulls.last(where: { $0.target == key }), op.phase == "done",
+                   op.result?.check == "sha256", op.result?.revision == plan.request.revision,
+                   let path = op.result?.path, choices.models.contains(where: { $0.path == path && $0.complete }) {
+                    self.focusDownload = nil
+                    self.local.model = path
+                    self.local.context = plan.context
+                    self.local.extended = plan.extended ? .init(path: path, context: plan.context) : nil
+                    self.local.receipt = []
+                    self.checkChoice()
+                }
             } else {
                 self.local.downloadNotice = "Download finished. Refresh local models to see the file."
             }
@@ -798,11 +902,17 @@ public final class RunnerTab {
     public func chooseModel(_ path: String) {
         if path.hasPrefix("hub:") {
             guard let item = local.candidates.first(where: { "hub:" + $0.spec == path }) else { return }
-            verify([item], batch: false)
+            cancelCatalog()
+            if item.spec != local.browser.selected { resetOnlineSelection() }
+            local.browser.selected = item.spec
+            local.browser.notice = nil
+            localChanged()
             return
         }
-        guard local.choices?.models.contains(where: { $0.path == path }) == true, local.model != path else { return }
+        guard local.choices?.models.contains(where: { $0.path == path }) == true else { return }
+        focusDownload = nil
         local.model = path
+        if local.extended != nil || local.extendedChoice(path: path, context: local.context) { local.selectContext(.auto) }
         local.receipt = []
         checkChoice()
     }
@@ -810,12 +920,56 @@ public final class RunnerTab {
     /// The owner chose a context: Runner's fit is asked about the model at it.
     public func chooseContext(_ id: String) {
         guard let context = RunnerLocal.Context(id: id), context != local.context else { return }
-        local.context = context
-        local.receipt = []
+        focusDownload = nil
+        local.selectContext(context)
         checkChoice()
     }
 
-    private func listModels(runningSocket: String? = nil) {
+    /// Link a file in place. A file picker never moves or copies weights.
+    private func linkFile(_ path: String) {
+        guard let roles, !local.listing, path.hasPrefix("/"), path.lowercased().hasSuffix(".gguf"),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              attrs[.type] as? FileAttributeType == .typeRegular,
+              let name = local.profileName(file: URL(fileURLWithPath: path).lastPathComponent, context: .auto)
+        else {
+            local.receipt = ["Choose a regular local GGUF file."]
+            localChanged()
+            return
+        }
+        if local.choices?.models.contains(where: { $0.path == path }) == true { chooseModel(path); return }
+        stopChecks()
+        checkTask?.cancel()
+        local.listing = true
+        local.receipt = ["Checking local file…"]
+        localChanged()
+        localTask = Task { [weak self] in
+            guard let self else { return }
+            let checked = await self.preview(.init(path: path, context: .auto), using: roles)
+            guard !Task.isCancelled else { return }
+            guard case .success(let data) = checked, let p = RunnerLocal.decodePreview(data),
+                  p.question?.model_path == path, p.fit?.model != nil else {
+                self.local.listing = false
+                self.local.receipt = ["Runner could not verify the selected GGUF. No profile was saved."]
+                self.localChanged()
+                return
+            }
+            let result = await roles.saveLocal(reuse: nil, checked: nil, newName: name, path: path, context: .auto,
+                                               revision: 0, cudaOptIn: self.local.usesCUDA(path), use: .link)
+            guard !Task.isCancelled else { return }
+            self.local.listing = false
+            switch result {
+            case .success:
+                self.local.model = path
+                self.local.selectContext(.auto)
+                self.listModels(linked: path)
+            case .failure(let why):
+                self.local.receipt = [why]
+                self.localChanged()
+            }
+        }
+    }
+
+    private func listModels(runningSocket: String? = nil, linked: String? = nil) {
         guard let roles, !local.listing else { return }
         stopChecks()
         checkTask?.cancel()
@@ -824,6 +978,7 @@ public final class RunnerTab {
         local.verdicts.removeAll()
         cancelCatalog()
         local.browser = RunnerBrowser()
+        local.installer = nil
         local.listing = true
         local.listProblem = nil
         localChanged()
@@ -852,7 +1007,15 @@ public final class RunnerTab {
                     let path = (answer.primary.localFile ?? primary?.path).flatMap { p in choices.models.first { $0.path == p }?.path }
                     self.local.model = path ?? choices.models.first { $0.complete }?.path ?? choices.models.first?.path
                     self.local.context = path != nil ? (primary?.context ?? .auto) : .auto
+                    self.local.extended = nil
+                    if let path, primary?.path == path, primary?.qwen4_extended_context == true {
+                        self.local.extended = .init(path: path, context: self.local.context)
+                    }
                     self.local.check = .none
+                }
+                if let linked, linked == self.local.model {
+                    self.local.receipt = ["Linked in place. Default unchanged."]
+                    self.checkChoice()
                 }
             case .failure(let why):
                 self.local.listProblem = why
@@ -868,10 +1031,10 @@ public final class RunnerTab {
         let cuda = local.usesCUDA(path)
         let reply = await roles.previewLocal(local.question(path: path, context: asked.context))
         guard !Task.isCancelled, case .success(let data) = reply,
-              let fit = RunnerLocal.decodePreview(data), let model = fit.fit?.model,
+              let fit = RunnerLocal.decodePreview(data), fit.fit?.model != nil,
               [fit.question?.model_path, fit.fit?.path].compactMap({ $0 }).allSatisfy({ $0 == path }) else { return reply }
-        local.metadata[path] = model
-        if cuda == local.usesCUDA(path) { return reply }
+        local.remember(fit, for: path)
+        if cuda == local.usesCUDA(path) || fit.question?.inkling2_cuda == local.usesCUDA(path) { return reply }
         return await roles.previewLocal(local.question(path: path, context: asked.context))
     }
 
@@ -917,7 +1080,8 @@ public final class RunnerTab {
         localChanged()
     }
 
-    private func saveAsPrimary() {
+    private func saveChoice(startOnly: Bool = false) {
+        if startOnly && !local.actions().contains(where: { $0.id == "run" && $0.enabled }) { return }
         guard let roles, let model = local.selectedModel, model.complete, let revision = local.primary?.revision,
               local.primary?.elsewhere == nil else { return }
         // What is saved is the choice whose fit was checked, as it was checked.
@@ -928,15 +1092,16 @@ public final class RunnerTab {
         guard reuse != nil || name != nil else { return }
         let context = local.context
         let cuda = local.usesCUDA(model.path)
+        let extended = local.extended == RunnerLocal.Asked(path: model.path, context: context)
         local.receipt = ["Saving…"]
         localChanged()
         localTask = Task { [weak self] in
             let saved = await roles.saveLocal(reuse: reuse, checked: checked, newName: name, path: model.path, context: context,
-                                              revision: revision, inklingCUDA: cuda)
+                                              revision: revision, cudaOptIn: cuda, extendedContext: extended, use: startOnly ? .run : .primary)
             guard let self, !Task.isCancelled else { return }
             switch saved {
             case .success(let id):
-                self.local.receipt = [(reuse == nil ? "Saved profile " + id + " and made it Primary" : "Made profile " + id + " Primary")
+                self.local.receipt = startOnly ? ["Starting " + id + ". Default unchanged."] : [(reuse == nil ? "Saved profile " + id + " and made it Primary" : "Made profile " + id + " Primary")
                                       + " for new panes. Nothing was started."]
                 if case .success(let answer) = await roles.listLocal(), let choices = RunnerLocal.decodeChoices(answer.choices) {
                     guard !Task.isCancelled else { return }

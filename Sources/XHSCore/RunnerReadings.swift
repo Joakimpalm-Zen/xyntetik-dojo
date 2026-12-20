@@ -134,6 +134,8 @@ struct RunnerReadings: Decodable, Sendable {
         let slots: Slots
         let memory: Memory?
         let live: [Live]?
+        var loaded_context: UInt64?
+        var loaded_gpu_layers: UInt64?
 
         func rows(at date: Date) -> [RunnerRoles.Group] {
             let title = RunnerControl.shown(name) + " · " + RunnerControl.shown(condition.message)

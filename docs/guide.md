@@ -26,7 +26,7 @@ Local Claude, Codex, Deshi and pi panes open Studio when the CLI is ready. Remot
 - With no send pending, **Esc** opens Terminal. Use it for slash menus, tool details, sign-in and earlier output. Switching views, focusing a pane and resizing keep the draft. Closing the pane discards it after confirmation.
 - Dojo checks for an empty CLI editor before pasting. It checks the resulting text or paste indicator before pressing Enter. If it cannot confirm the paste, inspect Terminal before retrying. The text may already be there.
 
-Studio keeps the latest 80 entries in the window. It shows Studio submissions, delivered peer messages, tool names and final replies reported by the CLI. Local pi and Deshi send their final reply to the desktop when it sets `DOJO_STUDIO=1`. A missing or oversized reply opens Terminal. There is no separate saved Studio transcript. The CLI keeps its usual session history.
+Studio keeps the latest 80 entries in the window. It shows Studio submissions, delivered peer messages, tool activity and final replies reported by the CLI. Consecutive tool calls share one expandable row. Expand it for counts by activity, or open Terminal for details. The row omits command arguments and tool output. Local pi and Deshi send their final reply to the desktop when it sets `DOJO_STUDIO=1`. A missing or oversized reply opens Terminal. There is no separate saved Studio transcript. The CLI keeps its usual session history.
 
 <a id="requirements"></a>
 ## Requirements
@@ -67,11 +67,15 @@ Choose **New pane**, pick Claude, Codex, pi, Deshi or Antigravity, fill in the h
 
 A local Pi or Deshi pane uses the Runner role set up in the Runner tab, Primary unless you chose Helper for it, and starts that role's model when nothing serves it yet. The header names the role and the model. If a role is missing, Dojo explains how to set up Primary. The Runner tab manages local servers only. Saved Runner panes from earlier versions are skipped.
 
-Open [Runner](../README.md#local-runner-controller) to check free memory and see which local models fit. **Load local models** shows the local choices. Pick a model and use **Context** to choose Auto or a fixed size. **Fit details** gives the estimate behind the preview. **Set as default model** sets the choice for new panes. **Start default model** starts it. Open **Developer/advanced options** for the full list of actions.
+Open [Runner](../README.md#local-runner-controller) to check free memory and see which local models fit. **On device** lists local models. If needed, choose **Load local models** to connect and **Install Runner…** to review a release. **Link existing GGUF…** uses a local file in place. Pick a model and use **Context** to choose Auto or a fixed size. **Fit details** gives the estimate behind the preview. **Start model** loads a checked model independently. **Set as default model** sets the choice for new panes. **Start default model** starts it. Open **Developer/advanced options** for the full list of actions.
 
-On Linux, **Use CUDA for all Inkling models (opt in)** applies to all Inkling fit checks and new profiles. Dojo remembers the setting. The trained context in the list is the model’s limit. Use **Fit details** to check what fits in memory now.
+**Play** starts or resumes the model. **Pause** releases memory after active requests finish and keeps the model paused until you resume. **Stop server** in **Developer/advanced options** allows a later request to start the model again.
 
-Choose **Download selected** after checking a catalogue entry. Follow progress and verification under **Local models**. Use **Open selected model folder** or **Open download cache** to manage disk space, then **Refresh local models**.
+On Linux, **Enable CUDA where opt-in is required** applies to fit checks and new profiles for models that need the switch. Dojo remembers the setting. Models that use CUDA automatically keep doing so.
+
+Use **Fit details** to check what fits in memory now. A model’s trained context can exceed Runner’s default limit. For Qwen4, choose a fixed size marked **extended (experimental)** to try a longer window. The estimate checks available memory. Quality at that length may vary.
+
+Choose **Discover** to search the catalogue offline. Select a file size and context, then **Check fit online**. Review the estimate, revision and files before choosing **Download**. Follow progress and verification under **On device**. Use **Open selected model folder** or **Open download cache** to manage disk space, then **Refresh local models**.
 
 While connected, the sidebar shows **Running** for a local model that is still serving, even when it has no requests. Use **Yield GPU** in the status bar to pause the selected instance. See [local models with Runner](../README.md#local-runner-controller).
 

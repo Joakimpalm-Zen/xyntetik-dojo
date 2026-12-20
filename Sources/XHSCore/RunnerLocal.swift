@@ -59,6 +59,7 @@ public struct RunnerLocal: Sendable {
             let kv: String?
             let error: String?
             var inkling2_cuda: Bool? = nil
+            var qwen4_extended_context: Bool? = nil
         }
         let checked_at: String?
         let runner_version: String?
@@ -91,8 +92,14 @@ public struct RunnerLocal: Sendable {
             struct Model: Decodable, Sendable {
                 let architecture: String?
                 let sparse: Bool?
+                var cudaOptIn = false
+                var extendedAbove: Int?
+                var trained: Int?
+                enum CodingKeys: CodingKey { case architecture, sparse }
             }
             struct Verdict: Decodable, Sendable { let plan: String? }
+            struct Window: Decodable, Sendable { let cap: Int? }
+            let context: Window?
             let model: Model?
             let verdict: Verdict?
             let path: String?
@@ -124,6 +131,7 @@ public struct RunnerLocal: Sendable {
             let revision: UInt64?
             let model_path: String?
             let inkling2_cuda: Bool?
+            let qwen4_extended_context: Bool?
             let context_mode: String?
             let context: Int?
 
@@ -136,6 +144,23 @@ public struct RunnerLocal: Sendable {
             }
         }
         var question: Question? = nil
+        var cuda_opt_in: Bool? = nil
+        var extended_context: Bool? = nil
+
+        var placement: String {
+            if answer == "partial_gpu" { return "GPU + CPU · slower" }
+            if fit?.verdict?.plan == "host" { return "CPU only" }
+            if let gpu_layers, gpu_layers > 0, gpu_layers == layers { return "Fits on GPU" }
+            return "Fits"
+        }
+
+        var metadata: Fit.Model? {
+            guard var model = fit?.model else { return nil }
+            model.cudaOptIn = cuda_opt_in == true
+            model.trained = trained_context
+            if extended_context == true { model.extendedAbove = fit?.context?.cap }
+            return model
+        }
     }
 
     /// Primary as the controller's status has it, for the card's buttons and words.
@@ -187,16 +212,36 @@ public struct RunnerLocal: Sendable {
     struct MachineProblem: Error { let why: String }
 
     var metadata: [String: Preview.Fit.Model] = [:]
-    // CUDA consent belongs to the desktop. Only Inkling needs Runner's special flag.
+    // Runner Control identifies opt-in models. Normal CUDA placement is automatic.
     var cudaEnabled = false
+    var retryDownload: RunnerDownload?
+    var installer: RunnerRoles.Control?
+    func hasCUDAOption(_ path: String) -> Bool { metadata[path]?.cudaOptIn == true }
+    func usesCUDA(_ path: String) -> Bool { cudaChoice == true && hasCUDAOption(path) }
 
-    func isInkling(_ path: String) -> Bool {
-        // A GGUF can be renamed, or replaced under an old profile's path.
-        // Discover the architecture from the report before requesting a device plan.
-        metadata[path]?.architecture == "inkling2_loop"
+    // Only the explicitly labelled manual choice authorizes an extended window.
+    // Carrying a number across models must never carry this setting with it.
+    var extended: Asked?
+    func extendedChoice(path: String, context: Context) -> Bool {
+        guard case .tokens(let n) = context, let info = metadata[path],
+              let cap = info.extendedAbove, let trained = info.trained else { return false }
+        return n > cap && n <= trained
     }
 
-    func usesCUDA(_ path: String) -> Bool { cudaChoice == true && isInkling(path) }
+    mutating func selectContext(_ selected: Context) {
+        context = selected
+        extended = model.flatMap { extendedChoice(path: $0, context: selected) ? Asked(path: $0, context: selected) : nil }
+        receipt = []
+    }
+
+    mutating func remember(_ preview: Preview, for path: String) {
+        guard var info = preview.metadata else { return }
+        if preview.question?.qwen4_extended_context == true {
+            // An extended probe reports the requested cap, not the normal one.
+            info.extendedAbove = metadata[path]?.extendedAbove
+        }
+        metadata[path] = info
+    }
 
     var cudaChoice: Bool? {
         #if os(Linux)
@@ -209,8 +254,9 @@ public struct RunnerLocal: Sendable {
     mutating func setCUDA(_ enabled: Bool) {
         guard cudaEnabled != enabled else { return }
         cudaEnabled = enabled
-        verdicts = verdicts.filter { !isInkling($0.key) }
-        if let model, isInkling(model) {
+        browser.invalidate()
+        verdicts = verdicts.filter { !hasCUDAOption($0.key) }
+        if let model, hasCUDAOption(model) {
             check = .none
             receipt = []
         }
@@ -227,8 +273,9 @@ public struct RunnerLocal: Sendable {
             if let preview = Self.decodePreview(data) {
                 let paths = [preview.question?.model_path, preview.fit?.path].compactMap { $0 }
                 let deviceMatches = preview.question?.inkling2_cuda.map { $0 == usesCUDA(asked.path) } ?? true
-                if paths.allSatisfy({ $0 == asked.path }) && deviceMatches && preview.question?.matches(asked.context) != false {
-                    if let info = preview.fit?.model { metadata[asked.path] = info }
+                let windowMatches = (preview.question?.qwen4_extended_context ?? false) == (extended == asked)
+                if paths.allSatisfy({ $0 == asked.path }) && deviceMatches && windowMatches && preview.question?.matches(asked.context) != false {
+                    remember(preview, for: asked.path)
                     if asked.context == .auto { verdicts[asked.path] = preview }
                     if current { check = .answer(asked, preview) }
                     return
@@ -251,7 +298,8 @@ public struct RunnerLocal: Sendable {
     func savedProfile(path: String, context: Context) -> Choices.Profile? {
         guard let m = choices?.models.first(where: { $0.path == path }) else { return nil }
         let matches = choices?.profiles.filter { m.profiles.contains($0.profile_id) && $0.error == nil && $0.context == context
-            && ($0.inkling2_cuda ?? false) == usesCUDA(path) } ?? []
+            && ($0.inkling2_cuda ?? false) == usesCUDA(path)
+            && ($0.qwen4_extended_context ?? false) == (extended == Asked(path: path, context: context)) } ?? []
         return matches.first { $0.profile_id == primary?.profile } ?? matches.first
     }
 
@@ -262,7 +310,8 @@ public struct RunnerLocal: Sendable {
         case .auto: request["context"] = "auto"
         case .tokens(let n): request["context"] = n
         }
-        if usesCUDA(path) { request["inkling2_cuda"] = true }
+        if cudaChoice == true && (metadata[path] == nil || hasCUDAOption(path)) { request["cuda_opt_in"] = true }
+        if extended == Asked(path: path, context: context) { request["qwen4_extended_context"] = true }
         return request
     }
 
@@ -287,6 +336,7 @@ public struct RunnerLocal: Sendable {
 
     enum Check: Sendable {
         case none
+        case released(Asked)
         case checking(Asked)
         case answer(Asked, Preview)
         case failed(Asked, String)
@@ -478,13 +528,36 @@ public struct RunnerLocal: Sendable {
         return (sum, nil)
     }
 
+    /// Negative fit estimates can outlive the server that was taking up memory.
+    /// Forget them on release without starting new probes from the passive watch.
+    private var holdingMemory = Set<String>()
+
+    mutating func observe(_ snapshot: RunnerReadings) {
+        let active = Set(snapshot.telemetry.compactMap { server -> String? in
+            guard server.endpoint_id == nil, !Self.holdsNothing(server), server.condition.code != "unloaded" else { return nil }
+            return server.instance_id
+        })
+        defer {
+            holdingMemory = active
+            readings = .live(snapshot)
+        }
+        guard !holdingMemory.isSubset(of: active) else { return }
+        func limited(_ p: Preview) -> Bool {
+            p.chosen?.may_page == true || p.answer == "pages" || p.answer == "partial_gpu"
+        }
+        verdicts = verdicts.filter { !limited($0.value) }
+        if case .answer(let asked, let preview) = check, limited(preview) {
+            check = .released(asked)
+        }
+    }
+
     static func holdsNothing(_ server: RunnerReadings.Server) -> Bool {
         ["paused", "stopped", "failed"].contains(server.condition.code ?? "")
     }
 
     /// The estimate for one pool of the current answer.
     private func need(_ memory: String, device: String?, single: Bool) -> Double? {
-        guard let answer, answer.answer != "incomplete" else { return nil }
+        guard let answer = browser.discover ? onlineEstimate : answer, answer.answer != "incomplete" else { return nil }
         let matching = answer.estimated_bars.filter { need in
             guard need.memory == memory, !need.parts.isEmpty else { return false }
             if memory == "vram", !single, let device, let named = need.device { return named == device }
@@ -615,7 +688,8 @@ public struct RunnerLocal: Sendable {
                          + "if it is not running. No model is loaded.", tone: .muted)
         }
         var lines: [String] = []
-        if choices.models.isEmpty { lines.append("No local models found. Use Developer/advanced options to add a GGUF file or check a download.") }
+        if choices.models.isEmpty { lines.append("No local models found. Link an existing GGUF or choose Discover.") }
+        if choices.runner_version == nil { lines.append("Install Runner checks the latest release online before you confirm.") }
         lines += choices.errors.map(RunnerControl.shown)
         if let at = Self.clock(choices.checked_at) { lines.append("Listed at " + at + ". Downloaded means the files are complete; it says nothing of fit.") }
         return lines.isEmpty ? nil : .init(lines.joined(separator: " "), tone: choices.errors.isEmpty ? .muted : .warn)
@@ -634,6 +708,7 @@ public struct RunnerLocal: Sendable {
         guard let p = atAuto(m.path) else { return "fit not checked" }
         if p.answer == "incomplete" { return "fit incomplete" }
         guard let chosen = p.chosen else { return Self.verdict(p.answer).lowercased() }
+        if p.answer == "partial_gpu" { return "needs CPU and GPU · choose a fixed size" }
         if chosen.may_page { return "no preset size fits now" }
         return "fits, Auto " + String(chosen.tokens)
     }
@@ -659,17 +734,24 @@ public struct RunnerLocal: Sendable {
 
     func contextOptions() -> [RunnerLocalView.Option] {
         let known = model.flatMap { atAuto($0) }
-        let trained = (answer ?? known)?.trained_context
+        let info = model.flatMap { metadata[$0] }
+        let trained = (answer ?? known)?.trained_context ?? info?.trained
         var auto = "Auto · largest fitting size"
         if let chosen = known?.chosen {
-            auto += chosen.may_page ? " (none fits now: " + String(chosen.tokens) + ", may page)" : " (now " + String(chosen.tokens) + ")"
+            if known?.answer == "partial_gpu" { auto += " (no full GPU fit)" }
+            else { auto += chosen.may_page ? " (none fits now: " + String(chosen.tokens) + ", may page)" : " (now " + String(chosen.tokens) + ")" }
         }
         var options = [RunnerLocalView.Option(id: "auto", title: auto)]
         var sizes = Self.sizes(trained: trained)
+        if let cap = info?.extendedAbove, !sizes.contains(cap) { sizes.append(cap); sizes.sort(by: >) }
         if case .tokens(let n) = context, !sizes.contains(n) { sizes.append(n); sizes.sort(by: >) }
         for n in sizes {
             var title = String(n)
-            if let step = known?.steps.first(where: { $0.context == n }) {
+            if let model, extendedChoice(path: model, context: .tokens(n)) {
+                title += " · extended (experimental)"
+            } else if n == info?.extendedAbove {
+                title += " · Runner default limit"
+            } else if let step = known?.steps.first(where: { $0.context == n }) {
                 title += " · " + Self.stepWord(step.answer)
             } else if case .answer(let asked, let p) = check, asked.path == model, asked.context == .tokens(n), let step = p.steps.first {
                 title += " · " + Self.stepWord(step.answer)
@@ -705,7 +787,9 @@ public struct RunnerLocal: Sendable {
         if let on = p.gpu_layers, let all = p.layers { head.append("\(on) of \(all) layers on the GPU") }
         lines.append(.init("Runner's fit · " + head.joined(separator: " · "), tone: good ? .plain : .warn))
         if context == .auto, let chosen = p.chosen {
-            if chosen.may_page {
+            if p.answer == "partial_gpu" {
+                lines.append(.init("No preset keeps every layer on the GPU. Runner can use CPU and GPU together at " + Self.tokens(chosen.tokens) + ".", tone: .warn))
+            } else if chosen.may_page {
                 lines.append(.init("No size fits in memory now. A start would take " + Self.tokens(chosen.tokens)
                                    + (chosen.kv.map { " with KV " + RunnerControl.shown($0) } ?? "") + " and may page from disk, which is slow.",
                                    tone: .warn))
@@ -764,7 +848,7 @@ public struct RunnerLocal: Sendable {
         return (g >= 10 ? String(format: "%.0f", g) : String(format: "%.1f", g)) + " GiB"
     }
 
-    private static func name(_ m: Choices.Model) -> String {
+    static func name(_ m: Choices.Model) -> String {
         let file = RunnerControl.shown(m.name ?? URL(fileURLWithPath: m.path).lastPathComponent)
         return file.hasSuffix(".gguf") ? String(file.dropLast(5)) : file
     }
@@ -799,7 +883,6 @@ public struct RunnerLocal: Sendable {
         return [
             .init(id: "play", title: "Play", enabled: available && (paused || canStart || (code == "unloaded" && server?.name == primary?.serving))),
             .init(id: "pause", title: "Pause", enabled: available && canPause),
-            .init(id: "stop", title: "Stop", enabled: available && server != nil && !paused),
         ]
     }
 
@@ -819,6 +902,12 @@ public struct RunnerLocal: Sendable {
         }
         if case .failed = readings, controllerRunning == true {
             result = .init(title: "Runner", state: "Status unavailable", mood: .warn, detail: "Refresh to reconnect.")
+        }
+        if let server = transportServer, !Self.holdsNothing(server), server.condition.code != "unloaded" {
+            var notes = [result.detail]
+            if let tokens = server.loaded_context { notes.append(String(tokens) + " tokens loaded") }
+            if let layers = server.loaded_gpu_layers { notes.append(layers == 0 ? "CPU only" : String(layers) + " layers on GPU") }
+            result = .init(title: result.title, state: result.state, mood: result.mood, detail: notes.joined(separator: " · "))
         }
         if let transportNote { result = .init(title: result.title, state: result.state, mood: result.mood, detail: transportNote) }
         return result
@@ -942,7 +1031,7 @@ public struct RunnerLocal: Sendable {
                          legend: [], notes: [.init(why, tone: .muted)])
         }
         var notes: [RunnerLocalView.Line] = [.init("The disk that holds Runner's download cache", tone: .muted)]
-        if let m = selectedModel, m.complete { notes.append(.init("Selected model already on disk · nothing to download", tone: .muted)) }
+        if !browser.discover, let m = selectedModel, m.complete { notes.append(.init("Selected model already on disk · nothing to download", tone: .muted)) }
         guard let total = choices.total_disk_bytes.map({ Double($0) }), total > 0 else {
             return .init(title: title, total: nil, figure: Self.gib(free), unit: "GiB free", segments: [], estimate: nil, estimateFits: true,
                          legend: [], notes: notes)
@@ -954,18 +1043,25 @@ public struct RunnerLocal: Sendable {
     }
 
     func studioSetup(controls: Bool) -> Studio.Setup {
-        let m = selectedModel
-        let p = answer
+        let online = browser.discover
+        let m = online ? nil : selectedModel
+        let p = online ? onlineEstimate : answer
         var modelHint = "Load local models to choose", modelMood = Studio.Mood.muted
         if let m {
             if !m.complete { modelHint = "Files missing"; modelMood = .warn }
-            else if let verdict = atAuto(m.path), verdict.answer != "incomplete" {
-                if verdict.chosen?.may_page == false, ["fits", "fits_with_kv"].contains(verdict.answer) {
+            else if p?.answer == "partial_gpu" {
+                modelHint = "Needs CPU and GPU"; modelMood = .warn
+            } else if context != .auto, let p, ["fits", "fits_with_kv"].contains(p.answer) {
+                modelHint = "Fits at this size"; modelMood = .good
+            } else if let verdict = atAuto(m.path), verdict.answer != "incomplete" {
+                if verdict.answer == "partial_gpu" {
+                    modelHint = "Needs CPU and GPU"; modelMood = .warn
+                } else if verdict.chosen?.may_page == false, ["fits", "fits_with_kv"].contains(verdict.answer) {
                     modelHint = "Fits this machine"; modelMood = .good
                 } else { modelHint = "No preset size fits now"; modelMood = .warn }
             } else { modelHint = "Fit not checked" }
         }
-        let auto = context == .auto
+        let auto = (online ? browser.context : context) == .auto
         var explanation = auto
             ? "Auto checks presets up to 262144 tokens and chooses the largest fit at each start."
             : "A fixed size starts as asked, whatever the fit says."
@@ -974,19 +1070,42 @@ public struct RunnerLocal: Sendable {
         if cpu { settings.append("CPU only") }
         else if let layers = p?.gpu_layers, let total = p?.layers { settings.append("GPU layers \(layers)/\(total)") }
         if let kv = p?.kv_format { settings.append("KV " + RunnerControl.shown(kv)) }
-        if let profile = reusableProfile() { settings.append("Saved profile " + RunnerControl.shown(profile)) }
+        if !online, let profile = reusableProfile() { settings.append("Saved profile " + RunnerControl.shown(profile)) }
         if !settings.isEmpty { explanation += " " + settings.joined(separator: " · ") }
         let ram = p.flatMap { needIn(p: $0, unified ? "unified" : "host_ram") }
         let vram = p.flatMap { needIn(p: $0, "vram") }
         var tiles = [Studio.Tile(title: unified ? "Unified" : "RAM", figure: ram.map(Self.gib) ?? "–")]
         if !unified { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? (cpu ? "CPU only" : "–"))) }
-        tiles.append(.init(title: "Disk", figure: m.flatMap { $0.bytes }.map { Self.gib(Double($0)) } ?? "–"))
+        tiles.append(.init(title: "Disk", figure: (online ? onlineItem?.bytes : m?.bytes).map { Self.gib(Double($0)) } ?? "–"))
         var tilesNote = "GiB · check fit for Runner's estimate"
         if p != nil { tilesNote = "GiB · Runner's estimate" + (Self.clock(p?.checked_at).map { " at " + $0 } ?? "") }
+        if online {
+            let result = browser.selected.flatMap { browser.results[$0] }
+            let ready = result?.download != nil
+            let enabled = controls && browser.progress == nil && !listing
+            let check = RunnerLocalView.Action(id: "checkOnline", title: ready ? "Recheck online" : "Check fit online", enabled: enabled)
+            let action = ready ? RunnerLocalView.Action(id: "download", title: "Download · " + Self.gib(Double(result?.downloadBytes ?? onlineItem?.bytes ?? 0)) + " GiB", enabled: enabled) : check
+            var details = p?.steps.map { RunnerLocalView.Line(String($0.context ?? 0) + " · " + Self.stepWord($0.answer)) } ?? []
+            if let verified = result?.download {
+                details.append(.init("Revision " + verified.revision))
+                details += verified.files.map { .init(RunnerControl.shown($0)) }
+            }
+            return .init(cuda: cudaChoice, modelHint: onlineItem?.family ?? "", modelMood: .muted,
+                         contextHint: auto ? "Largest fit" : "Fixed size", explanation: explanation,
+                         tiles: tiles, tilesNote: tilesNote, status: result?.detail ?? (onlineItem == nil ? "Select a model in Discover" : "Unchecked"),
+                         statusMood: ready ? .good : .muted,
+                         warnings: browser.extended ? [.init("Experimental context. A memory fit does not verify answer quality.", tone: .warn)] : [],
+                         details: details, primary: onlineItem == nil ? nil : action, more: ready ? [check] : [])
+        }
         let (status, mood) = studioStatus(p)
         // The first line of an answer is the status's, said again: the rest is warnings, shown, or details, folded.
         let lines = Array(previewLines().dropFirst(p == nil ? 0 : 1))
         var warnings = lines.filter { $0.tone == .warn }
+        if let model, extended == Asked(path: model, context: context) {
+            warnings.append(.init("Experimental extended context. A memory fit does not verify answer quality at this length.", tone: .warn))
+        } else if let model, let cap = metadata[model]?.extendedAbove {
+            warnings.append(.init("Runner limits Auto to " + Self.tokens(cap) + ". Choose an experimental size under Context to check a longer window.", tone: .muted))
+        }
         if let model, usesCUDA(model), vram != nil, ram == nil {
             warnings.append(.init("Runner reports VRAM only for this CUDA plan. Host RAM use is unknown.", tone: .muted))
         }
@@ -996,6 +1115,11 @@ public struct RunnerLocal: Sendable {
         let save = all.first { $0.id == "save" }
         let start = all.first { $0.id == "start" }
         var primaryAction: RunnerLocalView.Action? = start ?? save
+        let run = all.first { $0.id == "run" }
+        if let run {
+            primaryAction = run
+            explanation += " Start keeps your default and existing panes unchanged."
+        }
         // The choice is what Primary serves now, or is loading: nothing to save or start.
         if choiceIsPrimary, primary?.loaded == true { primaryAction = controls ? .init(id: "loaded", title: "Loaded", enabled: false) : nil }
         if choiceIsPrimary, primary?.loading == true { primaryAction = controls ? .init(id: "loaded", title: "Loading", enabled: false) : nil }
@@ -1003,7 +1127,7 @@ public struct RunnerLocal: Sendable {
                      explanation: explanation, tiles: tiles, tilesNote: tilesNote, status: status, statusMood: mood,
                      warnings: warnings, details: details,
                      primary: selectedModel == nil ? nil : primaryAction,
-                     more: all.filter { !["save", "start", "checkAll", "stopChecks"].contains($0.id) })
+                     more: all.filter { !["save", "run", "start", "checkAll", "stopChecks"].contains($0.id) } + (run == nil ? [] : [save].compactMap { $0 }))
     }
 
     private func needIn(p: Preview, _ memory: String) -> Double? {
@@ -1019,11 +1143,16 @@ public struct RunnerLocal: Sendable {
         if !m.complete { return ("Files missing on disk", .warn) }
         switch check {
         case .checking(let a) where a == Asked(path: m.path, context: context): return ("Asking Runner's fit…", .muted)
+        case .released(let a) where a == Asked(path: m.path, context: context) && p == nil:
+            return ("Memory released. Recheck selected model.", .muted)
         case .failed(let a, _) where a == Asked(path: m.path, context: context): return ("Runner's fit could not be asked", .warn)
         default: break
         }
         guard let p else { return ("Fit not checked", .muted) }
-        if p.chosen?.may_page == true { return ("No preset size fits in memory now; a start would page", .warn) }
+        if p.chosen?.may_page == true {
+            if p.answer == "partial_gpu" { return ("Auto requires all layers on the GPU. Try a fixed size to share the load with the CPU.", .warn) }
+            return ("No preset size fits in memory now; a start would page", .warn)
+        }
         let size = p.context.map { " at " + String($0) + " tokens" } ?? ""
         switch p.answer {
         case "fits", "fits_with_kv": return ("Fits" + size, .good)
@@ -1038,13 +1167,17 @@ public struct RunnerLocal: Sendable {
         guard let choices else { return [] }
         let order = modelOptions().map(\.id)
         return order.compactMap { id in choices.models.first { $0.path == id } }.filter { m in
-            browser.family == "All" || family(m) == browser.family
+            (browser.family == "All" || family(m) == browser.family) && browser.matches(Self.name(m) + " " + (m.repo ?? ""))
         }.map { m in
             var detail: [String] = []
             if let kind = family(m) { detail.append(kind) }
             if let repo = m.repo { detail.append(RunnerControl.shown(repo)) }
             let verdict = atAuto(m.path)
-            if let trained = verdict?.trained_context { detail.append("trained for " + String(trained) + " tokens") }
+            if let cap = metadata[m.path]?.extendedAbove { detail.append("Runner limit " + String(cap) + " by default") }
+            else if let trained = verdict?.trained_context { detail.append("trained for " + String(trained) + " tokens") }
+            if let verdict, verdict.placement != "Fits", verdict.chosen?.may_page == false {
+                detail.append(verdict.placement)
+            }
             detail.append(modelWords(m))
             let mood: Studio.Mood
             switch rank(m) {
@@ -1094,6 +1227,10 @@ public struct RunnerLocal: Sendable {
     func newProfileName() -> String? {
         guard let m = selectedModel else { return nil }
         let file = m.name ?? URL(fileURLWithPath: m.path).lastPathComponent
+        return profileName(file: file, context: context)
+    }
+
+    func profileName(file: String, context: Context) -> String? {
         let stem = file.hasSuffix(".gguf") ? String(file.dropLast(5)) : file
         var base = String(stem.unicodeScalars.map { s -> Character in
             s.isASCII && (CharacterSet.alphanumerics.contains(s) || "-_.".unicodeScalars.contains(s)) ? Character(s) : "-"
@@ -1113,6 +1250,13 @@ public struct RunnerLocal: Sendable {
             return [.init(id: "list", title: "Load local models", enabled: !listing)]
         }
         var out: [RunnerLocalView.Action] = [.init(id: "list", title: "Refresh local models", enabled: !listing && checkingAll == nil)]
+        if choices?.runner_version == nil {
+            if let installer {
+                out.append(.init(id: "install", title: installer.title, enabled: !listing))
+            } else {
+                out.append(.init(id: "versions", title: "Install Runner…", enabled: !listing))
+            }
+        }
         let busy: Bool = { if case .checking = check { return true }; return checkingAll != nil }()
         let complete = selectedModel?.complete == true
         out.append(.init(id: "check", title: "Recheck selected model", enabled: complete && !busy))
@@ -1124,6 +1268,12 @@ public struct RunnerLocal: Sendable {
         let blocked = primary?.elsewhere != nil || primary?.revision == nil
         let checked = saveRefusal() == nil
         out.append(.init(id: "save", title: "Set as default model", enabled: complete && !blocked && checked && !busy && newOrReused != nil))
+        if !choiceIsPrimary, complete, !blocked {
+            let active = transportServer.map { !Self.holdsNothing($0) } ?? (primary?.loaded == true || primary?.loading == true)
+            if !active {
+                out.append(.init(id: "run", title: "Start model", enabled: checked && !busy && newOrReused != nil && !transportBusy))
+            }
+        }
         // Start goes with the choice only when that choice is Primary already and its fit was checked as above.
         if choiceIsPrimary, primary?.loaded != true, primary?.loading != true {
             out.append(.init(id: "start", title: "Start default model", enabled: checked && !busy))
@@ -1139,6 +1289,7 @@ public struct RunnerLocal: Sendable {
         if choiceIsPrimary && primary?.state == "paused" { return "Press Play above to resume Primary." }
         guard let p = answer else { return "Recheck the selected model before setting it as the default." }
         if p.chosen?.may_page == true {
+            if p.answer == "partial_gpu" { return "Check a fixed context size to use CPU and GPU together." }
             return "No preset size fits in memory now, so Set as default model is off here. A profile that may page can be saved in Developer/advanced options."
         }
         switch p.answer {
@@ -1169,6 +1320,9 @@ public struct RunnerLocal: Sendable {
             text = "Save profile " + RunnerControl.shown(name) + " (" + ctx + ", KV and GPU layers Runner's choice, one slot) and use it as Primary for new panes."
         } else {
             return "No free profile name for this model. Save one in Developer/advanced options."
+        }
+        if actions().contains(where: { $0.id == "run" && $0.enabled }) {
+            return text + " This applies only to Set as default model."
         }
         text += " Nothing starts"
         if let serving = primary?.serving, primary?.loaded == true || primary?.loading == true {

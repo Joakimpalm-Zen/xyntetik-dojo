@@ -157,13 +157,17 @@ final class LinuxPane: PaneIO {
     private var sending = false
     private var lastState = PaneState.starting
 
+    private var activityGroup = StudioActivity()
+
     func receive(_ entry: StudioEntry) {
         guard let ui else { return }
+        activityGroup.record(entry)
         switch entry.kind {
         case .reply:
             awaitingReply = false
             dojo_studio_entry(ui, 1, entry.text)
-        case .tool: dojo_studio_entry(ui, 2, entry.text)
+        case .tool:
+            dojo_studio_activity(ui, activityGroup.title, activityGroup.details, activityGroup.replacing ? 1 : 0)
         case .peer: dojo_studio_entry(ui, 3, entry.text)
         }
     }
@@ -218,6 +222,7 @@ final class LinuxPane: PaneIO {
     // Codex can report SessionStart between Enter and UserPromptSubmit.
     // Only the actual end hook can release a queued draft.
     func studioTurnEnded() {
+        activityGroup = StudioActivity()
         if awaitingReply {
             showUnreportedTurn()
         } else if let text = queued {
@@ -240,6 +245,7 @@ final class LinuxPane: PaneIO {
             case .submitted:
                 let command = text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
                 self.awaitingReply = !command
+                self.activityGroup = StudioActivity()
                 dojo_studio_entry(ui, 0, text)
                 dojo_studio_status(ui, "", 0, 1, command ? 1 : 0)
             case .inspectTerminal:

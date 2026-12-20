@@ -227,6 +227,11 @@ pub struct MachineView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TelemetryView {
+    // Only the current load's capabilities and provenance. No fit estimates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loaded_context: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loaded_gpu_layers: Option<u64>,
     pub instance_id: Option<String>,
     pub endpoint_id: Option<String>,
     pub name: String,

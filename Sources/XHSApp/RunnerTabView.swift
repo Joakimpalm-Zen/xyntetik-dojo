@@ -196,8 +196,7 @@ struct RunnerCard: View {
                             .buttonStyle(.quiet)
                             .disabled(!action.enabled || model.runnerLooking)
                             .help(action.id == "play" ? "Resume the paused server or start Primary" :
-                                action.id == "pause" ? "Release memory after active requests finish" :
-                                "Stop this server. New requests may start it again.")
+                                "Release memory after active requests finish. Play to resume.")
                     }
                     Button("Refresh") { model.runnerTab?.look() }
                         .help("Look again. It starts nothing")
@@ -260,24 +259,31 @@ struct RunnerCard: View {
     private func setup(_ setup: Studio.Setup, wide: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack { Image(systemName: "slider.horizontal.3"); caption("MODEL SETUP") }
-            if !card.models.isEmpty {
+            let browser = card.studio.browser
+            if let title = browser.selection {
                 let fields = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 14)) : AnyLayout(VStackLayout(spacing: 8))
                 fields {
                     VStack(alignment: .leading, spacing: 6) {
                         heading("Model", aside: setup.modelHint, mood: setup.modelMood)
-                        Picker("Model", selection: Binding(get: { card.model ?? "" }, set: { model.runnerTab?.chooseModel($0) })) {
-                            ForEach(card.models, id: \.id) { option in Text(verbatim: option.title).tag(option.id) }
+                        if browser.discover, browser.variants.count > 1 {
+                            Picker("File size", selection: Binding(get: { browser.selected ?? "" },
+                                                                  set: { model.runnerTab?.browse("variant", $0) })) {
+                                ForEach(browser.variants, id: \.id) { option in Text(verbatim: option.title).tag(option.id) }
+                            }.pickerStyle(.menu).labelsHidden()
+                        } else {
+                            Text(verbatim: title).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
                     }.frame(maxWidth: .infinity)
                     VStack(alignment: .leading, spacing: 6) {
                         heading("Context", aside: setup.contextHint)
-                        Picker("Context", selection: Binding(get: { card.context }, set: { model.runnerTab?.chooseContext($0) })) {
-                            ForEach(card.contexts, id: \.id) { option in Text(verbatim: option.title).tag(option.id) }
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
+                        Picker("Context", selection: Binding(get: { browser.discover ? browser.context : card.context }, set: {
+                            if browser.discover { model.runnerTab?.browse("onlineContext", $0) }
+                            else { model.runnerTab?.chooseContext($0) }
+                        })) {
+                            ForEach(browser.discover ? browser.contexts : card.contexts, id: \.id) { option in
+                                Text(verbatim: option.title).tag(option.id)
+                            }
+                        }.pickerStyle(.menu).labelsHidden()
                     }.frame(maxWidth: .infinity)
                 }
                 Text(verbatim: setup.explanation).font(.callout).foregroundStyle(Color(Theme.muted))
@@ -317,8 +323,10 @@ struct RunnerCard: View {
                 }
                 .buttonStyle(.quiet)
             }
-            if let note = card.note { line(.init(note, tone: .muted), small: true) }
-            ForEach(Array(card.receipt.enumerated()), id: \.offset) { _, text in line(.init(text)) }
+            if !browser.discover {
+                if let note = card.note { line(.init(note, tone: .muted), small: true) }
+                ForEach(Array(card.receipt.enumerated()), id: \.offset) { _, text in line(.init(text)) }
+            }
         }
     }
 
@@ -339,18 +347,16 @@ struct RunnerCard: View {
     private func models(_ studio: Studio) -> some View {
         let browser = studio.browser
         return VStack(alignment: .leading, spacing: 8) {
-            if let analyze = browser.analyze { cardAction(analyze) }
+            Picker("Models", selection: Binding(get: { browser.discover ? "discover" : "local" },
+                                                set: { model.runnerTab?.browse("tab", $0) })) {
+                ForEach(browser.tabs, id: \.id) { tab in Text(verbatim: tab.title).tag(tab.id) }
+            }.pickerStyle(.segmented).labelsHidden()
+            TextField("Search models or publishers", text: Binding(get: { browser.search }, set: { model.runnerTab?.browse("search", $0) }))
             Picker("Type", selection: Binding(get: { browser.family }, set: { model.runnerTab?.browse("family", $0) })) {
                 ForEach(browser.families, id: \.id) { item in Text(verbatim: item.title).tag(item.id) }
             }.pickerStyle(.segmented)
             Picker("Order", selection: Binding(get: { browser.order }, set: { model.runnerTab?.browse("order", $0) })) {
                 ForEach(browser.orders, id: \.id) { item in Text(verbatim: item.title).tag(item.id) }
-            }
-            HStack {
-                Image(systemName: "list.bullet")
-                caption("LOCAL MODELS")
-                Spacer()
-                Text(verbatim: studio.modelsCount).font(.caption).foregroundStyle(Color(Theme.muted))
             }
             ForEach(studio.transfers, id: \.id) { item in
                 VStack(alignment: .leading, spacing: 4) {
@@ -360,6 +366,16 @@ struct RunnerCard: View {
                 }
             }
             if let notice = studio.downloadNotice { Text(verbatim: notice) }
+            ForEach(browser.transfers, id: \.id) { item in cardAction(item) }
+            if browser.discover { discovery(browser) }
+            else { onDevice(studio) }
+        }
+    }
+
+    private func onDevice(_ studio: Studio) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let analyze = studio.browser.analyze { cardAction(analyze) }
+            heading("ON DEVICE", aside: studio.modelsCount)
             modelRows(studio.models)
             if let folder = studio.modelFolder {
                 Button("Open selected model folder") { NSWorkspace.shared.open(folder) }.help(folder.path)
@@ -367,10 +383,26 @@ struct RunnerCard: View {
             if let folder = studio.cacheFolder, folder != studio.modelFolder {
                 Button("Open download cache") { NSWorkspace.shared.open(folder) }.help(folder.path)
             }
+            if studio.browser.analyze != nil {
+                Button("Link existing GGUF…") {
+                    let panel = NSOpenPanel()
+                    panel.title = "Link GGUF in place"
+                    panel.prompt = "Link file"
+                    if panel.runModal() == .OK, let url = panel.url {
+                        model.runnerTab?.browse("import", url.path)
+                    }
+                }
+            }
             if studio.models.isEmpty, let note = card.modelsNote { line(note) }
-            if browser.family != "All" { Text("Analyze local files to identify unknown model types.").font(.caption) }
-            Divider()
-            heading("UNDOWNLOADED MODELS", aside: browser.count)
+            if studio.models.isEmpty && !card.models.isEmpty { Text("No matches. Try a different name or filter.") }
+            if studio.browser.family != "All" { Text("Analyze local files to identify unknown model types.").font(.caption) }
+        }
+    }
+
+    private func discovery(_ browser: Studio.Browser) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            heading("DISCOVER", aside: browser.count)
+            if browser.rows.isEmpty { Text("No matches. Try a different name or filter.") }
             Text(verbatim: browser.hint).font(.caption)
             ForEach(browser.checks, id: \.id) { item in cardAction(item) }
             if let notice = browser.notice { Text(verbatim: notice) }

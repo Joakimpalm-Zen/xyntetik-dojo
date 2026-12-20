@@ -1140,3 +1140,29 @@ fn only_a_hub_profile_with_its_fit_fetches_and_a_hub_that_moved_stops_it() {
     assert_eq!((phase, code), (Phase::Failed, Code::ModelChanged), "{message}");
     assert!(ran(&cache).is_none(), "Runner was not run");
 }
+
+#[test]
+fn catalogue_previews_plan_the_selected_context_on_the_pinned_headers() {
+    let h = Home::new();
+    let hub = StandIn::new();
+    hub.put("M.gguf", blob(MIB, 4096));
+    let (s, _ends) = supervisor(&h, hub.hub(), &[]);
+    for (context, tokens) in [(json!("auto"), 8192), (json!(6144), 6144)] {
+        let v = s.fit_model(&ask(json!({"model":"o/m","preview":{"context":context,"cuda_opt_in":true}})), &|| false).unwrap();
+        assert_eq!(v["answer"], "fits");
+        assert_eq!(v["question"]["files"], json!(["M.gguf"]));
+        assert_eq!(v["question"]["revision"], REV);
+        assert_eq!(v["question"]["context"], tokens);
+        assert_eq!(v["question"]["inkling2_cuda"], false);
+        assert_eq!(v["trained_context"], 8192);
+        assert_eq!(v["steps"].as_array().unwrap().last().unwrap()["context"], tokens);
+        assert!(v["fit"]["inkling2_cuda"].is_null());
+        assert_eq!(v["header_bytes"], MIB);
+    }
+    assert_eq!(hub.ranges().len(), 2);
+    for mode in [json!({"model":"o/m","preview":{"context":0}}), json!({"model":"o/m","gpu":"off","preview":{"context":"auto"}})] {
+        assert!(s.fit_model(&ask(mode), &|| false).is_err());
+    }
+    assert_eq!(hub.ranges().len(), 2);
+    assert!(left(&h).is_empty());
+}

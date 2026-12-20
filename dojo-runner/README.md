@@ -30,10 +30,24 @@ Save the document with `dojo-runner profile save small.json`. Use `dojo-runner p
 settings the selected Runner and model can use, then `dojo-runner fit --profile small` to check memory.
 Add `"server": {"context": {"mode": "auto"}}` to have Runner estimate a context at each start. The controller takes
 the largest size that fits of 262144, 131072, 65536, 32768, 16384, 8192 and 4096 tokens, skipping sizes above the
-trained limit and trying the trained limit itself when it lies between them or below them. On a GPU with memory of
+trained or runtime limit when known. On a GPU with memory of
 its own a size fits only with every layer on the card. When no size fits, it takes 16384 (or the trained limit when
 smaller) with a warning that the model may page. The Runner tab's preview asks the same questions and shows each
 answer. Available memory can change between the preview and the start.
+
+The desktop sends `fit.check` a catalogue model and a `preview` object with the context and device preferences.
+It plans against temporary headers from one revision. The answer includes the exact files, revision and download
+size together with the same steps as a local preview. The controller checks the requested selection again on pull.
+
+For a local file, `fit.preview` accepts `cuda_opt_in: true`. The controller asks Runner to identify the model
+before applying any opt-in flag. With Runner 1.26, only Inkling 2 Mini needs `RUNNER_INKLING2_CUDA`. Other
+models keep their normal placement. The reply reports eligibility in `cuda_opt_in` and the applied choice in
+`question.inkling2_cuda`. A saved profile keeps its own settings.
+
+A Qwen4 fit can report a runtime cap below the trained context. With a fixed token count,
+`server.qwen4_extended_context: true` sets `RUNNER_QWEN4_CTX_CAP` to that count for both fit and start.
+The controller checks the architecture, effective size, runtime cap and trained limit before starting.
+This is experimental. Auto never raises the limit.
 
 To allow a download at startup, first run `dojo-runner fit owner/repository:TAG --json`. Review the selection and
 space needed. Set `model.source` to `"hub"`, `model.repo` to `"owner/repository"` and `model.tag` to the chosen tag.
