@@ -406,9 +406,14 @@ if [ "$RUNNER_INKLING2_CUDA" = 1 ]; then echo '{gpu}'; else echo '{cpu}'; fi"#
     let s = h.supervisor();
     let a = preview(&s, json!({"path":path}));
     assert_eq!(a["fit"]["verdict"]["plan"], "host");
-    assert_eq!(a["cuda_opt_in"], true);
+    assert_eq!(a["cuda_opt_in"], cfg!(target_os = "linux"));
     let b = preview(&s, json!({"path":path,"inkling2_cuda":true}));
     let global = preview(&s, json!({"path":path,"cuda_opt_in":true}));
+    if cfg!(target_os = "macos") {
+        assert_eq!(global["question"]["inkling2_cuda"], false);
+        assert_eq!(global["launch"]["environment"], json!({}));
+        return;
+    }
     assert_eq!(global["question"]["inkling2_cuda"], true);
     assert_eq!(a["launch"]["environment"], json!({}));
     assert_eq!(global["launch"]["environment"], json!({"RUNNER_INKLING2_CUDA":"1"}));
@@ -604,6 +609,63 @@ fn byte_placement_preview_and_start_keep_runners_native_cache() {
     assert_eq!(v["chosen"]["may_page"], true);
     assert_eq!(v["chosen"]["kv"], Value::Null);
     assert_eq!(v["estimated_bars"][0]["short_bytes"], 100);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_rechecks_a_placeholder_nemo_cuda_budget_on_cpu() {
+    let h = Home::new();
+    let model = h.dir.path().join("nemo.gguf");
+    file(&h, &model, "test");
+    let mut device = byte_plan("fits");
+    device["plans"]["device"]["placement"]["budget_bytes"] = json!(16u64 << 30);
+    let mut cpu = device.clone();
+    cpu["verdict"]["plan"] = json!("host");
+    cpu["plans"] = json!({"host":{"required_host_bytes":4000,"available_host_bytes":4500}});
+    install_script(
+        &h,
+        "1.26.0",
+        &format!(
+            r#"
+if [ "$1" = "--version" ]; then echo "runner 1.26.0"; exit 0; fi
+case " $* " in
+  *" --gpu off "*) echo '{cpu}' ;;
+  *) echo '{device}' ;;
+esac"#
+        ),
+    );
+    let v = preview(&h.supervisor(), json!({"path":model, "context":131072}));
+    assert_eq!(v["fit"]["verdict"]["plan"], "host");
+    assert_eq!(v["estimated_bars"][0]["memory"], "unified");
+    assert_eq!(v["estimated_bars"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn native_plans_account_for_host_weights_and_shared_memory() {
+    use dojo_runner::fit::interpret_fit_v1;
+    let report = |raw| interpret_fit_v1(json!({}), "1.26.0".into(), vec![], raw);
+    let mut nemo = byte_plan("fits");
+    assert_eq!(report(nemo.clone())["answer"], "partial_gpu");
+    let place = &mut nemo["plans"]["device"]["placement"];
+    place["device"] = json!("NVIDIA GB10");
+    place["budget_bytes"] = json!(16u64 << 30);
+    let v = report(nemo);
+    assert_eq!(v["estimated_bars"].as_array().unwrap().len(), 1);
+    assert_eq!(v["estimated_bars"][0]["short_bytes"], 800);
+
+    let mut ink = fit("fits", "q8", 0, 8192);
+    ink["model"]["architecture"] = json!("inkling2_loop");
+    ink["detail"] = json!({"inkling2_loop":{"device":{"placed":"experts_on_host","device_weight_bytes":1000,
+        "non_weight_bytes":100,"host_weight_bytes":200,"ladder_bytes":300}}});
+    ink["plans"]["device"] = json!({"placement":{"budget_bytes":1500,"backend":"cuda"}});
+    let cuda = report(ink.clone());
+    assert_eq!(cuda["estimated_bars"][1]["memory"], "host_ram");
+    assert_eq!(cuda["estimated_bars"][1]["parts"][0]["bytes"], 500);
+    ink["plans"]["device"]["placement"]["backend"] = json!("metal");
+    let metal = report(ink);
+    assert_eq!(metal["estimated_bars"].as_array().unwrap().len(), 1);
+    assert_eq!(metal["estimated_bars"][0]["memory"], "unified");
+    assert_eq!(metal["estimated_bars"][0]["short_bytes"], 100);
 }
 
 #[test]

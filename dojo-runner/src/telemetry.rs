@@ -1334,6 +1334,8 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
     let plan = raw["verdict"]["plan"].as_str();
     let gpu_name = raw["plans"]["device"]["placement"]["device"].as_str().or_else(|| raw["machine"]["gpu"].as_str()).map(str::to_string);
 
+    let mut mapped = 0;
+    let shared = crate::fit::nemo_shared(raw);
     if plan == Some("device") {
         let placement = &raw["plans"]["device"]["placement"];
         let budget = placement["budget_bytes"].as_u64();
@@ -1358,6 +1360,11 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
                 && let (Some(dev_weights), Some(non_weights)) =
                     (det.get("device_weight_bytes").and_then(Value::as_u64), det.get("non_weight_bytes").and_then(Value::as_u64))
             {
+                mapped = det
+                    .get("host_weight_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .saturating_add(det.get("ladder_bytes").and_then(Value::as_u64).unwrap_or(0));
                 let needed = dev_weights.saturating_add(non_weights);
                 let parts = device_parts(needed, Some(dev_weights), det.get("reserve_bytes").and_then(Value::as_u64));
                 bars.push(finish_estimated_bar(
@@ -1377,7 +1384,8 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
         let dev_plan = &raw["plans"]["device"];
         let req = kv
             .and_then(|k| dev_plan["placement"]["per_kv_format"][k]["host_bytes"].as_u64())
-            .or_else(|| dev_plan["required_host_bytes"].as_u64());
+            .or_else(|| dev_plan["required_host_bytes"].as_u64())
+            .or((mapped > 0).then_some(mapped));
         let avail = dev_plan["available_host_bytes"]
             .as_u64()
             .or_else(|| raw["machine"]["available_ram_bytes"].as_u64())
@@ -1390,9 +1398,27 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
         (req, avail)
     };
 
+    let metal = raw["plans"]["device"]["placement"]["backend"] == "metal";
+    if (shared || metal)
+        && let Some(device) = bars.pop()
+    {
+        let host = req_host.unwrap_or(0);
+        let budget = if shared { avail_host } else { device.budget_bytes };
+        if let Some(budget) = budget {
+            let mut parts = device.parts;
+            if host > 0 {
+                parts.push(EstimatedBarPart { code: "host_required".into(), bytes: host });
+            }
+            let total = parts.iter().fold(0u64, |sum, p| sum.saturating_add(p.bytes));
+            bars.push(finish_estimated_bar(MemorySpace::Unified, gpu_name, checked_at, budget, total, parts, Some(budget)));
+        }
+        return bars;
+    }
     if let (Some(req), Some(avail)) = (req_host, avail_host) {
-        let backend = raw["plans"]["device"]["placement"]["backend"].as_str();
-        let space = if backend == Some("metal") { MemorySpace::Unified } else { MemorySpace::HostRam };
+        let mac_cpu = cfg!(target_os = "macos")
+            && plan == Some("host")
+            && matches!(raw["model"]["architecture"].as_str(), Some("inkling2_loop" | "nemochonk"));
+        let space = if metal || mac_cpu { MemorySpace::Unified } else { MemorySpace::HostRam };
         let device = if space == MemorySpace::Unified { gpu_name } else { None };
         let parts = vec![EstimatedBarPart { code: "host_required".into(), bytes: req }];
         bars.push(finish_estimated_bar(space, device, checked_at, avail, req, parts, None));

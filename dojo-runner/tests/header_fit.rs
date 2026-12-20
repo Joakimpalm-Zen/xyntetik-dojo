@@ -1177,6 +1177,22 @@ fn only_a_hub_profile_with_its_fit_fetches_and_a_hub_that_moved_stops_it() {
 }
 
 #[test]
+fn an_inkling_header_only_previews_the_cpu_until_the_weights_are_present() {
+    let h = Home::new();
+    let hub = StandIn::new();
+    hub.put("Inkling.gguf", blob(40 * MIB, 4096));
+    let (s, _ends) = supervisor(&h, hub.hub(), &[]);
+    let v = s.fit_model(&ask(json!({"model":"o/m","preview":{"context":"auto","cuda_opt_in":true}})), &|| false).unwrap();
+    assert_eq!(v["answer"], "fits", "{v}");
+    assert_eq!(v["fit"]["model"]["architecture"], "inkling2_loop");
+    assert_eq!(v["fit"]["verdict"]["plan"], "host");
+    assert_eq!(v["header_cpu_only"], true);
+    assert_eq!(v["cuda_opt_in"], false);
+    assert_eq!(v["question"]["inkling2_cuda"], false);
+    assert_eq!(hub.ranges(), ["bytes=0-16777215"]);
+}
+
+#[test]
 fn catalogue_previews_plan_the_selected_context_on_the_pinned_headers() {
     let h = Home::new();
     let hub = StandIn::new();

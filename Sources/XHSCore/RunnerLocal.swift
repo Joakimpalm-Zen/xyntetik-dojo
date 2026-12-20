@@ -179,6 +179,7 @@ public struct RunnerLocal: Sendable {
         }
         var question: Question? = nil
         var cuda_opt_in: Bool? = nil
+        var header_cpu_only: Bool? = nil
         var extended_context: Bool? = nil
 
         var hostExperts: Bool {
@@ -203,6 +204,7 @@ public struct RunnerLocal: Sendable {
         }
 
         var placement: String {
+            if header_cpu_only == true { return "CPU estimate · check GPU after download" }
             if hostExperts { return "GPU + RAM" }
             if answer == "partial_gpu" { return "GPU + CPU · slower" }
             if fit?.verdict?.plan == "host" { return "CPU only" }
@@ -339,7 +341,12 @@ public struct RunnerLocal: Sendable {
                 let paths = [preview.question?.model_path, preview.fit?.path].compactMap { $0 }
                 let deviceMatches = preview.question?.inkling2_cuda.map { $0 == usesCUDA(asked.path) } ?? true
                 let windowMatches = (preview.question?.qwen4_extended_context ?? false) == (extended == asked)
-                if paths.allSatisfy({ $0 == asked.path }) && deviceMatches && windowMatches && preview.question?.matches(asked.context) != false {
+                let sameFile = paths.allSatisfy { path in
+                    path == asked.path || (path.hasPrefix("/") && asked.path.hasPrefix("/") &&
+                        URL(fileURLWithPath: path).resolvingSymlinksInPath().path ==
+                        URL(fileURLWithPath: asked.path).resolvingSymlinksInPath().path)
+                }
+                if sameFile && deviceMatches && windowMatches && preview.question?.matches(asked.context) != false {
                     remember(preview, for: asked.path)
                     if asked.context == .auto { verdicts[asked.path] = preview }
                     if current { check = .answer(asked, preview) }
@@ -1157,16 +1164,18 @@ public struct RunnerLocal: Sendable {
             : "A fixed size starts as asked, whatever the fit says."
         let cpu = p?.fit?.verdict?.plan == "host"
         var settings: [String] = []
-        if cpu { settings.append("CPU only") }
+        if p?.header_cpu_only == true { settings.append("CPU estimate · check GPU after download") }
+        else if cpu { settings.append("CPU only") }
         else if p?.hostExperts == true { settings.append("Some experts stay in RAM") }
         else if let layers = p?.gpu_layers, let total = p?.layers { settings.append("GPU layers \(layers)/\(total)") }
         if let kv = p?.kv_format { settings.append("KV " + RunnerControl.shown(kv)) }
         if !online, let profile = reusableProfile() { settings.append("Saved profile " + RunnerControl.shown(profile)) }
         if !settings.isEmpty { explanation += " " + settings.joined(separator: " · ") }
-        let ram = p.flatMap { needIn(p: $0, unified ? "unified" : "host_ram") }
+        let shared = unified || p?.estimated_bars.contains { $0.memory == "unified" } == true
+        let ram = p.flatMap { needIn(p: $0, shared ? "unified" : "host_ram") }
         let vram = p.flatMap { needIn(p: $0, "vram") }
-        var tiles = [Studio.Tile(title: unified ? "Unified" : "RAM", figure: ram.map(Self.gib) ?? "–")]
-        if !unified { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? (cpu ? "CPU only" : "–"))) }
+        var tiles = [Studio.Tile(title: shared ? "Unified" : "RAM", figure: ram.map(Self.gib) ?? "–")]
+        if !shared { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? (cpu ? "CPU only" : "–"))) }
         let fileBytes = online ? onlineItem?.bytes : m?.bytes
         tiles.append(.init(title: "Disk", figure: fileBytes.map { Self.gib(Double($0)) } ?? "–"))
         var tilesNote = "GiB · check fit for Runner's estimate"

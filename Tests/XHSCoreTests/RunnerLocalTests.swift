@@ -840,6 +840,30 @@ import Testing
         #expect(card.question(path: path, context: size)["qwen4_extended_context"] == nil)
     }
 
+    @Test func aResolvedFitPathAndSharedMemoryReferToTheSelectedFile() throws {
+        let root = fixtureDirectory.appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let model = root.appendingPathComponent("m.gguf")
+        try Data().write(to: model)
+        let link = root.appendingPathComponent("alias")
+        try fm.createSymbolicLink(at: link, withDestinationURL: root)
+        var card = try Self.listed()
+        let asked = RunnerLocal.Asked(path: link.appendingPathComponent("m.gguf").path, context: .auto)
+        card.model = asked.path
+        let payload: [String: Any] = [
+            "answer": "fits", "steps": [], "missing": [], "header_cpu_only": true,
+            "fit": ["path": model.resolvingSymlinksInPath().path],
+            "question": ["model_path": asked.path],
+            "estimated_bars": [["memory": "unified", "parts": [["code": "weights", "bytes": Self.gib]]]]
+        ]
+        card.receive(.success(try JSONSerialization.data(withJSONObject: payload)), for: asked)
+        #expect(card.answer?.placement.contains("CPU estimate") == true)
+        #expect(card.view().studio.setup.tiles.first?.title == "Unified")
+        #expect(card.view().studio.setup.tiles.first?.figure == "1.0")
+    }
+
     @Test func aProfileEditedDuringFitCannotSupplyAnotherFilesEstimate() throws {
         var card = try Self.listed()
         let asked = RunnerLocal.Asked(path: "/m/coder.gguf", context: .auto)
