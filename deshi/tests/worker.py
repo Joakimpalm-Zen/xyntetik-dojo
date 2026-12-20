@@ -363,6 +363,8 @@ class Worker(unittest.TestCase):
         self.assertFalse(self.requests)
 
     def test_dojo_transcript_groups_a_tool_and_renders_markdown(self):
+        import termios
+
         self.cmd.remove('--no-color')
         self.env.update(LINES='24', COLUMNS='80', DOJO_TOKEN='local-test',
                         DOJO_PORT=str(self.server.server_port), DOJO_PANE='worker')
@@ -370,6 +372,9 @@ class Worker(unittest.TestCase):
                   reply('## Heading\n> Quote\n#define\n>literal'))
         master, _, until = self.open_terminal(['--permission-mode', 'auto'])
         until(b'\x1b[?2004h')
+        flags = termios.tcgetattr(master)
+        self.assertFalse(flags[0] & termios.ICRNL)
+        self.assertFalse(flags[3] & termios.ICANON)
         os.write(master, b'check\r')
         screen = bytes(until(b'>literal'))
         for label in ('❯ check', '$ printf', '   output', '✓ exit 0'):
@@ -438,7 +443,8 @@ class Worker(unittest.TestCase):
         import termios
 
         self.cmd.remove('--no-color')
-        self.env.update(LINES='24', COLUMNS='80')
+        # Force more startup output than a small PTY output queue holds.
+        self.env.update(LINES='24', COLUMNS='4096')
         self.env.update(DOJO_TOKEN='local-test', DOJO_PORT=str(self.server.server_port), DOJO_PANE='worker')
         ready = threading.Event()
         release = threading.Event()
@@ -451,6 +457,8 @@ class Worker(unittest.TestCase):
         self.server.respond = respond
         master, proc, until = self.open_terminal(['start'])
         self.addCleanup(release.set)
+        # Drain the banner and wait for the live reader before typing.
+        until(b'\x1b[?2004h').clear()
         self.assertTrue(ready.wait(5))
         os.write(master, b'draft')
 

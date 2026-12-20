@@ -1134,16 +1134,10 @@ impl PinnedComposer {
             }
         }
 
-        self.sync_resize(true);
-        // Save the chat cursor position, paint the full dock, then move cursor into the input row.
-        self.dock.draw(&self.buffer, false);
-        print!("\x1b7\x1b[?2004h");
-        self.paint_input(continuation);
-
+        // A terminal can send Enter as soon as the dock appears. Disable
+        // CR-to-LF translation first, or the first Enter inserts a newline.
         let mut orig: libc::termios = unsafe { std::mem::zeroed() };
         if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut orig) } != 0 {
-            print!("\x1b8");
-            let _ = io::stdout().flush();
             return ComposerEvent::Eof;
         }
         let mut raw = orig;
@@ -1151,10 +1145,16 @@ impl PinnedComposer {
         raw.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ECHOE | libc::ECHOK | libc::ECHONL | libc::ISIG | libc::IEXTEN);
         raw.c_cc[libc::VMIN] = 1;
         raw.c_cc[libc::VTIME] = 0;
-        unsafe {
-            let _ = libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw);
+        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) } != 0 {
+            return ComposerEvent::Eof;
         }
         let _guard = RawModeGuard(orig);
+
+        self.sync_resize(true);
+        // Save the chat cursor position, paint the full dock, then move cursor into the input row.
+        self.dock.draw(&self.buffer, false);
+        print!("\x1b7\x1b[?2004h");
+        self.paint_input(continuation);
 
         let mut utf8_buf: Vec<u8> = Vec::with_capacity(4);
 
