@@ -171,11 +171,23 @@ static void studio_reply(GtkWidget *block, const char *text) {
 }
 
 // Follow new entries only while at the bottom. A reader can scroll back.
+static gboolean studio_bottom(GtkWidget *feed, GdkFrameClock *clock, gpointer data) {
+    DojoPane *p = data;
+    p->follow_tick = 0;
+    GtkAdjustment *scroll = p->feed_scroll;
+    gtk_adjustment_set_value(scroll, gtk_adjustment_get_upper(scroll) - gtk_adjustment_get_page_size(scroll));
+    return G_SOURCE_REMOVE;
+}
+
 static void studio_scrolled(GtkAdjustment *scroll, DojoPane *p) {
     double end = gtk_adjustment_get_upper(scroll) - gtk_adjustment_get_page_size(scroll);
-    if (p->following) gtk_adjustment_set_value(scroll, end);
+    if (!p->following || end <= 0) return;
+    // The viewport can restore its previous offset at the end of allocation.
+    // Move after allocation, once even when several entries arrive together.
+    if (!p->follow_tick) p->follow_tick = gtk_widget_add_tick_callback(p->feed, studio_bottom, p, NULL);
 }
 static void studio_offset(GtkAdjustment *scroll, DojoPane *p) {
+    if (p->follow_tick) return;
     p->following = gtk_adjustment_get_upper(scroll) - gtk_adjustment_get_page_size(scroll)
         - gtk_adjustment_get_value(scroll) <= 6;
 }
@@ -243,6 +255,7 @@ static void studio_build(DojoPane *p) {
     gtk_box_append(GTK_BOX(content), p->feed);
     p->following = TRUE;
     GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll));
+    p->feed_scroll = adj;
     g_signal_connect(adj, "changed", G_CALLBACK(studio_scrolled), p);
     g_signal_connect(adj, "value-changed", G_CALLBACK(studio_offset), p);
 
@@ -262,7 +275,7 @@ static void studio_build(DojoPane *p) {
     gtk_widget_set_hexpand(field, TRUE);
     gtk_box_append(GTK_BOX(row), field);
     GtkWidget *clip = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(clip), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(clip), GTK_POLICY_NEVER, GTK_POLICY_EXTERNAL);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(clip), TRUE);
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(clip), 96);
     gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(clip), 26);
@@ -301,6 +314,8 @@ static void studio_build(DojoPane *p) {
     gtk_box_append(GTK_BOX(row), p->stop);
     p->submit = studio_button("go-up-symbolic", "Send message (Enter)", G_CALLBACK(studio_send), p);
     gtk_widget_add_css_class(p->submit, "dojo-submit");
+    gtk_widget_set_valign(p->submit, GTK_ALIGN_END);
+    gtk_widget_set_valign(p->stop, GTK_ALIGN_END);
     gtk_widget_set_sensitive(p->submit, FALSE);
     gtk_box_append(GTK_BOX(row), p->submit);
     g_signal_connect(gtk_text_view_get_buffer(GTK_TEXT_VIEW(p->editor)), "changed", G_CALLBACK(studio_changed), p);

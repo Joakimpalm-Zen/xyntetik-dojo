@@ -79,6 +79,7 @@ static void check_studio(DojoApp *app) {
     GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(p->editor));
     g_assert_false(gtk_widget_get_sensitive(p->submit));
     gtk_text_buffer_set_text(buffer, "one\ntwo", -1);
+    g_assert_true(studio_draft(p));
     g_assert_false(studio_key(NULL, GDK_KEY_Return, 0, GDK_SHIFT_MASK, p));
     studio_preedit(NULL, "a", p);
     g_assert_false(studio_key(NULL, GDK_KEY_Return, 0, 0, p));
@@ -92,6 +93,7 @@ static void check_studio(DojoApp *app) {
     g_assert_cmpstr(seen->str, ==, "one\ntwo");
     dojo_studio_status(p, "", 0, 1, 0);
     g_assert_cmpuint(gtk_text_buffer_get_char_count(buffer), ==, 0);
+    g_assert_false(studio_draft(p));
     GFile *file = g_file_new_for_path("/tmp/one two");
     GValue files = G_VALUE_INIT;
     g_value_init(&files, GDK_TYPE_FILE_LIST);

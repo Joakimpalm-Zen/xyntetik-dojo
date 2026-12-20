@@ -147,6 +147,8 @@ struct DojoPane {
     GtkWidget *reopen;
     GtkWidget *studio, *mode, *editor, *feed, *submit, *stop, *studio_spinner, *hint, *welcome, *placeholder;
     gboolean locked, manual_mode, preedit, following;
+    GtkAdjustment *feed_scroll;
+    guint follow_tick;
     guint entries;
     const char *initials;
     GtkWidget *activity, *summary, *changes, *diffs, *review_title, *request;
@@ -1825,9 +1827,33 @@ static void on_focus_enter(GtkEventControllerFocus *controller, gpointer data) {
     if (pane->cb.focused) pane->cb.focused(pane->cb.ctx);
 }
 
+static gboolean studio_draft(DojoPane *p) {
+    return p->editor && gtk_text_buffer_get_char_count(gtk_text_view_get_buffer(GTK_TEXT_VIEW(p->editor))) > 0;
+}
+
+static void studio_discard(GObject *source, GAsyncResult *result, gpointer data) {
+    DojoPane *p = data;
+    int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result, NULL);
+    if (choice == 1 && p->live && p->cb.close) p->cb.close(p->cb.ctx);
+    g_object_unref(p->box);
+}
+
 static void on_close_clicked(GtkButton *button, gpointer data) {
     DojoPane *pane = data;
-    if (pane->live && pane->cb.close) pane->cb.close(pane->cb.ctx);
+    if (!pane->live || !pane->cb.close) return;
+    if (!studio_draft(pane)) {
+        pane->cb.close(pane->cb.ctx);
+        return;
+    }
+    GtkAlertDialog *dialog = gtk_alert_dialog_new("Close this pane and discard its draft?");
+    const char *buttons[] = { "Keep pane", "Discard and close", NULL };
+    gtk_alert_dialog_set_buttons(dialog, buttons);
+    gtk_alert_dialog_set_default_button(dialog, 0);
+    gtk_alert_dialog_set_cancel_button(dialog, 0);
+    gtk_alert_dialog_set_modal(dialog, TRUE);
+    g_object_ref(pane->box);
+    gtk_alert_dialog_choose(dialog, GTK_WINDOW(pane->app->window), NULL, studio_discard, pane);
+    g_object_unref(dialog);
 }
 
 // Codex and pi read an image from the same machine's clipboard on Ctrl-V.
@@ -3149,18 +3175,27 @@ static gboolean on_close_request(GtkWindow *window, gpointer data) {
     // sessions are not asked about, since nothing is ending.
     if (app->cb.may_close && app->cb.may_close(app->cb.ctx) == 0) return TRUE;
     int live = app->cb.live ? app->cb.live(app->cb.ctx) : 0;
-    if (live <= 0) {
+    gboolean drafts = FALSE;
+    for (guint i = 0; i < app->panes->len; i++) {
+        if (studio_draft(g_ptr_array_index(app->panes, i))) drafts = TRUE;
+    }
+    if (live <= 0 && !drafts) {
         quit_now(app);
         return FALSE;
     }
     GtkAlertDialog *dialog = gtk_alert_dialog_new("Quit Xyntetik Dojo?");
     char *detail = live == 1 ? g_strdup("One session is still running; quitting ends it.")
                              : g_strdup_printf("%d sessions are still running; quitting ends them all.", live);
+    if (drafts) {
+        char *combined = g_strconcat(live > 0 ? detail : "", live > 0 ? " " : "", "Quitting discards unsent Studio drafts.", NULL);
+        g_free(detail);
+        detail = combined;
+    }
     gtk_alert_dialog_set_detail(dialog, detail);
     g_free(detail);
     const char *buttons[] = { "Quit", "Cancel", NULL };
     gtk_alert_dialog_set_buttons(dialog, buttons);
-    gtk_alert_dialog_set_default_button(dialog, 0);
+    gtk_alert_dialog_set_default_button(dialog, drafts ? 1 : 0);
     gtk_alert_dialog_set_cancel_button(dialog, 1);
     gtk_alert_dialog_set_modal(dialog, TRUE);
     gtk_alert_dialog_choose(dialog, window, NULL, on_quit_answer, app);
