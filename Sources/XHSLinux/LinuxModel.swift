@@ -1134,9 +1134,10 @@ final class LinuxModel {
     }
 
     private func start(_ pane: LinuxPane, _ plan: LaunchPlan) {
-        let env = bus.launchEnvironment(plan, from: ProcessInfo.processInfo.environment) { [weak pane] in
+        var env = bus.launchEnvironment(plan, from: ProcessInfo.processInfo.environment) { [weak pane] in
             pane?.processID ?? 0
         }
+        env["DOJO_STUDIO"] = pane.kind.usesRunner && bus.info(pane.paneName)?.host == "" ? "1" : nil
         pane.startProcess(executable: plan.executable, args: plan.args,
                           environment: env.map { "\($0.key)=\($0.value)" }.sorted(),
                           currentDirectory: plan.directory ?? NSHomeDirectory())

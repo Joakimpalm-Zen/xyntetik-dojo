@@ -175,6 +175,17 @@ class Worker(unittest.TestCase):
         self.assertNotIn('secret text', json.dumps(hooks))
         self.assertNotIn('free text', json.dumps(hooks))
 
+    def test_studio_only_adds_the_final_answer_when_requested(self):
+        port, hooks = self.bus('pane-token')
+        self.env.update(DOJO_TOKEN='pane-token', DOJO_PORT=str(port), DOJO_PANE='worker')
+        for studio in ('0', '1'):
+            hooks.clear()
+            self.env['DOJO_STUDIO'] = studio
+            self.play(reply('Ready'))
+            self.assertEqual(self.prompt().returncode, 0)
+            answers = [h['last_assistant_message'] for h in hooks if 'last_assistant_message' in h]
+            self.assertEqual(answers, ['Ready'] if studio == '1' else [])
+
     def desktop(self, answer, name='desk'):
         """Dojo's decision listener, played by this test process: Deshi's parent, as Dojo is. `answer(offer)` gives
         the decision to send back, None to close without one, or 'hold' to keep the connection until Deshi ends it.

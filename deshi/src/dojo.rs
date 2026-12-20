@@ -417,6 +417,15 @@ impl DojoBus {
         self.report("PostToolUse", self.with_run(Value::Object(extra)));
     }
 
+    /// Only the desktop asks for a copy of the final visible reply.
+    pub fn agent_answered(&self, session_id: &str, answer: &str) {
+        let mut fields = json!({ "session_id": session_id });
+        if std::env::var("DOJO_STUDIO").as_deref() == Ok("1") && answer.len() <= 32768 && !answer.is_empty() {
+            fields["last_assistant_message"] = json!(answer);
+        }
+        self.report("Stop", self.stop_fields(fields, StopKind::TurnEnded));
+    }
+
     pub fn agent_stopped(&self, session_id: &str, kind: StopKind) {
         self.report("Stop", self.stop_fields(json!({ "session_id": session_id }), kind));
     }
