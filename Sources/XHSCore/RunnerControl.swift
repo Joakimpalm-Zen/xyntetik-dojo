@@ -409,13 +409,16 @@ public final class RunnerTab {
     private func localChanged() { (onLocalChange ?? onChange)?() }
     private var localReadings: Task<Void, Never>?
     private var localTask: Task<Void, Never>?
+    private let cudaFile: URL?
     private var catalogTask: Task<Void, Never>?
     private var checkTask: Task<Void, Never>?
 
     /// The tab for the control program beside `program`. Nil where nothing has its name: then a window has no
     /// such tab. `timeout` is for a test.
-    public init?(beside program: URL?, timeout: TimeInterval = RunnerControl.timeout, roles: RunnerRoles? = nil) {
+    public init?(beside program: URL?, timeout: TimeInterval = RunnerControl.timeout, roles: RunnerRoles? = nil, preferences: StatePaths? = nil) {
         guard let program, RunnerControl.helper(beside: program) != nil else { return nil }
+        cudaFile = preferences?.root.appendingPathComponent("runner-cuda")
+        if let cudaFile { local.cudaEnabled = (try? String(contentsOf: cudaFile, encoding: .utf8)) == "on" }
         self.roles = roles
         self.program = program
         self.timeout = timeout
@@ -615,8 +618,20 @@ public final class RunnerTab {
         case "download": downloadSelected()
         case "cudaOn", "cudaOff":
             guard local.cudaChoice != nil else { return }
-            local.setCUDA(id == "cudaOn")
-            checkChoice()
+            let enabled = id == "cudaOn"
+            do {
+                if let cudaFile {
+                    try FileManager.default.createDirectory(at: cudaFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try (enabled ? "on" : "off").write(to: cudaFile, atomically: true, encoding: .utf8)
+                }
+            } catch {
+                local.receipt = ["Could not save the CUDA preference."]
+                localChanged()
+                return
+            }
+            local.setCUDA(enabled)
+            if let path = local.model, local.isInkling(path) { checkChoice() }
+            else { localChanged() }
         case "list": listModels()
         case "check": checkChoice()
         case "checkAll": checkAll()
@@ -769,7 +784,6 @@ public final class RunnerTab {
                 self.local.choices = choices
                 self.local.primary = answer.primary
                 self.local.metadata.removeAll()
-                self.local.deviceChoices = self.local.deviceChoices.filter { path, _ in choices.models.contains { $0.path == path } }
                 if !choices.models.contains(where: { $0.path == self.local.model }) {
                     // Primary's model is shown first; then the first complete one. No fit is asked for it.
                     let primary = answer.primary.profile.flatMap { id in choices.profiles.first { $0.profile_id == id } }
@@ -785,18 +799,30 @@ public final class RunnerTab {
         }
     }
 
+    /// A renamed file can first reveal its architecture in the fit reply.
+    /// Discard the first estimate if discovering it changes the device plan.
+    private func preview(_ asked: RunnerLocal.Asked, using roles: RunnerRoles) async -> Checked<Data> {
+        let path = asked.path
+        let cuda = local.usesCUDA(path)
+        let reply = await roles.previewLocal(local.question(path: path, context: asked.context))
+        guard !Task.isCancelled, case .success(let data) = reply,
+              let fit = RunnerLocal.decodePreview(data), let model = fit.fit?.model,
+              [fit.question?.model_path, fit.fit?.path].compactMap({ $0 }).allSatisfy({ $0 == path }) else { return reply }
+        local.metadata[path] = model
+        if cuda == local.usesCUDA(path) { return reply }
+        return await roles.previewLocal(local.question(path: path, context: asked.context))
+    }
+
     private func checkChoice() {
         guard let roles, let path = local.model, local.selectedModel?.complete == true else { localChanged(); return }
         stopChecks()
         checkTask?.cancel()
         let asked = RunnerLocal.Asked(path: path, context: local.context)
-        let question = local.question(path: path, context: local.context)
         if asked.context == .auto { local.verdicts[path] = nil }
         local.check = .checking(asked)
         localChanged()
         checkTask = Task { [weak self] in
-            let answer = await roles.previewLocal(question)
-            guard let self, !Task.isCancelled else { return }
+            guard let answer = await self?.preview(asked, using: roles), let self, !Task.isCancelled else { return }
             self.local.receive(answer, for: asked)
             self.localChanged()
         }
@@ -811,10 +837,9 @@ public final class RunnerTab {
         localChanged()
         localTask = Task { [weak self] in
             for (n, model) in models.enumerated() {
-                guard let question = self?.local.question(path: model.path, context: .auto) else { return }
-                let answer = await roles.previewLocal(question)
-                guard let self, !Task.isCancelled else { return }
-                self.local.receive(answer, for: .init(path: model.path, context: .auto))
+                let asked = RunnerLocal.Asked(path: model.path, context: .auto)
+                guard let answer = await self?.preview(asked, using: roles), let self, !Task.isCancelled else { return }
+                self.local.receive(answer, for: asked)
                 self.local.checkingAll = (n + 1, models.count)
                 self.localChanged()
             }

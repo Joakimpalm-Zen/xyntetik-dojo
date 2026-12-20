@@ -175,35 +175,35 @@ public struct RunnerLocal: Sendable {
 
     struct MachineProblem: Error { let why: String }
 
-    /// The question `fit.preview` is asked for the choice: the model's own saved profile when one has the context
-    /// chosen (its settings are what a start uses), else the file as Set as default model would save it.
-    /// The saved profile a choice is: one of the model's own, readable, with the context chosen; Primary's when it
-    /// is one of those, since its settings (cache format, limits) are what a start of Primary uses.
-    var deviceChoices: [String: Bool] = [:]
     var metadata: [String: Preview.Fit.Model] = [:]
+    // CUDA consent belongs to the desktop. Only Inkling needs Runner's special flag.
+    var cudaEnabled = false
 
-    func usesCUDA(_ path: String) -> Bool {
-        if let choice = deviceChoices[path] { return choice }
-        return choices?.profiles.contains { $0.path == path && $0.profile_id == primary?.profile && $0.inkling2_cuda == true } == true
+    func isInkling(_ path: String) -> Bool {
+        if let arch = metadata[path]?.architecture { return arch == "inkling2_loop" }
+        let name = URL(fileURLWithPath: path).lastPathComponent.lowercased()
+        return name.hasPrefix("inkling-2") || name.hasPrefix("inkling2")
+            || choices?.profiles.contains { $0.path == path && $0.inkling2_cuda == true } == true
     }
+
+    func usesCUDA(_ path: String) -> Bool { cudaChoice == true && isInkling(path) }
 
     var cudaChoice: Bool? {
         #if os(Linux)
-        guard let model else { return nil }
-        let name = URL(fileURLWithPath: model).lastPathComponent.lowercased()
-        let known = metadata[model]?.architecture
-        let inkling = known.map { $0 == "inkling2_loop" } ?? (name.hasPrefix("inkling-2") || name.hasPrefix("inkling2"))
-        if inkling || usesCUDA(model) { return usesCUDA(model) }
+        cudaEnabled
+        #else
+        nil
         #endif
-        return nil
     }
 
     mutating func setCUDA(_ enabled: Bool) {
-        guard let model, let was = cudaChoice, was != enabled else { return }
-        deviceChoices[model] = enabled
-        verdicts[model] = nil
-        check = .none
-        receipt = []
+        guard cudaEnabled != enabled else { return }
+        cudaEnabled = enabled
+        verdicts = verdicts.filter { !isInkling($0.key) }
+        if let model, isInkling(model) {
+            check = .none
+            receipt = []
+        }
     }
 
     /// Both individual and batch checks must describe the file that the owner
@@ -328,13 +328,12 @@ public struct RunnerLocal: Sendable {
     static let sharedMemory = false
     #endif
 
-    /// The preset sizes the controller's automatic context asks about, largest first: none above the model's trained
-    /// context, and the trained context itself between them when it is below the largest.
+    /// Auto checks the presets. The manual list also offers the exact trained limit.
     static let presets = [262_144, 131_072, 65_536, 32_768, 16_384, 8_192, 4_096]
 
     static func sizes(trained: Int?) -> [Int] {
         var sizes = presets.filter { s in trained.map { s <= $0 } ?? true }
-        if let t = trained, t > 0, t < presets[0], !presets.contains(t) { sizes.append(t) }
+        if let t = trained, t > 0, t <= Int(Int32.max), !presets.contains(t) { sizes.append(t) }
         return sizes.sorted(by: >)
     }
 
@@ -954,7 +953,7 @@ public struct RunnerLocal: Sendable {
         }
         let auto = context == .auto
         var explanation = auto
-            ? "Auto: the largest preset size that fits the memory free now, chosen again at each start."
+            ? "Auto checks presets up to 262144 tokens and chooses the largest fit at each start."
             : "A fixed size starts as asked, whatever the fit says."
         let cpu = p?.fit?.verdict?.plan == "host"
         var settings: [String] = []
@@ -974,7 +973,7 @@ public struct RunnerLocal: Sendable {
         // The first line of an answer is the status's, said again: the rest is warnings, shown, or details, folded.
         let lines = Array(previewLines().dropFirst(p == nil ? 0 : 1))
         var warnings = lines.filter { $0.tone == .warn }
-        if cudaChoice == true && vram != nil && ram == nil {
+        if let model, usesCUDA(model), vram != nil, ram == nil {
             warnings.append(.init("Runner reports VRAM only for this CUDA plan. Host RAM use is unknown.", tone: .muted))
         }
         if choices?.models.isEmpty == false, let note = modelsNote(), note.tone == .warn { warnings.append(note) }
@@ -1031,7 +1030,7 @@ public struct RunnerLocal: Sendable {
             if let kind = family(m) { detail.append(kind) }
             if let repo = m.repo { detail.append(RunnerControl.shown(repo)) }
             let verdict = atAuto(m.path)
-            if let trained = verdict?.trained_context { detail.append(String(trained / 1024) + "k max") }
+            if let trained = verdict?.trained_context { detail.append("trained for " + String(trained) + " tokens") }
             detail.append(modelWords(m))
             let mood: Studio.Mood
             switch rank(m) {

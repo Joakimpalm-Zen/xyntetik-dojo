@@ -437,7 +437,7 @@ import Testing
                                                         steps: [], trained: 131_072)
         let models = card.view().studio.models
         #expect(models.map(\.title) == ["big", "coder", "gone"])
-        #expect(models[0].detail == "org/big · 128k max · fits, Auto 32768" && models[0].mood == .good && models[0].size == "60.0 GiB")
+        #expect(models[0].detail == "org/big · trained for 131072 tokens · fits, Auto 32768" && models[0].mood == .good && models[0].size == "60.0 GiB")
         #expect(models[1].selected && models[1].mood == .muted && models[1].detail == "org/coder · fit not checked")
         #expect(models[2].mood == .warn && models[2].size == "size not known")
         #expect(card.view().studio.modelsCount == "3 models on this computer")
@@ -560,8 +560,12 @@ import Testing
         #expect(card.answer?.context == 65536)
     }
 
+    @Test func theTrainingLimitCanBeCheckedWithoutClaimingItFits() {
+        #expect(RunnerLocal.sizes(trained: 1_048_576).prefix(2) == [1_048_576, 262_144])
+    }
+
     #if os(Linux)
-    @Test func inklingCUDAIsExplicitAndSpecificToOneFile() throws {
+    @Test func inklingCUDAIsGlobalButAppliesOnlyToInkling() throws {
         var card = RunnerLocal(unified: false)
         let path = "/m/coder.gguf"
         card.model = path
@@ -574,10 +578,15 @@ import Testing
         #expect(card.reusableProfile() == nil)
         #expect(card.question(path: path, context: .auto)["inkling2_cuda"] as? Bool == true)
         card.model = "/m/big.gguf"
-        #expect(card.cudaChoice == nil)
+        #expect(card.cudaChoice == true)
         #expect(card.question(path: "/m/big.gguf", context: .auto)["inkling2_cuda"] == nil)
-        card.model = path
+        let second = "/m/Inkling-2-new.gguf"
+        #expect(card.usesCUDA(second))
+        card.verdicts[second] = try Self.preview(answer: "fits", context: 65536, chosen: nil, steps: [])
         card.setCUDA(false)
+        #expect(card.verdicts[second] == nil)
+        #expect(!card.usesCUDA(second))
+        card.model = path
         #expect(card.reusableProfile() == "coder")
     }
     #endif

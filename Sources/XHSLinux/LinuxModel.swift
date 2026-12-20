@@ -310,7 +310,7 @@ final class LinuxModel {
     /// has no such tab, and nothing here runs. Nothing is asked now either: the look waits for the tab to be
     /// opened or its Refresh to be pressed (`RunnerTab`), and this only draws the rows it has.
     private func addRunnerTab(_ app: OpaquePointer) {
-        guard let tab = RunnerTab(beside: RunnerControl.ownProgram(), roles: smoke && !driven ? nil : runnerRoles) else { return }
+        guard let tab = RunnerTab(beside: RunnerControl.ownProgram(), roles: smoke && !driven ? nil : runnerRoles, preferences: state) else { return }
         runnerTab = tab
         // GTK can map the window before the activation callback creates the tab.
         syncRunnerStatusVisibility()
@@ -468,9 +468,6 @@ final class LinuxModel {
             choice("context", view.contexts, view.context)
             dojo_app_runner_card_pop(app)
             dojo_app_runner_card_pop(app)
-            if let cuda = setup.cuda {
-                dojo_app_runner_card_action(app, cuda ? "cudaOff" : "cudaOn", "Use CUDA for Inkling (opt in)", 1)
-            }
             dojo_app_runner_card_line(app, setup.explanation, 1)
             dojo_app_runner_card_heading(app, "Estimated load", setup.tilesNote, 3, 1)
             for tile in setup.tiles { dojo_app_runner_card_tile(app, tile.title, tile.figure) }
@@ -494,6 +491,10 @@ final class LinuxModel {
         let browser = studio.browser
         func button(_ action: RunnerLocalView.Action) {
             dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0)
+        }
+        if let cuda = setup.cuda {
+            dojo_app_runner_card_action(app, cuda ? "cudaOff" : "cudaOn", "Use CUDA for all Inkling models (opt in)", 1)
+            dojo_app_runner_card_line(app, "Applies to fit checks and new profiles. Existing profiles keep their settings.", 1)
         }
         if let analyze = browser.analyze { button(analyze) }
         dojo_app_runner_card_push(app, 4)
