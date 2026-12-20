@@ -820,6 +820,9 @@ class Supervisor:
                     continue
                 if op == "fit.preview":
                     result = self.previews.get(json.dumps(params, sort_keys=True))
+                elif op == "fit.check" and params.get("model") == "org/large:large":
+                    result = dict(answer="does_not_fit", disk_short=False,
+                                  question=dict(model="org/large:large", revision="b" * 40, files=["large.gguf"]))
                 elif op == "profile.save":
                     result = dict(profile_id=params["profile"]["profile_id"], revision=1)
                 else:
@@ -887,6 +890,8 @@ def card(dojo, env, display, folder, hands, port):
                                         total_disk_bytes=1000 * GIB, models=models, errors=[],
                                         catalog=[dict(spec="org/tiny:tiny", files=["tiny.gguf"], bytes=2 * GIB,
                                                       architecture="qwen3", sparse=False),
+                                                 dict(spec="org/large:large", files=["large.gguf"], bytes=12 * GIB,
+                                                      architecture="qwen3moe", sparse=True),
                                                  dict(spec="org/mixed:mixed", files=["mixed.gguf"], bytes=8 * GIB,
                                                       architecture="qwen3moe", sparse=True)],
                                         profiles=[dict(profile_id="coder", path="/m/coder.gguf", context="auto", kv="auto", error=None)])
@@ -1171,15 +1176,18 @@ def card(dojo, env, display, folder, hands, port):
         sup.answers["fit.check"] = dict(answer="fits", disk_short=False,
                                          question=dict(model="org/mixed:mixed", revision="a" * 40, files=["mixed.gguf"]))
         hands.click(place(ours, "runnerCard:MoE", "no model type filter"))
-        wait_for(ours, lambda s: s["runnerCard"]["catalog"] == ["mixed"], "MoE filter did not filter the catalogue")
+        wait_for(ours, lambda s: s["runnerCard"]["catalog"] == ["large", "mixed"], "MoE filter did not filter the catalogue")
         hands.click(place(ours, "runnerCard:verifyCatalog", "no header check"))
-        wait_for(ours, lambda s: sup.asked("fit.check"), "no header check request")
-        if sup.asked("fit.check") != [dict(model="org/mixed:mixed", context=4096)] or sup.asked("model.pull"):
+        # The check button exists before the batch as well. Wait for the window
+        # to remove the rejected candidate before using the new row positions.
+        wait_for(ours, lambda s: s["runnerCard"]["catalog"] == ["mixed"] and "runnerCard:verifyCatalog" in s["where"],
+                 "the batch did not finish and remove the model that does not fit")
+        probes = [dict(model=name, context=4096) for name in ("org/large:large", "org/mixed:mixed")]
+        if sup.asked("fit.check") != probes or sup.asked("model.pull"):
             failed("the header probe downloaded a model or verified a different selection")
-        wait_for(ours, lambda s: "runnerCard:verifyCatalog" in s["where"], "header probe did not finish")
         # Only the checked local MoE and this catalogue entry are visible.
         hands.click(place(ours, "runnerCard:row1", "no catalogue row"))
-        wait_for(ours, lambda s: len(sup.asked("fit.check")) == 2 and "runnerCard:download" in s["where"],
+        wait_for(ours, lambda s: sup.asked("fit.check") == probes + [probes[-1]] and "runnerCard:download" in s["where"],
                  "the selected model did not get a verified download action")
         if sup.asked("model.pull"):
             failed("selecting a catalogue row downloaded it")
