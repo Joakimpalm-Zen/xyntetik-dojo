@@ -406,3 +406,19 @@ fn a_different_file_in_the_fit_reply_is_never_used() {
     let err = h.supervisor().fit_preview_until(&ask(json!({"path":model})), &|| false).unwrap_err();
     assert!(err.message.contains("different model"), "{err:?}");
 }
+
+#[test]
+fn the_catalog_names_exact_gguf_sets_accepted_by_the_header_check() {
+    use dojo_runner::hub::{parse_spec, select};
+    let entries: Vec<Value> = serde_json::from_str(include_str!("../models.json")).unwrap();
+    let mut keys = std::collections::BTreeSet::new();
+    assert!(!entries.is_empty());
+    for model in entries {
+        let name = model["spec"].as_str().unwrap();
+        assert!(keys.insert(name.to_owned()));
+        let parsed = parse_spec(name).unwrap();
+        let files = serde_json::from_value::<Vec<String>>(model["files"].clone()).unwrap();
+        assert_eq!(select(&files, parsed.tag.as_deref()).unwrap(), files, "{name}");
+        assert!(model["bytes"].as_u64().unwrap() > 0 && model["sparse"].is_boolean());
+    }
+}

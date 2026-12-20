@@ -1413,6 +1413,7 @@ pub fn choices(paths: &Paths, env: &Env, limits: &Limits) -> Value {
         "cache_root": cached.as_ref().map_or(Value::Null, |c| c["cache_root"].clone()),
         "free_disk_bytes": cached.as_ref().map_or(Value::Null, |c| c["free_disk_bytes"].clone()),
         "total_disk_bytes": cached.as_ref().and_then(|c| disk_bytes(c["cache_root"].as_str())).map(|(_, total)| total),
+        "catalog": serde_json::from_str::<Value>(include_str!("../models.json")).expect("built-in Runner catalogue"),
         "models": models,
         "profiles": profiles,
         "errors": errors,
