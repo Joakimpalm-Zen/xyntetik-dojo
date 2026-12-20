@@ -788,6 +788,8 @@ class Supervisor:
         self.desktops = []
         self.hold_choices = threading.Event()
         self.hold_choices.set()
+        self.hold_preview = threading.Event()
+        self.hold_preview.set()
         self.answers = {"desktop.hello": {}, "pane.use": {}, "pane.release": {}, "role.set": {}}
         self.previews = {}
         self.initial = {}
@@ -836,6 +838,7 @@ class Supervisor:
                 if op == "model.choices":
                     self.hold_choices.wait(timeout=5)
                 if op == "fit.preview":
+                    self.hold_preview.wait(timeout=10)
                     result = self.previews.get(json.dumps(params, sort_keys=True))
                 elif op == "fit.check" and params.get("model") == "org/large:large":
                     result = dict(answer="does_not_fit", disk_short=False,
@@ -1212,10 +1215,18 @@ def card(dojo, env, display, folder, hands, port):
         time.sleep(.5)
         offset = state(ours)["runnerCard"]["catalogOffset"]
         picture("catalog-scroll")
-        before_check = len(sup.asked("fit.preview"))
+        # Receipt by the controller can precede both redraws. Hold the reply until
+        # the pending preview is on screen, then use the finished controls.
+        def at_offset(s, prefix):
+            card = s["runnerCard"]
+            return (card["preview"] and card["preview"][0].startswith(prefix) and
+                    "runnerCard:catalog" in s["where"] and abs(card["catalogOffset"] - offset) < 3)
+
+        sup.hold_preview.clear()
         hands.click(place(ours, "runnerCard:check", "no selected model check"))
-        wait_for(ours, lambda s: len(sup.asked("fit.preview")) > before_check and abs(s["runnerCard"]["catalogOffset"] - offset) < 3 and
-                 "runnerCard:check" in s["where"], "rechecking lost the catalogue position", seconds=4)
+        wait_for(ours, lambda s: at_offset(s, "Asking Runner's fit"), "starting a recheck lost the catalogue position")
+        sup.hold_preview.set()
+        wait_for(ours, lambda s: at_offset(s, "Runner's fit ·"), "finishing a recheck lost the catalogue position")
         # No catalogue contact until the owner asks. Confirm exact files before download.
         if sup.asked("fit.check") or sup.asked("model.pull"):
             failed("opening the catalogue contacted the Hub")
