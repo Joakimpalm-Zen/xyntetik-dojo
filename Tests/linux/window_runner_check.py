@@ -1283,6 +1283,12 @@ def card(dojo, env, display, folder, hands, port):
         sup.answers["model.pull"] = dict(operation_id="failed-attempt")
         hands.click(place(ours, "runnerCard:download", "no verified download button"))
         wait_for(ours, lambda s: sup.asked("model.pull") and s["runnerCard"]["transfers"], "no pending request")
+        sup.answers["operation.cancel"] = dict(operation_id="failed-attempt")
+        sup.push("operation", dict(operation_id="failed-attempt", kind="pull", target="org/mixed:mixed", phase="fetching"))
+        hands.click(place(ours, "runnerCard:cancelDownload", "no cancel on a running transfer"))
+        wait_for(ours, lambda s: sup.asked("operation.cancel") == [dict(operation_id="failed-attempt")],
+                 "cancel did not target the displayed transfer")
+        # A failure can win the race with cancellation.
         sup.push("operation", dict(operation_id="failed-attempt", kind="pull", target="org/mixed:mixed",
                                    phase="failed", error=dict(message="The disk is full")))
         wait_for(ours, lambda s: not s["runnerCard"]["transfers"] and "runnerCard:retry" in s["where"]
@@ -1321,6 +1327,20 @@ def card(dojo, env, display, folder, hands, port):
                  and any("mixed" in row[0] for row in s["runnerCard"]["studio"]["models"]),
                  "the verified file did not get a local recheck")
         print("%s: catalog filter, explicit check, pinned download, live progress and local inventory" % NAME)
+
+        # Pause the previous server, then load the checked download without
+        # changing the default or reconnecting existing panes.
+        sup.push("telemetry", primary_server(True))
+        wait_for(ours, lambda s: s["runnerCard"]["studio"]["primary"] == dict(id="run", enabled=True),
+                 "no direct start for a verified local file")
+        before_default = list(sup.asked("role.set"))
+        sup.answers["instance.start"] = dict(operation_id="temporary")
+        hands.click(place(ours, "runnerCard:run", "no direct Start model button"))
+        wait_for(ours, lambda s: sup.asked("instance.start") == [dict(name="mixed", profile="mixed")]
+                 and "Default unchanged" in " ".join(s["runnerCard"]["receipt"]), "direct start did not load the checked profile")
+        if sup.asked("role.set") != before_default or sup.asked("role.switch"):
+            failed("a direct start changed the default")
+        print("%s: a checked file starts independently of the default" % NAME)
 
         # A previous controller may survive the app update. Keep the last list and explain how to reconnect.
         choices = sup.answers.pop("model.choices")

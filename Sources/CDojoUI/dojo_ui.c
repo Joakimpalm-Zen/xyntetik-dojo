@@ -1673,7 +1673,7 @@ void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title
     gboolean cuda = g_str_equal(id, "cudaOn") || g_str_equal(id, "cudaOff");
     GtkWidget *button = cuda ? gtk_check_button_new_with_label(title) : gtk_button_new_with_label(title);
     if (cuda) gtk_check_button_set_active(GTK_CHECK_BUTTON(button), g_str_equal(id, "cudaOff"));
-    char *css = g_strconcat("runner-card-", id, NULL);
+    char *css = g_strconcat("runner-card-", g_str_has_prefix(id, "cancel:") ? "cancelDownload" : id, NULL);
     gtk_widget_add_css_class(button, css);
     g_free(css);
     // The main button of the model setup: Set as default model, Start Primary, or Loaded.

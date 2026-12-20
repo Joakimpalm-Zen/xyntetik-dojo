@@ -676,7 +676,7 @@ final class LinuxModel {
         var places: [String: [Double]] = [:]
         for what in ["panesTab", "appearance", "themeSystem", "themeLight", "themeDark", "planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "visibleTab", "pane", "focusPane", "restoreGrid", "paneClose", "close", "issue", "runnerAdvanced",
                      "runnerCard:play", "runnerCard:pause", "runnerCard:stop", "runnerCard:cudaOn", "runnerCard:cudaOff",
-                     "runnerCard:local", "runnerCard:discover", "runnerCard:search", "runnerCard:variant", "runnerCard:run",
+                     "runnerCard:cancelDownload", "runnerCard:local", "runnerCard:discover", "runnerCard:search", "runnerCard:variant", "runnerCard:run",
                      "runnerCard:checkOnline", "runnerCard:onlineContext", "runnerCard:retry", "runnerCard:confirmed", "runnerCard:import",
                      "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
                      "runnerCard:start", "runnerCard:model", "runnerCard:context", "runnerCard:row0", "runnerCard:row1",
