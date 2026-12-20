@@ -139,9 +139,11 @@ extension RunnerLocal {
         return choices?.catalog?.first { $0.spec == key }
     }
 
-    var onlineEstimate: Preview? {
-        browser.selected.flatMap { browser.results[$0]?.preview }
+    var onlineResult: RunnerBrowser.Result? {
+        browser.selected.flatMap { browser.results[$0] }
     }
+
+    var onlineEstimate: Preview? { onlineResult?.preview }
 
     // Capacity screens out impossible files. Free memory is transient and
     // belongs in the explanation, never in the identity of the list.
@@ -190,7 +192,7 @@ extension RunnerLocal {
         let rows: [Studio.Model] = models.map { item in
             let result = b.results[item.spec]
             var hint = result?.detail ?? "Unchecked"
-            if let free = choices?.free_disk_bytes, free < item.bytes { hint = "Free up disk space" }
+            if let free = choices?.free_disk_bytes, free < (result?.downloadBytes ?? item.bytes) { hint = "Free up disk space" }
             else if result == nil, let available, Double(item.bytes) > available { hint = "Memory in use · unchecked" }
             let count = groups[item.group]?.count ?? 1
             let sizes = count > 1 ? " · \(count) sizes" : ""

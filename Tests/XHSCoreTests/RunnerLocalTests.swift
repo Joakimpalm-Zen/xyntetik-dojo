@@ -637,6 +637,49 @@ import Testing
         #expect(card.view().studio.models.map(\.title) == ["coder"])
     }
 
+    @Test func nativeExpertPlacementAndShortfallsFollowTheDisplayedModel() throws {
+        var card = try Self.listed()
+        card.readings = .once(try Self.machine())
+        func report(short: Bool) throws -> RunnerLocal.Preview {
+            let device: [String: Any] = ["placement": ["experts_on_host": "exps_warm_mlock"]]
+            let gpu: [String: Any] = ["memory": "vram", "budget_bytes": (short ? 11 : 15) * Self.gib,
+                                      "short_bytes": (short ? Self.gib : 0), "parts": [["code": "weights", "bytes": 12 * Self.gib]]]
+            let host: [String: Any] = ["memory": "host_ram", "parts": [["code": "host_required", "bytes": 39 * Self.gib]]]
+            return try Self.decode(RunnerLocal.Preview.self, [
+                "answer": short ? "pages" : "fits", "context": 16384, "steps": [], "missing": [], "kv_format": "fp8",
+                "chosen": ["tokens": 16384, "may_page": short] as [String: Any],
+                "estimated_bars": [gpu, host], "fit": ["plans": ["device": device], "verdict": ["plan": "device"]],
+            ])
+        }
+        card.choices?.total_disk_bytes = 1024 * 1_073_741_824
+        let fits = try report(short: false)
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), fits)
+        #expect(card.view().studio.setup.status.contains("GPU + RAM"))
+        #expect(card.saveRefusal() == nil)
+        let item = RunnerCatalogModel(spec: "org/test:file", files: ["file.gguf"], bytes: 51 * 1_073_741_824, architecture: "test", sparse: true)
+        card.choices?.catalog = [item]
+        card.browser.selected = item.spec
+        card.browser.discover = true
+        let pull = RunnerDownload(model: item.spec, revision: String(repeating: "a", count: 40), files: item.files)
+        card.browser.results[item.spec] = .init(detail: fits.placement, download: pull, preview: fits, downloadBytes: 49 * 1_073_741_824)
+        let setup = card.view().studio.setup
+        #expect(setup.primary?.id == "download" && setup.status.contains("GPU + RAM"))
+        #expect(setup.tiles.map(\.figure) == ["39.0", "12.0", "51.0"])
+        #expect(card.diskMeter().estimate == 49.0 / 1024)
+        #expect(card.diskMeter().notes.contains { $0.text.contains("49.00 GiB") })
+        #expect(setup.details.contains { $0.text.contains("15.00 GiB") && $0.text.contains("VRAM") })
+        let limited = try report(short: true)
+        card.browser.results[item.spec] = .init(detail: "Insufficient memory", rejected: true, preview: limited)
+        let view = card.view()
+        #expect(view.bars[0].estimateFits && !view.bars[1].estimateFits)
+        #expect(view.studio.setup.status.contains("1.00 GiB") && view.studio.setup.status.contains("VRAM"))
+        #expect(view.studio.setup.primary?.id == "checkOnline")
+        card.browser.discover = false
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), limited)
+        #expect(card.view().studio.setup.status.contains("VRAM"))
+        #expect(card.saveRefusal() != nil)
+    }
+
     @Test func headerChecksKeepTheContextAndForgetOldDevicePlans() throws {
         var card = try Self.listed()
         let choice = RunnerCatalogModel(spec: "org/test:file", files: ["file.gguf"], bytes: 42, architecture: "sample", sparse: false)

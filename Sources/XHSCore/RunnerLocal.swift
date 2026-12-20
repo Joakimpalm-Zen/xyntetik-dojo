@@ -101,6 +101,14 @@ public struct RunnerLocal: Sendable {
             struct Window: Decodable, Sendable { let cap: Int? }
             let context: Window?
             let model: Model?
+            struct Plans: Decodable, Sendable {
+                struct Device: Decodable, Sendable {
+                    struct Placement: Decodable, Sendable { let experts_on_host: String? }
+                    let placement: Placement?
+                }
+                let device: Device?
+            }
+            let plans: Plans?
             let verdict: Verdict?
             let path: String?
         }
@@ -110,6 +118,11 @@ public struct RunnerLocal: Sendable {
             let memory: String?
             let device: String?
             let parts: [Part]
+            let budget_bytes: Double?
+            let short_bytes: Double?
+            var pool: String {
+                ["vram": "VRAM", "host_ram": "RAM", "unified": "Unified memory"][memory ?? ""] ?? "Memory"
+            }
             var bytes: Double { parts.reduce(0) { $0 + max(0, $1.bytes) } }
         }
         let answer: String
@@ -147,7 +160,29 @@ public struct RunnerLocal: Sendable {
         var cuda_opt_in: Bool? = nil
         var extended_context: Bool? = nil
 
+        var hostExperts: Bool {
+            fit?.verdict?.plan == "device" && fit?.plans?.device?.placement?.experts_on_host?.isEmpty == false
+        }
+
+        var shortage: String? {
+            let gaps = estimated_bars.compactMap { need -> String? in
+                guard let missing = need.short_bytes, missing > 0 else { return nil }
+                return RunnerLocal.size(missing) + " more " + need.pool
+            }
+            guard !gaps.isEmpty else { return nil }
+            let at = context.map { " at " + RunnerLocal.tokens($0) } ?? ""
+            return "Needs " + gaps.joined(separator: " and ") + at
+        }
+
+        var budgetLines: [RunnerLocalView.Line] {
+            estimated_bars.compactMap { need in
+                guard let budget = need.budget_bytes, budget > 0, !need.parts.isEmpty else { return nil }
+                return .init(need.pool + " budget at check · " + RunnerLocal.size(budget) + " · estimated use " + RunnerLocal.size(need.bytes))
+            }
+        }
+
         var placement: String {
+            if hostExperts { return "GPU + RAM" }
             if answer == "partial_gpu" { return "GPU + CPU · slower" }
             if fit?.verdict?.plan == "host" { return "CPU only" }
             if let gpu_layers, gpu_layers > 0, gpu_layers == layers { return "Fits on GPU" }
@@ -556,14 +591,13 @@ public struct RunnerLocal: Sendable {
     }
 
     /// The estimate for one pool of the current answer.
-    private func need(_ memory: String, device: String?, single: Bool) -> Double? {
-        guard let answer = browser.discover ? onlineEstimate : answer, answer.answer != "incomplete" else { return nil }
-        let matching = answer.estimated_bars.filter { need in
+    private func needs(_ memory: String, device: String?, single: Bool) -> [Preview.Need] {
+        guard let preview = browser.discover ? onlineEstimate : answer, preview.answer != "incomplete" else { return [] }
+        return preview.estimated_bars.filter { need in
             guard need.memory == memory, !need.parts.isEmpty else { return false }
             if memory == "vram", !single, let device, let named = need.device { return named == device }
             return true
         }
-        return matching.isEmpty ? nil : matching.reduce(0) { $0 + $1.bytes }
     }
 
     private static func reading(_ m: RunnerReadings.Measure) -> Double? {
@@ -581,7 +615,7 @@ public struct RunnerLocal: Sendable {
             machine = m; servers = r.telemetry
         default: return []
         }
-        let fits = answer.map { ["fits", "fits_with_kv"].contains($0.answer) } ?? true
+        let preview = browser.discover ? onlineEstimate : answer
         func bar(_ title: String, total: RunnerReadings.Measure, used: Double?, free: Double?, usedText: String,
                  memory: String, device: String?, single: Bool) -> RunnerLocalView.Bar {
             guard let size = Self.reading(total), size > 0, let used, let free else {
@@ -608,7 +642,13 @@ public struct RunnerLocal: Sendable {
                 lines.append(.init("Runner's share not known: no supervisor runs to say what its servers hold", tone: .muted))
             }
             var estimate: Double?
-            if let needed = need(memory, device: device, single: single) {
+            let pool = needs(memory, device: device, single: single)
+            let fits = preview.map { p in
+                if p.estimated_bars.contains(where: { ($0.short_bytes ?? 0) > 0 }) { return !pool.contains { ($0.short_bytes ?? 0) > 0 } }
+                return ["fits", "fits_with_kv", "partial_gpu"].contains(p.answer)
+            } ?? true
+            if !pool.isEmpty {
+                let needed = pool.reduce(0) { $0 + $1.bytes }
                 estimate = needed / size
                 lines.append(.init("Selected model ≈ " + Self.size(needed) + " (Runner's estimate against memory free when it was asked)",
                                    tone: fits ? .plain : .warn))
@@ -707,6 +747,7 @@ public struct RunnerLocal: Sendable {
         if !m.complete { return "files missing" }
         guard let p = atAuto(m.path) else { return "fit not checked" }
         if p.answer == "incomplete" { return "fit incomplete" }
+        if let why = p.shortage { return why }
         guard let chosen = p.chosen else { return Self.verdict(p.answer).lowercased() }
         if p.answer == "partial_gpu" { return "needs CPU and GPU · choose a fixed size" }
         if chosen.may_page { return "no preset size fits now" }
@@ -815,14 +856,14 @@ public struct RunnerLocal: Sendable {
         let needs = p.estimated_bars.filter { !$0.parts.isEmpty }
         if p.answer != "incomplete", !needs.isEmpty {
             let pools = needs.map { need -> String in
-                let pool = ["vram": "VRAM", "host_ram": "RAM", "unified": "Unified memory"][need.memory ?? ""] ?? "Memory"
                 let parts = need.parts.count > 1 ? " (" + need.parts.map {
                     RunnerControl.shown($0.code.replacingOccurrences(of: "_", with: " ")) + " " + Self.size($0.bytes)
                 }.joined(separator: ", ") + ")" : ""
-                return pool + " ≈ " + Self.size(need.bytes) + parts
+                return need.pool + " ≈ " + Self.size(need.bytes) + parts
             }
             lines.append(.init("Estimate · " + pools.joined(separator: " · ")))
         }
+        lines += p.budgetLines
         var source = "Estimated by Runner"
         if let v = p.runner_version { source += " " + RunnerControl.shown(v) }
         source += "'s fit"
@@ -1031,6 +1072,10 @@ public struct RunnerLocal: Sendable {
                          legend: [], notes: [.init(why, tone: .muted)])
         }
         var notes: [RunnerLocalView.Line] = [.init("The disk that holds Runner's download cache", tone: .muted)]
+        let additional = browser.discover ? onlineResult?.downloadBytes.map { Double($0) } : nil
+        if let additional {
+            notes.append(.init(Self.size(additional) + " to download · model files on disk", tone: additional <= free ? .muted : .warn))
+        }
         if !browser.discover, let m = selectedModel, m.complete { notes.append(.init("Selected model already on disk · nothing to download", tone: .muted)) }
         guard let total = choices.total_disk_bytes.map({ Double($0) }), total > 0 else {
             return .init(title: title, total: nil, figure: Self.gib(free), unit: "GiB free", segments: [], estimate: nil, estimateFits: true,
@@ -1038,7 +1083,8 @@ public struct RunnerLocal: Sendable {
         }
         let used = max(0, total - min(free, total))
         return .init(title: title, total: Self.whole(total), figure: Self.gib(free), unit: "GiB free",
-                     segments: [.init(part: .used, fraction: used / total)], estimate: nil, estimateFits: true,
+                     segments: [.init(part: .used, fraction: used / total)], estimate: additional.map { $0 / total },
+                     estimateFits: additional.map { $0 <= free } ?? true,
                      legend: [.init(part: .used, text: "Used " + Self.gib(used))], notes: notes)
     }
 
@@ -1068,6 +1114,7 @@ public struct RunnerLocal: Sendable {
         let cpu = p?.fit?.verdict?.plan == "host"
         var settings: [String] = []
         if cpu { settings.append("CPU only") }
+        else if p?.hostExperts == true { settings.append("Some experts stay in RAM") }
         else if let layers = p?.gpu_layers, let total = p?.layers { settings.append("GPU layers \(layers)/\(total)") }
         if let kv = p?.kv_format { settings.append("KV " + RunnerControl.shown(kv)) }
         if !online, let profile = reusableProfile() { settings.append("Saved profile " + RunnerControl.shown(profile)) }
@@ -1076,24 +1123,26 @@ public struct RunnerLocal: Sendable {
         let vram = p.flatMap { needIn(p: $0, "vram") }
         var tiles = [Studio.Tile(title: unified ? "Unified" : "RAM", figure: ram.map(Self.gib) ?? "–")]
         if !unified { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? (cpu ? "CPU only" : "–"))) }
-        tiles.append(.init(title: "Disk", figure: (online ? onlineItem?.bytes : m?.bytes).map { Self.gib(Double($0)) } ?? "–"))
+        let fileBytes = online ? onlineItem?.bytes : m?.bytes
+        tiles.append(.init(title: "Disk", figure: fileBytes.map { Self.gib(Double($0)) } ?? "–"))
         var tilesNote = "GiB · check fit for Runner's estimate"
         if p != nil { tilesNote = "GiB · Runner's estimate" + (Self.clock(p?.checked_at).map { " at " + $0 } ?? "") }
         if online {
-            let result = browser.selected.flatMap { browser.results[$0] }
+            let result = onlineResult
             let ready = result?.download != nil
             let enabled = controls && browser.progress == nil && !listing
             let check = RunnerLocalView.Action(id: "checkOnline", title: ready ? "Recheck online" : "Check fit online", enabled: enabled)
             let action = ready ? RunnerLocalView.Action(id: "download", title: "Download · " + Self.gib(Double(result?.downloadBytes ?? onlineItem?.bytes ?? 0)) + " GiB", enabled: enabled) : check
             var details = p?.steps.map { RunnerLocalView.Line(String($0.context ?? 0) + " · " + Self.stepWord($0.answer)) } ?? []
+            details += p?.budgetLines ?? []
             if let verified = result?.download {
                 details.append(.init("Revision " + verified.revision))
                 details += verified.files.map { .init(RunnerControl.shown($0)) }
             }
             return .init(cuda: cudaChoice, modelHint: onlineItem?.family ?? "", modelMood: .muted,
                          contextHint: auto ? "Largest fit" : "Fixed size", explanation: explanation,
-                         tiles: tiles, tilesNote: tilesNote, status: result?.detail ?? (onlineItem == nil ? "Select a model in Discover" : "Unchecked"),
-                         statusMood: ready ? .good : .muted,
+                         tiles: tiles, tilesNote: tilesNote, status: p?.shortage ?? result?.detail ?? (onlineItem == nil ? "Select a model in Discover" : "Unchecked"),
+                         statusMood: ready ? .good : (result?.rejected == true ? .warn : .muted),
                          warnings: browser.extended ? [.init("Experimental context. A memory fit does not verify answer quality.", tone: .warn)] : [],
                          details: details, primary: onlineItem == nil ? nil : action, more: ready ? [check] : [])
         }
@@ -1149,13 +1198,14 @@ public struct RunnerLocal: Sendable {
         default: break
         }
         guard let p else { return ("Fit not checked", .muted) }
+        if let why = p.shortage { return (why, .warn) }
         if p.chosen?.may_page == true {
             if p.answer == "partial_gpu" { return ("Auto requires all layers on the GPU. Try a fixed size to share the load with the CPU.", .warn) }
             return ("No preset size fits in memory now; a start would page", .warn)
         }
         let size = p.context.map { " at " + String($0) + " tokens" } ?? ""
         switch p.answer {
-        case "fits", "fits_with_kv": return ("Fits" + size, .good)
+        case "fits", "fits_with_kv": return ((p.hostExperts ? "Fits with GPU + RAM" : "Fits") + size, .good)
         case "partial_gpu": return ("Some layers on the CPU" + size + ", slower", .warn)
         case "pages": return ("Would page from disk" + size, .warn)
         case "incomplete": return ("Incomplete estimate", .warn)
@@ -1288,6 +1338,7 @@ public struct RunnerLocal: Sendable {
         if listing || listProblem != nil { return "Refresh the model list first." }
         if choiceIsPrimary && primary?.state == "paused" { return "Press Play above to resume Primary." }
         guard let p = answer else { return "Recheck the selected model before setting it as the default." }
+        if let why = p.shortage { return why }
         if p.chosen?.may_page == true {
             if p.answer == "partial_gpu" { return "Check a fixed context size to use CPU and GPU together." }
             return "No preset size fits in memory now, so Set as default model is off here. A profile that may page can be saved in Developer/advanced options."
