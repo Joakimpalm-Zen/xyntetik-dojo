@@ -12,11 +12,12 @@ struct RunnerTurn: Codable {
     var runner_telemetry: Engine?
 
     var tokensUsed: UInt64? {
+        guard harness?.cut_off != true else { return nil }
         guard let engine = runner_telemetry, let cached = engine.prompt_cached_tokens, let evaluated = engine.prompt_eval_tokens,
-              let produced = engine.generation_tokens ?? usage?.output_tokens ?? usage?.completion_tokens else { return nil }
+              let produced = engine.generation_tokens ?? usage?.output_tokens ?? usage?.completion_tokens else { return context_tokens }
         let (prompt, overflow) = cached.addingReportingOverflow(evaluated)
         let (total, tooLarge) = prompt.addingReportingOverflow(produced)
-        return overflow || tooLarge ? nil : total
+        return overflow || tooLarge ? context_tokens : total
     }
 
     struct Usage: Codable {

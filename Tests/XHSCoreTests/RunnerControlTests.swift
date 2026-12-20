@@ -439,3 +439,44 @@ import Testing
         #expect(RunnerControl.text(.noSupervisor) == "No Runner supervisor runs, so nothing is managed here.\nThis status check started and changed nothing.")
     }
 }
+
+@Suite struct RunnerSocketTests {
+    @Test func aLargeRequestSurvivesBackPressureAndHasABoundedWait() throws {
+        var sockets: [Int32] = [-1, -1]
+        #if canImport(Darwin)
+        let stream = SOCK_STREAM
+        #else
+        let stream = Int32(SOCK_STREAM.rawValue)
+        #endif
+        try #require(socketpair(AF_UNIX, stream, 0, &sockets) == 0)
+        let writer = sockets[0], reader = sockets[1]
+        defer { close(writer); close(reader) }
+        var size: Int32 = 4096
+        try #require(setsockopt(writer, SOL_SOCKET, SO_SNDBUF, &size, socklen_t(MemoryLayout<Int32>.size)) == 0)
+        try #require(fcntl(writer, F_SETFL, O_NONBLOCK) == 0)
+        let line = Data(repeating: 65, count: 512 * 1024) + Data([10])
+        #expect(throws: (any Error).self) {
+            try RunnerSocket.sendAll(line, to: writer, until: DispatchTime.now().uptimeNanoseconds + 50_000_000)
+        }
+        var buf = [UInt8](repeating: 0, count: 16384)
+        while recv(reader, &buf, buf.count, Int32(MSG_DONTWAIT)) > 0 {}
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            let file = FileHandle(fileDescriptor: reader, closeOnDealloc: false)
+            let data = file.readDataToEndOfFile()
+            #expect(data == line)
+            done.signal()
+        }
+        try RunnerSocket.sendAll(line, to: writer, until: DispatchTime.now().uptimeNanoseconds + 3_000_000_000)
+        shutdown(writer, Int32(SHUT_WR))
+        #expect(done.wait(timeout: .now() + 3) == .success)
+    }
+
+    @Test func operationsThatCanWaitForAStartHaveLongerDeadlines() {
+        for name in ["instance.start", "instance.stop", "instance.restart", "instance.pause", "operation.get",
+                     "role.resolve", "inventory.list", "model.choices"] {
+            #expect(RunnerSocket.timeout(name) >= 55)
+        }
+        #expect(RunnerSocket.timeout("status") == 3)
+    }
+}

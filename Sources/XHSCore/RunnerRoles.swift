@@ -71,6 +71,7 @@ public final class RunnerRoles {
     private let previousFile: URL?
     private var checkedPrevious = false
     private var connection: RunnerConnection?
+    private var ensuring: Task<Launcher.Invocation, Never>?
     private var generation = 0
     /// Called only on the main actor after a second, matching resolution.
     public var reopen: ((Binding, Target) -> Bool)?
@@ -185,7 +186,13 @@ public final class RunnerRoles {
     private func channel(using helper: URL) async throws -> RunnerConnection {
         if let connection { return connection }
         let epoch = generation
-        let reply = await Launcher.invoke(helper: helper, words: ["ensure", "--json"], timeout: 12, answerMax: RunnerControl.answerMax)
+        // The controller waits up to 20 seconds for its predecessor. Pane restores share that wait.
+        let pending = ensuring ?? Task {
+            await Launcher.invoke(helper: helper, words: ["ensure", "--json"], timeout: 25, answerMax: RunnerControl.answerMax)
+        }
+        ensuring = pending
+        let reply = await pending.value
+        if ensuring == pending { ensuring = nil }
         guard generation == epoch, !Task.isCancelled else { throw Failure.invalid }
         if let connection { return connection }
         guard case .response(let data, 0) = reply,
@@ -903,8 +910,8 @@ public final class RunnerRoles {
 
     public func report(_ data: Data, from name: String) {
         guard let pane = registrations.values.first(where: { $0.name == name }) else { return }
-        if let turn = try? JSONDecoder().decode(RunnerTurn.self, from: data), turn.ended_at != nil {
-            usage[pane.id] = turn.tokensUsed
+        if let turn = try? JSONDecoder().decode(RunnerTurn.self, from: data), turn.ended_at != nil, let used = turn.tokensUsed {
+            usage[pane.id] = used
         }
         connection?.report(data, pane: pane.id)
     }
@@ -1248,6 +1255,8 @@ public final class RunnerRoles {
         stopObserving()
         registrations = [:]
         generation += 1
+        ensuring?.cancel()
+        ensuring = nil
         connection?.quit()
         connection = nil
     }
@@ -1518,6 +1527,54 @@ private struct Reply: Decodable {
     }
 }
 
+/// Runner's Unix sockets are nonblocking. A request can be larger than the socket buffer.
+enum RunnerSocket {
+    static func retry(_ error: Int32) -> Bool {
+        error == EINTR || error == EAGAIN || error == EWOULDBLOCK
+    }
+
+    static func wait(_ fd: Int32, for event: Int32, until: UInt64, cancelled: DispatchSemaphore? = nil) throws {
+        while true {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < until else { throw Failure.invalid }
+            if cancelled?.wait(timeout: .now()) == .success { throw CancellationError() }
+            let left = Int32((until - now + 999_999) / 1_000_000)
+            var p = pollfd(fd: fd, events: Int16(event), revents: 0)
+            let n = poll(&p, 1, cancelled == nil ? left : min(250, left))
+            if n == 0 || (n < 0 && errno == EINTR) { continue }
+            guard n > 0, p.revents & Int16(event) != 0 else { throw Failure.invalid }
+            return
+        }
+    }
+
+    static func sendAll(_ line: Data, to fd: Int32, until: UInt64, cancelled: DispatchSemaphore? = nil) throws {
+        #if canImport(Darwin)
+        let flags: Int32 = 0
+        #else
+        let flags = Int32(MSG_NOSIGNAL)
+        #endif
+        try line.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            var offset = 0
+            while offset < bytes.count {
+                try wait(fd, for: POLLOUT, until: until, cancelled: cancelled)
+                let n = send(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset, flags)
+                if n < 0 && retry(errno) { continue }
+                guard n > 0 else { throw Failure.invalid }
+                offset += n
+            }
+        }
+    }
+
+    static func timeout(_ name: String) -> UInt64 {
+        // A custom cache can require two version checks and two inventories.
+        if name == "model.choices" { return 100 }
+        if name.hasPrefix("instance.") || name.hasPrefix("version.") ||
+            ["role.resolve", "role.switch", "operation.get", "endpoint.add", "profile.import", "profile.options",
+             "inventory.list", "fit.check", "fit.preview"].contains(name) { return 65 }
+        return 3
+    }
+}
+
 /// Serialize short RPCs on one socket. A model load is polled between RPCs, so another pane
 /// can join a pending start. This connection never subscribes to unsolicited events.
 private final class RunnerConnection: @unchecked Sendable {
@@ -1612,6 +1669,7 @@ private final class RunnerConnection: @unchecked Sendable {
                         if ready == 0 || (ready < 0 && errno == EINTR) { continue }
                         guard ready > 0 else { throw Failure.invalid }
                         let n = recv(self.fd, &bytes, bytes.count, 0)
+                        if n < 0 && RunnerSocket.retry(errno) { continue }
                         guard n > 0 else { throw Failure.invalid }
                         pending.append(contentsOf: bytes.prefix(n))
                         var changed = false
@@ -1707,44 +1765,36 @@ private final class RunnerConnection: @unchecked Sendable {
         let result = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, length) }
         }
-        guard result == 0 else { throw Failure.invalid }
+        if result != 0 {
+            guard errno == EINPROGRESS || errno == EINTR || errno == EALREADY else { throw Failure.invalid }
+            try RunnerSocket.wait(fd, for: POLLOUT, until: DispatchTime.now().uptimeNanoseconds + 3_000_000_000)
+            var error: Int32 = 0
+            var size = socklen_t(MemoryLayout.size(ofValue: error))
+            guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0, error == 0 else { throw Failure.invalid }
+        }
     }
 
-    private func write(_ name: String, _ params: [String: Any]) throws -> String {
+    private func write(_ name: String, _ params: [String: Any], cancelled: DispatchSemaphore? = nil) throws -> String {
         let id = UUID().uuidString
         var line = try JSONSerialization.data(withJSONObject: [
             "schema": RunnerControl.schema, "id": id, "op": name, "params": params
         ])
         line.append(10)
-        #if canImport(Darwin)
-        let flags: Int32 = 0
-        #else
-        let flags = Int32(MSG_NOSIGNAL)
-        #endif
-        guard line.withUnsafeBytes({ send(fd, $0.baseAddress, $0.count, flags) }) == line.count else { throw Failure.invalid }
+        try RunnerSocket.sendAll(line, to: fd, until: DispatchTime.now().uptimeNanoseconds + 3_000_000_000, cancelled: cancelled)
         return id
     }
 
     private func call(_ name: String, _ params: [String: Any], cancelled: DispatchSemaphore? = nil) throws -> Reply.Result {
         if cancelled?.wait(timeout: .now()) == .success { throw CancellationError() }
-        let id = try write(name, params)
+        let id = try write(name, params, cancelled: cancelled)
         var line = Data()
         var bytes = [UInt8](repeating: 0, count: 8192)
-        // The controller bounds a cold shell, version query and fit at 10 + 10 + 30 seconds.
-        let slow = name.hasPrefix("version.") || ["profile.import", "profile.options", "inventory.list", "fit.check", "instance.resume",
-                                                    "model.choices", "fit.preview"].contains(name)
-        let seconds: UInt64 = cancelled != nil ? 600 : (slow ? 55 : 3)
+        let seconds = cancelled != nil ? 600 : RunnerSocket.timeout(name)
         let until = DispatchTime.now().uptimeNanoseconds + seconds * 1_000_000_000
         while line.count < RunnerControl.answerMax {
-            let now = DispatchTime.now().uptimeNanoseconds
-            var polling = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            guard now < until else { throw Failure.invalid }
-            if cancelled?.wait(timeout: .now()) == .success { throw CancellationError() }
-            let left = Int32((until - now) / 1_000_000)
-            let ready = poll(&polling, 1, cancelled == nil ? left : min(250, left))
-            if ready == 0, cancelled != nil { continue }
-            guard ready > 0 else { throw Failure.invalid }
+            try RunnerSocket.wait(fd, for: POLLIN, until: until, cancelled: cancelled)
             let count = recv(fd, &bytes, bytes.count, 0)
+            if count < 0 && RunnerSocket.retry(errno) { continue }
             guard count > 0, line.count + count <= RunnerControl.answerMax else { throw Failure.invalid }
             line.append(contentsOf: bytes.prefix(count))
             if line.last == 10 {
