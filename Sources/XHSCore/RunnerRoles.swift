@@ -929,7 +929,7 @@ public final class RunnerRoles {
 
     /// On opening the tab we know the running supervisor's socket. Only the explicit
     /// Load local models button may create a controller when there is none.
-    func listLocal(runningSocket: String? = nil) async -> Checked<RunnerLocal.Listed> {
+    func listLocal(runningSocket: String? = nil, useEarlier: Bool = false) async -> Checked<RunnerLocal.Listed> {
         do {
             let client: RunnerConnection
             if let runningSocket {
@@ -954,7 +954,7 @@ public final class RunnerRoles {
                 }
                 client = try await channel(using: helper).separate()
             }
-            let (status, raw) = try await client.catalogue()
+            let (status, raw) = try await client.catalogue(useEarlier: runningSocket == nil && useEarlier)
             return .success(.init(choices: raw, primary: Self.primary(status)))
         } catch Failure.refused(let why) {
             if why.contains("no operation") && why.contains("model.choices") {
@@ -1545,13 +1545,15 @@ private final class RunnerConnection: @unchecked Sendable {
     }
 
     /// A one-shot reader never registers a desktop or sends desktop.quit.
-    func catalogue() async throws -> (Reply.Result, Data) {
+    func catalogue(useEarlier: Bool) async throws -> (Reply.Result, Data) {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 defer { self.end() }
                 do {
                     try self.open()
                     let status = try self.call("status", [:])
+                    // Only an explicit request may adopt a verified earlier Runner.
+                    if useEarlier { _ = try self.call("inventory.list", [:]) }
                     guard let raw = try self.call("model.choices", [:]).raw else { throw Failure.invalid }
                     continuation.resume(returning: (status, raw))
                 } catch { continuation.resume(throwing: error) }

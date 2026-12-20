@@ -685,7 +685,7 @@ public final class RunnerTab {
             local.setCUDA(enabled)
             if !local.browser.discover, let path = local.model, local.hasCUDAOption(path) || local.metadata[path] == nil { checkChoice() }
             else { localChanged() }
-        case "list": listModels()
+        case "list": listModels(useEarlier: local.choices?.earlier_runner != nil)
         case "check": checkChoice()
         case "checkAll": checkAll()
         case "stopChecks": stopChecks()
@@ -973,7 +973,7 @@ public final class RunnerTab {
         }
     }
 
-    private func listModels(runningSocket: String? = nil, linked: String? = nil) {
+    private func listModels(runningSocket: String? = nil, linked: String? = nil, useEarlier: Bool = false) {
         guard let roles, !local.listing else { return }
         stopChecks()
         checkTask?.cancel()
@@ -987,7 +987,7 @@ public final class RunnerTab {
         local.listProblem = nil
         localChanged()
         localTask = Task { [weak self] in
-            let listed = await roles.listLocal(runningSocket: runningSocket)
+            let listed = await roles.listLocal(runningSocket: runningSocket, useEarlier: useEarlier)
             guard let self, !Task.isCancelled else { return }
             self.local.listing = false
             switch listed {

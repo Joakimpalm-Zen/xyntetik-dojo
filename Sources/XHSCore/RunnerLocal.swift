@@ -63,6 +63,7 @@ public struct RunnerLocal: Sendable {
         }
         let checked_at: String?
         let runner_version: String?
+        var earlier_runner: String? = nil
         let free_disk_bytes: UInt64?
         var total_disk_bytes: UInt64? = nil
         var cache_root: String? = nil
@@ -771,8 +772,8 @@ public struct RunnerLocal: Sendable {
                          + "if it is not running. No model is loaded.", tone: .muted)
         }
         var lines: [String] = []
-        if choices.models.isEmpty { lines.append("No local models found. Link an existing GGUF or choose Discover.") }
-        if choices.runner_version == nil { lines.append("Install Runner checks the latest release online before you confirm.") }
+        if choices.models.isEmpty && choices.earlier_runner == nil { lines.append("No local models found. Link an existing GGUF or choose Discover.") }
+        if choices.runner_version == nil && choices.earlier_runner == nil { lines.append("Install Runner checks the latest release online before you confirm.") }
         lines += choices.errors.map(RunnerControl.shown)
         if let at = Self.clock(choices.checked_at) { lines.append("Listed at " + at + ". Downloaded means the files are complete; it says nothing of fit.") }
         return lines.isEmpty ? nil : .init(lines.joined(separator: " "), tone: choices.errors.isEmpty ? .muted : .warn)
@@ -1346,8 +1347,9 @@ public struct RunnerLocal: Sendable {
         if choices == nil {
             return [.init(id: "list", title: "Load local models", enabled: !listing)]
         }
-        var out: [RunnerLocalView.Action] = [.init(id: "list", title: "Refresh local models", enabled: !listing && checkingAll == nil)]
-        if choices?.runner_version == nil {
+        let listTitle = choices?.earlier_runner.map { "Use earlier Runner " + RunnerControl.shown($0) } ?? "Refresh local models"
+        var out: [RunnerLocalView.Action] = [.init(id: "list", title: listTitle, enabled: !listing && checkingAll == nil)]
+        if choices?.runner_version == nil && choices?.earlier_runner == nil {
             if let installer {
                 out.append(.init(id: "install", title: installer.title, enabled: !listing))
             } else {

@@ -143,7 +143,7 @@ import Testing
         catalogue = [('status', {}), ('model.choices', dict(models=[], profiles=[], errors=[]))]
         exchange(*catalogue)
         exchange(('desktop.hello', {}), ('status', 'controller refused the request'))
-        exchange(*catalogue)
+        exchange(('status', {}), ('inventory.list', {}), catalogue[-1])
         """#, dir.appendingPathComponent("test").path]
         let mock = try TestProgram.start("/usr/bin/env", arguments, environment: ["PATH": "/usr/bin:/bin"])
         defer { mock.stop() }
@@ -160,7 +160,7 @@ import Testing
             return
         }
         #expect(try ensures() == "ensure\n")
-        guard case .success = await roles.listLocal() else { Issue.record("List after shutdown failed"); return }
+        guard case .success = await roles.listLocal(useEarlier: true) else { Issue.record("List after shutdown failed"); return }
         #expect(try ensures() == "ensure\nensure\n")
         _ = mock.output.readDataToEndOfFile()
         mock.outputEnded()

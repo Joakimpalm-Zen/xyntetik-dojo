@@ -545,6 +545,30 @@ fn the_earlier_runner_and_the_remembered_model_come_back_before_any_start() {
 }
 
 #[test]
+fn the_runner_tab_reports_the_earlier_version_without_copying_or_running_it() {
+    let (mut h, _mirror) = empty();
+    let marker = h.dir.path().join("ran");
+    let bytes = marking("1.25.1", &marker);
+    put_earlier(&h, &bytes);
+    pinned(&mut h, "1.25.1", &bytes);
+    h.profile("saved", json!({}), json!({}));
+    let s = h.supervisor();
+    let list = s.model_choices().unwrap();
+    assert_eq!(list["earlier_runner"], "1.25.1");
+    assert!(list["runner_version"].is_null());
+    assert!(!list["errors"].to_string().contains("no Runner is installed"));
+    let ask = serde_json::from_value(json!({"profile_id":"saved"})).unwrap();
+    let preview = s.fit_preview_until(&ask, &|| false).unwrap();
+    assert_eq!(preview["answer"], "incomplete");
+    assert!(preview["missing"][0]["message"].as_str().unwrap().contains("1.25.1"));
+    assert!(left(&h).is_empty() && !marker.exists());
+    s.version_select("path").unwrap();
+    assert!(s.model_choices().unwrap()["earlier_runner"].is_null());
+    assert!(left(&h).is_empty() && !marker.exists());
+    s.shutdown(true).unwrap();
+}
+
+#[test]
 fn the_version_list_tells_one_story_about_the_earlier_runner() {
     let (mut h, m) = empty();
     let bytes = program("1.25.1");

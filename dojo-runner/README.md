@@ -69,6 +69,8 @@ Runner 1.25.0 is the oldest it works with. With none chosen, none installed and 
 a cache listing copies in the Runner that Dojo's earlier Runner pane kept in `~/.dojo/runner/runner`, but only when
 its bytes match a digest in `releases.json`. The copy goes into `versions/` and only the copy runs. A link, another
 user's file or an unknown digest is never run, and `version list` says why.
+Opening the Runner tab or previewing a local fit only identifies the earlier version. Choose
+**Use earlier Runner** to copy it in and list the cached models without starting a server.
 
 An installed file has to match the `SHA256SUMS` of its release. For the versions in `releases.json` it has to match
 the digest there as well. `version list` shows which of the two a binary passed. `SHA256SUMS` alone shows a damaged

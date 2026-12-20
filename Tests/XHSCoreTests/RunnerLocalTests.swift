@@ -167,6 +167,17 @@ import Testing
 
     // MARK: models and contexts
 
+    @Test func anEarlierRunnerIsOfferedBeforeAnOnlineInstall() throws {
+        var card = RunnerLocal()
+        card.choices = try Self.decode(RunnerLocal.Choices.self, [
+            "earlier_runner": "1.25.1", "models": [], "profiles": [], "errors": ["The next start will copy in the earlier Runner 1.25.1."]
+        ] as [String: Any])
+        let view = card.view()
+        #expect(view.actions.first?.title == "Use earlier Runner 1.25.1")
+        #expect(!view.actions.contains { $0.id == "versions" })
+        #expect(view.modelsNote?.text.hasPrefix("The next start") == true)
+    }
+
     @Test func theListIsANotePressUntilListedAndDownloadedIsNotAFit() throws {
         var card = RunnerLocal(unified: false)
         #expect(card.view().actions.map(\.id) == ["list"])

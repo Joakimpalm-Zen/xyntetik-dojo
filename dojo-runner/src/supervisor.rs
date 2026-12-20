@@ -4322,7 +4322,14 @@ impl Supervisor {
     /// `inventory.list`, it does not copy the earlier Runner in.
     pub fn model_choices(&self) -> Result<Value, ApiError> {
         self.lock().open()?;
-        Ok(crate::fit::choices(&self.paths, self.env(), &self.limits))
+        let mut choices = crate::fit::choices(&self.paths, self.env(), &self.limits);
+        if choices["runner_version"].is_null()
+            && let Some((version, notice)) = self.earlier_notice()
+        {
+            choices["earlier_runner"] = json!(version);
+            choices["errors"] = json!([notice]);
+        }
+        Ok(choices)
     }
 
     /// What a start of a saved profile or a model file would choose now, for the Runner tab: `fit::preview`. Ends
@@ -4334,7 +4341,13 @@ impl Supervisor {
             st.instances.iter().filter(|i| i.running()).map(|i| i.p.instance_id.clone()).collect()
         };
         // A look, like `model.choices`: the earlier Runner is not copied in for it.
-        crate::fit::preview(&self.paths, self.env(), &self.limits, ask, running, &|| cancel() || self.is_over())
+        let mut preview = crate::fit::preview(&self.paths, self.env(), &self.limits, ask, running, &|| cancel() || self.is_over())?;
+        if preview["missing"][0]["code"] == "no_runner"
+            && let Some((_, notice)) = self.earlier_notice()
+        {
+            preview["missing"][0]["message"] = json!(notice);
+        }
+        Ok(preview)
     }
 
     /// Check whether a model on the Hub fits on this computer, from its header, before it is fetched. Ends when
@@ -5620,6 +5633,17 @@ impl Supervisor {
 
     fn next_start(&self) -> Result<PathBuf, ApiError> {
         setup::select_binary(&self.paths, self.env().get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str()))
+    }
+
+    /// Only the private copy can run. A passive look can identify the release but cannot make that copy.
+    fn earlier_notice(&self) -> Option<(String, String)> {
+        let selected = std::fs::read_to_string(self.paths.selected()).unwrap_or_default();
+        if !selected.trim().is_empty() || self.next_start().is_ok() {
+            return None;
+        }
+        let version = self.earlier_seen().filter(|e| e.usable)?.version?;
+        let notice = format!("The next start will copy in the earlier Runner {version}. To list models and check fit now, use the earlier Runner or run dojo runner models.");
+        Some((version, notice))
     }
 
     pub fn versions(&self) -> Value {
