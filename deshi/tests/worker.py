@@ -538,6 +538,20 @@ class Worker(unittest.TestCase):
         until(b'Session:')
         self.assertEqual(len(self.requests), 2)
 
+    def test_multiline_bash_prompt_shows_the_whole_command_and_refuses_always(self):
+        command = 'echo first' + '\n' * 41 + 'printf ran > ran'
+        self.play(reply(calls=[call('bash', command=command)]), reply('Finished'))
+        hooks, until, keys = self.pane()
+        screen = bytes(until(b'[n] deny:'))
+        self.assertIn(b'printf ran > ran', screen.split(b'Allow bash')[-1])
+        self.assertIn(b'42 lines', screen)
+        self.assertNotIn(b'always', screen)
+        keys(b'a', b': no')
+        until(b'Finished')
+        self.assertFalse((self.root / 'ran').exists())
+        self.wait_for(lambda: self.resolved(hooks))
+        self.assertEqual(self.resolved(hooks), [('deny', 'terminal')])
+
     def test_typed_text_at_approval_cannot_grant_access_or_steer(self):
         self.text_at_approval(b'please list files\r', b'no (typed text is not an answer)')
 

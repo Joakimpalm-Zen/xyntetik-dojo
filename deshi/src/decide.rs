@@ -123,7 +123,7 @@ pub fn shell_in_workspace(shell: Option<&std::path::Path>, workspace: &std::path
 }
 
 /// A character a preview may hold: one that shows on screen as what runs.
-fn shows_as_it_runs(c: char) -> bool {
+pub(crate) fn shows_as_it_runs(c: char) -> bool {
     if c == '\n' || c == '\t' {
         return true;
     }
