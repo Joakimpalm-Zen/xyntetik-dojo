@@ -965,10 +965,16 @@ def card(dojo, env, display, folder, hands, port):
             failed("Refresh asked more than a look and a watch: calls %s, requests %s" % (calls(helper), sup.ops()))
         print("%s: Refresh looked and watched again, and asked nothing else" % NAME)
 
-        # Load local models: one press connects (ensure) and lists; no fit is asked.
+        # The passive list already has the same three files. Wait for the explicit
+        # reply to reach the window so a redraw cannot close the next dropdown.
+        previous = wait_for(ours, lambda s: s["runnerCard"]["modelsNote"].startswith("Listed at "),
+                            "the passive list did not finish")["runnerCard"]["modelsNote"]
+        sup.answers["model.choices"]["checked_at"] = "2026-12-19T10:01:00Z"
         hands.click(place(ours, "runnerCard:list", "no Load local models"))
-        listed = wait_for(ours, lambda s: len(s["runnerCard"]["models"]) == 3 and not s["runnerCard"]["modelsNote"].startswith("Listing"),
-                          "Load local models did not list the models")
+        listed = wait_for(ours, lambda s: len(s["runnerCard"]["models"]) == 3
+                          and s["runnerCard"]["modelsNote"].startswith("Listed at ")
+                          and s["runnerCard"]["modelsNote"] != previous,
+                          "Load local models did not refresh the listing")
         card_now = listed["runnerCard"]
         if calls(helper) != [ASKED, ASKED, "ensure --json"] or "fit.preview" in sup.ops() or card_now["model"] != "/m/coder.gguf":
             failed("Load local models: calls %s, requests %s, chosen %s" % (calls(helper), sup.ops(), card_now["model"]))
@@ -987,7 +993,7 @@ def card(dojo, env, display, folder, hands, port):
             return wait_for(ours, lambda s: len(sup.asked("fit.preview")) == before + 1 and done(s["runnerCard"]), said)
 
         # A model chosen in its list: that choice is asked about, and nothing is changed.
-        now = choose("model", "Up", "choosing a model did not ask Runner's fit about it",
+        now = choose("model", "Home", "choosing a model did not ask Runner's fit about it",
                      lambda c: c["model"] == "/m/big.gguf" and c["preview"][:1] != ["Asking Runner's fit about big.gguf at Auto…"]
                      and c["preview"][0].startswith("Runner's fit"))
         if sup.asked("fit.preview")[-1] != dict(path="/m/big.gguf", context="auto") or now["runnerCard"]["model"] != "/m/big.gguf":
@@ -1053,7 +1059,7 @@ def card(dojo, env, display, folder, hands, port):
                 line.startswith("A start at a fixed size goes ahead whatever the fit says") for line in lines):
             failed("a fixed size with layers on the CPU: %s" % lines)
         picture("manual-131072")
-        now = choose("context", "Up", "going back to Auto did not ask again",
+        now = choose("context", "Home", "going back to Auto did not ask again",
                      lambda c: c["context"] == "auto" and c["preview"][0].startswith("Runner's fit"))
         if sup.asked("fit.preview")[-1] != dict(path="/m/big.gguf", context="auto") or now["runnerCard"]["context"] != "auto" or not any(
                 line.startswith("Auto takes 65536 tokens") for line in now["runnerCard"]["preview"]):
