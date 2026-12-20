@@ -295,9 +295,15 @@ Opening **Runner** or pressing **Refresh** checks the machine without starting a
 
 The header shows the server these controls affect. **Play** resumes a paused server or starts the default model. **Pause** waits for work to finish and releases memory until you resume. **Stop** ends a running server. A later request can start it again. The controller can stay online with no model loaded.
 
-On Linux, Inkling 2 offers **Use CUDA for Inkling (opt in)**. The box starts unchecked unless your default profile already enables it. Changing it only rechecks that file. Setting it as the default saves the choice. Auto can use a compressed cache recommended by Runner to fit a larger context. The preview names the cache format. A CPU plan is labeled CPU only. If Runner gives no RAM estimate for a GPU plan, the RAM tile stays blank.
+On Linux, **Use CUDA for all Inkling models (opt in)** remembers your choice across restarts. It applies to Inkling 2 fit checks and new profiles. Other model families follow Runner’s normal placement rules. Existing profiles keep their settings. To change the default, recheck the model and choose **Set as default model**.
+
+The trained context is the model’s upper limit. You can check it manually even when it exceeds Auto’s largest preset. How much fits depends on the available memory, the model file and the cache format. The preview names the format Runner recommends. A CPU plan is labeled CPU only. If Runner gives no RAM estimate for a GPU plan, the RAM tile stays blank.
 
 **All**, **MoE** and **Dense** filter both lists. Sort by fit, name or size. **Undownloaded models** screens a bundled snapshot of Runner’s supported text GGUFs against available memory and disk. These are candidates. Select one to read its Hugging Face headers or check the filtered list online. **Verified fits only** shows files whose headers passed Runner’s check at 4,096 tokens. A larger context may need more memory. **Download selected** requests the checked files at the checked revision. It starts no model.
+
+Follow the transfer under **Local models**. Dojo shows the bytes received, a progress bar when the size is known, and the verification result. A finished download appears in the list automatically. If a download fails, its row returns to the catalogue for another attempt.
+
+Use **Open selected model folder** to manage files in your file manager. **Open download cache** opens the current cache when it differs from the selected model’s folder. Stop the model before removing files and choose **Refresh local models** afterwards.
 
 If you set `RUNNER_HF_CACHE`, the model list also includes completed downloads in the default cache. The disk meter and new downloads use the configured folder.
 
