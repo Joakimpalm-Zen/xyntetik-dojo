@@ -87,7 +87,7 @@ public struct RunnerLocal: Sendable {
         }
         struct Missing: Decodable, Sendable { let message: String }
         struct Fit: Decodable, Sendable {
-            struct Refusal: Decodable, Sendable { let message: String? }
+            struct Refusal: Decodable, Sendable { let code, message: String? }
             let refusal: Refusal?
             struct Model: Decodable, Sendable {
                 let architecture: String?
@@ -244,7 +244,16 @@ public struct RunnerLocal: Sendable {
 
     static func decodeChoices(_ data: Data) -> Choices? { try? JSONDecoder().decode(Choices.self, from: data) }
 
-    static func decodePreview(_ data: Data) -> Preview? { try? JSONDecoder().decode(Preview.self, from: data) }
+    static func decodePreview(_ data: Data) -> Preview? {
+        let decoder = JSONDecoder()
+        if let preview = try? decoder.decode(Preview.self, from: data) { return preview }
+        // A Hub check can stop before it asks Runner about any context sizes.
+        guard var reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              reply["answer"] as? String == "incomplete", reply["steps"] == nil else { return nil }
+        reply["steps"] = []
+        guard let normalized = try? JSONSerialization.data(withJSONObject: reply) else { return nil }
+        return try? decoder.decode(Preview.self, from: normalized)
+    }
 
     /// The words the controller program wrote for `machine --json`, as a reading, or why it is none.
     static func machine(_ output: Data, exit: Int32) -> Result<RunnerReadings.Machine, MachineProblem> {

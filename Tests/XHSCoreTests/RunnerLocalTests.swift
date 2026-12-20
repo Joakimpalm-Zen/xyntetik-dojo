@@ -606,6 +606,35 @@ import Testing
         #expect(filtered.rows.last?.title == "file-1")
     }
 
+    @Test func anEarlyHeaderFailureShowsTheControllersReasonWithoutOfferingADownload() throws {
+        let item = RunnerCatalogModel(spec: "o/m", files: ["M.gguf"], bytes: 42, architecture: "test", sparse: false)
+        let data = try Data(contentsOf: repoRoot.appendingPathComponent("dojo-runner/tests/contract/preview-incomplete.json"))
+        let preview = try #require(RunnerLocal.decodePreview(data))
+        #expect(preview.steps.isEmpty && preview.question?.context_mode == nil)
+        let result = RunnerBrowser().checked(item, cuda: false, question: nil, preview: preview, downloadBytes: nil, diskShort: false)
+        #expect(result.detail.contains("HF_TOKEN"))
+        #expect(result.download == nil)
+    }
+
+    @Test func onlyMemoryRefusalsSayMemoryIsInsufficient() throws {
+        let item = RunnerCatalogModel(spec: "o/m", files: ["M.gguf"], bytes: 42, architecture: "test", sparse: false)
+        let selection = try Self.decode(RunnerDownload.Selection.self, [
+            "model": item.spec, "files": item.files, "revision": String(repeating: "a", count: 40)
+        ] as [String: Any])
+        for code in ["unreadable", "unsupported", "no_memory", "mtp_partial_split"] {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "answer": "will_not_load", "steps": [], "estimated_bars": [], "missing": [],
+                "question": ["context_mode": "auto", "inkling2_cuda": false, "qwen4_extended_context": false] as [String: Any],
+                "fit": ["refusal": ["code": code, "message": "Reason from Runner"]]
+            ] as [String: Any])
+            let preview = try #require(RunnerLocal.decodePreview(data))
+            let result = RunnerBrowser().checked(item, cuda: false, question: selection, preview: preview, downloadBytes: nil, diskShort: false)
+            #expect(result.rejected && result.download == nil)
+            let memory = ["no_memory", "mtp_partial_split"].contains(code)
+            #expect(result.detail == (memory ? "Insufficient memory now" : "Reason from Runner"))
+        }
+    }
+
     @Test func catalogFiltersBothListsAndKeepsEstimatesSeparateFromVerifiedFits() throws {
         var card = try Self.listed()
         func model(_ name: String, _ size: Int, _ sparse: Bool) -> RunnerCatalogModel {

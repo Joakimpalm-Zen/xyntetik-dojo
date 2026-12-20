@@ -417,6 +417,18 @@ fn a_file_name_that_could_lead_elsewhere_fetches_nothing() {
     }
 }
 
+#[test]
+fn an_incomplete_catalogue_preview_matches_the_desktop_fixture() {
+    let h = Home::new();
+    let hub = StandIn::new();
+    hub.state.lock().unwrap().list_status = Some(403);
+    let (s, _ends) = supervisor(&h, hub.hub(), &[]);
+    let mut result = s.fit_model(&ask(json!({"model":"o/m","preview":{"context":"auto"}})), &|| false).unwrap();
+    result["checked_at"] = json!("2026-12-19T10:00:00Z");
+    let expected: Value = serde_json::from_str(include_str!("contract/preview-incomplete.json")).unwrap();
+    assert_eq!(result, expected);
+}
+
 /// What the Hub refuses, and a Hub that is not there: `access_denied` names `HF_TOKEN`, `not_found` and
 /// `no_network`. None of them is an error, and the question can be asked again.
 #[test]
