@@ -522,8 +522,8 @@ final class LinuxModel {
             dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0)
         }
         if let cuda = setup.cuda {
-            dojo_app_runner_card_action(app, cuda ? "cudaOff" : "cudaOn", "Use CUDA for all Inkling models (opt in)", 1)
-            dojo_app_runner_card_line(app, "Applies to fit checks and new profiles. Existing profiles keep their settings.", 1)
+            dojo_app_runner_card_action(app, cuda ? "cudaOff" : "cudaOn", "Enable CUDA where opt-in is required", 1)
+            dojo_app_runner_card_line(app, "Applies to fit checks and new profiles. Models with automatic CUDA keep using it either way.", 1)
         }
         if let analyze = browser.analyze { button(analyze) }
         dojo_app_runner_card_push(app, 4)

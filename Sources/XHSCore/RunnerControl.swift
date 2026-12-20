@@ -591,7 +591,7 @@ public final class RunnerTab {
                 for try await snapshot in stream {
                     guard !Task.isCancelled, let self else { return }
                     let old = self.local.transportServer?.condition.code
-                    self.local.readings = .live(snapshot)
+                    self.local.observe(snapshot)
                     self.followDownloads(snapshot.pulls, socket: socket)
                     if !self.local.transportBusy && old != self.local.transportServer?.condition.code { self.local.transportNote = nil }
                     self.localChanged()
@@ -615,7 +615,7 @@ public final class RunnerTab {
     public func localAction(_ id: String) {
         guard roles != nil else { return }
         switch id {
-        case "play", "pause", "stop": playback(id)
+        case "play", "pause": playback(id)
         case "confirmed":
             local.browser.confirmedOnly.toggle()
             localChanged()
@@ -636,7 +636,7 @@ public final class RunnerTab {
                 return
             }
             local.setCUDA(enabled)
-            if let path = local.model, local.isInkling(path) { checkChoice() }
+            if let path = local.model, local.hasCUDAOption(path) || local.metadata[path] == nil { checkChoice() }
             else { localChanged() }
         case "list": listModels()
         case "check": checkChoice()
@@ -803,6 +803,7 @@ public final class RunnerTab {
         }
         guard local.choices?.models.contains(where: { $0.path == path }) == true, local.model != path else { return }
         local.model = path
+        if local.extended != nil || local.extendedChoice(path: path, context: local.context) { local.selectContext(.auto) }
         local.receipt = []
         checkChoice()
     }
@@ -810,8 +811,7 @@ public final class RunnerTab {
     /// The owner chose a context: Runner's fit is asked about the model at it.
     public func chooseContext(_ id: String) {
         guard let context = RunnerLocal.Context(id: id), context != local.context else { return }
-        local.context = context
-        local.receipt = []
+        local.selectContext(context)
         checkChoice()
     }
 
@@ -852,6 +852,10 @@ public final class RunnerTab {
                     let path = (answer.primary.localFile ?? primary?.path).flatMap { p in choices.models.first { $0.path == p }?.path }
                     self.local.model = path ?? choices.models.first { $0.complete }?.path ?? choices.models.first?.path
                     self.local.context = path != nil ? (primary?.context ?? .auto) : .auto
+                    self.local.extended = nil
+                    if let path, primary?.path == path, primary?.qwen4_extended_context == true {
+                        self.local.extended = .init(path: path, context: self.local.context)
+                    }
                     self.local.check = .none
                 }
             case .failure(let why):
@@ -868,10 +872,10 @@ public final class RunnerTab {
         let cuda = local.usesCUDA(path)
         let reply = await roles.previewLocal(local.question(path: path, context: asked.context))
         guard !Task.isCancelled, case .success(let data) = reply,
-              let fit = RunnerLocal.decodePreview(data), let model = fit.fit?.model,
+              let fit = RunnerLocal.decodePreview(data), fit.fit?.model != nil,
               [fit.question?.model_path, fit.fit?.path].compactMap({ $0 }).allSatisfy({ $0 == path }) else { return reply }
-        local.metadata[path] = model
-        if cuda == local.usesCUDA(path) { return reply }
+        local.remember(fit, for: path)
+        if cuda == local.usesCUDA(path) || fit.question?.inkling2_cuda == local.usesCUDA(path) { return reply }
         return await roles.previewLocal(local.question(path: path, context: asked.context))
     }
 
@@ -928,11 +932,12 @@ public final class RunnerTab {
         guard reuse != nil || name != nil else { return }
         let context = local.context
         let cuda = local.usesCUDA(model.path)
+        let extended = local.extended == RunnerLocal.Asked(path: model.path, context: context)
         local.receipt = ["Saving…"]
         localChanged()
         localTask = Task { [weak self] in
             let saved = await roles.saveLocal(reuse: reuse, checked: checked, newName: name, path: model.path, context: context,
-                                              revision: revision, inklingCUDA: cuda)
+                                              revision: revision, cudaOptIn: cuda, extendedContext: extended)
             guard let self, !Task.isCancelled else { return }
             switch saved {
             case .success(let id):

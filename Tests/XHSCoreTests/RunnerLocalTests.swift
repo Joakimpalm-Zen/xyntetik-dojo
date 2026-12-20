@@ -434,6 +434,30 @@ import Testing
         }
     }
 
+    @Test func releasingMemoryClearsOldFailuresWithoutStartingAnotherProbe() throws {
+        var card = try Self.listed()
+        let path = "/m/coder.gguf"
+        let running = try Self.server("primary", code: "ok", ram: Self.measure(2 * Self.gib), vram: nil)
+        let paused = try Self.server("primary", code: "paused", ram: Self.measure(0), vram: nil)
+        card.observe(.init(telemetry: [running], machine: try Self.machine()))
+        let stale = try Self.preview(answer: "partial_gpu", context: 16384, chosen: ["tokens": 16384, "may_page": true], steps: [])
+        card.check = .answer(.init(path: path, context: .auto), stale)
+        card.verdicts[path] = stale
+        card.verdicts["other"] = try Self.preview(answer: "fits", context: 4096, chosen: nil, steps: [])
+        card.observe(.init(telemetry: [running], machine: try Self.machine()))
+        #expect(card.answer != nil)
+        let view = card.view()
+        #expect(view.studio.setup.status.contains("GPU"))
+        #expect(view.studio.setup.modelHint == "Needs CPU and GPU")
+        #expect(view.studio.models.first(where: { $0.selected })?.detail.contains("CPU and GPU") == true)
+        #expect(view.contexts.first?.title.contains("GPU") == true)
+        #expect(!view.preview.contains { $0.text.contains("No size fits") })
+        card.observe(.init(telemetry: [paused], machine: try Self.machine()))
+        #expect(card.answer == nil && card.atAuto(path) == nil)
+        #expect(card.atAuto("other") != nil)
+        #expect(card.view().studio.setup.status.contains("Recheck"))
+    }
+
     @Test func studioHeaderAndModelsList() throws {
         var card = RunnerLocal(unified: false)
         card.controllerRunning = false
@@ -513,7 +537,7 @@ import Testing
     @Test func pausedOverrideHasControlsEvenWithoutAPrimaryProfile() throws {
         var card = RunnerLocal(unified: false)
         card.primary = .init(profile: nil, elsewhere: nil, revision: 1, serving: nil)
-        for (code, state, actions) in [("paused", "Paused", ["play"]), ("working", "Running", ["pause", "stop"]),
+        for (code, state, actions) in [("paused", "Paused", ["play"]), ("working", "Running", ["pause"]),
                                         ("stopped", "Stopped", [])] {
             let item = try Self.server("local", code: code, ram: Self.measure(0), vram: nil)
             card.readings = .live(.init(telemetry: [item], machine: try Self.machine()))
@@ -567,6 +591,35 @@ import Testing
         #expect(card.view().studio.browser.rows.isEmpty)
     }
 
+    @Test func extendedContextNeedsAnExplicitChoiceForThisFileAndAnExactFitReply() throws {
+        var card = try Self.listed()
+        let path = "/m/coder.gguf"
+        card.model = path
+        var payload: [String: Any] = [
+            "answer": "fits", "steps": [], "estimated_bars": [], "missing": [],
+            "fit": ["model": ["architecture": "qwen4exp"], "context": ["cap": 33215]],
+            "extended_context": true, "trained_context": 1048576
+        ]
+        let normal = try #require(RunnerLocal.decodePreview(JSONSerialization.data(withJSONObject: payload)))
+        card.remember(normal, for: path)
+        #expect(card.contextOptions().contains { $0.id == "1048576" && $0.title.contains("experimental") })
+        #expect(card.contextOptions().contains { $0.id == "33215" && $0.title.contains("default limit") })
+        let size = RunnerLocal.Context.tokens(1048576)
+        #expect(card.question(path: path, context: size)["qwen4_extended_context"] == nil)
+        card.selectContext(size)
+        #expect(card.question(path: path, context: size)["qwen4_extended_context"] as? Bool == true)
+        #expect(card.question(path: "/m/big.gguf", context: size)["qwen4_extended_context"] == nil)
+        let asked = RunnerLocal.Asked(path: path, context: size)
+        for enabled in [false, true] {
+            payload["question"] = ["context_mode": "fixed", "context": 1048576, "qwen4_extended_context": enabled] as [String: Any]
+            card.receive(.success(try JSONSerialization.data(withJSONObject: payload)), for: asked)
+            #expect((card.answer != nil) == enabled)
+        }
+        card.selectContext(.auto)
+        #expect(card.extended == nil)
+        #expect(card.question(path: path, context: size)["qwen4_extended_context"] == nil)
+    }
+
     @Test func aProfileEditedDuringFitCannotSupplyAnotherFilesEstimate() throws {
         var card = try Self.listed()
         let asked = RunnerLocal.Asked(path: "/m/coder.gguf", context: .auto)
@@ -609,25 +662,27 @@ import Testing
     }
 
     #if os(Linux)
-    @Test func inklingCUDAIsGlobalButAppliesOnlyToInkling() throws {
+    @Test func cudaPreferenceFollowsFitCapabilitiesAcrossModels() throws {
         var card = RunnerLocal(unified: false)
         let path = "/m/coder.gguf"
         card.model = path
         card.choices = try Self.decode(RunnerLocal.Choices.self, Self.choicesJSON)
-        card.metadata[path] = .init(architecture: "inkling2_loop", sparse: true)
+        card.metadata[path] = .init(architecture: "opt_in_model", sparse: true, cudaOptIn: true)
         #expect(card.view().studio.setup.cuda == false)
         #expect(card.question(path: path, context: .auto)["profile_id"] as? String == "coder")
         card.setCUDA(true)
         #expect(card.view().studio.setup.cuda == true)
         #expect(card.reusableProfile() == nil)
-        #expect(card.question(path: path, context: .auto)["inkling2_cuda"] as? Bool == true)
+        #expect(card.question(path: path, context: .auto)["cuda_opt_in"] as? Bool == true)
         card.model = "/m/big.gguf"
+        card.metadata["/m/big.gguf"] = .init(architecture: "automatic", sparse: false)
         #expect(card.cudaChoice == true)
-        #expect(card.question(path: "/m/big.gguf", context: .auto)["inkling2_cuda"] == nil)
+        #expect(card.question(path: "/m/big.gguf", context: .auto)["cuda_opt_in"] == nil)
         let second = "/m/Inkling-2-new.gguf"
+        #expect(card.question(path: second, context: .auto)["cuda_opt_in"] as? Bool == true)
         // The name is not proof of architecture, even when it resembles a known model.
         #expect(!card.usesCUDA(second))
-        card.metadata[second] = .init(architecture: "inkling2_loop", sparse: true)
+        card.metadata[second] = .init(architecture: "inkling2_loop", sparse: true, cudaOptIn: true)
         #expect(card.usesCUDA(second))
         card.verdicts[second] = try Self.preview(answer: "fits", context: 65536, chosen: nil, steps: [])
         card.setCUDA(false)

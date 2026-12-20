@@ -196,8 +196,7 @@ struct RunnerCard: View {
                             .buttonStyle(.quiet)
                             .disabled(!action.enabled || model.runnerLooking)
                             .help(action.id == "play" ? "Resume the paused server or start Primary" :
-                                action.id == "pause" ? "Release memory after active requests finish" :
-                                "Stop this server. New requests may start it again.")
+                                "Release memory after active requests finish. Play to resume.")
                     }
                     Button("Refresh") { model.runnerTab?.look() }
                         .help("Look again. It starts nothing")

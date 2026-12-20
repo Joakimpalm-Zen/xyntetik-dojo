@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 pub const PROFILE_SCHEMA: &str = "dojo.runner.profile.v1";
 
-/// The environment variable that puts Inkling 2 Mini on CUDA: the one switch a profile has that is not an argument.
+/// Model-specific switches for both fit and serving. Never accept arbitrary environment names.
 pub const INKLING2_CUDA: &str = "RUNNER_INKLING2_CUDA";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -89,6 +89,8 @@ struct Server {
     reasoning: Value,
     #[serde(default)]
     inkling2_cuda: Value,
+    #[serde(default)]
+    qwen4_extended_context: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -225,7 +227,7 @@ struct Settings {
 
 /// What a profile says when it leaves these as Runner has them. Everywhere else `false` and 0 ask for something,
 /// as a `temperature` of 0 does.
-const FALSE: [&str; 3] = ["server.reasoning.loop_guard", "server.inkling2_cuda", "trust.require_signed"];
+const FALSE: [&str; 4] = ["server.reasoning.loop_guard", "server.inkling2_cuda", "server.qwen4_extended_context", "trust.require_signed"];
 const ZERO: &str = "limits.vram_priority";
 
 /// The largest number Runner reads where it reads an `int`.
@@ -471,6 +473,9 @@ impl Profile {
             }
             (set.reasoning_budget, set.reasoning_temperature, set.loop_guard) = (r.budget_tokens, r.temperature, r.loop_guard);
         }
+        if s.qwen4_extended_context == Some(true) && (self.context_tokens().is_none() || s.inkling2_cuda == true) {
+            return Err(invalid("server.qwen4_extended_context", "requires a fixed context and cannot be combined with Inkling CUDA"));
+        }
         set.inkling2_cuda = match &s.inkling2_cuda {
             Value::Null => false,
             Value::Bool(b) => *b,
@@ -584,6 +589,10 @@ impl Profile {
         self.set.draft.as_ref()
     }
 
+    pub fn qwen4_extended_context(&self) -> bool {
+        self.server.qwen4_extended_context == Some(true)
+    }
+
     pub fn inkling2_cuda(&self) -> bool {
         self.set.inkling2_cuda
     }
@@ -629,6 +638,9 @@ impl Profile {
     pub fn gated(&self) -> Vec<&'static str> {
         let set = &self.set;
         let mut out = vec![];
+        if self.qwen4_extended_context() {
+            out.push("server.qwen4_extended_context");
+        }
         if set.inkling2_cuda {
             out.push("server.inkling2_cuda");
         }
@@ -646,7 +658,15 @@ impl Profile {
 
     /// The environment Runner gets beside the supervisor's own, for the fit and for the start alike.
     pub fn environment(&self) -> Vec<(String, String)> {
-        if self.set.inkling2_cuda { vec![(INKLING2_CUDA.into(), "1".into())] } else { vec![] }
+        if self.set.inkling2_cuda {
+            return vec![(INKLING2_CUDA.into(), "1".into())];
+        }
+        if self.qwen4_extended_context()
+            && let Some(n) = self.context_tokens()
+        {
+            return vec![("RUNNER_QWEN4_CTX_CAP".into(), n.to_string())];
+        }
+        vec![]
     }
 
     /// Runner's words for the model. The fit gets those that decide where the model goes and how much memory it

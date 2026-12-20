@@ -48,6 +48,7 @@ extension RunnerProfileForm {
     private static let options: [Option] = [
         Option("server.cpu_moe", "CPU experts (auto, all or layers)", .moe),
         Option("server.inkling2_cuda", "Inkling 2 CUDA (yes/no)", .flag),
+        Option("server.qwen4_extended_context", "Experimental Qwen4 context (fixed size, yes/no)", .flag),
         Option("limits.reserve_vram_pct", "Reserve VRAM (0 to 100%)", .count(0...100)),
         Option("limits.reserve_ram_pct", "Reserve RAM (0 to 100%)", .count(0...100)),
         Option("limits.vram_priority", "VRAM priority (-1000 to 1000)", .count(-1000...1000)),

@@ -69,7 +69,11 @@ A local Pi or Deshi pane uses the Runner role set up in the Runner tab, Primary 
 
 Open [Runner](../README.md#local-runner-controller) to check free memory and see which local models fit. **Load local models** shows the local choices. Pick a model and use **Context** to choose Auto or a fixed size. **Fit details** gives the estimate behind the preview. **Set as default model** sets the choice for new panes. **Start default model** starts it. Open **Developer/advanced options** for the full list of actions.
 
-On Linux, **Use CUDA for all Inkling models (opt in)** applies to all Inkling fit checks and new profiles. Dojo remembers the setting. The trained context in the list is the model’s limit. Use **Fit details** to check what fits in memory now.
+**Play** starts or resumes the model. **Pause** releases memory after active requests finish and keeps the model paused until you resume. **Stop server** in **Developer/advanced options** allows a later request to start the model again.
+
+On Linux, **Enable CUDA where opt-in is required** applies to fit checks and new profiles for models that need the switch. Dojo remembers the setting. Models that use CUDA automatically keep doing so.
+
+Use **Fit details** to check what fits in memory now. A model’s trained context can exceed Runner’s default limit. For Qwen4, choose a fixed size marked **extended (experimental)** to try a longer window. The estimate checks available memory. Quality at that length may vary.
 
 Choose **Download selected** after checking a catalogue entry. Follow progress and verification under **Local models**. Use **Open selected model folder** or **Open download cache** to manage disk space, then **Refresh local models**.
 

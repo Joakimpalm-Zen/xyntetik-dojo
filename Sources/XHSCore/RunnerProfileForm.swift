@@ -11,7 +11,7 @@ public struct RunnerProfileForm: Sendable, Equatable {
 
         var page: Int {
             switch key {
-            case "gpu", "server.cpu_moe", "server.inkling2_cuda": return 1
+            case "gpu", "server.cpu_moe", "server.inkling2_cuda", "server.qwen4_extended_context": return 1
             default:
                 if key.hasPrefix("limits.") { return 1 }
                 if key.hasPrefix("server.lora.") || key.hasPrefix("adapter") { return 2 }

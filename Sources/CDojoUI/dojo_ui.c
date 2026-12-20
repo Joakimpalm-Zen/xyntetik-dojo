@@ -1587,7 +1587,7 @@ static void runner_card_clicked(GtkButton *button, gpointer data) {
 
 void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title, int enabled) {
     if (!app->runner_card_target) return;
-    gboolean transport = g_str_equal(id, "play") || g_str_equal(id, "pause") || g_str_equal(id, "stop");
+    gboolean transport = g_str_equal(id, "play") || g_str_equal(id, "pause");
     if (transport && g_str_equal(id, "play")) {
         GtkWidget *old;
         while ((old = gtk_widget_get_first_child(app->runner_playback))) gtk_box_remove(GTK_BOX(app->runner_playback), old);
@@ -1610,8 +1610,7 @@ void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title
     g_signal_connect(button, cuda ? "toggled" : "clicked", G_CALLBACK(runner_card_clicked), app);
     if (transport) {
         gtk_widget_set_tooltip_text(button, g_str_equal(id, "play") ? "Resume the paused server or start Primary" :
-            g_str_equal(id, "pause") ? "Wait for pending requests and release memory until Play" :
-            "Stop this server. A new request may start it again.");
+            "Wait for pending requests and release memory until Play");
     }
     gtk_box_append(GTK_BOX(transport ? app->runner_playback : app->runner_card_actions), button);
 }

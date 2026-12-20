@@ -947,10 +947,12 @@ def card(dojo, env, display, folder, hands, port):
     preview(dict(path="/m/huge.gguf", context="auto"), "pages", 16384, dict(tokens=16384, kv="q8", may_page=True), [], vram=60)
 
     cpu = dict(path="/m/big.gguf", context="auto")
-    cuda = dict(cpu, inkling2_cuda=True)
+    cuda = dict(cpu, cuda_opt_in=True)
     file_fit = sup.previews[json.dumps(cpu, sort_keys=True)]
-    file_fit["fit"]["model"] = dict(architecture="inkling2_loop", sparse=True)
+    file_fit["cuda_opt_in"] = True
+    file_fit["fit"]["model"] = dict(architecture="opt_in_model", sparse=True)
     preview(cuda, "fits", 32768, dict(tokens=32768, kv=None, may_page=False), [], vram=12)
+    sup.previews[json.dumps(cuda, sort_keys=True)].update(cuda_opt_in=True, fit=file_fit["fit"])
     ours = os.path.join(folder, "card.json")
     shown = start(copy, env, display, ours, port)
     try:
@@ -1110,6 +1112,33 @@ def card(dojo, env, display, folder, hands, port):
             failed("a context choice changed something: %s" % sup.ops())
         print("%s: a manual size and then Auto were each asked about, said in their own words, and changed nothing" % NAME)
 
+        # A renamed Qwen4 file with a training window beyond the runtime limit.
+        # Recheck reads the new metadata. Only an explicit manual choice can lift the cap.
+        key = json.dumps(cpu, sort_keys=True)
+        preview(cpu, "fits", 32768, dict(tokens=32768, kv=None, may_page=False), [])
+        wide = dict(cpu, context=1048576, qwen4_extended_context=True)
+        preview(wide, "partial_gpu", 1048576, None, [])
+        for request, cap in [(cpu, 33215), (wide, 1048576)]:
+            ext = request == wide
+            sup.previews[json.dumps(request, sort_keys=True)].update(
+                trained_context=1048576, extended_context=not ext, cuda_opt_in=False,
+                fit=dict(model=dict(architecture="qwen4exp", sparse=True), context=dict(cap=cap)),
+                question=dict(model_path=cpu["path"], context_mode="fixed" if ext else "auto",
+                              context=1048576 if ext else 32768, qwen4_extended_context=ext))
+        hands.click(place(ours, "runnerCard:check", "no selected model check"))
+        wait_for(ours, lambda s: any("Auto takes 32768" in l for l in s["runnerCard"]["preview"]),
+                 "the normal context was not checked")
+        now = choose("context", "Down", "extended context was not asked about",
+                     lambda c: c["context"] == "1048576" and c["preview"][0].startswith("Runner's fit"))
+        if sup.asked("fit.preview")[-1] != wide or "CPU" not in now["runnerCard"]["studio"]["status"]:
+            failed("the extended preview missed the option or hid CPU placement")
+        sup.previews[key] = file_fit
+        choose("context", "Home", "Auto kept the experimental setting",
+               lambda c: any("Auto takes 65536" in l for l in c["preview"]))
+        if sup.asked("fit.preview")[-1] != cpu or {"profile.save", "role.set"} & set(sup.ops()):
+            failed("switching back to Auto did not clear the extended choice")
+        print("%s: only the explicit extended size raised the cap, mixed placement was visible" % NAME)
+
         # Check fits: every model at Auto; a model where no preset fits is never shown as fitting.
         before = len(sup.asked("fit.preview"))
         hands.click(place(ours, "runnerCard:checkAll", "no Check fits"))
@@ -1194,18 +1223,18 @@ def card(dojo, env, display, folder, hands, port):
 
         # Exercise the actual header controls against the live watch ID, even after
         # selecting a different model. No force flag or instance name substitution.
-        for button, op, paused in [("pause", "instance.pause", True), ("play", "instance.resume", False),
-                                   ("stop", "instance.stop", False)]:
+        for button, op, paused in [("pause", "instance.pause", True), ("play", "instance.resume", False)]:
             sup.answers[op] = dict(operation_id="operation")
             hands.click(place(ours, "runnerCard:" + button, "no " + button))
             wait_for(ours, lambda s: sup.asked(op) and not s["runnerLooking"], button + " did not finish")
             if sup.asked(op) != [dict(instance_id="inst-1")]:
                 failed("wrong control target: %s" % sup.asked(op))
-            if button != "stop":
-                sup.push("telemetry", primary_server(paused))
-                wait_for(ours, lambda s: s["runnerCard"]["studio"]["header"][1] == ("Paused" if paused else "Running"),
-                         "header did not follow " + button)
-        print("%s: Play, Pause and Stop targeted the watched server" % NAME)
+            sup.push("telemetry", primary_server(paused))
+            wait_for(ours, lambda s: s["runnerCard"]["studio"]["header"][1] == ("Paused" if paused else "Running"),
+                     "header did not follow " + button)
+        if "runnerCard:stop" in state(ours)["where"] or sup.asked("instance.stop"):
+            failed("the header still offers a second way to stop the server")
+        print("%s: Play and Pause targeted the watched server" % NAME)
 
         # Scroll well beyond the old first page and check a control redraw keeps the offset.
         wait_for(ours, lambda s: len(s["runnerCard"]["catalog"]) == 33, "catalogue was truncated")
