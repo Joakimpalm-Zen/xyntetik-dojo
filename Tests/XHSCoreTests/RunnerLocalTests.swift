@@ -495,6 +495,18 @@ import Testing
         #expect(card.checkedRevision == nil)
     }
 
+    @Test func pausedOverrideHasControlsEvenWithoutAPrimaryProfile() throws {
+        var card = RunnerLocal(unified: false)
+        card.primary = .init(profile: nil, elsewhere: nil, revision: 1, serving: nil)
+        for (code, state, actions) in [("paused", "Paused", ["play"]), ("working", "Running", ["pause", "stop"]),
+                                        ("stopped", "Stopped", [])] {
+            let item = try Self.server("local", code: code, ram: Self.measure(0), vram: nil)
+            card.readings = .live(.init(telemetry: [item], machine: try Self.machine()))
+            #expect(card.view().studio.header.state == state)
+            #expect(card.playback.filter(\.enabled).map(\.id) == actions)
+        }
+    }
+
     @Test func aNewAnalysisInvalidatesAnOlderIndividualEstimate() throws {
         var card = RunnerLocal(unified: false)
         card.model = "/m/coder.gguf"

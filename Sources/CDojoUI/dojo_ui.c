@@ -64,7 +64,7 @@ struct DojoApp {
     // Whether the card's Fit details are open, kept across the card's redraws.
     gboolean runner_details_open;
     GtkWidget *runner_advanced;
-    GtkWidget *runner_refresh, *runner_heading;
+    GtkWidget *runner_refresh, *runner_heading, *runner_playback;
     GtkWidget *runner_actions;
     GtkWidget *all_count;
     GtkWidget *all_waiting;
@@ -1415,7 +1415,12 @@ static void runner_card_clicked(GtkButton *button, gpointer data) {
 
 void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title, int enabled) {
     if (!app->runner_card_target) return;
-    if (!app->runner_card_actions) {
+    gboolean transport = g_str_equal(id, "play") || g_str_equal(id, "pause") || g_str_equal(id, "stop");
+    if (transport && g_str_equal(id, "play")) {
+        GtkWidget *old;
+        while ((old = gtk_widget_get_first_child(app->runner_playback))) gtk_box_remove(GTK_BOX(app->runner_playback), old);
+    }
+    if (!transport && !app->runner_card_actions) {
         GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         runner_card_add(app, actions);
         app->runner_card_actions = actions;
@@ -1431,7 +1436,12 @@ void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title
     g_object_set_data_full(G_OBJECT(button), "id", g_strdup(id), g_free);
     gtk_widget_set_sensitive(button, enabled);
     g_signal_connect(button, cuda ? "toggled" : "clicked", G_CALLBACK(runner_card_clicked), app);
-    gtk_box_append(GTK_BOX(app->runner_card_actions), button);
+    if (transport) {
+        gtk_widget_set_tooltip_text(button, g_str_equal(id, "play") ? "Resume the paused server or start Primary" :
+            g_str_equal(id, "pause") ? "Wait for pending requests and release memory until Play" :
+            "Stop this server. A new request may start it again.");
+    }
+    gtk_box_append(GTK_BOX(transport ? app->runner_playback : app->runner_card_actions), button);
 }
 
 void dojo_app_runner_advanced(DojoApp *app, int open) {
@@ -1540,6 +1550,7 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
         char *css = g_str_equal(id, "model") || g_str_equal(id, "context") ? g_strconcat("runner-", id, "-choice", NULL)
                                                                            : g_strconcat("runner-card-", id, NULL);
         widget = test_find_class(gtk_widget_get_parent(app->runner_card[0]), css);
+        if (!widget) widget = test_find_class(app->runner_playback, css);
         g_free(css);
     }
     else if (g_strcmp0(what, "runnerStartPrimary") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-start-primary");
@@ -1729,6 +1740,9 @@ void dojo_app_set_runner(DojoApp *app) {
     app->runner_heading = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     gtk_widget_set_hexpand(app->runner_heading, TRUE);
     gtk_box_append(GTK_BOX(head), app->runner_heading);
+    app->runner_playback = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_valign(app->runner_playback, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(head), app->runner_playback);
     gtk_widget_set_valign(app->runner_refresh, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(head), app->runner_refresh);
     gtk_box_append(GTK_BOX(page), head);

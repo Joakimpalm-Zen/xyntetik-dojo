@@ -371,6 +371,7 @@ final class LinuxModel {
         let note: String?
         let receipt: [String]
     }
+    private var drawnPlayback: [RunnerLocalView.Action] = []
     private var drawnMemory: CardMemory?
     private var drawnControls: CardControls?
     private var drawnGroupCount = 0
@@ -424,6 +425,10 @@ final class LinuxModel {
             }
             dojo_app_runner_card_pop(app)
             if let note = view.readingsNote { dojo_app_runner_card_line(app, note.text, Self.tone(note.tone)) }
+        }
+        if studio.playback != drawnPlayback {
+            drawnPlayback = studio.playback
+            for action in drawnPlayback { dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0) }
         }
         let controls = CardControls(setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
                                     models: view.models, contexts: view.contexts, model: view.model, context: view.context,
@@ -586,6 +591,7 @@ final class LinuxModel {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
         for what in ["panesTab", "appearance", "themeSystem", "themeLight", "themeDark", "planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "visibleTab", "pane", "focusPane", "restoreGrid", "paneClose", "close", "issue", "runnerAdvanced",
+                     "runnerCard:play", "runnerCard:pause", "runnerCard:stop", "runnerCard:cudaOn", "runnerCard:cudaOff",
                      "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
                      "runnerCard:start", "runnerCard:model", "runnerCard:context", "runnerCard:row0", "runnerCard:row1",
                      "runnerCard:row2", "runnerCard:row3", "runnerCard:details"] {

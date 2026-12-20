@@ -264,7 +264,7 @@ public struct RunnerLocal: Sendable {
         get {
             guard var current = listedPrimary, let code = primaryServer()?.condition.code else { return listedPrimary }
             switch code {
-            case "idle", "working", "memory_low", "waiting_for_slot", "rebuilding_prefix", "slow_decode": current.state = "serving"
+            case "ok", "idle", "working", "memory_low", "waiting_for_slot", "rebuilding_prefix", "slow_decode": current.state = "serving"
             case "paused", "stopped", "unloaded", "loading", "failed", "draining", "not_answering": current.state = code
             default: break
             }
@@ -726,7 +726,56 @@ public struct RunnerLocal: Sendable {
         return r.telemetry.first { $0.name == name }
     }
 
+    var transportNote: String?
+    var transportBusy = false
+
+    // Only the watch supplies live, managed instance IDs. Never act on the model
+    // highlighted in the browser or on an attached endpoint.
+    var transportServer: RunnerReadings.Server? {
+        guard case .live(let snapshot) = readings else { return nil }
+        let managed = snapshot.telemetry.filter { $0.instance_id?.isEmpty == false && $0.endpoint_id == nil }
+        let active = managed.filter { !Self.holdsNothing($0) }
+        let candidates = active.isEmpty ? managed.filter { $0.condition.code == "paused" } : active
+        return candidates.first { $0.name == primary?.serving } ?? candidates.first
+    }
+
+    var playback: [RunnerLocalView.Action] {
+        let server = transportServer
+        let code = server?.condition.code
+        let available = !transportBusy && !listing
+        let paused = code == "paused"
+        let primaryReady = primary?.profile != nil || primary?.localFile != nil
+        let canStart = server == nil && primaryReady && primary?.loaded != true && primary?.loading != true
+        let canPause = server != nil && !paused && !["draining", "loading", "starting", "not_answering"].contains(code ?? "")
+        return [
+            .init(id: "play", title: "Play", enabled: available && (paused || canStart || (code == "unloaded" && server?.name == primary?.serving))),
+            .init(id: "pause", title: "Pause", enabled: available && canPause),
+            .init(id: "stop", title: "Stop", enabled: available && server != nil && !paused),
+        ]
+    }
+
     func studioHeader() -> Studio.Header {
+        var result = primaryHeader()
+        if let server = transportServer, server.name != primary?.serving {
+            let code = server.condition.code ?? "unknown"
+            let state: String
+            switch code {
+            case "ok", "idle", "working", "memory_low", "waiting_for_slot", "rebuilding_prefix", "slow_decode": state = "Running"
+            default: state = RunnerControl.shown(code.replacingOccurrences(of: "_", with: " ").capitalized)
+            }
+            result = .init(title: "Runner · " + RunnerControl.shown(server.name), state: state,
+                           mood: state == "Running" ? .good : state == "Paused" ? .muted : .plain,
+                           detail: state == "Paused" ? "The model has released its memory. Play resumes this server."
+                                                     : RunnerControl.shown(server.condition.message))
+        }
+        if case .failed = readings, controllerRunning == true {
+            result = .init(title: "Runner", state: "Status unavailable", mood: .warn, detail: "Refresh to reconnect.")
+        }
+        if let transportNote { result = .init(title: result.title, state: result.state, mood: result.mood, detail: transportNote) }
+        return result
+    }
+
+    private func primaryHeader() -> Studio.Header {
         if let primary {
             let title, source: String
             if let file = primary.localFile {
@@ -739,7 +788,7 @@ public struct RunnerLocal: Sendable {
                 title = path.flatMap { p in choices?.models.first { $0.path == p } }.map(Self.name) ?? RunnerControl.shown(profile)
                 source = "Profile " + RunnerControl.shown(profile)
             } else {
-                return .init(title: "Primary is not set", state: nil, mood: .muted,
+                return .init(title: "Primary is not set", state: "Stopped", mood: .muted,
                              detail: "Choose a model below and save it as Primary.")
             }
             guard let serving = primary.serving else {
@@ -769,7 +818,7 @@ public struct RunnerLocal: Sendable {
         } else { servers = [] }
         switch controllerRunning {
         case true?:
-            return .init(title: "Runner on this computer", state: "Controller running", mood: .good,
+            return .init(title: "Runner on this computer", state: servers.isEmpty ? "No active model" : "Checking", mood: .muted,
                          detail: servers.isEmpty ? "List models to see Primary and the models here." : "Servers · " + servers.joined(separator: " · "))
         case false?:
             return .init(title: "Runner on this computer", state: "Controller not running", mood: .muted,
@@ -958,7 +1007,7 @@ public struct RunnerLocal: Sendable {
 
     func studio(at now: Date, controls: Bool) -> Studio {
         let count = choices.map { c in String(c.models.count) + (c.models.count == 1 ? " model" : " models") + " on this computer" } ?? ""
-        return .init(header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
+        return .init(playback: controls ? playback : [], header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
                      models: studioModels(), modelsCount: count)
     }
 
@@ -1028,7 +1077,7 @@ public struct RunnerLocal: Sendable {
     /// are each said in their own words.
     func saveRefusal() -> String? {
         if listing || listProblem != nil { return "Refresh the model list first." }
-        if choiceIsPrimary && primary?.state == "paused" { return "Resume Primary in Advanced controls." }
+        if choiceIsPrimary && primary?.state == "paused" { return "Press Play above to resume Primary." }
         guard let p = answer else { return "Check fit first: Save as Primary needs Runner's answer for this choice." }
         if p.chosen?.may_page == true {
             return "No preset size fits in memory now, so Save as Primary is off here. A profile that may page can be saved in Advanced controls."
@@ -1201,6 +1250,7 @@ extension RunnerLocalView {
             public let mood: Mood
         }
 
+        public let playback: [Action]
         public let header: Header
         public let meters: [Meter]
         public let setup: Setup

@@ -1126,6 +1126,21 @@ def card(dojo, env, display, folder, hands, port):
             failed("a profile edited after its fit was started")
         print("%s: Start used the new Primary and refused a subsequent profile edit" % NAME)
 
+        # Exercise the actual header controls against the live watch ID, even after
+        # selecting a different model. No force flag or instance name substitution.
+        for button, op, paused in [("pause", "instance.pause", True), ("play", "instance.resume", False),
+                                   ("stop", "instance.stop", False)]:
+            sup.answers[op] = dict(operation_id="operation")
+            hands.click(place(ours, "runnerCard:" + button, "no " + button))
+            wait_for(ours, lambda s: sup.asked(op) and not s["runnerLooking"], button + " did not finish")
+            if sup.asked(op) != [dict(instance_id="inst-1")]:
+                failed("wrong control target: %s" % sup.asked(op))
+            if button != "stop":
+                sup.push("telemetry", primary_server(paused))
+                wait_for(ours, lambda s: s["runnerCard"]["studio"]["header"][1] == ("Paused" if paused else "Running"),
+                         "header did not follow " + button)
+        print("%s: Play, Pause and Stop targeted the watched server" % NAME)
+
         # A previous controller may survive the app update. Keep the last list and explain how to reconnect.
         choices = sup.answers.pop("model.choices")
         hands.click(place(ours, "runnerCard:list", "no List models after save"))

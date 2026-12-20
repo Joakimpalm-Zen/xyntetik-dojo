@@ -191,6 +191,14 @@ struct RunnerCard: View {
                         Text(verbatim: studio.header.detail).foregroundStyle(Color(Theme.muted))
                     }
                     Spacer()
+                    ForEach(studio.playback, id: \.id) { action in
+                        Button(action.title) { model.runnerTab?.localAction(action.id) }
+                            .buttonStyle(.quiet)
+                            .disabled(!action.enabled || model.runnerLooking)
+                            .help(action.id == "play" ? "Resume the paused server or start Primary" :
+                                action.id == "pause" ? "Release memory after active requests finish" :
+                                "Stop this server. New requests may start it again.")
+                    }
                     Button("Refresh") { model.runnerTab?.look() }
                         .help("Look again. It starts nothing")
                         .buttonStyle(.quiet)

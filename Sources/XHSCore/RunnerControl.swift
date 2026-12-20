@@ -426,6 +426,7 @@ public final class RunnerTab {
     /// that was fit to run then can have been replaced by a link since, and a link is never run.
     public func look() {
         guard !looking else { return }
+        local.transportNote = nil
         task?.cancel()
         stopMonitoring()
         groups = []
@@ -551,7 +552,9 @@ public final class RunnerTab {
                 do {
                     for try await snapshot in stream {
                         guard !Task.isCancelled, let self else { return }
+                        let old = self.local.transportServer?.condition.code
                         self.local.readings = .live(snapshot)
+                        if !self.local.transportBusy && old != self.local.transportServer?.condition.code { self.local.transportNote = nil }
                         self.localChanged()
                         try await Task.sleep(nanoseconds: 250_000_000)
                     }
@@ -592,6 +595,8 @@ public final class RunnerTab {
     public func localAction(_ id: String) {
         guard roles != nil else { return }
         switch id {
+        case "play", "pause", "stop": playback(id)
+        case "refresh": look()
         case "cudaOn", "cudaOff":
             guard local.cudaChoice != nil else { return }
             local.setCUDA(id == "cudaOn")
@@ -603,6 +608,34 @@ public final class RunnerTab {
         case "save": saveAsPrimary()
         case "start": startChoice()
         default: break
+        }
+    }
+
+    private func playback(_ id: String) {
+        guard let roles, !looking, local.playback.contains(where: { $0.id == id && $0.enabled }) else { return }
+        let server = local.transportServer
+        let op = id == "play" ? "instance.resume" : "instance." + id
+        let start = id == "play" && server?.condition.code != "paused"
+        let instance = server?.instance_id
+        guard start || instance != nil else { return }
+        local.transportBusy = true
+        local.transportNote = id == "play" ? "Starting…" : "Waiting for active work to finish…"
+        set([], looking: true)
+        task = Task { [weak self] in
+            let rows: [RunnerRoles.Group]
+            if !start, let instance {
+                rows = await roles.manage(.init(id, op, ["instance_id": instance]))
+            } else {
+                rows = await roles.startPrimary()
+            }
+            guard let self, !Task.isCancelled else { return }
+            if let primary = await roles.localPrimary() { self.local.primary = primary }
+            guard !Task.isCancelled else { return }
+            self.local.transportBusy = false
+            self.local.transportNote = rows.first?.title
+            self.set([], looking: false)
+            if case .live = self.local.readings { return }
+            self.look()
         }
     }
 
