@@ -581,6 +581,12 @@ final class LinuxModel {
         bus.openItem = { [weak self] issue in
             self?.plan?.linkedItem(store: issue.store, id: issue.id)
         }
+        bus.onStudioTurnEnded = { [weak self] name in
+            self?.items.first { $0.name == name }?.pane.studioTurnEnded()
+        }
+        bus.onStudioEntry = { [weak self] name, entry in
+            self?.items.first { $0.name == name }?.pane.receive(entry)
+        }
         bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
         bus.onChange = { [weak self] in
             guard let self else { return }
@@ -1090,6 +1096,7 @@ final class LinuxModel {
         } catch { return error.reason }
         let (host, name, directory, linked) = (opening.host, opening.name, opening.directory, opening.issue)
         let pane = LinuxPane(app: app, name: name, kind: kind, local: host.isEmpty)
+        pane.studioBus = bus
         pane.onExit = { [weak self, weak pane] _ in if let pane { self?.bus.setState(pane.paneName, .exited) } }
         pane.onClose = { [weak self, weak pane] in if let pane { self?.close(pane.paneName) } }
         pane.onFocused = { [weak self] in
@@ -1205,9 +1212,10 @@ final class LinuxModel {
     }
 
     private func start(_ pane: LinuxPane, _ plan: LaunchPlan) {
-        let env = bus.launchEnvironment(plan, from: ProcessInfo.processInfo.environment) { [weak pane] in
+        var env = bus.launchEnvironment(plan, from: ProcessInfo.processInfo.environment) { [weak pane] in
             pane?.processID ?? 0
         }
+        env["DOJO_STUDIO"] = pane.kind.usesRunner && bus.info(pane.paneName)?.host == "" ? "1" : nil
         pane.startProcess(executable: plan.executable, args: plan.args,
                           environment: env.map { "\($0.key)=\($0.value)" }.sorted(),
                           currentDirectory: plan.directory ?? NSHomeDirectory())
@@ -1281,6 +1289,13 @@ final class LinuxModel {
             dojo_app_get_size(app, &width, &height, &maximized)
             if width > 0, height > 0 { try? "\(width) \(height) \(maximized)\n".write(to: state.windowFile, atomically: true, encoding: .utf8) }
             dojo_app_hold_awake(app, 0, "")
+            var recovered = false
+            for item in items {
+                if CodexResume.recover(item.name, bus: bus, lookup: {
+                    CodexResume.session(pid: item.pane.processID)
+                }) { recovered = true }
+            }
+            if recovered { savePanes() }
         }
         roster.preservingList { for item in items { close(item.name) } }
         server.stop()

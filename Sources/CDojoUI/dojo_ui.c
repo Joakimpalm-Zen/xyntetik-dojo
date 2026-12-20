@@ -148,6 +148,12 @@ struct DojoPane {
     GtkWidget *mark;
     GtkWidget *state_word;
     GtkWidget *reopen;
+    GtkWidget *studio, *mode, *editor, *feed, *submit, *stop, *studio_spinner, *hint, *welcome, *placeholder;
+    gboolean locked, manual_mode, preedit, following;
+    GtkAdjustment *feed_scroll;
+    guint follow_tick;
+    guint entries;
+    const char *initials;
     GtkWidget *activity, *summary, *changes, *diffs, *review_title, *request;
     GtkWidget *term;
     GtkWidget *expand;
@@ -259,6 +265,25 @@ static const char *STYLE =
     ".dojo-header button { min-height: 0; min-width: 0; padding: 1px 3px; color: @dojo_muted; }"
     ".dojo-header button.dojo-quiet { padding: 0 6px; border: none; box-shadow: inset 0 0 0 1px @dojo_line; }"
     ".dojo-header button.dojo-quiet:hover { background: @dojo_tint; }"
+    ".dojo-initials { font-weight: bold; font-size: 0.81em; border-radius: 8px; padding: 5px; background: @dojo_tint; color: @dojo_accent; }"
+    ".dojo-initials.CL { color: @dojo_warning; background: alpha(@dojo_alert, 0.13); }"
+    ".dojo-initials.DE { color: mix(@dojo_blue, #bd6bfa, 0.6); background: alpha(#b085ed, 0.15); }"
+    ".dojo-initials.pi { color: @dojo_blue; background: alpha(@dojo_blue, 0.12); }"
+    ".dojo-studio { background: @dojo_panel; padding: 0 12px 12px; }"
+    ".dojo-conversation { padding: 14px 6px; }"
+    ".dojo-heading { color: @dojo_ink; font-size: 1.12em; font-weight: bold; }"
+    ".dojo-message { color: @dojo_ink; }"
+    ".dojo-author { color: @dojo_accent; font-weight: bold; }"
+    ".dojo-peer { background: @dojo_tint; border-radius: 9px; padding: 9px 12px; }"
+    ".dojo-owner { color: @dojo_muted; font-weight: 600; }"
+    ".dojo-tool { background: @dojo_inset; border-radius: 9px; padding: 9px 12px; }"
+    ".dojo-code { color: @dojo_ink; font-family: monospace; font-size: 0.94em; }"
+    ".dojo-compose { border-radius: 11px; border: 1px solid @dojo_line; padding: 5px 7px 5px 12px; }"
+    ".dojo-compose:focus-within { border-color: @dojo_accent; }"
+    ".dojo-compose textview, .dojo-compose text { color: @dojo_ink; background: @dojo_panel; caret-color: @dojo_accent; }"
+    ".dojo-compose button { min-width: 20px; min-height: 20px; padding: 4px; border-radius: 8px; }"
+    ".dojo-compose .dojo-submit { color: @dojo_panel; background: @dojo_accent; }"
+    ".dojo-compose .dojo-submit:disabled { color: @dojo_accent; background: @dojo_tint; opacity: 1; }"
     ".dojo-name { font-weight: bold; color: @dojo_ink; }"
     ".dojo-name-entry { font-family: monospace; min-height: 0; padding: 0 6px; }"
     ".dojo-words { color: @dojo_muted; }"
@@ -682,6 +707,10 @@ static void tabs_resized(GtkAdjustment *scroll, DojoApp *app) {
     gtk_widget_add_tick_callback(app->tabs, reveal_tab, app, NULL);
 }
 
+static GtkWidget *pane_input(DojoPane *p) {
+    return p->studio && gtk_widget_get_visible(p->studio) ? p->editor : p->term;
+}
+
 // Every pane back in its place, in the Mac's arrangement: as many columns as the square root of the count,
 // rounded up, and a row that is not full shares the whole width among its panes. With a pane's tab showing,
 // that pane alone fills the grid. The tabs follow: All, and one for each pane.
@@ -692,7 +721,7 @@ static void tabs_resized(GtkAdjustment *scroll, DojoApp *app) {
 // not clicked (2026-11-28).
 static void reflow(DojoApp *app) {
     GPtrArray *list = agents(app);
-    gboolean had_keys = app->key_pane && gtk_widget_has_focus(app->key_pane->term);
+    gboolean had_keys = app->key_pane && gtk_widget_has_focus(pane_input(app->key_pane));
     for (guint i = 0; i < list->len; i++) {
         DojoPane *pane = g_ptr_array_index(list, i);
         GtkWidget *parent = gtk_widget_get_parent(pane->box);
@@ -741,7 +770,7 @@ static void reflow(DojoApp *app) {
     count_panes(app);
     light_panes(app);
     // Taking a pane out of its row drops the keys; the pane that had them takes them back.
-    if (had_keys && app->key_pane && gtk_widget_get_parent(app->key_pane->box)) gtk_widget_grab_focus(app->key_pane->term);
+    if (had_keys && app->key_pane && gtk_widget_get_parent(app->key_pane->box)) gtk_widget_grab_focus(pane_input(app->key_pane));
     if (app->cb.shown_changed) app->cb.shown_changed(app->cb.ctx);
 }
 
@@ -757,7 +786,7 @@ static void show_tab(DojoApp *app, DojoPane *pane) {
         keys = list->len ? g_ptr_array_index(list, 0) : NULL;
         g_ptr_array_free(list, TRUE);
     }
-    if (keys) gtk_widget_grab_focus(keys->term);
+    if (keys) gtk_widget_grab_focus(pane_input(keys));
     else if (app->window) gtk_window_set_focus(GTK_WINDOW(app->window), NULL);
 }
 
@@ -1959,9 +1988,33 @@ static void on_focus_enter(GtkEventControllerFocus *controller, gpointer data) {
     if (pane->cb.focused) pane->cb.focused(pane->cb.ctx);
 }
 
+static gboolean studio_draft(DojoPane *p) {
+    return p->editor && gtk_text_buffer_get_char_count(gtk_text_view_get_buffer(GTK_TEXT_VIEW(p->editor))) > 0;
+}
+
+static void studio_discard(GObject *source, GAsyncResult *result, gpointer data) {
+    DojoPane *p = data;
+    int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result, NULL);
+    if (choice == 1 && p->live && p->cb.close) p->cb.close(p->cb.ctx);
+    g_object_unref(p->box);
+}
+
 static void on_close_clicked(GtkButton *button, gpointer data) {
     DojoPane *pane = data;
-    if (pane->live && pane->cb.close) pane->cb.close(pane->cb.ctx);
+    if (!pane->live || !pane->cb.close) return;
+    if (!studio_draft(pane)) {
+        pane->cb.close(pane->cb.ctx);
+        return;
+    }
+    GtkAlertDialog *dialog = gtk_alert_dialog_new("Close this pane and discard its draft?");
+    const char *buttons[] = { "Keep pane", "Discard and close", NULL };
+    gtk_alert_dialog_set_buttons(dialog, buttons);
+    gtk_alert_dialog_set_default_button(dialog, 0);
+    gtk_alert_dialog_set_cancel_button(dialog, 0);
+    gtk_alert_dialog_set_modal(dialog, TRUE);
+    g_object_ref(pane->box);
+    gtk_alert_dialog_choose(dialog, GTK_WINDOW(pane->app->window), NULL, studio_discard, pane);
+    g_object_unref(dialog);
 }
 
 // Codex and pi read an image from the same machine's clipboard on Ctrl-V.
@@ -2006,18 +2059,29 @@ static gboolean on_pane_key(GtkEventControllerKey *controller, guint keyval, gui
 static gboolean on_drop(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data) {
     DojoPane *pane = data;
     if (!G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST)) return FALSE;
+    gboolean studio = pane->studio && gtk_widget_get_visible(pane->studio);
+    if (!pane->live || (studio && pane->locked)) return FALSE;
     GString *paths = g_string_new(NULL);
-    for (GSList *item = g_value_get_boxed(value); item; item = item->next) {
+    for (GSList *item = gdk_file_list_get_files(g_value_get_boxed(value)); item; item = item->next) {
         char *path = g_file_get_path(G_FILE(item->data));
         if (!path) continue;
-        if (paths->len) g_string_append_c(paths, '\n');
-        g_string_append(paths, path);
+        if (studio) {
+            char *quoted = g_shell_quote(path);
+            g_string_append_printf(paths, "%s ", quoted);
+            g_free(quoted);
+        } else {
+            if (paths->len) g_string_append_c(paths, '\n');
+            g_string_append(paths, path);
+        }
         g_free(path);
     }
     gboolean taken = paths->len > 0;
     if (taken) {
-        gtk_widget_grab_focus(pane->term);
-        if (pane->live && pane->cb.dropped) pane->cb.dropped(pane->cb.ctx, paths->str);
+        gtk_widget_grab_focus(pane_input(pane));
+        if (studio) {
+            GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(pane->editor));
+            gtk_text_buffer_insert_at_cursor(buffer, paths->str, -1);
+        } else if (pane->cb.dropped) pane->cb.dropped(pane->cb.ctx, paths->str);
     }
     g_string_free(paths, TRUE);
     return taken;
@@ -2080,14 +2144,14 @@ static void on_name_activate(GtkEntry *entry, gpointer data) {
         return;
     }
     rename_end(pane);
-    gtk_widget_grab_focus(pane->term);
+    gtk_widget_grab_focus(pane_input(pane));
 }
 
 static gboolean on_name_key(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
     DojoPane *pane = data;
     if (keyval != GDK_KEY_Escape) return FALSE;
     rename_end(pane);
-    if (pane->live) gtk_widget_grab_focus(pane->term);
+    if (pane->live) gtk_widget_grab_focus(pane_input(pane));
     return TRUE;
 }
 
@@ -2244,7 +2308,7 @@ void dojo_pane_swap(DojoPane *a, DojoPane *b) {
     app->panes->pdata[i] = b;
     app->panes->pdata[j] = a;
     reflow(app);
-    if (app->key_pane && !app->key_pane->strip) gtk_widget_grab_focus(app->key_pane->term);
+    if (app->key_pane && !app->key_pane->strip) gtk_widget_grab_focus(pane_input(app->key_pane));
 }
 
 // MARK: a Runner strip
@@ -2540,6 +2604,8 @@ static GtkWidget *activity_button(DojoPane *pane) {
 }
 
 // A pane of the grid: the header over the terminal, and its tab.
+#include "studio.h"
+
 static void build_cell(DojoPane *pane, gboolean review) {
     DojoApp *app = pane->app;
     pane->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -2598,6 +2664,12 @@ static void build_cell(DojoPane *pane, gboolean review) {
     pane->state_word = gtk_label_new("");
     gtk_widget_add_css_class(pane->state_word, "dojo-state");
 
+    if (pane->initials) {
+        GtkWidget *badge = gtk_label_new(pane->initials);
+        gtk_widget_add_css_class(badge, "dojo-initials");
+        gtk_widget_add_css_class(badge, !strcmp(pane->initials, "π") ? "pi" : pane->initials);
+        gtk_box_append(GTK_BOX(pane->header), badge);
+    }
     gtk_box_append(GTK_BOX(pane->header), pane->dot);
     gtk_box_append(GTK_BOX(pane->header), pane->name);
     gtk_box_append(GTK_BOX(pane->header), pane->name_entry);
@@ -2633,7 +2705,8 @@ static void build_cell(DojoPane *pane, gboolean review) {
 
     terminal_new(pane);
     gtk_box_append(GTK_BOX(pane->box), pane->header);
-    gtk_box_append(GTK_BOX(pane->box), pane->term);
+    if (pane->initials) studio_build(pane);
+    else gtk_box_append(GTK_BOX(pane->box), pane->term);
 
     pane->tab = gtk_toggle_button_new();
     gtk_widget_set_focusable(pane->tab, FALSE);
@@ -2672,6 +2745,11 @@ DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallb
         gtk_box_append(GTK_BOX(app->strips), pane->box);
         g_ptr_array_add(app->panes, pane);
     } else {
+        if (callbacks.studio && strcmp(kind, "shell")) {
+            pane->initials = !strcmp(kind, "codex") ? "CD" : !strcmp(kind, "claude") ? "CL" :
+                !strcmp(kind, "pi") ? "π" : !strcmp(kind, "deshi") ? "DE" : "AG";
+            pane->manual_mode = !local || !strcmp(kind, "agy");
+        }
         build_cell(pane, local && g_strcmp0(kind, "deshi") == 0);
         g_object_ref_sink(pane->box);
         g_ptr_array_add(app->panes, pane);
@@ -2702,6 +2780,7 @@ void dojo_pane_link(DojoPane *pane, const char *id) {
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
                           const char *state, const char *state_word, int unseen, int can_reopen) {
     if (!pane->live || pane->strip) return;
+    if (pane->studio) studio_state(pane, name, state);
     gtk_label_set_text(GTK_LABEL(pane->name), name);
     gtk_label_set_markup(GTK_LABEL(pane->words), words_markup);
     gtk_label_set_markup(GTK_LABEL(pane->note), note_markup);
@@ -2758,11 +2837,11 @@ void dojo_app_show_all(DojoApp *app) {
 }
 
 int dojo_pane_has_keys(DojoPane *pane) {
-    return pane->live && gtk_widget_has_focus(pane->term) && gtk_window_is_active(GTK_WINDOW(pane->app->window));
+    return pane->live && gtk_widget_has_focus(pane_input(pane)) && gtk_window_is_active(GTK_WINDOW(pane->app->window));
 }
 
 int dojo_pane_is_focused(DojoPane *pane) {
-    return pane && pane->live && !pane->strip && (gtk_widget_has_focus(pane->term) || pane->app->key_pane == pane);
+    return pane && pane->live && !pane->strip && (gtk_widget_has_focus(pane_input(pane)) || pane->app->key_pane == pane);
 }
 
 void dojo_pane_get_size(DojoPane *pane, int *columns, int *rows) {
@@ -2771,7 +2850,7 @@ void dojo_pane_get_size(DojoPane *pane, int *columns, int *rows) {
 }
 
 void dojo_pane_focus(DojoPane *pane) {
-    if (pane->live && !pane->strip) gtk_widget_grab_focus(pane->term);
+    if (pane->live && !pane->strip) gtk_widget_grab_focus(pane_input(pane));
 }
 
 void dojo_pane_set_font_size(DojoPane *pane, double points) {
@@ -3257,18 +3336,27 @@ static gboolean on_close_request(GtkWindow *window, gpointer data) {
     // sessions are not asked about, since nothing is ending.
     if (app->cb.may_close && app->cb.may_close(app->cb.ctx) == 0) return TRUE;
     int live = app->cb.live ? app->cb.live(app->cb.ctx) : 0;
-    if (live <= 0) {
+    gboolean drafts = FALSE;
+    for (guint i = 0; i < app->panes->len; i++) {
+        if (studio_draft(g_ptr_array_index(app->panes, i))) drafts = TRUE;
+    }
+    if (live <= 0 && !drafts) {
         quit_now(app);
         return FALSE;
     }
     GtkAlertDialog *dialog = gtk_alert_dialog_new("Quit Xyntetik Dojo?");
     char *detail = live == 1 ? g_strdup("One session is still running; quitting ends it.")
                              : g_strdup_printf("%d sessions are still running; quitting ends them all.", live);
+    if (drafts) {
+        char *combined = g_strconcat(live > 0 ? detail : "", live > 0 ? " " : "", "Quitting discards unsent Studio drafts.", NULL);
+        g_free(detail);
+        detail = combined;
+    }
     gtk_alert_dialog_set_detail(dialog, detail);
     g_free(detail);
     const char *buttons[] = { "Quit", "Cancel", NULL };
     gtk_alert_dialog_set_buttons(dialog, buttons);
-    gtk_alert_dialog_set_default_button(dialog, 0);
+    gtk_alert_dialog_set_default_button(dialog, drafts ? 1 : 0);
     gtk_alert_dialog_set_cancel_button(dialog, 1);
     gtk_alert_dialog_set_modal(dialog, TRUE);
     gtk_alert_dialog_choose(dialog, window, NULL, on_quit_answer, app);
@@ -3572,7 +3660,7 @@ static void choose_appearance(GtkCheckButton *item, gpointer data) {
         apply_appearance(app);
         gtk_menu_button_popdown(GTK_MENU_BUTTON(app->appearance));
         if ((app->shown.kind == DOJO_SHOWN_ALL || solo(app)) && app->key_pane)
-            gtk_widget_grab_focus(app->key_pane->term);
+            gtk_widget_grab_focus(pane_input(app->key_pane));
         if (app->cb.appearance_changed) app->cb.appearance_changed(app->cb.ctx, i);
     }
 }

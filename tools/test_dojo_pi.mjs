@@ -861,3 +861,28 @@ test('closure fields cannot expose the pane token or crowd out a completed turn'
     else process.env.DOJO_TOKEN = before;
   }
 });
+
+test('Studio takes only the last assistant text and clears it on a new run', async () => {
+  await withEnv({ DOJO_TOKEN: 'test-token', DOJO_STUDIO: '1' }, async () => {
+    const bus = setupMockBus();
+    try {
+      const handlers = new Map();
+      await dojo({ on: (n, h) => handlers.set(n, h), registerProvider() {} });
+      const run = async (messages, aborted = false) => {
+        await handlers.get('agent_start')({}, {});
+        await handlers.get('agent_end')({ messages }, {});
+        await handlers.get('agent_settled')({ aborted }, {});
+        return bus.hooks.at(-1).body;
+      };
+      const answer = { role: 'assistant', content: [
+        { type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'Ready' },
+      ] };
+      assert.deepEqual(await run([answer]), { hook_event_name: 'Stop', last_assistant_message: 'Ready' });
+      for (const result of [await run([]), await run([answer], true), await run([answer, { role: 'toolResult' }])]) {
+        assert.deepEqual(result, { hook_event_name: 'Stop' });
+      }
+      delete process.env.DOJO_STUDIO;
+      assert.deepEqual(await run([answer]), { hook_event_name: 'Stop' });
+    } finally { bus.restore(); }
+  });
+});

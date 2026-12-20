@@ -266,6 +266,8 @@ public final class Bus {
         /// When the owner last typed a key that can add text, apart from the other keys (D26).
         var lastOwnerText: Date?
         /// The message text is in the composer and its Enter is still to come.
+        var studioPending = false
+        var studioCancelled = false
         var enterPending = false
         /// D26: the bus's text is in the composer and the guard held its Enter back; it is pressed once the guard
         /// clears, unless the owner types text first, which leaves the composer to them.
@@ -365,6 +367,8 @@ public final class Bus {
     private var panes: [Pane] = []
     /// Called after any change a pane header shows.
     public var onChange: (() -> Void)?
+    public var onStudioTurnEnded: ((String) -> Void)?
+    public var onStudioEntry: ((String, StudioEntry) -> Void)?
     /// A pane's session id changed.
     public var onSession: (() -> Void)?
     /// A pane reported, through a hook, something the owner may want to know. See `Attention`.
@@ -482,6 +486,7 @@ public final class Bus {
             p.decisions?.withdraw()
             p.answered = nil
         }
+        if p.studioPending { p.studioCancelled = true }
         if state == .prompt { p.promptSince = now() }
         if state == .exited {
             p.decisions?.stop()
@@ -554,7 +559,7 @@ public final class Bus {
     /// to exit. The terminal, session, grants and queued messages belong to the pane.
     public func beginRunnerChange(_ name: String, session: String) -> Bool {
         guard let p = pane(named: name), p.host.isEmpty, p.kind.usesRunner, p.sessionId == session, !session.isEmpty,
-              !p.switchingRunner, p.state == .idle, !p.turnOpen, !p.hasDraft, !p.enterPending, !p.enterOwed, p.pastedCount == 0,
+              !p.switchingRunner, !p.studioPending, p.state == .idle, !p.turnOpen, !p.hasDraft, !p.enterPending, !p.enterOwed, p.pastedCount == 0,
               p.queue.isEmpty || runnerHold?(p.name) != nil,
               let io = p.io, readyForPaste(p, io),
               p.kind == .pi || Composer.shownEmpty(kind: p.kind, screen: io.liveScreen(), columns: io.columns) else { return false }
@@ -642,6 +647,7 @@ public final class Bus {
     /// The owner typed into the pane: hold relayed messages for a moment, and while text may be unsent.
     public func noteOwnerInput(_ name: String, _ key: OwnerKey = .text) {
         guard let p = pane(named: name), key != .reply, key != .pointer else { return }
+        if p.studioPending { p.studioCancelled = true }
         p.lastOwnerInput = now()
         if key == .text || key == .history { p.lastOwnerText = now() }
         // The owner emptied the composer themselves: the bus's owed Enter would only send an empty line.
@@ -1214,7 +1220,7 @@ public final class Bus {
             }
             if let reason = runnerHold?(target.name) { return error(409, reason) }
             readUsage(target)
-            guard target.state == .idle, !target.turnOpen, target.queue.isEmpty, !target.hasDraft,
+            guard target.state == .idle, !target.turnOpen, !target.studioPending, target.queue.isEmpty, !target.hasDraft,
                   let io = target.io, readyForPaste(target, io),
                   target.kind == .pi || Composer.shownEmpty(kind: target.kind, screen: io.liveScreen(), columns: io.columns) else {
                 return error(409, "Compact only between jobs with a free, empty composer")
@@ -1342,6 +1348,9 @@ public final class Bus {
                 pane.stop = WorkerStop(reason: reason, count: count, limit: limit)
             }
         }
+        if pane.state != .exited, let onStudioEntry, let entry = StudioEntry(event, tokens: secretTokens) {
+            onStudioEntry(pane.name, entry)
+        }
         // SessionStart may carry `model`; Claude Code's PostModelSwitch carries the new one as `to_model`.
         var named = (event["to_model"] ?? event["model"]) as? String
         // D29: a resumed Claude Code session's SessionStart names no model, and its transcript does. Only on this
@@ -1449,6 +1458,7 @@ public final class Bus {
         // watched again is waiting for exactly this.
         if attention == .finished { tellWatchers(of: pane, "\(pane.name) finished its turn.") }
         setState(pane.name, next)
+        if name == "Stop" || name == "Interrupt" { onStudioTurnEnded?(pane.name) }
         if let attention { onAttention?(pane.name, attention) }
     }
 
@@ -1592,7 +1602,7 @@ public final class Bus {
     /// there and has nothing unsent. A running harness keeps the input in its own queue and reads it
     /// when its current step ends, which is sooner than the end of its turn.
     private func flush(_ p: Pane) {
-        guard !p.switchingRunner else { return }
+        guard !p.studioPending, !p.switchingRunner else { return }
         if !p.queue.isEmpty { readUsage(p) }
         // An owed Enter goes first, and nothing more is typed on top of the text it is owed for.
         if p.enterOwed {
@@ -1759,6 +1769,11 @@ public final class Bus {
         var line: [String: Any] = ["pane": p.name, "senders": senders, "messages": count, "message_ids": batch.map(\.id)]
         switch disposition {
         case .delivered:
+            if let onStudioEntry, let paste = p.pasted, !batch.contains(where: { $0.compact }) {
+                // Use the sender label that reached the terminal, even across a rename.
+                let message = p.tasks[paste] ?? paste
+                onStudioEntry(p.name, StudioEntry(delivered: message, tokens: secretTokens))
+            }
             line["op"] = "deliver"
             line["chars"] = p.pasted?.count
             line["posture"] = p.posture
@@ -2207,5 +2222,73 @@ public final class Bus {
         let bytes = (0..<24).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
         #endif
         return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+extension Bus {
+    public enum StudioResult: Equatable {
+        case submitted
+        case refused(String)
+        case inspectTerminal
+    }
+
+    /// The desktop alone has this entry point. Owner text never joins a peer batch.
+    public func studioSend(_ name: String, text: String, completion: @escaping (StudioResult) -> Void) {
+        guard let p = pane(named: name), p.kind.isAgent, let io = p.io,
+              p.state == .idle, !p.turnOpen, !p.switchingRunner, !p.studioPending,
+              !p.enterPending, !p.enterOwed, p.queue.isEmpty else {
+            completion(.refused("Wait for a free pane or open Terminal.")); return
+        }
+        if let why = runnerHold?(name) { completion(.refused(why)); return }
+        guard let message = StudioEditor.message(text) else {
+            completion(.refused("Use plain text up to 64 KiB without control codes.")); return
+        }
+        let screen = io.liveScreen()
+        guard !p.hasDraft, io.bracketedPasteEnabled,
+              p.harnessBuffer == nil || screen.alternate == nil || p.harnessBuffer == screen.alternate,
+              let editor = StudioEditor(kind: p.kind, screen: screen, columns: io.columns) else {
+            completion(.refused("Check Terminal for a draft, menu or prompt.")); return
+        }
+        p.studioPending = true
+        p.studioCancelled = false
+        let token = p.token
+        io.write(Delivery.bytes(message, bracketedPaste: true))
+
+        func verify(_ attempts: Int) {
+            schedule(0.12) { [weak self, weak p, weak io] in
+                guard let self, let p, let io, self.pane(named: p.name) === p,
+                      p.io === io, p.token == token, !p.studioCancelled,
+                      p.state == .idle, !p.turnOpen, !p.switchingRunner,
+                      self.runnerHold?(p.name) == nil, io.bracketedPasteEnabled else {
+                    if let p, p.studioPending {
+                        p.studioPending = false
+                        // A cancelled paste can still be in the terminal. Protect it
+                        // until the editor is proven empty or the owner clears it.
+                        if p.token == token && p.state != .exited { p.hasDraft = true }
+                    }
+                    completion(.inspectTerminal)
+                    return
+                }
+                let after = io.liveScreen()
+                if editor.received(message, screen: after, columns: io.columns) {
+                    p.studioPending = false
+                    self.noteOwnerInput(p.name, .submit)
+                    io.write(Delivery.enter)
+                    self.enterStartedATurn(p)
+                    completion(.submitted)
+                } else if attempts > 0, after.alternate == screen.alternate {
+                    verify(attempts - 1)
+                } else {
+                    p.studioPending = false
+                    self.noteOwnerInput(p.name, .text)
+                    completion(.inspectTerminal)
+                }
+            }
+        }
+        verify(10)
+    }
+
+    public func cancelStudioSend(_ name: String) {
+        pane(named: name)?.studioCancelled = true
     }
 }
