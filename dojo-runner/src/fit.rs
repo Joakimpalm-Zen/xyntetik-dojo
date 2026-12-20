@@ -185,6 +185,11 @@ fn incomplete_fit(
 
 /// Interpret a validated `xyntetik.runner.fit.v1` object into Dojo's fit answer fields without computing placement math.
 pub fn interpret_fit_v1(question: Value, runner_version: String, running: Vec<String>, raw: Value) -> Value {
+    if let Some(reason) = qwen_gate(&raw) {
+        let mut v = incomplete_fit(question, Some(runner_version), running, "qwen4_unverified", reason.into(), None);
+        v["fit"] = raw;
+        return v;
+    }
     let verdict_code = fit_code(&raw);
     let plan = raw["verdict"]["plan"].as_str();
     // Runner can recommend one format in the verdict and give the actual
@@ -400,6 +405,11 @@ fn inkling_split(raw: &Value) -> bool {
     dev["placed"] == "experts_on_host" || dev["ladder_stacks"].as_u64().unwrap_or(0) > 0 || dev["ladder_bytes"].as_u64().unwrap_or(0) > 0
 }
 
+fn qwen_gate(raw: &Value) -> Option<&str> {
+    let gate = raw["gates"].as_array()?.iter().find(|g| g["code"] == "qwen4_unverified")?;
+    Some(gate["message"].as_str().unwrap_or("Runner has not verified this Qwen4 configuration"))
+}
+
 fn fit_code(raw: &Value) -> &str {
     let code = raw["verdict"]["code"].as_str().unwrap_or("unknown");
     if matches!(code, "fits" | "fits_with_kv")
@@ -422,6 +432,9 @@ pub(crate) fn direct_placement(raw: &Value) -> Option<&Value> {
 /// Whether Auto takes this size. Some(None) leaves the cache to Runner.
 /// Layered plans prefer full offload. A native placement has its own budget for each pool.
 pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
+    if qwen_gate(raw).is_some() {
+        return None;
+    }
     let code = raw["verdict"]["code"].as_str()?;
     if code != "fits" && code != "fits_with_kv" {
         return None;
@@ -491,15 +504,18 @@ fn measured_split(raw: &Value, tokens: u32, kv: Option<&str>) -> Option<Chosen> 
     {
         return None;
     }
-    let format = raw["verdict"]["kv_format"].as_str()?;
+    let first = raw["verdict"]["kv_format"].as_str()?;
+    let format = kv.unwrap_or(first);
+    let at = |k: &str| KV_ORDER.iter().position(|v| *v == k);
+    if at(format)? < at(first)? {
+        return None;
+    }
     let device = &raw["plans"]["device"];
     let placement = &device["placement"];
     let split = &placement["per_kv_format"][format];
     let layers = raw["model"]["layers"].as_u64()?;
     let available = device["available_host_bytes"].as_u64().or_else(|| raw["machine"]["available_ram_bytes"].as_u64())?;
-    if !KV_ORDER.contains(&format)
-        || kv.is_some_and(|asked| asked != format)
-        || !(1..layers).contains(&split["gpu_layers"].as_u64()?)
+    if !(1..layers).contains(&split["gpu_layers"].as_u64()?)
         || split["layers"].as_u64()? != layers
         || split["host_bytes"].as_u64()? > available
         || split["device_bytes"].as_u64()? > placement["budget_bytes"].as_u64()?
@@ -513,6 +529,9 @@ fn measured_split(raw: &Value, tokens: u32, kv: Option<&str>) -> Option<Chosen> 
 /// field: what Runner would otherwise do without in silence, or refuse to load. Read in Runner 1.26.0's source.
 pub fn gates(profile: &Profile, raw: &Value) -> Vec<(&'static str, String)> {
     use crate::profile::DraftSource;
+    if let Some(why) = qwen_gate(raw) {
+        return vec![("server.gpu", why.to_owned())];
+    }
     let model = &raw["model"];
     let Some(arch) = model["architecture"].as_str() else {
         let why = raw["refusal"]["message"].as_str().unwrap_or("it gave no facts about the model");
@@ -1742,6 +1761,9 @@ fn preview_once(
     };
     match profile_plan_steps(&binary, &runner_version, env, limits, &profile, cancel, &mut tell) {
         Ok((chosen, raw)) => {
+            if let Some(why) = qwen_gate(&raw) {
+                return Ok(empty(incomplete_fit(question, Some(runner_version), running, "qwen4_unverified", why.into(), None)));
+            }
             if profile.inkling2_cuda()
                 && (raw["model"]["architecture"] != "inkling2_loop" || raw["plans"]["device"]["placement"]["backend"] != "cuda")
             {

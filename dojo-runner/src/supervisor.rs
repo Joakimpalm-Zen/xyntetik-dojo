@@ -5648,7 +5648,9 @@ impl Supervisor {
             return None;
         }
         let version = self.earlier_seen().filter(|e| e.usable)?.version?;
-        let notice = format!("The next start will copy in the earlier Runner {version}. To list models and check fit now, use the earlier Runner or run dojo runner models.");
+        let notice = format!(
+            "The next start will copy in the earlier Runner {version}. To list models and check fit now, use the earlier Runner or run dojo runner models."
+        );
         Some((version, notice))
     }
 
@@ -6677,15 +6679,33 @@ mod tests {
         let mut ep = blank_endpoint("e".into(), "test".into(), "http://127.0.0.1:8080".into());
         let mut et = EndpointTelemetry::default();
         let sample = |e: &mut Endpoint, t: &mut EndpointTelemetry, generation| {
-            let seen = probe::Identity { server: Some("runner".into()), pid: Some(7), version: None, model: Some("m".into()),
-                context: None, slots: None, tool_protocol: None };
-            let health = Health { ok: true, resident: Resident::Loaded("m".into()), active_requests: Some(0), load_generation: Some(generation),
-                loading: false, rss_bytes: None, phys_footprint_bytes: None, requests: vec![] };
+            let seen = probe::Identity {
+                server: Some("runner".into()),
+                pid: Some(7),
+                version: None,
+                model: Some("m".into()),
+                context: None,
+                slots: None,
+                tool_protocol: None,
+            };
+            let health = Health {
+                ok: true,
+                resident: Resident::Loaded("m".into()),
+                active_requests: Some(0),
+                load_generation: Some(generation),
+                loading: false,
+                rss_bytes: None,
+                phys_footprint_bytes: None,
+                requests: vec![],
+            };
             look_with_telemetry(e, t, Some(seen), Some(health));
         };
         sample(&mut ep, &mut et, 1);
         et.recent_turn_summaries.push_back(crate::telemetry::TurnDecodeSummary {
-            load_generation: Some(1), decode_tokens: 32, decode_tok_s: None, major_page_faults: true,
+            load_generation: Some(1),
+            decode_tokens: 32,
+            decode_tok_s: None,
+            major_page_faults: true,
         });
         sample(&mut ep, &mut et, 1);
         assert_eq!(et.recent_turn_summaries.len(), 1);

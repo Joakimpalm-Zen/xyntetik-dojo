@@ -621,10 +621,7 @@ fn mac_output(path: &str, args: &[&str], timeout: Duration) -> String {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn mac_memory(timeout: Duration) -> (FieldReading<u64>, FieldReading<u64>, FieldReading<f64>) {
-    mac_readings(
-        &mac_output("/usr/sbin/sysctl", &["hw.memsize", "vm.loadavg"], timeout),
-        &mac_output("/usr/bin/vm_stat", &[], timeout),
-    )
+    mac_readings(&mac_output("/usr/sbin/sysctl", &["hw.memsize", "vm.loadavg"], timeout), &mac_output("/usr/bin/vm_stat", &[], timeout))
 }
 
 fn nvidia_sample(smi: &std::path::Path, full_gpu: bool, timeout: Duration) -> GpuDriverSample {
@@ -652,8 +649,7 @@ fn nvidia_sample(smi: &std::path::Path, full_gpu: bool, timeout: Duration) -> Gp
             match apps_res {
                 Err(e) if e.kind() == std::io::ErrorKind::TimedOut => GpuDriverSample::TimedOut,
                 other => {
-                    let apps_csv =
-                        other.ok().filter(|(e, _)| e.code == Some(0)).map(|(_, b)| String::from_utf8_lossy(&b).into_owned());
+                    let apps_csv = other.ok().filter(|(e, _)| e.code == Some(0)).map(|(_, b)| String::from_utf8_lossy(&b).into_owned());
                     match parse_nvidia_smi_output(&gpu_csv, apps_csv.as_deref(), full_gpu) {
                         Ok(cards) => GpuDriverSample::Cards(cards),
                         Err(why) => GpuDriverSample::Error(why),
@@ -2975,9 +2971,7 @@ GPU-BBB, 77, 12288";
         use std::os::unix::fs::PermissionsExt;
         for step in 1..=3 {
             // Stall the first query, then the per-process query after a good card list.
-            let reply = if step == 1 { String::new() } else {
-                format!("case $1 in --query-gpu=*) echo '{gpu_csv}'; exit 0;; esac")
-            };
+            let reply = if step == 1 { String::new() } else { format!("case $1 in --query-gpu=*) echo '{gpu_csv}'; exit 0;; esac") };
             std::fs::write(&smi, format!("#!/bin/sh\n{reply}\nexec sleep 10\n")).unwrap();
             std::fs::set_permissions(&smi, std::fs::Permissions::from_mode(0o700)).unwrap();
             let now_step = t0 + Duration::from_secs(step * 15);

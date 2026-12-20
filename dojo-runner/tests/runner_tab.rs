@@ -637,6 +637,39 @@ fn byte_placement_counts_device_and_host_separately_and_checks_budgets() {
 }
 
 #[test]
+fn an_unverified_qwen_route_cannot_be_chosen_or_started() {
+    let h = Home::new();
+    let mut raw = fit("fits", "f16", 40, 8192);
+    raw["model"]["architecture"] = json!("qwen4exp");
+    raw["gates"] = json!([{"code":"qwen4_unverified","message":"unverified geometry"}]);
+    assert_eq!(dojo_runner::fit::fits_at(&raw, None), None);
+    let path = h.profile("gated", json!({"fit":raw}), json!({"context":{"mode":"auto"}}));
+    let s = h.supervisor();
+    let p = preview(&s, json!({"path":path}));
+    assert_eq!(p["answer"], "incomplete");
+    assert_eq!(p["missing"][0]["message"], "unverified geometry");
+    let op = done(&s, &s.start("gated", Some("gated"), None, dojo_runner::contract::StartedBy::Cli).unwrap());
+    assert_eq!(op.error.unwrap().code, Code::OptionUnavailable);
+    assert!(words_of(&path).is_empty());
+}
+
+#[test]
+fn an_explicit_cache_uses_its_own_measured_split() {
+    let h = Home::new();
+    let mut raw = fit("fits", "f16", 12, 32768);
+    raw["context"]["effective"] = json!(32768);
+    raw["plans"]["device"]["placement"]["budget_bytes"] = json!(1500);
+    raw["plans"]["device"]["placement"]["per_kv_format"]["q8"] =
+        json!({"gpu_layers":18,"layers":40,"host_bytes":3500,"device_bytes":1400,"device_weight_bytes":1200});
+    h.profile("mixed", json!({"fit":raw}), json!({"context":{"mode":"auto"},"kv":"q8"}));
+    let s = h.supervisor();
+    let v = preview(&s, json!({"profile_id":"mixed"}));
+    assert_eq!(v["chosen"], json!({"tokens":32768,"kv":null,"may_page":false}));
+    assert_eq!(v["gpu_layers"], 18);
+    assert_eq!(v["kv_format"], "q8");
+}
+
+#[test]
 fn auto_prefers_full_layers_but_can_use_a_measured_split_without_paging() {
     let h = Home::new();
     let s = h.supervisor();
