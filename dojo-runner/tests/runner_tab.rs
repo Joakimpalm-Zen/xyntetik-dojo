@@ -344,3 +344,65 @@ if [ -n "$RUNNER_HF_CACHE" ]; then cat "$HOME/chosen.json"; else cat "$HOME/old.
     let inventory = dojo_runner::fit::inventory(&h.paths, &env, &h.limits, false).unwrap();
     assert_eq!(inventory["models"], json!([]));
 }
+
+#[test]
+fn inkling_cuda_is_opt_in_and_uses_its_own_placement_schema() {
+    let h = Home::new();
+    let path = h.dir.path().join("model.gguf");
+    file(&h, &path, "gguf");
+    let mut cpu = fit("fits", "f32", 0, 131072);
+    cpu["model"]["architecture"] = json!("inkling2_loop");
+    cpu["verdict"]["plan"] = json!("host");
+    cpu["plans"]["device"] = Value::Null;
+    let mut gpu = cpu.clone();
+    gpu["verdict"]["plan"] = json!("device");
+    gpu["plans"]["device"] = json!({"placement":{"budget_bytes":16000,"backend":"cuda","per_kv_format":null}});
+    gpu["detail"] = json!({"inkling2_loop":{"device":{"placed":"all_weights","device_weight_bytes":9000,"non_weight_bytes":1500}}});
+    install_script(
+        &h,
+        "1.26.0",
+        &format!(
+            r#"
+if [ "$1" = "--version" ]; then echo "runner 1.26.0"; exit 0; fi
+if [ "$RUNNER_INKLING2_CUDA" = 1 ]; then echo '{gpu}'; else echo '{cpu}'; fi"#
+        ),
+    );
+    let s = h.supervisor();
+    let a = preview(&s, json!({"path":path}));
+    assert_eq!(a["fit"]["verdict"]["plan"], "host");
+    let b = preview(&s, json!({"path":path,"inkling2_cuda":true}));
+    assert_eq!(b["chosen"]["tokens"], 131072);
+    assert_eq!(b["chosen"]["may_page"], false);
+    assert_eq!(b["estimated_bars"][0]["memory"], "vram");
+    assert_eq!(b["estimated_bars"][0]["parts"][1]["bytes"], 1500);
+    assert_eq!(preview(&s, json!({"path":path}))["fit"]["verdict"]["plan"], "host");
+}
+
+#[test]
+fn auto_uses_only_an_advertised_full_offload_format_and_reports_its_own_bytes() {
+    use dojo_runner::fit::{fits_at, interpret_fit_v1};
+    let mut raw = fit("fits", "f16", 35, 65536);
+    let p = &mut raw["plans"]["device"]["placement"];
+    p["full_offload_kv_format"] = json!("q8");
+    p["budget_bytes"] = json!(16000);
+    p["per_kv_format"]["q8"] = json!({"gpu_layers":40,"layers":40,"host_bytes":90,"device_bytes":800,"device_weight_bytes":700});
+    raw["plans"]["device"]["required_host_bytes"] = json!(170);
+    assert_eq!(fits_at(&raw, None), Some(Some("q8".into())));
+    assert_eq!(fits_at(&raw, Some("f16")), None);
+    let v = interpret_fit_v1(json!({"kv":"q8"}), "1.26.0".into(), vec![], raw);
+    assert_eq!(v["gpu_layers"], 40);
+    assert_eq!(v["kv_format"], "q8");
+    assert_eq!(v["fit"]["verdict"]["kv_format"], "f16");
+    assert_eq!(v["estimated_bars"][0]["parts"][0]["bytes"], 700);
+    assert_eq!(v["estimated_bars"][1]["parts"][0]["bytes"], 90);
+}
+
+#[test]
+fn a_different_file_in_the_fit_reply_is_never_used() {
+    let h = Home::new();
+    let mut raw = fit("fits", "f16", 40, 65536);
+    raw["path"] = json!("/a/different/model.gguf");
+    let model = h.profile("one", json!({"fit":raw}), json!({"context":{"mode":"auto"}}));
+    let err = h.supervisor().fit_preview_until(&ask(json!({"path":model})), &|| false).unwrap_err();
+    assert!(err.message.contains("different model"), "{err:?}");
+}
