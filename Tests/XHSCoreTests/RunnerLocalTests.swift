@@ -17,13 +17,13 @@ import Testing
         try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: object))
     }
 
-    static func machine(ram: Double = 64, free: Double = 40, gpus: [[String: Any]]? = nil) throws -> RunnerReadings.Machine {
+    static func machine(ram: Double = 64, free: Double = 40, freeState: String = "measured", gpus: [[String: Any]]? = nil) throws -> RunnerReadings.Machine {
         let card: [String: Any] = ["name": "Test GPU", "utilization_pct": measure(nil, "unavailable", reason: "x", unit: "percent"),
                                    "power_w": measure(nil, "unavailable", reason: "x", unit: "watts"),
                                    "temperature_c": measure(nil, "unavailable", reason: "x", unit: "celsius"),
                                    "vram_total_bytes": measure(32 * gib), "vram_used_bytes": measure(26 * gib)]
         return try decode(RunnerReadings.Machine.self, [
-            "gpus": gpus ?? [card], "ram_total_bytes": measure(ram * gib), "ram_available_bytes": measure(free * gib),
+            "gpus": gpus ?? [card], "ram_total_bytes": measure(ram * gib), "ram_available_bytes": measure(free * gib, freeState),
             "load_1m": measure(0.5, unit: "load"), "cores": measure(16, unit: "cores"),
         ])
     }
@@ -145,6 +145,24 @@ import Testing
         var card = RunnerLocal(unified: true)
         card.readings = .once(try Self.machine())
         #expect(card.view().bars.map(\.title) == ["Unified memory"])
+    }
+
+    @Test func unifiedMemoryShowsEstimatedAvailabilityWithAndWithoutASupervisor() throws {
+        var card = RunnerLocal(unified: true)
+        let machine = try Self.machine(ram: 8, free: 2, freeState: "estimated")
+        for live in [false, true] {
+            card.readings = live ? .live(.init(telemetry: [], machine: machine)) : .once(machine)
+            let view = card.view()
+            let bar = try #require(view.bars.first)
+            #expect(bar.drawn && bar.other == 0.75)
+            #expect(bar.lines.first?.text.contains("estimated") == true)
+            let meter = try #require(view.studio.meters.first)
+            #expect((meter.title, meter.total, meter.figure) == ("Unified memory", "8.0 GiB", "2.0"))
+            #expect(meter.unit == "GiB available (estimated)")
+            #expect(meter.segments.map(\.fraction).reduce(0, +) == 0.75)
+        }
+        card.readings = .once(try Self.machine(ram: 8, free: 2, freeState: "unavailable"))
+        #expect(card.view().studio.meters.first?.figure == nil)
     }
 
     // MARK: models and contexts
@@ -633,6 +651,9 @@ import Testing
         #expect(panel.rows.count == 3)
         #expect(panel.variants.map(\.id) == [small.spec, big.spec])
         #expect(panel.rows.contains { $0.selected && $0.detail.contains("in use") })
+        card.unified = true
+        card.readings = .once(try Self.machine(free: 1, freeState: "estimated"))
+        #expect(card.view().studio.browser.rows.contains { $0.selected && $0.detail.contains("in use") })
         card.browser.search = "Q8"
         panel = card.view().studio.browser
         #expect(panel.rows.count == 1 && panel.variants.map(\.id) == [big.spec])

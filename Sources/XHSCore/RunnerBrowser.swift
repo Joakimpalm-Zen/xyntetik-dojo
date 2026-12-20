@@ -126,14 +126,6 @@ extension RunnerLocal {
         return choices?.catalog?.first { $0.matches(m) }?.family
     }
 
-    var catalogMachine: RunnerReadings.Machine? {
-        switch readings {
-        case .live(let live): return live.machine
-        case .once(let reading): return reading
-        default: return nil
-        }
-    }
-
     var onlineItem: RunnerCatalogModel? {
         guard let key = browser.selected else { return nil }
         return choices?.catalog?.first { $0.spec == key }
@@ -149,7 +141,7 @@ extension RunnerLocal {
     // Free memory is transient, so it only changes the unchecked hint.
     var candidates: [RunnerCatalogModel] {
         guard let choices, let entries = choices.catalog else { return [] }
-        let machine = catalogMachine
+        let machine = readings.machine
         let gpu = unified ? 0 : machine?.gpus.compactMap { $0.vram_total_bytes?.bytes() }.max() ?? 0
         let capacity = machine?.ram_total_bytes.bytes().map { $0 + gpu }
         let active = downloading
@@ -184,11 +176,11 @@ extension RunnerLocal {
         }.sorted { a, c in
             b.earlier((a.spec, a.bytes, onlineRank(a)), (c.spec, c.bytes, onlineRank(c)))
         }
-        let availableGPU = unified ? 0 : catalogMachine?.gpus.compactMap { device -> Double? in
+        let availableGPU = unified ? 0 : readings.machine?.gpus.compactMap { device -> Double? in
             guard let total = device.vram_total_bytes?.bytes(), let used = device.vram_used_bytes?.bytes() else { return nil }
             return max(0, total - used)
         }.max() ?? 0
-        let available = catalogMachine?.ram_available_bytes.bytes().map { $0 + availableGPU }
+        let available = readings.machine?.ram_available_bytes.bytes(allowEstimate: unified).map { $0 + availableGPU }
         let rows: [Studio.Model] = models.map { item in
             let result = b.results[item.spec]
             var hint = result?.detail ?? "Unchecked"

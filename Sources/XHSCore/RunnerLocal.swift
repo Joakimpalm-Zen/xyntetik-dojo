@@ -381,6 +381,14 @@ public struct RunnerLocal: Sendable {
         case live(RunnerReadings)
         /// Why there are none.
         case failed(String)
+
+        var machine: RunnerReadings.Machine? {
+            switch self {
+            case .live(let live): return live.machine
+            case .once(let reading): return reading
+            default: return nil
+            }
+        }
     }
 
     /// The preview of one choice: the model's path and the context it was asked at.
@@ -625,16 +633,21 @@ public struct RunnerLocal: Sendable {
         return v
     }
 
+    // macOS estimates available unified memory from free and inactive pages.
+    // Keep totals, discrete GPU readings and per-process usage on their existing rules.
+    private func availableRAM(_ machine: RunnerReadings.Machine) -> Double? {
+        let available = machine.ram_available_bytes
+        return available.state == "stale" ? Self.reading(available) : available.bytes(allowEstimate: unified)
+    }
+
+    private var availabilityIsEstimated: Bool {
+        unified && readings.machine?.ram_available_bytes.state == "estimated"
+    }
+
     func bars(at now: Date) -> [RunnerLocalView.Bar] {
-        let machine: RunnerReadings.Machine
+        guard let machine = readings.machine else { return [] }
         let servers: [RunnerReadings.Server]?
-        switch readings {
-        case .once(let m): machine = m; servers = nil
-        case .live(let r):
-            guard let m = r.machine else { return [] }
-            machine = m; servers = r.telemetry
-        default: return []
-        }
+        if case .live(let live) = readings { servers = live.telemetry } else { servers = nil }
         let preview = browser.discover ? onlineEstimate : answer
         func bar(_ title: String, total: RunnerReadings.Measure, used: Double?, free: Double?, usedText: String,
                  memory: String, device: String?, single: Bool) -> RunnerLocalView.Bar {
@@ -645,20 +658,21 @@ public struct RunnerLocal: Sendable {
             }
             var lines: [RunnerLocalView.Line] = []
             let stale = total.state == "stale" ? " · " + total.text(at: now) : ""
+            let available = " · available " + Self.size(free) + (availabilityIsEstimated ? " (estimated)" : "")
+                + " of " + Self.size(size) + stale
             var runner: Double?
             if let servers {
                 let (held, why) = runnerShare(servers, memory: memory, device: device, single: single)
                 if let held {
                     runner = min(held, used)
                     let who = servers.isEmpty ? "Runner none running" : "Runner " + Self.size(held)
-                    lines.append(.init(who + " · other " + Self.size(max(0, used - (runner ?? 0))) + " · available "
-                                       + Self.size(free) + " of " + Self.size(size) + stale))
+                    lines.append(.init(who + " · other " + Self.size(max(0, used - (runner ?? 0))) + available))
                 } else {
-                    lines.append(.init("In use " + Self.size(used) + " · available " + Self.size(free) + " of " + Self.size(size) + stale))
+                    lines.append(.init("In use " + Self.size(used) + available))
                     lines.append(.init("Runner's share not available (" + (why ?? "not measured") + ")", tone: .muted))
                 }
             } else {
-                lines.append(.init("In use " + Self.size(used) + " · available " + Self.size(free) + " of " + Self.size(size) + stale))
+                lines.append(.init("In use " + Self.size(used) + available))
                 lines.append(.init("Runner's share not known: no supervisor runs to say what its servers hold", tone: .muted))
             }
             var estimate: Double?
@@ -678,7 +692,7 @@ public struct RunnerLocal: Sendable {
                          estimate: estimate, estimateFits: fits, drawn: true, lines: lines)
         }
         let ramTotal = machine.ram_total_bytes
-        let ramFree = Self.reading(machine.ram_available_bytes)
+        let ramFree = availableRAM(machine)
         let ramUsed = Self.reading(ramTotal).flatMap { t in ramFree.map { max(0, t - min($0, t)) } }
         if unified {
             return [bar("Unified memory", total: ramTotal, used: ramUsed, free: ramFree.map { min($0, Self.reading(ramTotal) ?? $0) },
@@ -1060,25 +1074,21 @@ public struct RunnerLocal: Sendable {
         }
         if numbers.stale { notes.append(.init("Reading stale" + numbers.age, tone: .warn)) }
         if let estimate = bar.lines.first(where: { $0.text.hasPrefix("Selected model") }) { notes.append(estimate) }
-        return .init(title: bar.title, total: Self.whole(numbers.total), figure: Self.gib(numbers.free), unit: "GiB free",
+        let unit = availabilityIsEstimated ? "GiB available (estimated)" : "GiB free"
+        return .init(title: bar.title, total: Self.whole(numbers.total), figure: Self.gib(numbers.free), unit: unit,
                      segments: segments, estimate: bar.estimate, estimateFits: bar.estimateFits, legend: legend, notes: notes)
     }
 
     /// The total and free bytes behind one drawn bar, read again from the machine reading it came from.
     private func poolNumbers(_ title: String, at now: Date) -> (total: Double, free: Double, stale: Bool, age: String)? {
-        let machine: RunnerReadings.Machine
-        switch readings {
-        case .once(let m): machine = m
-        case .live(let r): guard let m = r.machine else { return nil }; machine = m
-        default: return nil
-        }
+        guard let machine = readings.machine else { return nil }
         func age(_ m: RunnerReadings.Measure) -> String {
             let text = m.text(at: now)
             guard let open = text.range(of: "(stale") else { return "" }
             return String(text[open.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " )"))
         }
         if title == "RAM" || title == "Unified memory" {
-            guard let total = Self.reading(machine.ram_total_bytes), let free = Self.reading(machine.ram_available_bytes) else { return nil }
+            guard let total = Self.reading(machine.ram_total_bytes), let free = availableRAM(machine) else { return nil }
             return (total, min(free, total), machine.ram_total_bytes.state == "stale", age(machine.ram_total_bytes))
         }
         for gpu in machine.gpus where "VRAM" + (gpu.name.map { " · " + RunnerControl.shown($0) } ?? "") == title {
