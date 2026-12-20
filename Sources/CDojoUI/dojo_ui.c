@@ -1456,7 +1456,7 @@ void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title
     char *css = g_strconcat("runner-card-", id, NULL);
     gtk_widget_add_css_class(button, css);
     g_free(css);
-    // The main button of the model setup: Save as Primary, Start Primary, or Loaded.
+    // The main button of the model setup: Set as default model, Start Primary, or Loaded.
     if (g_str_equal(id, "save") || g_str_equal(id, "start") || g_str_equal(id, "loaded")) gtk_widget_add_css_class(button, "dojo-runner-primary");
     g_object_set_data_full(G_OBJECT(button), "id", g_strdup(id), g_free);
     gtk_widget_set_sensitive(button, enabled);
@@ -1497,16 +1497,16 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
     if (g_str_equal(title, "Review switch")) gtk_widget_add_css_class(button, "runner-switch");
     if (g_str_equal(title, "Review")) gtk_widget_add_css_class(button, "runner-review");
     if (g_str_equal(title, "Switch when they are idle")) gtk_widget_add_css_class(button, "runner-switch-confirm");
-    if (g_str_equal(title, "Loaded settings")) gtk_widget_add_css_class(button, "runner-settings");
-    if (g_str_equal(title, "Recent turns")) gtk_widget_add_css_class(button, "runner-history");
+    if (g_str_equal(title, "View loaded settings")) gtk_widget_add_css_class(button, "runner-settings");
+    if (g_str_equal(title, "View recent requests")) gtk_widget_add_css_class(button, "runner-history");
     if (g_str_equal(title, "Details")) gtk_widget_add_css_class(button, "runner-details");
-    if (g_str_equal(title, "Versions")) gtk_widget_add_css_class(button, "runner-versions");
+    if (g_str_equal(title, "Manage Runner versions")) gtk_widget_add_css_class(button, "runner-versions");
     if (g_str_equal(title, "Download model")) gtk_widget_add_css_class(button, "runner-download");
-    if (g_str_equal(title, "Check headers")) gtk_widget_add_css_class(button, "runner-headers");
-    if (g_str_equal(title, "Check before download")) gtk_widget_add_css_class(button, "runner-hub");
+    if (g_str_equal(title, "Check model headers")) gtk_widget_add_css_class(button, "runner-headers");
+    if (g_str_equal(title, "Check a Hugging Face model")) gtk_widget_add_css_class(button, "runner-hub");
     if (g_str_has_prefix(title, "Install ")) gtk_widget_add_css_class(button, "runner-install");
-    if (g_str_equal(title, "Live readings")) gtk_widget_add_css_class(button, "runner-live");
-    if (g_str_equal(title, "Edit")) gtk_widget_add_css_class(button, "runner-edit");
+    if (g_str_equal(title, "Monitor live usage")) gtk_widget_add_css_class(button, "runner-live");
+    if (g_str_equal(title, "Edit profile")) gtk_widget_add_css_class(button, "runner-edit");
     if (g_str_equal(title, "More")) gtk_widget_add_css_class(button, "runner-more");
     if (g_str_equal(title, "Back")) gtk_widget_add_css_class(button, "runner-back");
     if (g_str_equal(title, "Check options")) gtk_widget_add_css_class(button, "runner-options");
@@ -1779,7 +1779,7 @@ void dojo_app_set_runner(DojoApp *app) {
     }
     app->runner_rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     gtk_widget_set_margin_top(app->runner_rows, 6);
-    GtkWidget *advanced_label = gtk_label_new("Advanced controls");
+    GtkWidget *advanced_label = gtk_label_new("Developer/advanced options");
     gtk_widget_add_css_class(advanced_label, "dojo-runner-heading");
     app->runner_advanced = gtk_expander_new(NULL);
     gtk_expander_set_label_widget(GTK_EXPANDER(app->runner_advanced), advanced_label);

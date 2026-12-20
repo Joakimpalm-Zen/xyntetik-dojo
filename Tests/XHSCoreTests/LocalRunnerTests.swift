@@ -23,7 +23,7 @@ import Testing
     }
 
     @Test func theSetupStepsNameTheRunnerTabAndAPaneIsToldToOpenAgain() {
-        #expect(RunnerRoles.setupSteps.contains("Runner tab") && RunnerRoles.setupSteps.contains("Start Primary"))
+        #expect(RunnerRoles.setupSteps.contains("Runner tab") && RunnerRoles.setupSteps.contains("Start default model"))
         #expect(RunnerRoles.setupSteps.contains("Manage"))
         #expect(RunnerRoles.paneSetupSteps.hasPrefix(RunnerRoles.setupSteps))
         #expect(RunnerRoles.paneSetupSteps.hasSuffix("Then open this pane again."))

@@ -25,8 +25,8 @@ struct RunnerOverride: Decodable, Sendable {
     var action: RunnerRoles.Control? {
         switch state {
         case "active", "invalid":
-            return saved_present == true ? nil : .init("Turn off", "override.off")
-        case "saved": return .init("Turn on", "override.on")
+            return saved_present == true ? nil : .init("Disable local override", "override.off")
+        case "saved": return .init("Enable local override", "override.on")
         default: return nil
         }
     }

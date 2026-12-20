@@ -18,7 +18,7 @@ struct RunnerRows: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if let card = model.runnerLocal { RunnerCard(card: card, width: bounds.size.width) }
-                    DisclosureGroup(isExpanded: $advanced.value) { advancedRows } label: { Text("Advanced controls").bold() }
+                    DisclosureGroup(isExpanded: $advanced.value) { advancedRows } label: { Text("Developer/advanced options").bold() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -37,9 +37,9 @@ struct RunnerRows: View {
         VStack(alignment: .leading, spacing: 8) {
             if model.runnerTab?.canManage == true {
                 HStack {
-                    Button(model.runnerGroups.isEmpty ? "Manage" : "Update controls") { model.runnerTab?.manage() }
+                    Button(model.runnerGroups.isEmpty ? "Manage server settings" : "Refresh server settings") { model.runnerTab?.manage() }
                         .help("Connect to the local supervisor, starting it if needed")
-                    Button("Start Primary") { model.runnerTab?.startPrimary() }
+                    Button("Start default model") { model.runnerTab?.startPrimary() }
                         .help("Start the model set up for Primary, through the local supervisor")
                 }
                 .buttonStyle(.quiet)

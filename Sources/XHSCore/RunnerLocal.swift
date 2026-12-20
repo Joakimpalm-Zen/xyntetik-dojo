@@ -140,7 +140,7 @@ public struct RunnerLocal: Sendable {
         var loading: Bool { serving != nil && ["loading", "starting"].contains(state) }
     }
 
-    /// What List models brought: the raw `model.choices` answer, and Primary from the status beside it.
+    /// What Load local models brought: the raw `model.choices` answer, and Primary from the status beside it.
     struct Listed: Sendable, Equatable {
         let choices: Data
         let primary: Primary
@@ -171,7 +171,7 @@ public struct RunnerLocal: Sendable {
     struct MachineProblem: Error { let why: String }
 
     /// The question `fit.preview` is asked for the choice: the model's own saved profile when one has the context
-    /// chosen (its settings are what a start uses), else the file as Save as Primary would save it.
+    /// chosen (its settings are what a start uses), else the file as Set as default model would save it.
     /// The saved profile a choice is: one of the model's own, readable, with the context chosen; Primary's when it
     /// is one of those, since its settings (cache format, limits) are what a start of Primary uses.
     var deviceChoices: [String: Bool] = [:]
@@ -567,11 +567,11 @@ public struct RunnerLocal: Sendable {
         if listing { return .init("Listing the models on this computer…", tone: .muted) }
         if let listProblem { return .init(RunnerControl.shown(listProblem), tone: .warn) }
         guard let choices else {
-            return .init("Models are listed when you press List models. That connects to the local controller, starting it "
+            return .init("Models are listed when you press Load local models. That connects to the local controller, starting it "
                          + "if it is not running. No model is loaded.", tone: .muted)
         }
         var lines: [String] = []
-        if choices.models.isEmpty { lines.append("No local models found. Use Advanced controls to add a GGUF file or check a download.") }
+        if choices.models.isEmpty { lines.append("No local models found. Use Developer/advanced options to add a GGUF file or check a download.") }
         lines += choices.errors.map(RunnerControl.shown)
         if let at = Self.clock(choices.checked_at) { lines.append("Listed at " + at + ". Downloaded means the files are complete; it says nothing of fit.") }
         return lines.isEmpty ? nil : .init(lines.joined(separator: " "), tone: choices.errors.isEmpty ? .muted : .warn)
@@ -651,7 +651,7 @@ public struct RunnerLocal: Sendable {
         }
         guard let p = answer else {
             if selectedModel?.complete == false { return [.init("Files of this model are missing, so Runner's fit cannot read it.", tone: .warn)] }
-            return [.init("Fit not checked for this choice. Press Check fit, or choose a model or a context.", tone: .muted)]
+            return [.init("Fit not checked for this choice. Choose a model or context, or press Recheck selected model.", tone: .muted)]
         }
         var lines: [RunnerLocalView.Line] = []
         let good = ["fits", "fits_with_kv"].contains(p.answer)
@@ -824,10 +824,10 @@ public struct RunnerLocal: Sendable {
         switch controllerRunning {
         case true?:
             return .init(title: "Runner on this computer", state: servers.isEmpty ? "No active model" : "Checking", mood: .muted,
-                         detail: servers.isEmpty ? "List models to see Primary and the models here." : "Servers · " + servers.joined(separator: " · "))
+                         detail: servers.isEmpty ? "Load local models to see Primary and the models here." : "Servers · " + servers.joined(separator: " · "))
         case false?:
             return .init(title: "Runner on this computer", state: "Controller not running", mood: .muted,
-                         detail: "Nothing is managed. List models starts the local controller only.")
+                         detail: "Nothing is managed. Load local models starts the controller without loading a model.")
         case nil:
             return .init(title: "Runner on this computer", state: nil, mood: .muted, detail: "Not checked yet.")
         }
@@ -893,7 +893,7 @@ public struct RunnerLocal: Sendable {
     func diskMeter() -> Studio.Meter {
         let title = "Disk"
         guard let choices, let free = choices.free_disk_bytes.map({ Double($0) }) else {
-            let why = choices == nil ? "Read with the models: press List models." : "Runner's download cache could not be read."
+            let why = choices == nil ? "Read with the models: press Load local models." : "Runner's download cache could not be read."
             return .init(title: title, total: nil, figure: nil, unit: "GiB free", segments: [], estimate: nil, estimateFits: true,
                          legend: [], notes: [.init(why, tone: .muted)])
         }
@@ -912,7 +912,7 @@ public struct RunnerLocal: Sendable {
     func studioSetup(controls: Bool) -> Studio.Setup {
         let m = selectedModel
         let p = answer
-        var modelHint = "List models to choose", modelMood = Studio.Mood.muted
+        var modelHint = "Load local models to choose", modelMood = Studio.Mood.muted
         if let m {
             if !m.complete { modelHint = "Files missing"; modelMood = .warn }
             else if let verdict = atAuto(m.path), verdict.answer != "incomplete" {
@@ -1072,29 +1072,29 @@ public struct RunnerLocal: Sendable {
         }
         let blocked = primary?.elsewhere != nil || primary?.revision == nil
         let checked = saveRefusal() == nil
-        out.append(.init(id: "save", title: "Save as Primary", enabled: complete && !blocked && checked && !busy && newOrReused != nil))
+        out.append(.init(id: "save", title: "Set as default model", enabled: complete && !blocked && checked && !busy && newOrReused != nil))
         // Start goes with the choice only when that choice is Primary already and its fit was checked as above.
         if choiceIsPrimary, primary?.loaded != true, primary?.loading != true {
-            out.append(.init(id: "start", title: "Start Primary", enabled: checked && !busy))
+            out.append(.init(id: "start", title: "Start default model", enabled: checked && !busy))
         }
         return out
     }
 
-    /// Why the checked answer for the choice keeps Save as Primary off, or nil when it lets it go: a fit, or at a
+    /// Why the checked answer for the choice keeps Set as default model off, or nil when it lets it go: a fit, or at a
     /// fixed size some layers on the CPU (said in the preview). Paging, a failure to fit and an incomplete estimate
     /// are each said in their own words.
     func saveRefusal() -> String? {
         if listing || listProblem != nil { return "Refresh the model list first." }
         if choiceIsPrimary && primary?.state == "paused" { return "Press Play above to resume Primary." }
-        guard let p = answer else { return "Check fit first: Save as Primary needs Runner's answer for this choice." }
+        guard let p = answer else { return "Recheck the selected model before setting it as the default." }
         if p.chosen?.may_page == true {
-            return "No preset size fits in memory now, so Save as Primary is off here. A profile that may page can be saved in Advanced controls."
+            return "No preset size fits in memory now, so Set as default model is off here. A profile that may page can be saved in Developer/advanced options."
         }
         switch p.answer {
         case "fits", "fits_with_kv", "partial_gpu": return nil
-        case "pages": return "Runner says this would page from disk, so Save as Primary is off here. Choose a smaller context or another model."
-        case "incomplete": return "Runner's estimate is incomplete, so Save as Primary is off until a check completes."
-        default: return "Runner says this does not fit, so Save as Primary is off here. Choose a smaller context or another model."
+        case "pages": return "Runner says this would page from disk, so Set as default model is off here. Choose a smaller context or another model."
+        case "incomplete": return "Runner's estimate is incomplete, so Set as default model is off until a check completes."
+        default: return "Runner says this does not fit, so Set as default model is off here. Choose a smaller context or another model."
         }
     }
 
@@ -1106,18 +1106,18 @@ public struct RunnerLocal: Sendable {
         if choiceIsPrimary, primary?.loaded == true { return "This is what Primary serves now." }
         if choiceIsPrimary, primary?.loading == true { return "Primary is loading this now." }
         if let elsewhere = primary?.elsewhere {
-            return "Save as Primary is off while Primary is " + RunnerControl.shown(elsewhere) + ". Change that in Advanced controls."
+            return "Set as default model is off while Primary is " + RunnerControl.shown(elsewhere) + ". Change that in Developer/advanced options."
         }
-        if primary?.revision == nil { return "Save as Primary needs the configured roles, which could not be read." }
+        if primary?.revision == nil { return "Set as default model needs the configured roles, which could not be read." }
         if let refusal = saveRefusal() { return refusal }
         let ctx = context == .auto ? "context Auto" : "context " + context.id
         var text: String
         if let reuse = reusableProfile() {
-            text = "Save as Primary makes profile " + RunnerControl.shown(reuse) + " Primary for new panes."
+            text = "Use profile " + RunnerControl.shown(reuse) + " as Primary for new panes."
         } else if let name = newProfileName() {
-            text = "Save as Primary saves profile " + RunnerControl.shown(name) + " (" + ctx + ", KV and GPU layers Runner's choice, one slot) and makes it Primary for new panes."
+            text = "Save profile " + RunnerControl.shown(name) + " (" + ctx + ", KV and GPU layers Runner's choice, one slot) and use it as Primary for new panes."
         } else {
-            return "No free profile name for this model. Save one in Advanced controls."
+            return "No free profile name for this model. Save one in Developer/advanced options."
         }
         text += " Nothing starts"
         if let serving = primary?.serving, primary?.loaded == true || primary?.loading == true {
@@ -1243,7 +1243,7 @@ extension RunnerLocalView {
             public let warnings: [Line]
             /// Runner's answer in full, for a part that opens: the sizes asked, the estimate's parts and its source.
             public let details: [Line]
-            /// The main button: Save as Primary, Start Primary, or Loaded (off) when the choice is what runs.
+            /// The main button: Set as default model, Start Primary, or Loaded (off) when the choice is what runs.
             public let primary: Action?
             /// The others: List, Check fit, Check fits or Stop checking.
             public let more: [Action]

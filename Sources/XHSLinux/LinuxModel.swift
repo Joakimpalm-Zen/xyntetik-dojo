@@ -326,8 +326,8 @@ final class LinuxModel {
             self.drawnGroupCount = tab.groups.count
             dojo_app_runner_clear(app)
             if tab.canManage && !tab.looking {
-                dojo_app_runner_action(app, tab.groups.isEmpty ? "Manage" : "Update controls", -1, -1)
-                dojo_app_runner_action(app, "Start Primary", LinuxModel.startPrimaryGroup, 1)
+                dojo_app_runner_action(app, tab.groups.isEmpty ? "Manage server settings" : "Refresh server settings", -1, -1)
+                dojo_app_runner_action(app, "Start default model", LinuxModel.startPrimaryGroup, 1)
             }
             for (index, group) in tab.groups.enumerated() {
                 if let fields = group.comparison {

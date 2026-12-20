@@ -159,7 +159,7 @@ import Testing
                            "coder.gguf · 18.00 GiB · downloaded · fit not checked · profile coder",
                            "gone.gguf · size not known · incomplete · files missing · profile gone"])
         #expect(card.view().modelsNote?.text.contains("says nothing of fit") == true)
-        #expect(card.view().preview.map(\.text) == ["Fit not checked for this choice. Press Check fit, or choose a model or a context."])
+        #expect(card.view().preview.map(\.text) == ["Fit not checked for this choice. Choose a model or context, or press Recheck selected model."])
         #expect(card.view().disk?.text == "Disk · Selected model 18.00 GiB in Runner's download cache, nothing to download · Runner's cache disk 400.00 GiB free")
     }
 
@@ -214,7 +214,7 @@ import Testing
         #expect(vram.lines.last?.text.contains("Runner's estimate against memory free when it was asked") == true)
         let save = try #require(card.view().actions.first { $0.id == "save" })
         #expect(save.enabled)
-        #expect(card.view().note == "Save as Primary makes profile coder Primary for new panes. Nothing starts.")
+        #expect(card.view().note == "Use profile coder as Primary for new panes. Nothing starts.")
         #expect(card.view().actions.first { $0.id == "start" }?.enabled == true, "the choice is Primary's own profile")
     }
 
@@ -238,7 +238,7 @@ import Testing
         #expect(view.preview[0].text.hasPrefix("Runner's fit · Fits with some layers on the CPU") && view.preview[0].tone == .warn)
         #expect(view.preview.contains { $0.text.hasPrefix("A start at a fixed size goes ahead whatever the fit says") })
         #expect(view.actions.first { $0.id == "save" }?.enabled == true)
-        #expect(view.note?.contains("saves profile coder-131072 (context 131072") == true, "\(view.note ?? "")")
+        #expect(view.note?.contains("Save profile coder-131072 (context 131072") == true, "\(view.note ?? "")")
 
         // Does not fit, at a size above the trained context: both said, and no save.
         card.context = .tokens(262_144)
@@ -272,7 +272,7 @@ import Testing
         // Back to the manual size with no answer for it: not checked.
         card.context = .tokens(32768)
         card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), auto)
-        #expect(card.view().preview.map(\.text) == ["Fit not checked for this choice. Press Check fit, or choose a model or a context."])
+        #expect(card.view().preview.map(\.text) == ["Fit not checked for this choice. Choose a model or context, or press Recheck selected model."])
         #expect(card.view().actions.first { $0.id == "save" }?.enabled == false)
     }
 
@@ -301,14 +301,14 @@ import Testing
                              try Self.preview(answer: "fits", context: 65536, chosen: ["tokens": 65536, "kv": NSNull(), "may_page": false], steps: []))
         #expect(card.view().status.text == "Primary · the local override")
         #expect(card.view().actions.first { $0.id == "save" }?.enabled == false)
-        #expect(card.view().note?.hasPrefix("Save as Primary is off while Primary is the local override") == true)
+        #expect(card.view().note?.hasPrefix("Set as default model is off while Primary is the local override") == true)
         card.primary = .init(profile: "coder", elsewhere: nil, revision: 4, serving: "primary")
         card.model = "/m/big.gguf"
         card.check = .answer(.init(path: "/m/big.gguf", context: .auto),
                              try Self.preview(answer: "fits", context: 32768, chosen: ["tokens": 32768, "kv": NSNull(), "may_page": false], steps: []))
         #expect(card.view().status.text == "Primary · coder · serving as primary")
         #expect(card.view().preview.last?.text == "primary keeps its memory until it is stopped.")
-        #expect(card.view().note == "Save as Primary saves profile big (context Auto, KV and GPU layers Runner's choice, one slot) and makes it Primary for new panes. Nothing starts, and primary keeps running for its panes.")
+        #expect(card.view().note == "Save profile big (context Auto, KV and GPU layers Runner's choice, one slot) and use it as Primary for new panes. Nothing starts, and primary keeps running for its panes.")
         #expect(card.view().actions.contains { $0.id == "start" } == false, "Primary serves already")
     }
 
@@ -348,7 +348,7 @@ import Testing
         #expect(meters[0].segments.map(\.part) == [.runner, .other])
         #expect((meters[1].figure, meters[1].total) == ("6.0", "32 GiB"))
         #expect(meters[1].legend.map(\.text) == ["Runner 20.0", "Other 6.0"])
-        #expect(meters[2].figure == nil && meters[2].segments.isEmpty && meters[2].notes.map(\.text) == ["Read with the models: press List models."])
+        #expect(meters[2].figure == nil && meters[2].segments.isEmpty && meters[2].notes.map(\.text) == ["Read with the models: press Load local models."])
         // Listed: the disk of Runner's cache, and the estimate on the pools it touches.
         card.choices = try Self.decode(RunnerLocal.Choices.self, Self.choicesJSON.merging(["total_disk_bytes": 1000 * Self.gib]) { $1 })
         card.primary = .init(profile: "coder", elsewhere: nil, revision: 4, serving: nil)
@@ -424,7 +424,7 @@ import Testing
         var card = RunnerLocal(unified: false)
         card.controllerRunning = false
         #expect(card.view().studio.header == .init(title: "Runner on this computer", state: "Controller not running", mood: .muted,
-                                                   detail: "Nothing is managed. List models starts the local controller only."))
+                                                   detail: "Nothing is managed. Load local models starts the controller without loading a model."))
         card = try Self.listed(.init(profile: "coder", elsewhere: nil, revision: 4, serving: "primary"))
         let running = try Self.server("primary", code: "ok", ram: Self.measure(2 * Self.gib), vram: nil)
         card.readings = .live(RunnerReadings(telemetry: [running], machine: try Self.machine()))
@@ -481,7 +481,7 @@ import Testing
         primary.state = "unloaded"
         card.primary = primary
         var setup = card.view().studio.setup
-        #expect(setup.status == "Fits at 65536 tokens" && setup.primary == .init(id: "start", title: "Start Primary", enabled: true))
+        #expect(setup.status == "Fits at 65536 tokens" && setup.primary == .init(id: "start", title: "Start default model", enabled: true))
         #expect(card.view().studio.header.state == "Unloaded")
         primary.state = "loading"
         card.primary = primary

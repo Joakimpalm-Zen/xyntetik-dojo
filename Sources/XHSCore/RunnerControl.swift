@@ -482,7 +482,7 @@ public final class RunnerTab {
                     }
                 } catch {}
                 if !Task.isCancelled {
-                    self?.groups = [.init("Readings stopped. Update controls to reconnect.")]
+                    self?.groups = [.init("Readings stopped. Refresh server settings to reconnect.")]
                     self?.set([], looking: false)
                 }
             }
@@ -897,7 +897,7 @@ public final class RunnerTab {
         guard let monitoring else { return }
         self.monitoring = nil
         monitoring.cancel()
-        groups = [.init("Readings paused. Update controls to reconnect.")]
+        groups = [.init("Readings paused. Refresh server settings to reconnect.")]
         set([], looking: false)
     }
 
