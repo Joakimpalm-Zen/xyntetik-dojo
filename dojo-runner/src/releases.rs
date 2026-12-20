@@ -471,7 +471,7 @@ pub fn installed(paths: &Paths) -> Vec<(String, PathBuf)> {
     all
 }
 
-/// Where Dojo's earlier Runner pane kept the Runner it fetched (`tools/runner-start.sh`): `~/.dojo/runner/runner`.
+/// Where Dojo's earlier Runner pane kept the Runner it fetched: `~/.dojo/runner/runner`.
 pub fn earlier_place(paths: &Paths) -> PathBuf {
     paths.local_folder().join("runner")
 }

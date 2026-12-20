@@ -26,7 +26,7 @@ inner() { sed 's/.*\$^(echo \([A-Za-z0-9+/=]*\) ^|.*/\1/' "$tmp/remote" | base64
 # A POSIX host echoes the words as written.
 run '%OS% %DOJO_MSYS2_BASH%'
 case $(cat "$tmp/remote") in "mkdir -p ~/.dojo && tar -C ~/.dojo -xf - && python3 ~/.dojo/dojo-mcp.py install") ;; *) fail "posix line" ;; esac
-[ "$(sort "$tmp/files" | tr '\n' ' ')" = "dojo-mcp.py dojo-pi.ts runner-start.sh " ] || fail "the three files go over"
+[ "$(sort "$tmp/files" | tr '\n' ' ')" = "dojo-mcp.py dojo-pi.ts " ] || fail "send only the shim and pi extension"
 
 # A Windows host whose session names no bash: C:\msys64's.
 run 'Windows_NT %DOJO_MSYS2_BASH%'

@@ -25,7 +25,6 @@ test:
 	python3 tools/notices.py
 	python3 -m unittest discover -s tools -p 'test_*.py'
 	node --test tools/test_dojo_pi.mjs
-	sh tools/test_runner_start.sh
 	sh tools/test_remote_setup.sh
 	python3 tools/check-hygiene.py --self-test
 	python3 tools/check-hygiene.py --files
@@ -88,7 +87,7 @@ app: build build/AppIcon.icns
 	install -m 755 dojo-runner/target/release/dojo-runner $(APP)/Contents/MacOS/dojo-runner
 	codesign --force --sign "$(SIGN)" $(APP)/Contents/MacOS/dojo-runner
 	cp THIRD-PARTY-NOTICES $(APP)/Contents/Resources/
-	cp tools/dojo-mcp.py tools/dojo-pi.ts tools/runner-start.sh $(APP)/Contents/Resources/tools/
+	cp tools/dojo-mcp.py tools/dojo-pi.ts $(APP)/Contents/Resources/tools/
 	cp packaging/Info.plist $(APP)/Contents/Info.plist
 	cp build/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
 	codesign --force --sign "$(SIGN)" $(APP)
@@ -160,7 +159,6 @@ linux-test:
 	python3 tools/version.py --check
 	python3 tools/notices.py --checkouts .build/checkouts
 	python3 -m unittest discover -s tools -p 'test_*.py'
-	sh tools/test_runner_start.sh
 	sh tools/test_remote_setup.sh
 	python3 tools/check-hygiene.py --self-test
 	python3 tools/check-hygiene.py --files

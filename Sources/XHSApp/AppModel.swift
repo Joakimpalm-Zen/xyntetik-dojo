@@ -923,12 +923,12 @@ final class AppModel: NSObject, ObservableObject {
         let real = Headless.realHome
         let pane = Launcher.paneEnvironment(from: ProcessInfo.processInfo.environment, adding: [:])
         let shell = #"printf '<%s>' "$HOME""#
-        let script = #"test -e "$HOME/.dojo/runner-start.sh" && echo script-found"#
+        let shim = #"test -e "$HOME/.dojo/dojo-mcp.py" && echo shim-found"#
         let contained = await Launcher.helpLists("<\(home)>", command: shell, loginShell: loginShell)
         let owners = await Launcher.helpLists("<\(real)>", command: shell, loginShell: loginShell)
-        let script0 = await Launcher.helpLists("script-found", command: script, loginShell: loginShell)
-        guard pane["HOME"] == home, contained, !owners, !script0 else {
-            print("DOJO_SMOKE failed: a pane's home is \(pane["HOME"] ?? "unset"), in a login shell contained \(contained), the owner's \(owners), Runner's script found \(script0)")
+        let foundShim = await Launcher.helpLists("shim-found", command: shim, loginShell: loginShell)
+        guard pane["HOME"] == home, contained, !owners, !foundShim else {
+            print("DOJO_SMOKE failed: a pane's home is \(pane["HOME"] ?? "unset"), in a login shell contained \(contained), the owner's \(owners), Dojo shim found \(foundShim)")
             exit(1)
         }
     }

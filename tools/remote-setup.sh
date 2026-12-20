@@ -1,5 +1,5 @@
 #!/bin/sh
-# Put the shim, the pi extension and Runner's start script in ~/.dojo on an ssh host and run "dojo install" there.
+# Put the shim and the pi extension in ~/.dojo on an ssh host and run "dojo install" there.
 # A Windows host (OpenSSH with cmd.exe) gets the same commands through MSYS2 bash, in the shape
 # Launcher.windowsRemoteCommand builds for a pane: the POSIX line travels as base64 so cmd.exe never sees
 # a quote, a pipe or a percent sign from it. The bash is the one the ssh session names in DOJO_MSYS2_BASH
@@ -34,11 +34,10 @@ case $probe in
         remote='mkdir -p ~/.dojo && tar -C ~/.dojo -xf - && python3 ~/.dojo/dojo-mcp.py install'
         ;;
 esac
-# runner-start.sh is what a Runner pane on the host runs (D12): the same script as on this Mac.
 # --no-xattrs: macOS's tar would add its provenance attributes as extended headers, which the host's tar
 # warns about (MSYS2's GNU tar does, once per file).
 # Those are macOS's tar's flags (bsdtar). GNU tar, on Linux, adds no such headers and does not know
 # --no-mac-metadata, so it is given neither.
 if tar --version 2>/dev/null | grep -q bsdtar; then plain="--no-xattrs --no-mac-metadata"; else plain=""; fi
 # shellcheck disable=SC2086  # $plain is flags, to be split
-COPYFILE_DISABLE=1 tar $plain -C "$tools" -cf - dojo-mcp.py dojo-pi.ts runner-start.sh | ssh "$host" "$remote"
+COPYFILE_DISABLE=1 tar $plain -C "$tools" -cf - dojo-mcp.py dojo-pi.ts | ssh "$host" "$remote"

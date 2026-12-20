@@ -3,7 +3,7 @@
 //! argument that Dojo has no field for. While it is there, Primary serves it in place of its profile or its
 //! attached server; no other role and no other instance is touched.
 //!
-//! It is read here, by the rules of `tools/runner-start.sh`, refusal for refusal, and never written. The two
+//! The controller reads this file and never writes its contents. The two
 //! toggles rename it to `local.saved` and back, and refuse when the other name is taken: the system's rename that
 //! does not replace, so no file the user wrote is ever overwritten, and a crash leaves one name or the other.
 //!
@@ -268,8 +268,8 @@ fn read_named(paths: &Paths) -> (Found, Option<PathBuf>) {
     }
 }
 
-/// The rules of `serve_local` in `tools/runner-start.sh`, refusal for refusal, and two more: the model file is no
-/// link, and its path has no `=`. A reason names a line and what is wrong, never what it holds.
+/// Read a local override. The model file must be a regular file and its path cannot contain an equals sign.
+/// A refusal names the line and the problem without exposing its contents.
 pub fn parse(text: &[u8]) -> Result<Override, String> {
     parse_named(text).1
 }
@@ -480,14 +480,14 @@ mod tests {
     }
 
     #[test]
-    fn it_is_read_by_the_scripts_rules() {
+    fn it_reads_the_legacy_override_format() {
         let dir = tempfile::tempdir().unwrap();
         let m = model(dir.path());
         let text = format!("# mine\n\nfile={}\nargs=-c 32768\t--kv q8  --mlock\nenv=RUNNER_A=1 _B=two=2\n", m.display());
         let o = parse(text.as_bytes()).unwrap();
         assert_eq!((o.file.as_path(), o.args.as_slice()), (m.as_path(), &["-c", "32768", "--kv", "q8", "--mlock"].map(String::from)[..]));
         assert_eq!(o.env, [("RUNNER_A".to_string(), "1".to_string()), ("_B".to_string(), "two=2".to_string())]);
-        // A later line wins, as in the script; a last line without a line feed counts.
+        // A later line wins; a last line without a line feed counts.
         let o = parse(format!("args=-c 1\nfile={}\nargs=-c 2", m.display()).as_bytes()).unwrap();
         assert_eq!(o.args, ["-c", "2"]);
         assert_eq!(

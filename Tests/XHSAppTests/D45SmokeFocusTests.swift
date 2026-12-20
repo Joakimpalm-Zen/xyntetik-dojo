@@ -183,7 +183,6 @@ import Testing
             ("notifications", Data("sentinel-notifications\n".utf8)),
             ("dojo-mcp.py", Data("# sentinel dojo-mcp\n".utf8)),
             ("dojo-pi.ts", Data("// sentinel dojo-pi\n".utf8)),
-            ("runner-start.sh", Data("#!/bin/sh\n# sentinel runner-start\n".utf8)),
         ]
         for (name, bytes) in sentinels {
             try bytes.write(to: sentinelDojo.appendingPathComponent(name))

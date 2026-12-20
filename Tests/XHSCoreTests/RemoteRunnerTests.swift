@@ -30,7 +30,7 @@ import Testing
             let command = plan.args.joined(separator: " ")
             #expect(command.contains("-R 50001:127.0.0.1:7788"))
             let ssh = shellArgs(plan.args[3])
-            #expect(!ssh.contains("-L") && !command.contains("runner-start.sh"))
+            #expect(!ssh.contains("-L") && !command.contains("dojo-runner"))
             #expect(plan.environment["DOJO_RUNNER_URL"] == nil)
         }
     }

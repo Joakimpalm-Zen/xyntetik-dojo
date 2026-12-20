@@ -2,7 +2,7 @@ import Foundation
 
 /// Puts the shim and the pi extension in ~/.dojo and runs "dojo install" (the dojo command and the Codex entries).
 public enum ToolInstall {
-    static let files = ["dojo-mcp.py", "dojo-pi.ts", "runner-start.sh"]
+    static let files = ["dojo-mcp.py", "dojo-pi.ts"]
 
     /// Contents/Resources/tools in the app bundle, or tools/ in the source tree for `swift run`.
     static func sourceDirectory() -> URL? {

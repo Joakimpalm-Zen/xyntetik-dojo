@@ -42,7 +42,7 @@ Studio keeps the latest 80 entries in the window. It shows Studio submissions, d
 
 On start the app:
 
-1. Copies `tools/dojo-mcp.py`, `tools/dojo-pi.ts` and `tools/runner-start.sh` to `~/.dojo/` and links `~/.dojo/bin/dojo`.
+1. Copies `tools/dojo-mcp.py` and `tools/dojo-pi.ts` to `~/.dojo/` and links `~/.dojo/bin/dojo`.
 2. If `~/.codex` exists and `~/.codex/config.toml` has no `[mcp_servers.dojo]`, appends the block in `tools/snippets/codex-config.toml`: the dojo MCP server and six state hooks. It does this once and never edits the file again. Delete the block by hand to remove it.
 3. If `~/.gemini` exists and agy is on the PATH or in `~/.local/bin`, writes Dojo's agy plugin to `~/.dojo/agy/dojo` and runs `agy plugin install` on it, at every start, so the installed copy follows the app. The plugin holds the dojo MCP server and the state hooks (SessionStart, PreInvocation, the question tool's PreToolUse, PostToolUse, Stop), all running `dojo hook agy`; agy copies it to `~/.gemini/config/plugins/dojo`. agy keeps your choice when you switch it off (`agy plugin disable dojo`); `agy plugin uninstall dojo` removes it. agy takes no hooks or MCP servers on its command line, so a plugin is the way in. Outside a Dojo pane the hooks do nothing and the server lists no tools.
 
@@ -96,10 +96,10 @@ Command review works for plain shell commands in an interactive local Deshi pane
 Set up a host once, with one command from this repository:
 
 ```
-tar -C tools -cf - dojo-mcp.py dojo-pi.ts runner-start.sh | ssh user@box 'mkdir -p ~/.dojo && tar -C ~/.dojo -xf - && python3 ~/.dojo/dojo-mcp.py install'
+tar -C tools -cf - dojo-mcp.py dojo-pi.ts | ssh user@box 'mkdir -p ~/.dojo && tar -C ~/.dojo -xf - && python3 ~/.dojo/dojo-mcp.py install'
 ```
 
-(`make remote-setup HOST=user@box` runs the same.) It puts the shim, the pi extension and Runner's start script in `~/.dojo` on that host, links `dojo`, and adds the Codex entries and the agy plugin there if Codex or agy is installed. Nothing else runs on the remote host. On this Mac the app puts its own shim in `~/.dojo` at every start, before the bus starts, and runs the rest of `dojo install` once the bus is up; a remote host keeps the one from its last setup, so run it again there after an update: with an older shim, an agy run as a tool in a pane on that host can still report into the pane.
+(`make remote-setup HOST=user@box` runs the same.) It puts the shim and the pi extension in `~/.dojo` on that host, links `dojo`, and adds the Codex entries and the agy plugin there if Codex or agy is installed. Nothing else runs on the remote host. On this Mac the app puts its own shim in `~/.dojo` at every start, before the bus starts, and runs the rest of `dojo install` once the bus is up; a remote host keeps the one from its last setup, so run it again there after an update: with an older shim, an agy run as a tool in a pane on that host can still report into the pane.
 
 Then choose **New pane** and enter `user@box` as the host (or pick it from the clock at the field's edge once you have used it). The app first asks the host which shell it runs commands in (`ssh host 'echo %OS%'`), then runs:
 
@@ -347,7 +347,7 @@ Tried on Ubuntu so far: Claude, Codex and Antigravity panes on the machine itsel
 - `Sources/XHSApp/`: the window (SwiftUI and AppKit, SwiftTerm panes). View state uses ObservableObjects because `@State` is a macro whose plugin ships only with Xcode.
 - `tools/dojo-mcp.py`: the shim (MCP server, `dojo` command, `dojo hook`, `dojo hook agy` and `dojo statusline agy`, `dojo install`, `dojo audit`). `Tests/XHSAppTests/Fixtures/`: the bytes agy wrote to a terminal in each state its composer rule is tested on, recorded whole with the account's details replaced. `tools/dojo-pi.ts`: the pi extension.
 - `docs/bus-capabilities.md`: the design note for who may read or send to whom on the bus, what `read` may return, a record of bus traffic, and how an owner-approved action is told from an agent's (D21.2). The record, the redaction in `read` and the roles are built.
-- `tools/snippets/`: peer-rule paragraphs and the hook and MCP config. `tools/remote-setup.sh`: the one-time install on an ssh host, POSIX or Windows. `tools/runner-start.sh`: find or fetch the latest Runner, read its roster, list what fits, serve the choice (`tools/test_runner_start.sh` checks it against a stub runner, Hub, GitHub and machine size, online and offline).
+- `tools/snippets/`: peer-rule paragraphs and the hook and MCP config. `tools/remote-setup.sh`: the one-time install on an ssh host, POSIX or Windows.
 - `.github/workflows/ci.yml` runs on every pull request. The `hygiene` job checks the tree, commits, pull request text and shell scripts. The `changes` job uses `tools/ci.py` to select builds from the paths changed since the merge base. A move tests both paths. Documentation alone needs no build. Shared or unknown paths, pushes to main, manual runs and the weekly run select every available component. The public repository uses one Mac for the selected tests, app build and smoke. Ubuntu checks the Linux build and tests and, for packaging changes, installs and starts a trial package. The `gate` job requires the selector, hygiene and every selected Ubuntu job to pass. It fails if a required job is missing, skipped or cancelled. The hosted Mac reports independently. For a change that compiles on macOS, record a local Mac run on the pull request.
 - `packaging/Info.plist`, `packaging/make-icon.swift` (the icon), `Makefile`. `Sources/XHSApp/Theme.swift` holds the brand colours and the Ensō.
 - `Package.swift` passes the swift-testing macro plugin path to the test target. Without it, test builds with the Command Line Tools fail on about every other run.

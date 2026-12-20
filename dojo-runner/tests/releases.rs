@@ -398,12 +398,12 @@ fn a_file_that_is_named_twice_with_two_digests_is_refused() {
     s.shutdown(true).unwrap();
 }
 
-/// Where Dojo's earlier Runner pane kept its Runner (`tools/runner-start.sh`): `~/.dojo/runner/runner`.
+/// Where Dojo's earlier Runner pane kept its Runner: `~/.dojo/runner/runner`.
 fn earlier(h: &Home) -> std::path::PathBuf {
     h.paths.local_folder().join("runner")
 }
 
-/// The earlier Runner, as the start script left it: open to its group, as the usual umask leaves a file.
+/// The earlier Runner executable: open to its group, as the usual umask leaves a file.
 fn put_earlier(h: &Home, bytes: &[u8]) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let at = earlier(h);
