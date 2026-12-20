@@ -1312,16 +1312,18 @@ pub fn build_activity(
 
 /// Build estimated memory bars from a validated `xyntetik.runner.fit.v1` object (`d82.5.7.md` sections 3.4 and 4).
 pub fn estimated_bars_from_fit(checked_at: &str, raw: &Value) -> Vec<EstimatedMemoryBar> {
+    estimated_bars_for_format(checked_at, raw, raw["verdict"]["kv_format"].as_str())
+}
+pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Option<&str>) -> Vec<EstimatedMemoryBar> {
     let mut bars = Vec::new();
     let plan = raw["verdict"]["plan"].as_str();
-    let kv = raw["verdict"]["kv_format"].as_str();
     let gpu_name = raw["plans"]["device"]["placement"]["device"].as_str().or_else(|| raw["machine"]["gpu"].as_str()).map(str::to_string);
 
     if plan == Some("device") {
         let placement = &raw["plans"]["device"]["placement"];
         let budget = placement["budget_bytes"].as_u64();
         let per_kv = kv.and_then(|k| placement["per_kv_format"].get(k)).filter(|v| v.is_object());
-        let detail_dev = raw["detail"]["device"].as_object();
+        let detail_dev = raw["detail"]["inkling2_loop"]["device"].as_object().or_else(|| raw["detail"]["device"].as_object());
 
         if let Some(budget_bytes) = budget {
             if let Some(pkv) = per_kv {
@@ -1376,10 +1378,9 @@ pub fn estimated_bars_from_fit(checked_at: &str, raw: &Value) -> Vec<EstimatedMe
 
     let (req_host, avail_host) = if plan == Some("device") {
         let dev_plan = &raw["plans"]["device"];
-        let req = dev_plan["required_host_bytes"]
-            .as_u64()
-            .or_else(|| kv.and_then(|k| dev_plan["placement"]["per_kv_format"][k]["host_bytes"].as_u64()))
-            .or_else(|| raw["plans"]["host"]["required_host_bytes"].as_u64());
+        let req = kv
+            .and_then(|k| dev_plan["placement"]["per_kv_format"][k]["host_bytes"].as_u64())
+            .or_else(|| dev_plan["required_host_bytes"].as_u64());
         let avail = dev_plan["available_host_bytes"]
             .as_u64()
             .or_else(|| raw["machine"]["available_ram_bytes"].as_u64())

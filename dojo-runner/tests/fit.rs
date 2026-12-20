@@ -47,7 +47,6 @@ fn recorded_fit(verdict: Value, model_layers: Option<i64>, gpu: Option<&str>, de
     json!({
         "schema_version": "xyntetik.runner.fit.v1",
         "runner_version": "1.25.2",
-        "path": "/models/test.gguf",
         "model": model_layers.map(|layers| json!({
             "architecture": "qwen3",
             "layers": layers,
