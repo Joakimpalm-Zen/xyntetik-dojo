@@ -215,6 +215,7 @@ public struct RunnerLocal: Sendable {
     // Runner Control identifies opt-in models. Normal CUDA placement is automatic.
     var cudaEnabled = false
     var retryDownload: RunnerDownload?
+    var installer: RunnerRoles.Control?
     func hasCUDAOption(_ path: String) -> Bool { metadata[path]?.cudaOptIn == true }
     func usesCUDA(_ path: String) -> Bool { cudaChoice == true && hasCUDAOption(path) }
 
@@ -687,7 +688,8 @@ public struct RunnerLocal: Sendable {
                          + "if it is not running. No model is loaded.", tone: .muted)
         }
         var lines: [String] = []
-        if choices.models.isEmpty { lines.append("No local models found. Use Developer/advanced options to add a GGUF file or check a download.") }
+        if choices.models.isEmpty { lines.append("No local models found. Link an existing GGUF or choose Discover.") }
+        if choices.runner_version == nil { lines.append("Install Runner checks the latest release online before you confirm.") }
         lines += choices.errors.map(RunnerControl.shown)
         if let at = Self.clock(choices.checked_at) { lines.append("Listed at " + at + ". Downloaded means the files are complete; it says nothing of fit.") }
         return lines.isEmpty ? nil : .init(lines.joined(separator: " "), tone: choices.errors.isEmpty ? .muted : .warn)
@@ -1249,7 +1251,11 @@ public struct RunnerLocal: Sendable {
         }
         var out: [RunnerLocalView.Action] = [.init(id: "list", title: "Refresh local models", enabled: !listing && checkingAll == nil)]
         if choices?.runner_version == nil {
-            out.append(.init(id: "versions", title: "Install Runner…", enabled: !listing))
+            if let installer {
+                out.append(.init(id: "install", title: installer.title, enabled: !listing))
+            } else {
+                out.append(.init(id: "versions", title: "Install Runner…", enabled: !listing))
+            }
         }
         let busy: Bool = { if case .checking = check { return true }; return checkingAll != nil }()
         let complete = selectedModel?.complete == true
@@ -1262,7 +1268,7 @@ public struct RunnerLocal: Sendable {
         let blocked = primary?.elsewhere != nil || primary?.revision == nil
         let checked = saveRefusal() == nil
         out.append(.init(id: "save", title: "Set as default model", enabled: complete && !blocked && checked && !busy && newOrReused != nil))
-        if !choiceIsPrimary, complete {
+        if !choiceIsPrimary, complete, !blocked {
             let active = transportServer.map { !Self.holdsNothing($0) } ?? (primary?.loaded == true || primary?.loading == true)
             if !active {
                 out.append(.init(id: "run", title: "Start model", enabled: checked && !busy && newOrReused != nil && !transportBusy))
@@ -1314,6 +1320,9 @@ public struct RunnerLocal: Sendable {
             text = "Save profile " + RunnerControl.shown(name) + " (" + ctx + ", KV and GPU layers Runner's choice, one slot) and use it as Primary for new panes."
         } else {
             return "No free profile name for this model. Save one in Developer/advanced options."
+        }
+        if actions().contains(where: { $0.id == "run" && $0.enabled }) {
+            return text + " This applies only to Set as default model."
         }
         text += " Nothing starts"
         if let serving = primary?.serving, primary?.loaded == true || primary?.loading == true {

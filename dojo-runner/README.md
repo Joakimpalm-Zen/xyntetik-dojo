@@ -35,6 +35,10 @@ its own a size fits only with every layer on the card. When no size fits, it tak
 smaller) with a warning that the model may page. The Runner tab's preview asks the same questions and shows each
 answer. Available memory can change between the preview and the start.
 
+The desktop sends `fit.check` a catalogue model and a `preview` object with the context and device preferences.
+It plans against temporary headers from one revision. The answer includes the exact files, revision and download
+size together with the same steps as a local preview. The controller checks the requested selection again on pull.
+
 For a local file, `fit.preview` accepts `cuda_opt_in: true`. The controller asks Runner to identify the model
 before applying any opt-in flag. With Runner 1.26, only Inkling 2 Mini needs `RUNNER_INKLING2_CUDA`. Other
 models keep their normal placement. The reply reports eligibility in `cuda_opt_in` and the applied choice in

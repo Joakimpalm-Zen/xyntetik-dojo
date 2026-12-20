@@ -1359,7 +1359,7 @@ def card(dojo, env, display, folder, hands, port):
         try:
             replacement.initial = dict(telemetry=[primary_server(True)], machine=machine(6))
             replacement.answers["status"] = sup.answers["status"]
-            replacement.answers["model.choices"] = dict(choices, models=[], profiles=[])
+            replacement.answers["model.choices"] = dict(choices, runner_version=None, models=[], profiles=[])
             with open(helper + ".answer.ensure", "w") as f:
                 f.write(answer({"socket": next_sock, "protocol": 1}))
             hands.click(place(ours, "runnerCard:list", "no retry button"))
@@ -1370,6 +1370,20 @@ def card(dojo, env, display, folder, hands, port):
             if set(replacement.ops()) != {"status", "model.choices", "watch"}:
                 failed("reconnecting started something other than a catalogue and watch: %s" % replacement.ops())
             print("%s: old controller explained, Load local models reconnected and showed an empty cache without a start" % NAME)
+            replacement.answers["version.check"] = dict(version="1.27.0", size_bytes=12 * 1024 * 1024,
+                                                          installed=False, built_in_digest=True)
+            replacement.answers["profile.list"] = dict(profiles=[])
+            hands.click(place(ours, "runnerCard:versions", "no first-run release check"))
+            wait_for(ours, lambda s: "runnerCard:install" in s["where"] and
+                     any("12.0 MiB" in row and "built-in digest" in row for row in s["runnerCard"]["receipt"]),
+                     "version, download size and verification were not shown for review")
+            if replacement.asked("version.install"):
+                failed("checking the release installed it")
+            replacement.answers["version.install"] = dict(operation_id="install")
+            hands.click(place(ours, "runnerCard:install", "no reviewed install"))
+            wait_for(ours, lambda s: replacement.asked("version.install") == [dict(version="1.27.0")],
+                     "the reviewed release was not used")
+            print("%s: first install named a version and checks before the install press" % NAME)
         finally:
             replacement.close()
     finally:

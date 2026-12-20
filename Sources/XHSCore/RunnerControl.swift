@@ -622,13 +622,23 @@ public final class RunnerTab {
     public func localAction(_ id: String) {
         guard roles != nil else { return }
         switch id {
-        case "versions":
-            guard !looking, let roles else { return }
+        case "versions", "install":
+            guard !looking, let roles, let choices = local.choices, choices.runner_version == nil else { return }
+            let review = id == "versions"
+            guard let request = review ? RunnerRoles.Control("Check latest", "version.check") : local.installer else { return }
+            local.installer = nil
+            local.receipt = [review ? "Checking the latest release…" : "Requesting installation…"]
             set([], looking: true)
             task = Task { [weak self] in
-                let rows = await roles.manage(.init("Install Runner", "version.list"))
+                let rows = await roles.manage(request)
                 guard !Task.isCancelled, let self else { return }
-                self.groups = rows
+                if review, let offer = rows.first(where: { $0.actions.contains { $0.op == "version.install" } }) {
+                    self.local.installer = offer.actions.first { $0.op == "version.install" }
+                    self.local.receipt = [offer.title]
+                } else {
+                    self.local.receipt = rows.prefix(2).map(\.title)
+                    self.groups = rows
+                }
                 self.set([], looking: false)
             }
         case "retry":
@@ -685,7 +695,10 @@ public final class RunnerTab {
     public func browse(_ key: String, _ id: String) {
         switch key {
         case "tab" where ["local", "discover"].contains(id):
-            local.browser.discover = id == "discover"
+            if id == "discover", local.choices == nil {
+                local.receipt = ["Load local models to connect the controller before browsing."]
+            }
+            local.browser.discover = id == "discover" && local.choices != nil
             if local.browser.discover { focusDownload = nil }
         case "import": linkFile(id); return
         case "variant": chooseModel("hub:" + id); return
@@ -965,6 +978,7 @@ public final class RunnerTab {
         local.verdicts.removeAll()
         cancelCatalog()
         local.browser = RunnerBrowser()
+        local.installer = nil
         local.listing = true
         local.listProblem = nil
         localChanged()
