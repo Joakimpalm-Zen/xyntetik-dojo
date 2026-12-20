@@ -1101,7 +1101,7 @@ def card(dojo, env, display, folder, hands, port):
             "Saved profile big and made it Primary for new panes. Nothing was started."], "Save as Primary did not save")
         doc = sup.asked("profile.save")[-1]["profile"]
         if (doc["profile_id"], doc["model"], doc["server"]) != ("big", dict(path="/m/big.gguf"), dict(
-                slots=1, kv="auto", gpu=dict(mode="auto"), context=dict(mode="auto"))):
+                slots=1, context=dict(mode="auto"))):
             failed("the saved profile: %s" % doc)
         if sup.asked("role.set")[-1] != dict(role="primary", profile_id="big", base_revision=4):
             failed("Primary was set with %s" % sup.asked("role.set"))

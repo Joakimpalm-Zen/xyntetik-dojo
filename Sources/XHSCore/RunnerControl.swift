@@ -592,6 +592,10 @@ public final class RunnerTab {
     public func localAction(_ id: String) {
         guard roles != nil else { return }
         switch id {
+        case "cudaOn", "cudaOff":
+            guard local.cudaChoice != nil else { return }
+            local.setCUDA(id == "cudaOn")
+            checkChoice()
         case "list": listModels()
         case "check": checkChoice()
         case "checkAll": checkAll()
@@ -622,6 +626,8 @@ public final class RunnerTab {
         guard let roles, !local.listing else { return }
         stopChecks()
         checkTask?.cancel()
+        local.check = .none
+        local.verdicts.removeAll()
         local.listing = true
         local.listProblem = nil
         localChanged()
@@ -637,7 +643,8 @@ public final class RunnerTab {
                 }
                 self.local.choices = choices
                 self.local.primary = answer.primary
-                self.local.verdicts = self.local.verdicts.filter { path, _ in choices.models.contains { $0.path == path } }
+                self.local.metadata.removeAll()
+                self.local.deviceChoices = self.local.deviceChoices.filter { path, _ in choices.models.contains { $0.path == path } }
                 if !choices.models.contains(where: { $0.path == self.local.model }) {
                     // Primary's model is shown first; then the first complete one. No fit is asked for it.
                     let primary = answer.primary.profile.flatMap { id in choices.profiles.first { $0.profile_id == id } }
@@ -659,6 +666,7 @@ public final class RunnerTab {
         checkTask?.cancel()
         let asked = RunnerLocal.Asked(path: path, context: local.context)
         let question = local.question(path: path, context: local.context)
+        if asked.context == .auto { local.verdicts[path] = nil }
         local.check = .checking(asked)
         localChanged()
         checkTask = Task { [weak self] in
@@ -667,6 +675,7 @@ public final class RunnerTab {
             switch answer {
             case .success(let data):
                 if let preview = RunnerLocal.decodePreview(data) {
+                    if let info = preview.fit?.model { self.local.metadata[path] = info }
                     self.local.check = .answer(asked, preview)
                     if asked.context == .auto { self.local.verdicts[path] = preview }
                 } else {
@@ -683,7 +692,7 @@ public final class RunnerTab {
     private func checkAll() {
         guard let roles, let models = local.choices?.models.filter(\.complete), !models.isEmpty, local.checkingAll == nil else { return }
         checkTask?.cancel()
-        if case .checking = local.check { local.check = .none }
+        local.beginAnalysis()
         local.checkingAll = (0, models.count)
         localChanged()
         localTask = Task { [weak self] in
@@ -692,7 +701,12 @@ public final class RunnerTab {
                 let answer = await roles.previewLocal(question)
                 guard let self, !Task.isCancelled else { return }
                 if case .success(let data) = answer, let preview = RunnerLocal.decodePreview(data) {
+                    if let info = preview.fit?.model { self.local.metadata[model.path] = info }
                     self.local.verdicts[model.path] = preview
+                } else if self.local.model == model.path && self.local.context == .auto {
+                    let why: String
+                    if case .failure(let message) = answer { why = message } else { why = "Invalid fit report" }
+                    self.local.check = .failed(.init(path: model.path, context: .auto), why)
                 }
                 self.local.checkingAll = (n + 1, models.count)
                 self.localChanged()
@@ -719,11 +733,12 @@ public final class RunnerTab {
         let name = reuse == nil ? local.newProfileName() : nil
         guard reuse != nil || name != nil else { return }
         let context = local.context
+        let cuda = local.usesCUDA(model.path)
         local.receipt = ["Saving…"]
         localChanged()
         localTask = Task { [weak self] in
             let saved = await roles.saveLocal(reuse: reuse, checked: checked, newName: name, path: model.path, context: context,
-                                              revision: revision)
+                                              revision: revision, inklingCUDA: cuda)
             guard let self, !Task.isCancelled else { return }
             switch saved {
             case .success(let id):

@@ -1420,7 +1420,9 @@ void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title
         runner_card_add(app, actions);
         app->runner_card_actions = actions;
     }
-    GtkWidget *button = gtk_button_new_with_label(title);
+    gboolean cuda = g_str_equal(id, "cudaOn") || g_str_equal(id, "cudaOff");
+    GtkWidget *button = cuda ? gtk_check_button_new_with_label(title) : gtk_button_new_with_label(title);
+    if (cuda) gtk_check_button_set_active(GTK_CHECK_BUTTON(button), g_str_equal(id, "cudaOff"));
     char *css = g_strconcat("runner-card-", id, NULL);
     gtk_widget_add_css_class(button, css);
     g_free(css);
@@ -1428,7 +1430,7 @@ void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title
     if (g_str_equal(id, "save") || g_str_equal(id, "start") || g_str_equal(id, "loaded")) gtk_widget_add_css_class(button, "dojo-runner-primary");
     g_object_set_data_full(G_OBJECT(button), "id", g_strdup(id), g_free);
     gtk_widget_set_sensitive(button, enabled);
-    g_signal_connect(button, "clicked", G_CALLBACK(runner_card_clicked), app);
+    g_signal_connect(button, cuda ? "toggled" : "clicked", G_CALLBACK(runner_card_clicked), app);
     gtk_box_append(GTK_BOX(app->runner_card_actions), button);
 }
 

@@ -1000,7 +1000,7 @@ public final class RunnerRoles {
     /// Save as Primary, one explicit press: a new profile for the model file when no saved one is reused, then Primary
     /// set to it against the roles' revision. Nothing is started.
     func saveLocal(reuse: String?, checked: UInt64?, newName: String?, path: String, context: RunnerLocal.Context,
-                   revision: UInt64) async -> Checked<String> {
+                   revision: UInt64, inklingCUDA: Bool = false) async -> Checked<String> {
         guard let connection else { return .failure("The connection to the local controller ended. List models again.") }
         do {
             if let reuse, let refusal = try await changed(reuse, since: checked, on: connection) { return .failure(refusal) }
@@ -1009,7 +1009,8 @@ public final class RunnerRoles {
                 guard path.hasPrefix("/"), !path.contains("="), path.rangeOfCharacter(from: .controlCharacters) == nil else {
                     return .failure("This model's path cannot be saved in a profile from here. Use Advanced controls.")
                 }
-                var server: [String: Any] = ["slots": 1, "kv": "auto", "gpu": ["mode": "auto"]]
+                var server: [String: Any] = ["slots": 1]
+                if inklingCUDA { server["inkling2_cuda"] = true }
                 switch context {
                 case .auto: server["context"] = ["mode": "auto"]
                 case .tokens(let n): server["context"] = ["mode": "fixed", "tokens": n] as [String: Any]

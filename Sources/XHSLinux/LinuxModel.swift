@@ -461,6 +461,9 @@ final class LinuxModel {
             choice("context", view.contexts, view.context)
             dojo_app_runner_card_pop(app)
             dojo_app_runner_card_pop(app)
+            if let cuda = setup.cuda {
+                dojo_app_runner_card_action(app, cuda ? "cudaOff" : "cudaOn", "Use CUDA for Inkling (opt in)", 1)
+            }
             dojo_app_runner_card_line(app, setup.explanation, 1)
             dojo_app_runner_card_heading(app, "Estimated load", setup.tilesNote, 3, 1)
             for tile in setup.tiles { dojo_app_runner_card_tile(app, tile.title, tile.figure) }

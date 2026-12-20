@@ -494,4 +494,38 @@ import Testing
         card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), p)
         #expect(card.checkedRevision == nil)
     }
+
+    @Test func aNewAnalysisInvalidatesAnOlderIndividualEstimate() throws {
+        var card = RunnerLocal(unified: false)
+        card.model = "/m/coder.gguf"
+        let old = try Self.preview(answer: "fits", context: 16384, chosen: nil, steps: [])
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), old)
+        card.verdicts["/m/coder.gguf"] = old
+        card.beginAnalysis()
+        #expect(card.answer == nil)
+        card.verdicts["/m/coder.gguf"] = try Self.preview(answer: "fits", context: 65536, chosen: nil, steps: [])
+        #expect(card.answer?.context == 65536)
+    }
+
+    #if os(Linux)
+    @Test func inklingCUDAIsExplicitAndSpecificToOneFile() throws {
+        var card = RunnerLocal(unified: false)
+        let path = "/m/coder.gguf"
+        card.model = path
+        card.choices = try Self.decode(RunnerLocal.Choices.self, Self.choicesJSON)
+        card.metadata[path] = .init(architecture: "inkling2_loop", sparse: true)
+        #expect(card.view().studio.setup.cuda == false)
+        #expect(card.question(path: path, context: .auto)["profile_id"] as? String == "coder")
+        card.setCUDA(true)
+        #expect(card.view().studio.setup.cuda == true)
+        #expect(card.reusableProfile() == nil)
+        #expect(card.question(path: path, context: .auto)["inkling2_cuda"] as? Bool == true)
+        card.model = "/m/big.gguf"
+        #expect(card.cudaChoice == nil)
+        #expect(card.question(path: "/m/big.gguf", context: .auto)["inkling2_cuda"] == nil)
+        card.model = path
+        card.setCUDA(false)
+        #expect(card.reusableProfile() == "coder")
+    }
+    #endif
 }

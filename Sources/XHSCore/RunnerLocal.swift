@@ -58,6 +58,7 @@ public struct RunnerLocal: Sendable {
             let context: Context?
             let kv: String?
             let error: String?
+            var inkling2_cuda: Bool? = nil
         }
         let checked_at: String?
         let runner_version: String?
@@ -85,6 +86,14 @@ public struct RunnerLocal: Sendable {
         struct Fit: Decodable, Sendable {
             struct Refusal: Decodable, Sendable { let message: String? }
             let refusal: Refusal?
+            struct Model: Decodable, Sendable {
+                let architecture: String?
+                let sparse: Bool?
+            }
+            struct Verdict: Decodable, Sendable { let plan: String? }
+            let model: Model?
+            let verdict: Verdict?
+            let path: String?
         }
         /// One pool's share of an estimate: the parts Runner's fit counts in it.
         struct Need: Decodable, Sendable {
@@ -108,7 +117,7 @@ public struct RunnerLocal: Sendable {
         let missing: [Missing]
         let fit: Fit?
         /// What was asked about: a saved profile at its revision, or a file (`profile_id` "preview").
-        struct Question: Decodable, Sendable { let profile_id: String?; let revision: UInt64? }
+        struct Question: Decodable, Sendable { let profile_id: String?; let revision: UInt64?; var inkling2_cuda: Bool? = nil }
         var question: Question? = nil
     }
 
@@ -164,18 +173,55 @@ public struct RunnerLocal: Sendable {
     /// chosen (its settings are what a start uses), else the file as Save as Primary would save it.
     /// The saved profile a choice is: one of the model's own, readable, with the context chosen; Primary's when it
     /// is one of those, since its settings (cache format, limits) are what a start of Primary uses.
+    var deviceChoices: [String: Bool] = [:]
+    var metadata: [String: Preview.Fit.Model] = [:]
+
+    func usesCUDA(_ path: String) -> Bool {
+        if let choice = deviceChoices[path] { return choice }
+        return choices?.profiles.contains { $0.path == path && $0.profile_id == primary?.profile && $0.inkling2_cuda == true } == true
+    }
+
+    var cudaChoice: Bool? {
+        #if os(Linux)
+        guard let model else { return nil }
+        let name = URL(fileURLWithPath: model).lastPathComponent.lowercased()
+        let known = metadata[model]?.architecture
+        let inkling = known.map { $0 == "inkling2_loop" } ?? (name.hasPrefix("inkling-2") || name.hasPrefix("inkling2"))
+        if inkling || usesCUDA(model) { return usesCUDA(model) }
+        #endif
+        return nil
+    }
+
+    mutating func setCUDA(_ enabled: Bool) {
+        guard let model, let was = cudaChoice, was != enabled else { return }
+        deviceChoices[model] = enabled
+        verdicts[model] = nil
+        check = .none
+        receipt = []
+    }
+
+    mutating func beginAnalysis() {
+        verdicts.removeAll()
+        if context == .auto { check = .none }
+        if case .checking = check { check = .none }
+    }
+
     func savedProfile(path: String, context: Context) -> Choices.Profile? {
         guard let m = choices?.models.first(where: { $0.path == path }) else { return nil }
-        let matches = choices?.profiles.filter { m.profiles.contains($0.profile_id) && $0.error == nil && $0.context == context } ?? []
+        let matches = choices?.profiles.filter { m.profiles.contains($0.profile_id) && $0.error == nil && $0.context == context
+            && ($0.inkling2_cuda ?? false) == usesCUDA(path) } ?? []
         return matches.first { $0.profile_id == primary?.profile } ?? matches.first
     }
 
     func question(path: String, context: Context) -> [String: Any] {
         if let saved = savedProfile(path: path, context: context) { return ["profile_id": saved.profile_id] }
+        var request: [String: Any] = ["path": path]
         switch context {
-        case .auto: return ["path": path, "context": "auto"]
-        case .tokens(let n): return ["path": path, "context": n]
+        case .auto: request["context"] = "auto"
+        case .tokens(let n): request["context"] = n
         }
+        if usesCUDA(path) { request["inkling2_cuda"] = true }
+        return request
     }
 
     /// Where the memory figures come from.
@@ -822,13 +868,20 @@ public struct RunnerLocal: Sendable {
             } else { modelHint = "Fit not checked" }
         }
         let auto = context == .auto
-        let explanation = auto
+        var explanation = auto
             ? "Auto: the largest preset size that fits the memory free now, chosen again at each start."
             : "A fixed size starts as asked, whatever the fit says."
+        let cpu = p?.fit?.verdict?.plan == "host"
+        var settings: [String] = []
+        if cpu { settings.append("CPU only") }
+        else if let layers = p?.gpu_layers, let total = p?.layers { settings.append("GPU layers \(layers)/\(total)") }
+        if let kv = p?.kv_format { settings.append("KV " + RunnerControl.shown(kv)) }
+        if let profile = reusableProfile() { settings.append("Saved profile " + RunnerControl.shown(profile)) }
+        if !settings.isEmpty { explanation += " " + settings.joined(separator: " · ") }
         let ram = p.flatMap { needIn(p: $0, unified ? "unified" : "host_ram") }
         let vram = p.flatMap { needIn(p: $0, "vram") }
         var tiles = [Studio.Tile(title: unified ? "Unified" : "RAM", figure: ram.map(Self.gib) ?? "–")]
-        if !unified { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? "–")) }
+        if !unified { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? (cpu ? "CPU only" : "–"))) }
         tiles.append(.init(title: "Disk", figure: m.flatMap { $0.bytes }.map { Self.gib(Double($0)) } ?? "–"))
         var tilesNote = "GiB · check fit for Runner's estimate"
         if p != nil { tilesNote = "GiB · Runner's estimate" + (Self.clock(p?.checked_at).map { " at " + $0 } ?? "") }
@@ -836,6 +889,9 @@ public struct RunnerLocal: Sendable {
         // The first line of an answer is the status's, said again: the rest is warnings, shown, or details, folded.
         let lines = Array(previewLines().dropFirst(p == nil ? 0 : 1))
         var warnings = lines.filter { $0.tone == .warn }
+        if cudaChoice == true && vram != nil && ram == nil {
+            warnings.append(.init("Runner reports VRAM only for this CUDA plan. Host RAM use is unknown.", tone: .muted))
+        }
         if choices?.models.isEmpty == false, let note = modelsNote(), note.tone == .warn { warnings.append(note) }
         let details = p == nil ? [] : previewLines().filter { $0.tone != .warn || $0 == previewLines().first }
         let all = controls ? actions() : []
@@ -845,7 +901,7 @@ public struct RunnerLocal: Sendable {
         // The choice is what Primary serves now, or is loading: nothing to save or start.
         if choiceIsPrimary, primary?.loaded == true { primaryAction = controls ? .init(id: "loaded", title: "Loaded", enabled: false) : nil }
         if choiceIsPrimary, primary?.loading == true { primaryAction = controls ? .init(id: "loaded", title: "Loading", enabled: false) : nil }
-        return .init(modelHint: modelHint, modelMood: modelMood, contextHint: auto ? "Largest fit" : "Fixed size",
+        return .init(cuda: cudaChoice, modelHint: modelHint, modelMood: modelMood, contextHint: auto ? "Largest fit" : "Fixed size",
                      explanation: explanation, tiles: tiles, tilesNote: tilesNote, status: status, statusMood: mood,
                      warnings: warnings, details: details,
                      primary: selectedModel == nil ? nil : primaryAction,
@@ -1116,6 +1172,7 @@ extension RunnerLocalView {
         }
 
         public struct Setup: Equatable, Sendable {
+            public var cuda: Bool? = nil
             public let modelHint: String
             public let modelMood: Mood
             public let contextHint: String
