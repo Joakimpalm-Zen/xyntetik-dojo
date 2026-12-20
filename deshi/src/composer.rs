@@ -814,6 +814,20 @@ impl Dock {
         }
     }
 
+    /// Dojo recognizes a pane's input by the context marker. Refit the cached
+    /// status on resize, even when the agent has not sent a new status yet.
+    fn fitted_status(&self, width: usize) -> String {
+        let normal = truncate_ansi(&self.statusline, width);
+        if normal.contains("ctx ") || normal.starts_with("Deshi ·") {
+            return normal;
+        }
+        let Some((prefix, context)) = self.statusline.split_once("ctx ") else { return normal };
+        let Some((_, mode)) = prefix.split_once("mode:") else { return normal };
+        let mode = mode.split([' ', '\x1b']).next().unwrap_or_default();
+        let label = truncate_ansi(mode, width.saturating_sub(8));
+        truncate_ansi(&format!("{label} · ctx {context}"), width)
+    }
+
     /// Draws the bottom dock (top rule, input, bottom rule, statusline) while
     /// preserving the chat viewport cursor position via DECSC/DECRC (`\x1b7` / `\x1b8`).
     fn draw(&self, buffer: &LineBuffer, busy: bool) {
@@ -826,7 +840,7 @@ impl Dock {
         }
         let w = self.cols.saturating_sub(1);
         let rule = self.theme.dim(&"─".repeat(w));
-        let fitted_status = truncate_ansi(&self.statusline, w);
+        let fitted_status = self.fitted_status(w);
         let input_preview = if busy && buffer.is_empty() {
             format!(
                 "{} {}",

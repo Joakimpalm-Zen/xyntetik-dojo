@@ -454,6 +454,29 @@ class Worker(unittest.TestCase):
         self.assertIn(b'\x1b[5;1H', until(b'my draft', timeout=2))
         os.write(master, b'\x03')
 
+    def test_narrow_deshi_pane_keeps_the_context_marker_after_resize(self):
+        import fcntl
+        import re
+        import signal
+        import struct
+        import termios
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80', DOJO_PANE='worker', DOJO_TOKEN='local-test', DOJO_PORT=str(self.server.server_port))
+        self.play(reply('Ready'))
+        master, proc, until = self.open_terminal(['start'])
+        until(b'Ready')
+        until(b'\x1b[22;3H').clear()
+        for cols in (18, 12, 24):
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 24, cols, 0, 0))
+            proc.send_signal(signal.SIGWINCH)
+            data = until(b'\x1b[22;3H', timeout=3)
+            row = data.split(b'\x1b[24;1H')[-1].split(b'\x1b8')[0]
+            text = re.sub(rb'\x1b\[[0-9;]*[a-zA-Z]', b'', row).decode()
+            self.assertIn(' · ctx ', text)
+            self.assertLess(len(text), cols)
+            data.clear()
+        os.write(master, b'\x03')
+
     def test_composer_survives_resize_and_keeps_a_live_draft(self):
         import fcntl
         import signal
