@@ -616,11 +616,8 @@ public final class RunnerTab {
         guard roles != nil else { return }
         switch id {
         case "play", "pause", "stop": playback(id)
-        case "prev": local.browser.page = max(0, local.browser.page - 1); localChanged()
-        case "next": local.browser.page += 1; localChanged()
         case "confirmed":
             local.browser.confirmedOnly.toggle()
-            local.browser.page = 0
             localChanged()
         case "verifyCatalog": verify(local.candidates, batch: true)
         case "cancelCatalog": cancelCatalog(); localChanged()
@@ -657,7 +654,6 @@ public final class RunnerTab {
         case "order" where RunnerBrowser.orders.contains(id): local.browser.order = id
         default: return
         }
-        local.browser.page = 0
         local.browser.selected = nil
         local.browser.notice = nil
         localChanged()
@@ -754,7 +750,7 @@ public final class RunnerTab {
         }
         guard refresh, let roles else { return }
         // Only refresh the inventory. Keep the current choice, fit, sort,
-        // browse page and any other active download intact.
+        // catalogue filter and any other active download intact.
         inventoryTask?.cancel()
         inventoryTask = Task { [weak self] in
             let result = await roles.listLocal(runningSocket: socket)

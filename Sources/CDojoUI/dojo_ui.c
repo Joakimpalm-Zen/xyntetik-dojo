@@ -52,6 +52,7 @@ struct DojoApp {
     // part that holds the rows, which opens and closes.
     GtkWidget *runner_card[2];
     GtkWidget *runner_transfers;
+    GtkWidget *runner_catalog;
     GtkAdjustment *runner_width;
     GtkWidget *runner_card_target;
     GtkWidget *runner_card_actions;
@@ -913,7 +914,10 @@ const char *dojo_app_runner_value(DojoApp *app, const char *key) {
 
 void dojo_app_runner_card_begin(DojoApp *app, int part) {
     if (part < 0 || part > 1 || !app->runner_card[part]) return;
-    if (part == 1) app->runner_transfers = NULL;
+    if (part == 1) {
+        app->runner_transfers = NULL;
+        app->runner_catalog = NULL;
+    }
     GtkWidget *box = app->runner_card[part];
     GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(app->window));
     if (focus && gtk_widget_is_ancestor(focus, box)) gtk_widget_grab_focus(app->runner_refresh);
@@ -1016,6 +1020,44 @@ void dojo_app_runner_card_push(DojoApp *app, int kind) {
     gtk_widget_set_hexpand(box, TRUE);
     if (kind == 0) gtk_widget_set_valign(box, GTK_ALIGN_START);
     runner_card_add(app, box);
+    app->runner_card_stack[app->runner_card_depth++] = app->runner_card_target;
+    app->runner_card_target = box;
+}
+
+double dojo_app_runner_catalog_offset(DojoApp *app) {
+    if (!app->runner_catalog) return 0;
+    GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(app->runner_catalog));
+    return gtk_adjustment_get_value(v);
+}
+
+// GTK only knows the new list height after allocating its rows.
+static void runner_catalog_allocated(GtkAdjustment *v, gpointer data) {
+    if (gtk_adjustment_get_page_size(v) <= 0 || gtk_adjustment_get_upper(v) <= 0) return;
+    double offset = *(double *)data;
+    g_signal_handlers_disconnect_by_func(v, runner_catalog_allocated, data);
+    gtk_adjustment_set_value(v, offset);
+}
+
+void dojo_app_runner_catalog(DojoApp *app, double offset, int rows) {
+    if (!app->runner_card_target || app->runner_card_depth >= (int)G_N_ELEMENTS(app->runner_card_stack)) return;
+    GtkWidget *scroll = gtk_scrolled_window_new();
+    GtkScrolledWindow *window = GTK_SCROLLED_WINDOW(scroll);
+    gtk_widget_add_css_class(scroll, "runner-card-catalog");
+    gtk_scrolled_window_set_policy(window, GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_height(window, TRUE);
+    gtk_scrolled_window_set_max_content_height(window, 340);
+    gtk_scrolled_window_set_min_content_height(window, MIN(5, rows) * 64);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_scrolled_window_set_child(window, box);
+    if (offset > 0) {
+        GtkAdjustment *v = gtk_scrolled_window_get_vadjustment(window);
+        double *wanted = g_new(double, 1);
+        *wanted = offset;
+        g_object_set_data_full(G_OBJECT(v), "catalog-offset", wanted, g_free);
+        g_signal_connect(v, "changed", G_CALLBACK(runner_catalog_allocated), wanted);
+    }
+    app->runner_catalog = scroll;
+    runner_card_add(app, scroll);
     app->runner_card_stack[app->runner_card_depth++] = app->runner_card_target;
     app->runner_card_target = box;
 }
@@ -1619,6 +1661,7 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_strcmp0(what, "runnerChoice") == 0 && app->runner_rows) widget = test_find_class(app->runner_rows, "runner-choice");
     else if (g_strcmp0(what, "runnerRefresh") == 0) widget = app->runner_refresh;
     else if (g_strcmp0(what, "runnerAdvanced") == 0 && app->runner_advanced) widget = gtk_expander_get_label_widget(GTK_EXPANDER(app->runner_advanced));
+    else if (g_strcmp0(what, "runnerCard:catalog") == 0) widget = app->runner_catalog;
     else if (g_strcmp0(what, "runnerCard:details") == 0 && app->runner_card[1]) {
         GtkWidget *row = test_find_class(app->runner_card[1], "runner-card-details");
         widget = row ? gtk_expander_get_label_widget(GTK_EXPANDER(row)) : NULL;

@@ -171,6 +171,8 @@ void dojo_app_runner_transfers(DojoApp *app, int create);
 void dojo_app_runner_transfer(DojoApp *app, const char *title, const char *detail, double fraction);
 void dojo_app_runner_folder(DojoApp *app, const char *id, const char *title, const char *path);
 void dojo_app_runner_card_push(DojoApp *app, int kind);
+double dojo_app_runner_catalog_offset(DojoApp *app);
+void dojo_app_runner_catalog(DojoApp *app, double offset, int rows);
 void dojo_app_runner_card_pop(DojoApp *app);
 // A part that opens and closes, with a title: what is added next goes into it, until pop. It stays open or closed
 // as the owner left it when the card is drawn again.

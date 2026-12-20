@@ -360,8 +360,13 @@ struct RunnerCard: View {
             Text(verbatim: browser.hint).font(.caption)
             ForEach(browser.checks, id: \.id) { item in cardAction(item) }
             if let notice = browser.notice { Text(verbatim: notice) }
-            modelRows(browser.rows)
-            HStack { ForEach(browser.navigation, id: \.id) { item in cardAction(item) } }
+            if !browser.rows.isEmpty {
+                ScrollView(.vertical) {
+                    modelRows(browser.rows)
+                }
+                .frame(height: min(340, CGFloat(browser.rows.count) * 70))
+                .id(browser.scrollKey)
+            }
         }
     }
 

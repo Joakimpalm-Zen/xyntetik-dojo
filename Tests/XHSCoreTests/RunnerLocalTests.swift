@@ -522,6 +522,23 @@ import Testing
         }
     }
 
+    @Test func allMatchingDownloadsAreAvailableForScrolling() throws {
+        var card = try Self.listed()
+        card.choices?.catalog = (1...42).map { n in
+            .init(spec: "org/test:file-\(n)", files: ["file-\(n).gguf"], bytes: UInt64(n),
+                  architecture: "test", sparse: n.isMultiple(of: 2))
+        }
+        let all = card.view().studio.browser
+        #expect(all.rows.count == 42)
+        #expect(all.count == "42")
+        card.browser.family = "Dense"
+        card.browser.order = "Largest"
+        let filtered = card.view().studio.browser
+        #expect(filtered.rows.count == 21)
+        #expect(filtered.rows.first?.title == "file-41")
+        #expect(filtered.rows.last?.title == "file-1")
+    }
+
     @Test func catalogFiltersBothListsAndKeepsEstimatesSeparateFromVerifiedFits() throws {
         var card = try Self.listed()
         func model(_ name: String, _ size: Int, _ sparse: Bool) -> RunnerCatalogModel {

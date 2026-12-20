@@ -143,7 +143,7 @@ def place(path, name, said):
                 continue
         if not HANDS or 10 < where[1] < SIGHT:
             return where
-        wheel(HANDS[0], (900, 520), where[1] >= SIGHT)
+        wheel(HANDS[0], (750, 520), where[1] >= SIGHT)
         time.sleep(0.4)
         where = wait_for(path, lambda s: name in s["where"], said)["where"][name]
     failed("%s stays out of sight at %s" % (name, where))
@@ -908,6 +908,10 @@ def card(dojo, env, display, folder, hands, port):
                                                       architecture="qwen3moe", sparse=True)],
                                         profiles=[dict(profile_id="coder", path="/m/coder.gguf", context="auto", kv="auto", error=None)])
 
+    sup.answers["model.choices"]["catalog"].extend(
+        dict(spec=f"org/dense:dense-{i}", files=[f"dense-{i}.gguf"], bytes=3 * GIB, architecture="test", sparse=False)
+        for i in range(30))
+
     def bar(memory, device, total, needed, parts):
         """An estimated bar as the controller writes it from Runner's fit."""
         short = max(0, needed - total)
@@ -1182,13 +1186,25 @@ def card(dojo, env, display, folder, hands, port):
                          "header did not follow " + button)
         print("%s: Play, Pause and Stop targeted the watched server" % NAME)
 
+        # Scroll well beyond the old first page and check a control redraw keeps the offset.
+        wait_for(ours, lambda s: len(s["runnerCard"]["catalog"]) == 33, "catalogue was truncated")
+        at = place(ours, "runnerCard:catalog", "no scrollable catalogue")
+        wheel(hands, (at[0], at[1] - 90), True)
+        wait_for(ours, lambda s: s["runnerCard"]["catalogOffset"] > 40, "the catalogue did not scroll", seconds=4)
+        time.sleep(.5)
+        offset = state(ours)["runnerCard"]["catalogOffset"]
+        picture("catalog-scroll")
+        before_check = len(sup.asked("fit.preview"))
+        hands.click(place(ours, "runnerCard:check", "no selected model check"))
+        wait_for(ours, lambda s: len(sup.asked("fit.preview")) > before_check and abs(s["runnerCard"]["catalogOffset"] - offset) < 3 and
+                 "runnerCard:check" in s["where"], "rechecking lost the catalogue position", seconds=4)
         # No catalogue contact until the owner asks. Confirm exact files before download.
         if sup.asked("fit.check") or sup.asked("model.pull"):
             failed("opening the catalogue contacted the Hub")
         sup.answers["fit.check"] = dict(answer="fits", disk_short=False,
                                          question=dict(model="org/mixed:mixed", revision="a" * 40, files=["mixed.gguf"]))
         hands.click(place(ours, "runnerCard:MoE", "no model type filter"))
-        wait_for(ours, lambda s: s["runnerCard"]["catalog"] == ["large", "mixed"], "MoE filter did not filter the catalogue")
+        wait_for(ours, lambda s: s["runnerCard"]["catalog"] == ["large", "mixed"] and s["runnerCard"]["catalogOffset"] == 0, "MoE filter did not filter the catalogue")
         hands.click(place(ours, "runnerCard:verifyCatalog", "no header check"))
         # The check button exists before the batch as well. Wait for the window
         # to remove the rejected candidate before using the new row positions.

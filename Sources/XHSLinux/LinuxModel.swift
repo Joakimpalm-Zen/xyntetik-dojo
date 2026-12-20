@@ -451,6 +451,7 @@ final class LinuxModel {
             drawTransfers(create: false)
             return
         }
+        let catalogOffset = drawnControls?.browser.scrollKey == studio.browser.scrollKey ? dojo_app_runner_catalog_offset(app) : 0
         drawnControls = controls
         dojo_app_runner_card_begin(app, 1)
         func choice(_ key: String, _ options: [RunnerLocalView.Option], _ selected: String?) {
@@ -538,10 +539,11 @@ final class LinuxModel {
         dojo_app_runner_card_line(app, browser.hint, 1)
         for action in browser.checks { button(action) }
         if let notice = browser.notice { dojo_app_runner_card_line(app, notice, 0) }
+        if !browser.rows.isEmpty { dojo_app_runner_catalog(app, catalogOffset, Int32(browser.rows.count)) }
         for item in browser.rows {
             dojo_app_runner_card_model(app, item.id, item.title, item.detail, item.size, item.selected ? 1 : 0, 0)
         }
-        for action in browser.navigation { button(action) }
+        if !browser.rows.isEmpty { dojo_app_runner_card_pop(app) }
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_pop(app)
     }
@@ -641,7 +643,7 @@ final class LinuxModel {
                      "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
                      "runnerCard:start", "runnerCard:model", "runnerCard:context", "runnerCard:row0", "runnerCard:row1",
                      "runnerCard:row2", "runnerCard:row3", "runnerCard:details", "runnerCard:MoE", "runnerCard:Dense", "runnerCard:All", "runnerCard:order",
-                     "runnerCard:download", "runnerCard:verifyCatalog", "runnerCard:folder", "runnerCard:cacheFolder"] {
+                     "runnerCard:catalog", "runnerCard:download", "runnerCard:verifyCatalog", "runnerCard:folder", "runnerCard:cacheFolder"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
@@ -695,6 +697,7 @@ final class LinuxModel {
                         ["title": $0.title, "detail": $0.detail, "fraction": $0.fraction ?? -1] as [String: Any]
                     },
                     "downloadNotice": card.studio.downloadNotice ?? "",
+                    "catalogOffset": dojo_app_runner_catalog_offset(app),
                     "catalog": card.studio.browser.rows.map(\.title),
                     "studio": [
                         "header": [card.studio.header.title, card.studio.header.state ?? "", card.studio.header.detail],
