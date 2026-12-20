@@ -562,6 +562,19 @@ import Testing
         }
     }
 
+    @Test func aProfileWithAChangedContextCannotSupplyAnOldEstimate() throws {
+        var card = try Self.listed()
+        let ask = RunnerLocal.Asked(path: "/m/coder.gguf", context: .auto)
+        var payload: [String: Any] = ["answer": "fits", "steps": [], "estimated_bars": [], "missing": []]
+        payload["question"] = ["context_mode": "fixed", "context": 8192] as [String: Any]
+        card.receive(.success(try JSONSerialization.data(withJSONObject: payload)), for: ask)
+        #expect(card.answer == nil)
+        #expect(card.atAuto(ask.path) == nil)
+        card.context = .tokens(4096)
+        card.receive(.success(try JSONSerialization.data(withJSONObject: payload)), for: .init(path: ask.path, context: .tokens(4096)))
+        #expect(card.answer == nil)
+    }
+
     @Test func aNewAnalysisInvalidatesAnOlderIndividualEstimate() throws {
         var card = RunnerLocal(unified: false)
         card.model = "/m/coder.gguf"
@@ -595,6 +608,9 @@ import Testing
         #expect(card.cudaChoice == true)
         #expect(card.question(path: "/m/big.gguf", context: .auto)["inkling2_cuda"] == nil)
         let second = "/m/Inkling-2-new.gguf"
+        // The name is not proof of architecture, even when it resembles a known model.
+        #expect(!card.usesCUDA(second))
+        card.metadata[second] = .init(architecture: "inkling2_loop", sparse: true)
         #expect(card.usesCUDA(second))
         card.verdicts[second] = try Self.preview(answer: "fits", context: 65536, chosen: nil, steps: [])
         card.setCUDA(false)

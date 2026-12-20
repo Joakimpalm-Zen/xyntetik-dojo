@@ -124,6 +124,16 @@ public struct RunnerLocal: Sendable {
             let revision: UInt64?
             let model_path: String?
             let inkling2_cuda: Bool?
+            let context_mode: String?
+            let context: Int?
+
+            func matches(_ requested: Context) -> Bool {
+                switch requested {
+                case .auto: return context_mode == nil || context_mode == "auto"
+                case .tokens(let n):
+                    return (context_mode == nil || context_mode == "fixed") && (context == nil || context == n)
+                }
+            }
         }
         var question: Question? = nil
     }
@@ -181,10 +191,9 @@ public struct RunnerLocal: Sendable {
     var cudaEnabled = false
 
     func isInkling(_ path: String) -> Bool {
-        if let arch = metadata[path]?.architecture { return arch == "inkling2_loop" }
-        let name = URL(fileURLWithPath: path).lastPathComponent.lowercased()
-        return name.hasPrefix("inkling-2") || name.hasPrefix("inkling2")
-            || choices?.profiles.contains { $0.path == path && $0.inkling2_cuda == true } == true
+        // A GGUF can be renamed, or replaced under an old profile's path.
+        // Discover the architecture from the report before requesting a device plan.
+        metadata[path]?.architecture == "inkling2_loop"
     }
 
     func usesCUDA(_ path: String) -> Bool { cudaChoice == true && isInkling(path) }
@@ -218,13 +227,13 @@ public struct RunnerLocal: Sendable {
             if let preview = Self.decodePreview(data) {
                 let paths = [preview.question?.model_path, preview.fit?.path].compactMap { $0 }
                 let deviceMatches = preview.question?.inkling2_cuda.map { $0 == usesCUDA(asked.path) } ?? true
-                if paths.allSatisfy({ $0 == asked.path }) && deviceMatches {
+                if paths.allSatisfy({ $0 == asked.path }) && deviceMatches && preview.question?.matches(asked.context) != false {
                     if let info = preview.fit?.model { metadata[asked.path] = info }
                     if asked.context == .auto { verdicts[asked.path] = preview }
                     if current { check = .answer(asked, preview) }
                     return
                 }
-                why = "The file or CUDA setting changed. Refresh local models before rechecking."
+                why = "The file, context or CUDA setting changed. Refresh local models before rechecking."
             } else {
                 why = "Invalid fit report"
             }

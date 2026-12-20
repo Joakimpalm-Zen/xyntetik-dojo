@@ -172,7 +172,7 @@ fn incomplete_fit(
 
 /// Interpret a validated `xyntetik.runner.fit.v1` object into Dojo's fit answer fields without computing placement math.
 pub fn interpret_fit_v1(question: Value, runner_version: String, running: Vec<String>, raw: Value) -> Value {
-    let verdict_code = raw["verdict"]["code"].as_str().unwrap_or("unknown");
+    let verdict_code = fit_code(&raw);
     let plan = raw["verdict"]["plan"].as_str();
     // Runner can recommend one format in the verdict and give the actual
     // selected format a different placement. Keep the original report intact.
@@ -380,6 +380,25 @@ pub struct Chosen {
     pub may_page: bool,
 }
 
+// Inkling can say "all_weights" after moving individual expert stacks to the
+// host. A device fit for Auto needs the actual placement, including that spill.
+fn inkling_split(raw: &Value) -> bool {
+    let dev = &raw["detail"]["inkling2_loop"]["device"];
+    dev["placed"] == "experts_on_host" || dev["ladder_stacks"].as_u64().unwrap_or(0) > 0 || dev["ladder_bytes"].as_u64().unwrap_or(0) > 0
+}
+
+fn fit_code(raw: &Value) -> &str {
+    let code = raw["verdict"]["code"].as_str().unwrap_or("unknown");
+    if matches!(code, "fits" | "fits_with_kv")
+        && raw["verdict"]["plan"] == "device"
+        && raw["model"]["architecture"] == "inkling2_loop"
+        && inkling_split(raw)
+    {
+        return "partial_gpu";
+    }
+    code
+}
+
 /// Whether a fit lets a start run: with `kv` as the profile asks it (None for Runner's choice), and on a card with
 /// memory of its own with every layer on it. Some(the format to ask for) when it does.
 pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
@@ -392,14 +411,15 @@ pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
     if raw["verdict"]["plan"] == "device" && raw["model"]["architecture"] == "inkling2_loop" {
         // Inkling places whole expert stacks, not a count of layers.
         let dev = &raw["detail"]["inkling2_loop"]["device"];
-        if !matches!(dev["placed"].as_str(), Some("all_weights" | "experts_on_host")) {
+        let actual = raw["detail"]["inkling2_loop"]["cache_kv_format"].as_str();
+        if kv.is_none() && code == "fits_with_kv" && actual != Some(first) && KV_ORDER.contains(&first) {
+            // The caller must measure the proposed cache before accepting this size.
+            return Some(Some(first.to_owned()));
+        }
+        if dev["placed"] != "all_weights" || inkling_split(raw) || kv.is_some_and(|want| actual != Some(want)) {
             return None;
         }
-        let actual = raw["detail"]["inkling2_loop"]["cache_kv_format"].as_str();
-        if let Some(want) = kv {
-            return (actual == Some(want)).then_some(None);
-        }
-        return Some((code == "fits_with_kv" && actual != Some(first) && KV_ORDER.contains(&first)).then(|| first.to_owned()));
+        return Some(None);
     }
     let at = |k: &str| KV_ORDER.iter().position(|x| *x == k);
     let (used, ask) = match kv {
@@ -1528,7 +1548,7 @@ pub fn preview(
     let mut tell = |tokens: Option<u32>, raw: &Value, takes: Option<bool>| {
         steps.push(json!({
             "context": tokens,
-            "answer": raw["verdict"]["code"],
+            "answer": fit_code(raw),
             "kv_format": raw["verdict"]["kv_format"],
             "auto_takes": takes,
         }));
