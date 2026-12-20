@@ -662,15 +662,16 @@ impl Profile {
 
     /// The environment Runner gets beside the supervisor's own, for the fit and for the start alike.
     pub fn environment(&self) -> Vec<(String, String)> {
+        let mut env = Vec::new();
         if self.set.inkling2_cuda {
-            return vec![(INKLING2_CUDA.into(), "1".into())];
+            env.push((INKLING2_CUDA.into(), "1".into()));
         }
         if self.qwen4_extended_context()
             && let Some(n) = self.context_tokens()
         {
-            return vec![("RUNNER_QWEN4_CTX_CAP".into(), n.to_string())];
+            env.push(("RUNNER_QWEN4_CTX_CAP".into(), n.to_string()));
         }
-        vec![]
+        env
     }
 
     /// Runner's words for the model. The fit gets those that decide where the model goes and how much memory it

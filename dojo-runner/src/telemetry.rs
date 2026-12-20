@@ -584,15 +584,19 @@ fn mac_readings(system: &str, vm: &str) -> (FieldReading<u64>, FieldReading<u64>
     let load = get("vm.loadavg:")
         .and_then(|v| v.strip_prefix('{')?.strip_suffix('}')?.split_whitespace().next()?.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v >= 0.);
-    // Free pages already include speculative pages. Inactive pages are potentially
-    // reclaimable. Never treat that estimate as a guarantee a model will load.
+    // vm_stat splits speculative pages out of Mach's free_count. Match Runner's
+    // estimate of free, inactive and purgeable pages, without promising a fit.
     let available = (|| {
         let size = vm.lines().next()?.split_once("page size of ")?.1.split_whitespace().next()?.parse::<u64>().ok()?;
         if !size.is_power_of_two() {
             return None;
         }
         let pages = |key| vm.lines().find_map(|l| l.strip_prefix(key)?.trim().trim_end_matches('.').parse::<u64>().ok());
-        pages("Pages free:")?.checked_add(pages("Pages inactive:")?)?.checked_mul(size)
+        pages("Pages free:")?
+            .checked_add(pages("Pages speculative:")?)?
+            .checked_add(pages("Pages inactive:")?)?
+            .checked_add(pages("Pages purgeable:")?)?
+            .checked_mul(size)
     })();
     (
         total.map(FieldReading::Measured).unwrap_or_else(|| FieldReading::Unavailable("Missing memory size".into())),
@@ -613,6 +617,14 @@ fn mac_output(path: &str, args: &[&str], timeout: Duration) -> String {
         .filter(|(e, _)| e.code == Some(0))
         .and_then(|(_, data)| String::from_utf8(data).ok())
         .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn mac_memory(timeout: Duration) -> (FieldReading<u64>, FieldReading<u64>, FieldReading<f64>) {
+    mac_readings(
+        &mac_output("/usr/sbin/sysctl", &["hw.memsize", "vm.loadavg"], timeout),
+        &mac_output("/usr/bin/vm_stat", &[], timeout),
+    )
 }
 
 fn nvidia_sample(smi: &std::path::Path, full_gpu: bool, timeout: Duration) -> GpuDriverSample {
@@ -685,10 +697,7 @@ fn read_real_host(query: &HostQuery) -> HostSample {
     }
 
     #[cfg(target_os = "macos")]
-    let (ram_total_bytes, ram_available_bytes, load_1m) = mac_readings(
-        &mac_output("/usr/sbin/sysctl", &["hw.memsize", "vm.loadavg"], query.driver_timeout),
-        &mac_output("/usr/bin/vm_stat", &[], query.driver_timeout),
-    );
+    let (ram_total_bytes, ram_available_bytes, load_1m) = mac_memory(query.driver_timeout);
     let gpu = if !query.poll_gpu {
         GpuDriverSample::Skipped
     } else if cfg!(target_os = "macos") {
@@ -821,6 +830,7 @@ impl MachineTracker {
         self.ram_available_bytes = sample.ram_available_bytes.into_measurement("bytes", &at, "os");
         self.load_1m = sample.load_1m.into_measurement("load", &at, "os");
         self.cores = sample.cores.into_measurement("cores", &at, "os");
+        self.processes.clear();
         for (pid, proc_ram) in sample.processes {
             self.processes.insert(pid, (at.clone(), proc_ram));
         }
@@ -2693,12 +2703,23 @@ mod tests {
     }
 
     #[test]
+    fn host_samples_drop_old_processes() {
+        let mut tracker = MachineTracker::default();
+        for pid in [77, 88] {
+            let mut sample = HostSample::unavailable("test");
+            sample.processes.insert(pid, ProcRamSample { rss_anon_plus_shmem_bytes: ONE_GIB, rss_file_bytes: 0 });
+            tracker.apply(sample, false, Instant::now(), 3, Duration::ZERO);
+            assert_eq!(tracker.processes.keys().copied().collect::<Vec<_>>(), [pid]);
+        }
+    }
+
+    #[test]
     fn mac_sample_keeps_available_an_estimate_and_uses_the_reported_page_size() {
-        let vm = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 62217.\nPages inactive: 116591.\nPages speculative: 13597.";
+        let vm = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 62217.\nPages inactive: 116591.\nPages speculative: 13597.\nPages purgeable: 237.";
         let (total, available, load) = mac_readings("hw.memsize: 8589934592\nvm.loadavg: { 1.70 1.97 2.02 }", vm);
         assert_eq!(total, FieldReading::Measured(8589934592));
         let m = available.into_measurement("bytes", "now", "os");
-        assert_eq!(m.value, Some((62217 + 116591) * 16384));
+        assert_eq!(m.value, Some((62217 + 116591 + 13597 + 237) * 16384));
         assert_eq!(m.state, MeasurementState::Estimated);
         assert_eq!(load, FieldReading::Measured(1.70));
         for broken in [vm.replace("inactive", "unknown"), vm.replace("16384", "0"), vm.replace("62217", "18446744073709551615")] {

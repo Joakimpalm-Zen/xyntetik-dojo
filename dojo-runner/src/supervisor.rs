@@ -111,6 +111,10 @@ impl MemoryProbe {
 
 fn read_real_memory(pid: Option<u32>) -> MemoryReading {
     let mut r = MemoryReading::default();
+    #[cfg(target_os = "macos")]
+    if let crate::telemetry::FieldReading::Estimated(bytes) = crate::telemetry::mac_memory(Duration::from_secs(2)).1 {
+        r.ram_available_bytes = Some(bytes);
+    }
     #[cfg(target_os = "linux")]
     {
         if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
@@ -229,6 +233,7 @@ struct PaneRecord {
 
 #[derive(Default)]
 struct EndpointTelemetry {
+    load_generation: Option<u64>,
     pid: Option<u32>,
     tool_protocol: Option<String>,
     caps_at: Option<String>,
@@ -4511,7 +4516,7 @@ impl Supervisor {
             open_requests_count,
             live,
             active_requests: et.and_then(|t| t.active_requests),
-            load_generation: None,
+            load_generation: et.and_then(|t| t.load_generation),
             recent_turns: &turns,
         })
     }
@@ -5035,7 +5040,7 @@ impl Supervisor {
                         run_id: report.run_id,
                         session_id: report.session_id,
                         sent_at: report.sent_at.unwrap_or_else(now),
-                        start_load_generation: None,
+                        start_load_generation: et.load_generation,
                     });
                     self.sync_conditions(&mut st);
                     self.changed.notify_all();
@@ -5061,10 +5066,11 @@ impl Supervisor {
                     return Ok(());
                 }
 
-                let (caps_at, prior_turns) = {
+                let (caps_at, load_generation, prior_turns) = {
                     let et = st.endpoint_telemetry.get(&ep_id);
                     (
                         et.and_then(|t| t.caps_at.clone()).or(ep.checked_at),
+                        et.and_then(|t| t.load_generation),
                         et.map_or_else(Vec::new, |t| t.turns.iter().map(|(_, tv)| tv.clone()).collect()),
                     )
                 };
@@ -5077,7 +5083,7 @@ impl Supervisor {
                     slots_total: ep.slots,
                     context_window: ep.context,
                     context_window_at: caps_at,
-                    current_load_generation: None,
+                    current_load_generation: load_generation,
                     open_request: open_req.as_ref(),
                     prior_turns: &prior_turns,
                 };
@@ -5935,6 +5941,18 @@ fn look_with_telemetry(e: &mut Endpoint, et: &mut EndpointTelemetry, seen: Optio
     if let Some(s) = seen {
         let is_runner = s.server.as_deref() == Some("runner");
         (e.server, e.runner_version, e.resident_model, e.context, e.slots) = (s.server, s.version, s.model, s.context, s.slots);
+        let generation = health.as_ref().and_then(|h| h.load_generation);
+        let replaced = et.pid != s.pid || !is_runner;
+        if replaced || (generation.is_some() && et.load_generation != generation) {
+            et.recent_turn_summaries.clear();
+            et.footprint_bytes = None;
+            et.live_slots.clear();
+            et.busy_slots = None;
+            et.active_requests = None;
+        }
+        if replaced || generation.is_some() {
+            et.load_generation = generation;
+        }
         et.pid = s.pid;
         et.tool_protocol = if is_runner && e.resident_model.is_some() { s.tool_protocol } else { None };
         if is_runner {
@@ -6646,6 +6664,33 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_secs(5)).expect("it ends").is_ok());
         assert!(!process::alive(b.pid));
         keeper.join().unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pause_can_measure_available_unified_memory() {
+        assert!(read_real_memory(None).ram_available_bytes.is_some());
+    }
+
+    #[test]
+    fn an_attached_reload_forgets_the_previous_models_condition_samples() {
+        let mut ep = blank_endpoint("e".into(), "test".into(), "http://127.0.0.1:8080".into());
+        let mut et = EndpointTelemetry::default();
+        let sample = |e: &mut Endpoint, t: &mut EndpointTelemetry, generation| {
+            let seen = probe::Identity { server: Some("runner".into()), pid: Some(7), version: None, model: Some("m".into()),
+                context: None, slots: None, tool_protocol: None };
+            let health = Health { ok: true, resident: Resident::Loaded("m".into()), active_requests: Some(0), load_generation: Some(generation),
+                loading: false, rss_bytes: None, phys_footprint_bytes: None, requests: vec![] };
+            look_with_telemetry(e, t, Some(seen), Some(health));
+        };
+        sample(&mut ep, &mut et, 1);
+        et.recent_turn_summaries.push_back(crate::telemetry::TurnDecodeSummary {
+            load_generation: Some(1), decode_tokens: 32, decode_tok_s: None, major_page_faults: true,
+        });
+        sample(&mut ep, &mut et, 1);
+        assert_eq!(et.recent_turn_summaries.len(), 1);
+        sample(&mut ep, &mut et, 2);
+        assert!(et.recent_turn_summaries.is_empty());
     }
 
     #[test]
