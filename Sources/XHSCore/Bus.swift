@@ -367,6 +367,7 @@ public final class Bus {
     private var panes: [Pane] = []
     /// Called after any change a pane header shows.
     public var onChange: (() -> Void)?
+    public var onStudioTurnEnded: ((String) -> Void)?
     public var onStudioEntry: ((String, StudioEntry) -> Void)?
     /// A pane's session id changed.
     public var onSession: (() -> Void)?
@@ -1457,6 +1458,7 @@ public final class Bus {
         // watched again is waiting for exactly this.
         if attention == .finished { tellWatchers(of: pane, "\(pane.name) finished its turn.") }
         setState(pane.name, next)
+        if name == "Stop" || name == "Interrupt" { onStudioTurnEnded?(pane.name) }
         if let attention { onAttention?(pane.name, attention) }
     }
 

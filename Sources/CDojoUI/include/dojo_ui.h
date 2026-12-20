@@ -111,6 +111,7 @@ typedef struct {
     void (*set_read)(void *ctx, const char *other, int allowed);
     // Reopen a disconnected remote agent and resume its session.
     void (*reopen)(void *ctx);
+    void (*studio)(void *ctx, int action, const char *text);
     void (*issue)(void *ctx);
     // Deshi activity. A negative value closes the review, zero requests a list, one adds diffs.
     void (*activity)(void *ctx, int diffs);
@@ -267,6 +268,8 @@ int dojo_app_screenshot(DojoApp *app, const char *png_path);
 // grid and has no tab: it is a strip along the bottom of the window, one line with its log above it.
 DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallbacks callbacks);
 // Bytes from the program, to the screen.
+void dojo_studio_status(DojoPane *pane, const char *note, int locked, int clear, int reveal);
+void dojo_studio_entry(DojoPane *pane, int kind, const char *text);
 void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
 // The header and the tab: the name; the words beside it and the note before the state, both as Pango
 // markup; the state's raw name, which picks the dot's colour; the word shown for the state; and whether

@@ -94,4 +94,16 @@ import Testing
         #expect(entries.last?.hasPrefix("Done") == true)
         #expect(!entries.joined().contains(token))
     }
+
+    @Test func aLateSessionStartCannotReleaseQueuedOwnerInput() {
+        var completions = 0
+        bus.onStudioTurnEnded = { _ in completions += 1 }
+        for event in ["SessionStart", "UserPromptSubmit", "Notification", "PostToolUse"] {
+            _ = bus.handle(path: "/hook", token: token, body: body(["hook_event_name":event, "notification_type":"idle_prompt"]))
+        }
+        bus.setState("worker", .idle)
+        #expect(completions == 0)
+        _ = bus.handle(path: "/hook", token: token, body: body(["hook_event_name":"Stop"]))
+        #expect(completions == 1)
+    }
 }

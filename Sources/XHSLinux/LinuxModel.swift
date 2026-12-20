@@ -512,6 +512,12 @@ final class LinuxModel {
         bus.openItem = { [weak self] issue in
             self?.plan?.linkedItem(store: issue.store, id: issue.id)
         }
+        bus.onStudioTurnEnded = { [weak self] name in
+            self?.items.first { $0.name == name }?.pane.studioTurnEnded()
+        }
+        bus.onStudioEntry = { [weak self] name, entry in
+            self?.items.first { $0.name == name }?.pane.receive(entry)
+        }
         bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
         bus.onChange = { [weak self] in
             guard let self else { return }
@@ -1012,6 +1018,7 @@ final class LinuxModel {
         } catch { return error.reason }
         let (host, name, directory, linked) = (opening.host, opening.name, opening.directory, opening.issue)
         let pane = LinuxPane(app: app, name: name, kind: kind, local: host.isEmpty)
+        pane.studioBus = bus
         pane.onExit = { [weak self, weak pane] _ in if let pane { self?.bus.setState(pane.paneName, .exited) } }
         pane.onClose = { [weak self, weak pane] in if let pane { self?.close(pane.paneName) } }
         pane.onFocused = { [weak self] in

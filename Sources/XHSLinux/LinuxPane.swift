@@ -63,6 +63,11 @@ final class LinuxPane: PaneIO {
             let typed = Array(UnsafeBufferPointer(start: UnsafeRawPointer(bytes).assumingMemoryBound(to: UInt8.self), count: length))
             MainActor.assumeIsolated { LinuxPane.from(ctx).typed(typed) }
         }
+        callbacks.studio = { ctx, action, text in
+            guard let ctx, let text else { return }
+            let draft = String(cString: text)
+            MainActor.assumeIsolated { LinuxPane.from(ctx).studioAction(action, draft) }
+        }
         callbacks.send_now = { ctx in
             guard let ctx else { return }
             MainActor.assumeIsolated { LinuxPane.from(ctx).onSendNow?() }
@@ -146,6 +151,87 @@ final class LinuxPane: PaneIO {
         Unmanaged<LinuxPane>.fromOpaque(ctx).takeUnretainedValue()
     }
 
+    weak var studioBus: Bus?
+    private var queued: String?
+    private var awaitingReply = false
+    private var sending = false
+    private var lastState = PaneState.starting
+
+    func receive(_ entry: StudioEntry) {
+        guard let ui else { return }
+        if !entry.tool { awaitingReply = false }
+        dojo_studio_entry(ui, entry.tool ? 2 : 1, entry.text)
+    }
+
+    private func studioAction(_ action: Int32, _ text: String) {
+        guard let ui, let bus = studioBus, let info = bus.info(paneName) else { return }
+        switch action {
+        case 1:
+            if sending { bus.cancelStudioSend(paneName) }
+            if queued != nil {
+                queued = nil
+                dojo_studio_status(ui, "Queue cancelled. Draft kept.", 0, 0, 0)
+            }
+        case 2:
+            if info.state == .running { typed([3]) }
+        default:
+            guard !sending, queued == nil else { return }
+            if info.state == .running || (awaitingReply && info.state == .idle) {
+                queued = text
+                dojo_studio_status(ui, "Queued for the next turn. Esc to cancel.", 1, 0, 0)
+            } else {
+                submitStudio(text)
+            }
+        }
+    }
+
+    private func studioTransition(_ state: PaneState) {
+        guard let ui, state != lastState else { return }
+        lastState = state
+        if state == .prompt || state == .exited {
+            queued = nil
+            dojo_studio_status(ui, "Check Terminal. Draft kept.", 0, 0, 0)
+        }
+    }
+
+    // Codex can report SessionStart between Enter and UserPromptSubmit.
+    // Only the actual end hook can release a queued draft.
+    func studioTurnEnded() {
+        guard let ui else { return }
+        if awaitingReply {
+            awaitingReply = false
+            queued = nil
+            dojo_studio_status(ui, "No reply hook. Check Terminal.", 0, 0, 1)
+        } else if let text = queued {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, self.queued == text, self.lastState == .idle else { return }
+                self.queued = nil
+                self.submitStudio(text)
+            }
+        }
+    }
+
+    private func submitStudio(_ text: String) {
+        guard let ui, let bus = studioBus else { return }
+        sending = true
+        dojo_studio_status(ui, "Checking Terminal…", 1, 0, 0)
+        bus.studioSend(paneName, text: text) { [weak self] result in
+            guard let self, let ui = self.ui else { return }
+            self.sending = false
+            switch result {
+            case .submitted:
+                let command = text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
+                self.awaitingReply = !command
+                dojo_studio_entry(ui, 0, text)
+                dojo_studio_status(ui, "", 0, 1, command ? 1 : 0)
+            case .inspectTerminal:
+                dojo_studio_status(ui, "Enter held. Check the paste in Terminal before retrying.", 0, 0, 1)
+            case .refused(let why):
+                dojo_studio_status(ui, why, 0, 0, 0)
+            }
+        }
+    }
+
     func terminate() { process.terminate() }
 
     /// Out of the window, and its process ended.
@@ -196,6 +282,7 @@ final class LinuxPane: PaneIO {
 
     /// The header and the tab. `words` and `note` are Pango markup.
     func setHeader(name: String, words: String, note: String, state: PaneState, stateWord: String, unseen: Bool, canReopen: Bool) {
+        studioTransition(state)
         if let ui { dojo_pane_set_header(ui, name, words, note, state.rawValue, stateWord, unseen ? 1 : 0, canReopen ? 1 : 0) }
     }
 
