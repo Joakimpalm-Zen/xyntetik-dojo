@@ -192,6 +192,36 @@ static void studio_offset(GtkAdjustment *scroll, DojoPane *p) {
         - gtk_adjustment_get_value(scroll) <= 6;
 }
 
+static void studio_append(DojoPane *p, GtkWidget *block) {
+    gtk_box_append(GTK_BOX(p->feed), block);
+    if (p->entries == 80) gtk_box_remove(GTK_BOX(p->feed), gtk_widget_get_first_child(p->feed));
+    else p->entries++;
+}
+
+// Update the last group in place so disclosure, focus and scroll position
+// survive a burst of tool calls. Count groups against the history limit.
+void dojo_studio_activity(DojoPane *p, const char *title, const char *details, int replacing) {
+    if (!p->live || !p->studio) return;
+    GtkWidget *last = gtk_widget_get_last_child(p->feed);
+    if (replacing && last && GTK_IS_EXPANDER(last)) {
+        GtkExpander *expander = GTK_EXPANDER(last);
+        gtk_label_set_text(GTK_LABEL(gtk_expander_get_label_widget(expander)), title);
+        gtk_label_set_text(GTK_LABEL(gtk_expander_get_child(expander)), details);
+        return;
+    }
+    gtk_widget_set_visible(p->welcome, FALSE);
+    GtkWidget *group = gtk_expander_new(NULL);
+    gtk_widget_add_css_class(group, "dojo-tool");
+    GtkWidget *caption = studio_text(title, "dojo-muted");
+    gtk_label_set_selectable(GTK_LABEL(caption), FALSE);
+    gtk_expander_set_label_widget(GTK_EXPANDER(group), caption);
+    GtkWidget *body = studio_text(details, "dojo-code");
+    gtk_widget_set_margin_top(body, 8);
+    gtk_expander_set_child(GTK_EXPANDER(group), body);
+    gtk_widget_set_tooltip_text(group, "Show tool counts. Open Terminal for commands and output.");
+    studio_append(p, group);
+}
+
 void dojo_studio_entry(DojoPane *p, int kind, const char *text) {
     if (!p->live || !p->studio) return;
     gtk_widget_set_visible(p->welcome, FALSE);
@@ -199,11 +229,6 @@ void dojo_studio_entry(DojoPane *p, int kind, const char *text) {
     if (kind == 3) {
         gtk_widget_add_css_class(block, "dojo-peer");
         gtk_box_append(GTK_BOX(block), studio_text(text, "dojo-message"));
-    } else if (kind == 2) {
-        gtk_widget_add_css_class(block, "dojo-tool");
-        char *title = g_strdup_printf("❯_  %s", text);
-        gtk_box_append(GTK_BOX(block), studio_text(title, "dojo-code"));
-        g_free(title);
     } else {
         GtkWidget *caption = gtk_label_new(kind ? gtk_label_get_text(GTK_LABEL(p->name)) : "You");
         gtk_widget_add_css_class(caption, kind ? "dojo-author" : "dojo-owner");
@@ -212,8 +237,7 @@ void dojo_studio_entry(DojoPane *p, int kind, const char *text) {
         if (kind) studio_reply(block, text);
         else gtk_box_append(GTK_BOX(block), studio_text(text, "dojo-message"));
     }
-    gtk_box_append(GTK_BOX(p->feed), block);
-    if (++p->entries > 80) gtk_box_remove(GTK_BOX(p->feed), gtk_widget_get_first_child(p->feed));
+    studio_append(p, block);
     if (!kind) p->following = TRUE;
 }
 

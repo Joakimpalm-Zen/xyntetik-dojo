@@ -75,6 +75,7 @@ public struct StudioEntry {
     public enum Kind { case reply, tool, peer }
     public let kind: Kind
     public let text: String
+    fileprivate var failed = false
 
     init(delivered: String, tokens: [String]) {
         kind = .peer
@@ -88,14 +89,90 @@ public struct StudioEntry {
             guard let reply = event["last_assistant_message"] as? String, reply.utf8.count <= 32768 else { return nil }
             kind = .reply
             raw = reply
-        case "PostToolUse":
+        case "PostToolUse", "PostToolUseFailure":
             guard let name = (event["tool_name"] ?? event["tool"]) as? String, name.utf8.count <= 96,
                   name.allSatisfy({ $0.isLetter || $0.isNumber || "_.:-".contains($0) }) else { return nil }
             kind = .tool
-            raw = name
+            failed = event["hook_event_name"] as? String == "PostToolUseFailure"
+                || ["failed", "refused", "invalid"].contains(event["status"] as? String ?? "")
+            raw = Self.activityLabel(name, event)
         default: return nil
         }
         text = Redact.apply(Delivery.sanitize(raw), tokens: tokens).text
         if text.isEmpty { return nil }
+    }
+
+    // Classify a simple invocation without returning any command text, path,
+    // input or result. Ambiguous wrappers stay generic.
+    private static func activityLabel(_ name: String, _ event: [String: Any]) -> String {
+        guard ["bash", "shell", "exec_command"].contains(name.lowercased()) else { return name }
+        guard let input = event["tool_input"] as? [String: Any],
+              let command = (input["command"] ?? input["cmd"]) as? String, command.utf8.count <= 8192,
+              command.rangeOfCharacter(from: CharacterSet(charactersIn: "\n\r;&|\u{60}$")) == nil else { return "Shell command" }
+        let words = command.split(maxSplits: 2, whereSeparator: \.isWhitespace)
+        let verb = words.count > 1 ? words[1] : ""
+        switch words.first {
+        case "git":
+            switch verb {
+            case "status": return "Git status"
+            case "diff": return "Git diff"
+            case "log", "show": return "Git history"
+            default: return "Git"
+            }
+        case "cargo", "swift", "npm", "make":
+            switch verb {
+            case "test": return "Tests"
+            case "build": return "Build"
+            case "check", "clippy", "lint": return "Code checks"
+            default: return "Shell command"
+            }
+        case "pytest": return "Tests"
+        case "grep", "rg", "find": return "Search"
+        case "ls", "tree": return "List files"
+        case "cat", "head", "tail": return "Read file"
+        default: return "Shell command"
+        }
+    }
+}
+
+/// A run of tools occupies a single entry in Studio's bounded history.
+/// Keep counts, never commands. A new message always starts a new group.
+public struct StudioActivity {
+    private var counts: [(name: String, count: Int)] = []
+    private var total = 0
+    private var failures = 0
+    private var last = ""
+
+    public init() {}
+
+    public mutating func record(_ entry: StudioEntry) {
+        guard entry.kind == .tool else { self = StudioActivity(); return }
+        total += 1
+        if entry.failed { failures += 1 }
+        last = entry.text
+        if let index = counts.firstIndex(where: { $0.name == last }) {
+            counts[index].count += 1
+        } else if counts.count < 8 {
+            counts.append((last, 1))
+        } else if counts.count == 8 {
+            counts.append(("Other tools", 1))
+        } else {
+            counts[8].count += 1
+        }
+    }
+
+    public var replacing: Bool { total > 1 }
+    public var title: String {
+        let summary: String
+        if total <= 1 { summary = last }
+        else if counts.count == 1 && last == "Shell command" { summary = "\(total) shell commands" }
+        else { summary = "\(total) tool calls · " + last }
+        return failures == 0 ? summary : summary + " · \(failures) failed"
+    }
+    public var details: String {
+        counts.map { name, count in
+            let label = name == "Shell command" && count > 1 ? "Shell commands" : name
+            return label + " × " + String(count)
+        }.joined(separator: "\n")
     }
 }

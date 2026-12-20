@@ -277,6 +277,7 @@ int dojo_app_screenshot(DojoApp *app, const char *png_path);
 DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallbacks callbacks);
 // Bytes from the program, to the screen.
 void dojo_studio_status(DojoPane *pane, const char *note, int locked, int clear, int reveal);
+void dojo_studio_activity(DojoPane *pane, const char *title, const char *details, int replacing);
 void dojo_studio_entry(DojoPane *pane, int kind, const char *text);
 void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
 // The header and the tab: the name; the words beside it and the note before the state, both as Pango
