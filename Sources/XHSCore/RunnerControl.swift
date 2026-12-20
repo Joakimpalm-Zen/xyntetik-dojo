@@ -409,6 +409,7 @@ public final class RunnerTab {
     private func localChanged() { (onLocalChange ?? onChange)?() }
     private var localReadings: Task<Void, Never>?
     private var localTask: Task<Void, Never>?
+    private var catalogTask: Task<Void, Never>?
     private var checkTask: Task<Void, Never>?
 
     /// The tab for the control program beside `program`. Nil where nothing has its name: then a window has no
@@ -528,6 +529,7 @@ public final class RunnerTab {
         task?.cancel()
         task = nil
         localTask?.cancel()
+        cancelCatalog()
         local.listing = false
         checkTask?.cancel()
         local.checkingAll = nil
@@ -596,7 +598,15 @@ public final class RunnerTab {
         guard roles != nil else { return }
         switch id {
         case "play", "pause", "stop": playback(id)
-        case "refresh": look()
+        case "prev": local.browser.page = max(0, local.browser.page - 1); localChanged()
+        case "next": local.browser.page += 1; localChanged()
+        case "confirmed":
+            local.browser.confirmedOnly.toggle()
+            local.browser.page = 0
+            localChanged()
+        case "verifyCatalog": verify(local.candidates, batch: true)
+        case "cancelCatalog": cancelCatalog(); localChanged()
+        case "download": downloadSelected()
         case "cudaOn", "cudaOff":
             guard local.cudaChoice != nil else { return }
             local.setCUDA(id == "cudaOn")
@@ -608,6 +618,68 @@ public final class RunnerTab {
         case "save": saveAsPrimary()
         case "start": startChoice()
         default: break
+        }
+    }
+
+    public func browse(_ key: String, _ id: String) {
+        switch key {
+        case "family" where RunnerBrowser.families.contains(id): local.browser.family = id
+        case "order" where RunnerBrowser.orders.contains(id): local.browser.order = id
+        default: return
+        }
+        local.browser.page = 0
+        local.browser.selected = nil
+        local.browser.notice = nil
+        localChanged()
+    }
+
+    private func cancelCatalog() {
+        catalogTask?.cancel()
+        catalogTask = nil
+        local.browser.progress = nil
+    }
+
+    private func verify(_ items: [RunnerCatalogModel], batch: Bool) {
+        guard let roles, !items.isEmpty else { return }
+        cancelCatalog()
+        local.browser.notice = nil
+        local.browser.selected = batch ? nil : items.first?.spec
+        local.browser.progress = "Checking headers"
+        localChanged()
+        catalogTask = Task { [weak self] in
+            var fits = 0
+            for (index, item) in items.enumerated() {
+                guard !Task.isCancelled else { return }
+                let result = await roles.verifyCatalog(item)
+                guard !Task.isCancelled, let self else { return }
+                self.local.browser.results[item.spec] = result
+                if result.download != nil { fits += 1 }
+                self.local.browser.progress = "\(index + 1) of \(items.count)"
+                if !batch, self.local.browser.selected == item.spec {
+                    self.local.browser.notice = RunnerControl.shown(item.spec) + " · " + result.detail
+                }
+                self.localChanged()
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.local.browser.progress = nil
+            if batch { self.local.browser.notice = "\(fits) of \(items.count) checked models have a verified fit." }
+            self.localChanged()
+        }
+    }
+
+    private func downloadSelected() {
+        guard let roles, let key = local.browser.selected, let request = local.browser.results[key]?.download,
+              local.candidates.contains(where: { $0.spec == key && $0.files == request.files }),
+              local.browser.progress == nil else { return }
+        local.browser.selected = nil
+        local.browser.notice = "Requesting download of " + RunnerControl.shown(key)
+        localChanged()
+        catalogTask = Task { [weak self] in
+            let result = await roles.manage(.init("Download", "model.pull", download: request))
+            guard let self, !Task.isCancelled else { return }
+            self.local.browser.notice = result.first?.title
+            self.groups = result
+            self.onChange?()
         }
     }
 
@@ -641,6 +713,11 @@ public final class RunnerTab {
 
     /// The owner chose a model in the list: Runner's fit is asked about it at the context shown.
     public func chooseModel(_ path: String) {
+        if path.hasPrefix("hub:") {
+            guard let item = local.candidates.first(where: { "hub:" + $0.spec == path }) else { return }
+            verify([item], batch: false)
+            return
+        }
         guard local.choices?.models.contains(where: { $0.path == path }) == true, local.model != path else { return }
         local.model = path
         local.receipt = []
@@ -661,6 +738,8 @@ public final class RunnerTab {
         checkTask?.cancel()
         local.check = .none
         local.verdicts.removeAll()
+        cancelCatalog()
+        local.browser = RunnerBrowser()
         local.listing = true
         local.listProblem = nil
         localChanged()

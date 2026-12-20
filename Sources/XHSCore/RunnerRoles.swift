@@ -972,6 +972,35 @@ public final class RunnerRoles {
         return Self.primary(status)
     }
 
+    func verifyCatalog(_ item: RunnerCatalogModel) async -> RunnerBrowser.Result {
+        guard let program, case .success(let helper) = RunnerControl.helper(beside: program),
+              let connection = try? await channel(using: helper) else {
+            return .init(detail: "Reconnect the controller to check this model.")
+        }
+        let probe = connection.separate()
+        defer { probe.quit() }
+        do {
+            let body = try JSONSerialization.data(withJSONObject: ["model": item.spec, "context": 4096])
+            let answer = try await probe.checkHeaders(body)
+            guard let selection = answer.question?.accepted(for: item.spec), selection.files == item.files else {
+                return .init(detail: "Cannot verify the exact files. Check the repository.")
+            }
+            if answer.disk_short == true { return .init(detail: "Not enough disk space", rejected: true) }
+            let code = answer.answer ?? "incomplete"
+            let detail = RunnerLocal.verdict(code)
+            switch code {
+            case "fits", "fits_with_kv", "partial_gpu":
+                return .init(detail: detail + " · 4,096 tokens", download: selection)
+            case "pages", "does_not_fit", "will_not_load": return .init(detail: detail, rejected: true)
+            default: return .init(detail: "Fit unknown. Retry the header check.")
+            }
+        } catch Failure.refused(let why) {
+            return .init(detail: RunnerControl.shown(why))
+        } catch {
+            return .init(detail: "Could not read the model headers.")
+        }
+    }
+
     /// Only a deliberate choice or fit check needs a desktop connection.
     func previewLocal(_ question: [String: Any]) async -> Checked<Data> {
         guard let program, case .success(let helper) = RunnerControl.helper(beside: program),

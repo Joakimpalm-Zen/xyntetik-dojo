@@ -885,6 +885,10 @@ def card(dojo, env, display, folder, hands, port):
                    profiles=[])]
     sup.answers["model.choices"] = dict(checked_at="2026-12-19T10:00:00Z", runner_version="1.27.0", free_disk_bytes=400 * GIB,
                                         total_disk_bytes=1000 * GIB, models=models, errors=[],
+                                        catalog=[dict(spec="org/tiny:tiny", files=["tiny.gguf"], bytes=2 * GIB,
+                                                      architecture="qwen3", sparse=False),
+                                                 dict(spec="org/mixed:mixed", files=["mixed.gguf"], bytes=8 * GIB,
+                                                      architecture="qwen3moe", sparse=True)],
                                         profiles=[dict(profile_id="coder", path="/m/coder.gguf", context="auto", kv="auto", error=None)])
 
     def bar(memory, device, total, needed, parts):
@@ -913,6 +917,11 @@ def card(dojo, env, display, folder, hands, port):
     preview(dict(profile_id="coder"), "pages", 16384, dict(tokens=16384, kv="q8", may_page=True), [], vram=24)
     preview(dict(path="/m/huge.gguf", context="auto"), "pages", 16384, dict(tokens=16384, kv="q8", may_page=True), [], vram=60)
 
+    cpu = dict(path="/m/big.gguf", context="auto")
+    cuda = dict(cpu, inkling2_cuda=True)
+    file_fit = sup.previews[json.dumps(cpu, sort_keys=True)]
+    file_fit["fit"]["model"] = dict(architecture="inkling2_loop", sparse=True)
+    preview(cuda, "fits", 32768, dict(tokens=32768, kv=None, may_page=False), [], vram=12)
     ours = os.path.join(folder, "card.json")
     shown = start(copy, env, display, ours, port)
     try:
@@ -991,6 +1000,15 @@ def card(dojo, env, display, folder, hands, port):
                  and abs(s["where"]["runnerCard:context"][1] - s["where"]["runnerCard:model"][1]) < 8,
                  "wide setup did not put the two fields side by side", seconds=3)
         picture("model-auto")
+        hands.click(place(ours, "runnerCard:cudaOn", "no CUDA opt-in"))
+        wait_for(ours, lambda s: "VRAM 12.0" in s["runnerCard"]["studio"]["tiles"], "CUDA did not refresh the estimate")
+        if sup.asked("fit.preview")[-1] != cuda:
+            failed("the CUDA opt-in asked about a different model")
+        hands.click(place(ours, "runnerCard:cudaOff", "no CUDA opt-out"))
+        wait_for(ours, lambda s: "VRAM 20.0" in s["runnerCard"]["studio"]["tiles"], "CUDA opt-out did not refresh")
+        if sup.asked("fit.preview")[-1] != cpu:
+            failed("CUDA leaked into the next question")
+        print("%s: switching CUDA on and off refreshed only the selected model" % NAME)
         for theme, dark in (("themeDark", True), ("themeLight", False)):
             hands.click(place(ours, "appearance", "no appearance menu"))
             hands.click(place(ours, theme, "no " + theme))
@@ -1140,6 +1158,19 @@ def card(dojo, env, display, folder, hands, port):
                 wait_for(ours, lambda s: s["runnerCard"]["studio"]["header"][1] == ("Paused" if paused else "Running"),
                          "header did not follow " + button)
         print("%s: Play, Pause and Stop targeted the watched server" % NAME)
+
+        # No catalogue contact until the owner asks. Confirm exact files before download.
+        if sup.asked("fit.check") or sup.asked("model.pull"):
+            failed("opening the catalogue contacted the Hub")
+        sup.answers["fit.check"] = dict(answer="fits", disk_short=False,
+                                         question=dict(model="org/mixed:mixed", revision="a" * 40, files=["mixed.gguf"]))
+        hands.click(place(ours, "runnerCard:MoE", "no model type filter"))
+        wait_for(ours, lambda s: s["runnerCard"]["catalog"] == ["mixed"], "MoE filter did not filter the catalogue")
+        hands.click(place(ours, "runnerCard:verifyCatalog", "no header check"))
+        wait_for(ours, lambda s: sup.asked("fit.check"), "no header check request")
+        if sup.asked("fit.check") != [dict(model="org/mixed:mixed", context=4096)] or sup.asked("model.pull"):
+            failed("the header probe downloaded a model or verified a different selection")
+        print("%s: catalog filter and explicit header checks, with no automatic download" % NAME)
 
         # A previous controller may survive the app update. Keep the last list and explain how to reconnect.
         choices = sup.answers.pop("model.choices")

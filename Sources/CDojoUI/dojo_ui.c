@@ -1331,9 +1331,32 @@ static void choice_label(GtkSignalListItemFactory *factory, GtkListItem *item, g
     gtk_list_item_set_child(item, label);
 }
 
+static void runner_family_clicked(GtkButton *button, gpointer data) {
+    RunnerCardChoice *choice = g_new(RunnerCardChoice, 1);
+    *choice = (RunnerCardChoice){ data, g_strdup("family"), g_strdup(g_object_get_data(G_OBJECT(button), "id")) };
+    g_idle_add(runner_choice_later, choice);
+}
+
 void dojo_app_runner_card_choice(DojoApp *app, const char *key, const char *label, const char *const *ids,
                                  const char *const *titles, int count, int selected) {
     if (!app->runner_card_target || count <= 0) return;
+    if (g_str_equal(key, "family")) {
+        GtkWidget *group = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_add_css_class(group, "linked");
+        gtk_box_set_homogeneous(GTK_BOX(group), TRUE);
+        for (int i = 0; i < count; ++i) {
+            GtkWidget *option = gtk_button_new_with_label(titles[i]);
+            if (i == selected) gtk_widget_add_css_class(option, "dojo-runner-primary");
+            char *css = g_strconcat("runner-card-", ids[i], NULL);
+            gtk_widget_add_css_class(option, css);
+            g_free(css);
+            g_object_set_data_full(G_OBJECT(option), "id", g_strdup(ids[i]), g_free);
+            g_signal_connect(option, "clicked", G_CALLBACK(runner_family_clicked), app);
+            gtk_box_append(GTK_BOX(group), option);
+        }
+        runner_card_add(app, group);
+        return;
+    }
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget *name = gtk_label_new(label);
     gtk_widget_set_size_request(name, 80, -1);
@@ -1352,7 +1375,9 @@ void dojo_app_runner_card_choice(DojoApp *app, const char *key, const char *labe
     gtk_drop_down_set_factory(GTK_DROP_DOWN(drop), field);
     g_object_unref(field);
     gtk_widget_set_hexpand(drop, TRUE);
-    gtk_widget_add_css_class(drop, g_str_equal(key, "model") ? "runner-model-choice" : "runner-context-choice");
+    char *css = g_strdup_printf("runner-%s-choice", key);
+    gtk_widget_add_css_class(drop, css);
+    g_free(css);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(drop), selected >= 0 && selected < count ? (guint)selected : GTK_INVALID_LIST_POSITION);
     g_object_set_data_full(G_OBJECT(drop), "ids", kept, (GDestroyNotify)g_strfreev);
     g_object_set_data_full(G_OBJECT(drop), "key", g_strdup(key), g_free);
@@ -1496,7 +1521,7 @@ void dojo_app_runner_action(DojoApp *app, const char *title, int group, int acti
 
 static GtkWidget *test_find_class(GtkWidget *widget, const char *css_class) {
     if (!gtk_widget_get_mapped(widget)) return NULL;
-    if ((GTK_IS_BUTTON(widget) || GTK_IS_ENTRY(widget) || GTK_IS_DROP_DOWN(widget) || GTK_IS_EXPANDER(widget))
+    if ((GTK_IS_BUTTON(widget) || GTK_IS_CHECK_BUTTON(widget) || GTK_IS_ENTRY(widget) || GTK_IS_DROP_DOWN(widget) || GTK_IS_EXPANDER(widget))
         && gtk_widget_has_css_class(widget, css_class)) return widget;
     for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
         GtkWidget *found = test_find_class(child, css_class);
@@ -1547,7 +1572,7 @@ int dojo_app_test_place(DojoApp *app, const char *what, double *x, double *y) {
     else if (g_str_has_prefix(what, "runnerCard:") && app->runner_card[0]) {
         // "runnerCard:<id>": a button of the card, or its "model" or "context" list.
         const char *id = what + strlen("runnerCard:");
-        char *css = g_str_equal(id, "model") || g_str_equal(id, "context") ? g_strconcat("runner-", id, "-choice", NULL)
+        char *css = g_str_equal(id, "model") || g_str_equal(id, "context") || g_str_equal(id, "order") ? g_strconcat("runner-", id, "-choice", NULL)
                                                                            : g_strconcat("runner-card-", id, NULL);
         widget = test_find_class(gtk_widget_get_parent(app->runner_card[0]), css);
         if (!widget) widget = test_find_class(app->runner_playback, css);

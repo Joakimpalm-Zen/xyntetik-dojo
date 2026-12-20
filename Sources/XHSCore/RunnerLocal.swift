@@ -67,6 +67,7 @@ public struct RunnerLocal: Sendable {
         let models: [Model]
         let profiles: [Profile]
         let errors: [String]
+        var catalog: [RunnerCatalogModel]? = nil
     }
 
     /// `fit.preview`: what a start of one choice would take now, in Runner's own answer.
@@ -256,6 +257,7 @@ public struct RunnerLocal: Sendable {
     var controllerRunning: Bool?
     var readings: Readings = .none
     var choices: Choices?
+    var browser = RunnerBrowser()
     var listing = false
     var listProblem: String?
     private var listedPrimary: Primary?
@@ -594,9 +596,12 @@ public struct RunnerLocal: Sendable {
 
     func modelOptions() -> [RunnerLocalView.Option] {
         guard let choices else { return [] }
-        let sorted = choices.models.enumerated().sorted { a, b in
+        let sorted = choices.models.enumerated().filter { _, m in
+            m.path == model || browser.family == "All" || family(m) == browser.family
+        }.sorted { a, b in
             let (ra, rb) = (rank(a.element), rank(b.element))
-            return ra != rb ? ra < rb : a.offset < b.offset
+            if browser.order == "Fit first" { return ra != rb ? ra < rb : a.offset < b.offset }
+            return browser.earlier((Self.name(a.element), a.element.bytes, ra), (Self.name(b.element), b.element.bytes, rb))
         }
         return sorted.map { _, m in
             var parts = [RunnerControl.shown(m.name ?? URL(fileURLWithPath: m.path).lastPathComponent)]
@@ -954,7 +959,7 @@ public struct RunnerLocal: Sendable {
                      explanation: explanation, tiles: tiles, tilesNote: tilesNote, status: status, statusMood: mood,
                      warnings: warnings, details: details,
                      primary: selectedModel == nil ? nil : primaryAction,
-                     more: all.filter { !["save", "start"].contains($0.id) })
+                     more: all.filter { !["save", "start", "checkAll", "stopChecks"].contains($0.id) })
     }
 
     private func needIn(p: Preview, _ memory: String) -> Double? {
@@ -988,8 +993,11 @@ public struct RunnerLocal: Sendable {
     func studioModels() -> [Studio.Model] {
         guard let choices else { return [] }
         let order = modelOptions().map(\.id)
-        return order.compactMap { id in choices.models.first { $0.path == id } }.map { m in
+        return order.compactMap { id in choices.models.first { $0.path == id } }.filter { m in
+            browser.family == "All" || family(m) == browser.family
+        }.map { m in
             var detail: [String] = []
+            if let kind = family(m) { detail.append(kind) }
             if let repo = m.repo { detail.append(RunnerControl.shown(repo)) }
             let verdict = atAuto(m.path)
             if let trained = verdict?.trained_context { detail.append(String(trained / 1024) + "k max") }
@@ -1007,7 +1015,7 @@ public struct RunnerLocal: Sendable {
 
     func studio(at now: Date, controls: Bool) -> Studio {
         let count = choices.map { c in String(c.models.count) + (c.models.count == 1 ? " model" : " models") + " on this computer" } ?? ""
-        return .init(playback: controls ? playback : [], header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
+        return .init(browser: browserView(controls: controls), playback: controls ? playback : [], header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
                      models: studioModels(), modelsCount: count)
     }
 
@@ -1051,16 +1059,16 @@ public struct RunnerLocal: Sendable {
 
     func actions() -> [RunnerLocalView.Action] {
         if choices == nil {
-            return [.init(id: "list", title: "List models", enabled: !listing)]
+            return [.init(id: "list", title: "Load local models", enabled: !listing)]
         }
-        var out: [RunnerLocalView.Action] = [.init(id: "list", title: "List again", enabled: !listing && checkingAll == nil)]
+        var out: [RunnerLocalView.Action] = [.init(id: "list", title: "Refresh local models", enabled: !listing && checkingAll == nil)]
         let busy: Bool = { if case .checking = check { return true }; return checkingAll != nil }()
         let complete = selectedModel?.complete == true
-        out.append(.init(id: "check", title: "Check fit", enabled: complete && !busy))
+        out.append(.init(id: "check", title: "Recheck selected model", enabled: complete && !busy))
         if let progress = checkingAll {
             out.append(.init(id: "stopChecks", title: "Stop checking (\(progress.done) of \(progress.total))", enabled: true))
         } else {
-            out.append(.init(id: "checkAll", title: "Check fits", enabled: !busy && choices?.models.contains { $0.complete } == true))
+            out.append(.init(id: "checkAll", title: "Analyze what models fit this machine", enabled: !busy && choices?.models.contains { $0.complete } == true))
         }
         let blocked = primary?.elsewhere != nil || primary?.revision == nil
         let checked = saveRefusal() == nil
@@ -1250,6 +1258,7 @@ extension RunnerLocalView {
             public let mood: Mood
         }
 
+        public let browser: Browser
         public let playback: [Action]
         public let header: Header
         public let meters: [Meter]

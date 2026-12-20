@@ -316,15 +316,44 @@ struct RunnerCard: View {
             .accessibilityHidden(true)
     }
 
+    private func cardAction(_ action: RunnerLocalView.Action) -> some View {
+        Button(action.title) { model.runnerTab?.localAction(action.id) }
+            .buttonStyle(.quiet)
+            .disabled(!action.enabled)
+    }
+
     private func models(_ studio: Studio) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let browser = studio.browser
+        return VStack(alignment: .leading, spacing: 8) {
+            if let analyze = browser.analyze { cardAction(analyze) }
+            Picker("Type", selection: Binding(get: { browser.family }, set: { model.runnerTab?.browse("family", $0) })) {
+                ForEach(browser.families, id: \.id) { item in Text(verbatim: item.title).tag(item.id) }
+            }.pickerStyle(.segmented)
+            Picker("Order", selection: Binding(get: { browser.order }, set: { model.runnerTab?.browse("order", $0) })) {
+                ForEach(browser.orders, id: \.id) { item in Text(verbatim: item.title).tag(item.id) }
+            }
             HStack {
                 Image(systemName: "list.bullet")
                 caption("LOCAL MODELS")
                 Spacer()
                 Text(verbatim: studio.modelsCount).font(.caption).foregroundStyle(Color(Theme.muted))
             }
-            ForEach(studio.models, id: \.id) { item in
+            modelRows(studio.models)
+            if studio.models.isEmpty, let note = card.modelsNote { line(note) }
+            if browser.family != "All" { Text("Analyze local files to identify unknown model types.").font(.caption) }
+            Divider()
+            heading("UNDOWNLOADED MODELS", aside: browser.count)
+            Text(verbatim: browser.hint).font(.caption)
+            ForEach(browser.checks, id: \.id) { item in cardAction(item) }
+            if let notice = browser.notice { Text(verbatim: notice) }
+            modelRows(browser.rows)
+            HStack { ForEach(browser.navigation, id: \.id) { item in cardAction(item) } }
+        }
+    }
+
+    private func modelRows(_ rows: [Studio.Model]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(rows, id: \.id) { item in
                 Button { model.runnerTab?.chooseModel(item.id) } label: {
                     HStack(spacing: 10) {
                         cube(selected: item.selected)
@@ -344,9 +373,7 @@ struct RunnerCard: View {
                 }
                 .buttonStyle(.plain)
             }
-            if studio.models.isEmpty, let note = card.modelsNote {
-                line(note)
-            }
+
         }
     }
 }

@@ -374,7 +374,8 @@ import Testing
         #expect(setup.tiles.map(\.title) == ["RAM", "VRAM", "Disk"] && setup.tiles.map(\.figure) == ["–", "–", "18.0"])
         // The choice is Primary's own profile: Start Primary, off until its fit is checked.
         #expect(setup.status == "Fit not checked" && setup.primary?.id == "start" && setup.primary?.enabled == false)
-        #expect(setup.more.map(\.id) == ["list", "check", "checkAll"])
+        #expect(setup.more.map(\.id) == ["list", "check"])
+        #expect(card.view().studio.browser.analyze?.title == "Analyze what models fit this machine")
         card.check = .answer(.init(path: "/m/coder.gguf", context: .auto),
                              try Self.preview(answer: "fits_with_kv", context: 65536, chosen: ["tokens": 65536, "kv": "q8", "may_page": false], steps: []))
         setup = card.view().studio.setup
@@ -505,6 +506,34 @@ import Testing
             #expect(card.view().studio.header.state == state)
             #expect(card.playback.filter(\.enabled).map(\.id) == actions)
         }
+    }
+
+    @Test func catalogFiltersBothListsAndKeepsEstimatesSeparateFromVerifiedFits() throws {
+        var card = try Self.listed()
+        func model(_ name: String, _ size: Int, _ sparse: Bool) -> RunnerCatalogModel {
+            .init(spec: "org/" + name + ":" + name, files: [name + ".gguf"],
+                  bytes: UInt64(Self.gib) * UInt64(size), architecture: "test", sparse: sparse)
+        }
+        let first = model("small", 2, false)
+        let second = model("medium", 5, true)
+        card.choices?.catalog = [first, second, model("coder", 18, false), model("big", 60, true), model("oversize", 500, true)]
+        card.readings = .once(try Self.machine(free: 10))
+        card.browser.order = "Largest"
+        #expect(card.view().studio.browser.rows.map(\.title) == ["medium", "small"])
+        card.browser.family = "Dense"
+        #expect(card.view().studio.models.map(\.title) == ["coder"])
+        #expect(card.view().studio.browser.rows.map(\.title) == ["small"])
+        card.browser.family = "MoE"
+        #expect(card.view().studio.models.map(\.title) == ["big"])
+        #expect(card.view().studio.browser.rows.map(\.title) == ["medium"])
+        card.browser.confirmedOnly = true
+        #expect(card.view().studio.browser.rows.isEmpty)
+        let request = RunnerDownload(model: second.spec, revision: String(repeating: "1", count: 40), files: second.files)
+        card.browser.results[second.spec] = .init(detail: "Fits", download: request)
+        #expect(card.view().studio.browser.rows.map(\.title) == ["medium"])
+        card.browser.results[second.spec] = .init(detail: "Does not fit", rejected: true)
+        card.browser.confirmedOnly = false
+        #expect(card.view().studio.browser.rows.isEmpty)
     }
 
     @Test func aNewAnalysisInvalidatesAnOlderIndividualEstimate() throws {
