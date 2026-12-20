@@ -545,6 +545,38 @@ fn the_earlier_runner_and_the_remembered_model_come_back_before_any_start() {
 }
 
 #[test]
+fn earlier_runner_paths_need_not_be_utf8_to_be_shown() {
+    use std::os::unix::ffi::OsStrExt;
+    let at = Path::new(std::ffi::OsStr::from_bytes(b"home-\xff/runner"));
+    let earlier = releases::Earlier { path: at.into(), version: None, usable: false, reason: None };
+    assert_eq!(json!(earlier)["path"], at.to_string_lossy().as_ref());
+}
+
+// The macOS filesystem rejects invalid UTF-8 before any of these paths can be created.
+#[cfg(target_os = "linux")]
+#[test]
+fn version_and_status_paths_can_contain_non_utf8_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let (h, _mirror) = empty();
+    let dir = h.dir.path().join(std::ffi::OsStr::from_bytes(b"home-\xff"));
+    let paths = dojo_runner::setup::Paths { runner: dir.join("runner-control"), run: dir.join("run") };
+    paths.prepare().unwrap();
+    let earlier = releases::earlier_place(&paths);
+    std::fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+    std::fs::write(&earlier, "unknown").unwrap();
+    let s = Supervisor::new(paths.clone(), DOJO_RUNNER.into(), h.limits.clone(), h.outside());
+    assert_eq!(s.versions()["earlier"]["path"], earlier.to_string_lossy().as_ref());
+    let binary = paths.versions().join("1.25.1/runner");
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, "runner").unwrap();
+    let list = s.versions();
+    assert_eq!(list["versions"][0]["binary"], binary.to_string_lossy().as_ref());
+    assert_eq!(list["next_start"], binary.canonicalize().unwrap().to_string_lossy().as_ref());
+    assert!(s.status().is_ok());
+    s.shutdown(true).unwrap();
+}
+
+#[test]
 fn the_runner_tab_reports_the_earlier_version_without_copying_or_running_it() {
     let (mut h, _mirror) = empty();
     let marker = h.dir.path().join("ran");

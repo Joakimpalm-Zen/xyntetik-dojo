@@ -408,7 +408,7 @@ pub fn status(paths: &Paths) -> Value {
 fn status_of(paths: &Paths, (found, saved): (Found, bool)) -> Value {
     let dir = folder(paths);
     let state = state_of(&(found.clone(), saved));
-    let mut v = json!({"state": state, "path": dir.join("local"), "saved_present": saved, "file": null, "args": [], "env_names": [], "reason": null});
+    let mut v = json!({"state": state, "path": dir.join("local").to_string_lossy(), "saved_present": saved, "file": null, "args": [], "env_names": [], "reason": null});
     match found {
         Found::Absent => {}
         Found::Invalid(why) => v["reason"] = json!(why),

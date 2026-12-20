@@ -5612,7 +5612,7 @@ impl Supervisor {
             Ok(None) => None,
             Ok(Some(version)) => {
                 let from = releases::earlier_place(&self.paths);
-                self.events.write("earlier_runner_copied", json!({"version": version, "from": from}));
+                self.events.write("earlier_runner_copied", json!({"version": version, "from": from.to_string_lossy()}));
                 self.changed.notify_all();
                 None
             }
@@ -5650,7 +5650,7 @@ impl Supervisor {
         let selected = std::fs::read_to_string(self.paths.selected()).unwrap_or_default().trim().to_string();
         let versions: Vec<_> = releases::installed(&self.paths)
             .into_iter()
-            .map(|(version, binary)| json!({"version": version, "binary": binary, "binary_checks": releases::checks_of(&self.paths, &binary)}))
+            .map(|(version, binary)| json!({"version": version, "binary": binary.to_string_lossy(), "binary_checks": releases::checks_of(&self.paths, &binary)}))
             .collect();
         let next = self.next_start();
         // The earlier Runner counts only where a start would take it: nothing chosen, installed or on the PATH.
@@ -5667,7 +5667,7 @@ impl Supervisor {
             "versions": versions,
             "offers": releases::asset().map(|file| self.outside.runner.offers(file)).unwrap_or_default(),
             "selected": Some(selected).filter(|s| !s.is_empty()),
-            "next_start": next.as_ref().ok(),
+            "next_start": next.as_ref().ok().map(|p| p.to_string_lossy()),
             "error": error,
             "earlier": earlier,
         })
