@@ -338,7 +338,21 @@ struct RunnerCard: View {
                 Spacer()
                 Text(verbatim: studio.modelsCount).font(.caption).foregroundStyle(Color(Theme.muted))
             }
+            ForEach(studio.transfers, id: \.id) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: item.title).bold()
+                    if let fraction = item.fraction { ProgressView(value: fraction) }
+                    Text(verbatim: item.detail).font(.caption)
+                }
+            }
+            if let notice = studio.downloadNotice { Text(verbatim: notice) }
             modelRows(studio.models)
+            if let folder = studio.modelFolder {
+                Button("Open selected model folder") { NSWorkspace.shared.open(folder) }.help(folder.path)
+            }
+            if let folder = studio.cacheFolder, folder != studio.modelFolder {
+                Button("Open download cache") { NSWorkspace.shared.open(folder) }.help(folder.path)
+            }
             if studio.models.isEmpty, let note = card.modelsNote { line(note) }
             if browser.family != "All" { Text("Analyze local files to identify unknown model types.").font(.caption) }
             Divider()

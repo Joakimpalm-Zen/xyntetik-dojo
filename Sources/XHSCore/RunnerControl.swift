@@ -410,6 +410,8 @@ public final class RunnerTab {
     private var localReadings: Task<Void, Never>?
     private var localTask: Task<Void, Never>?
     private let cudaFile: URL?
+    private var inventoryTask: Task<Void, Never>?
+    private var downloadIDs: [String: String] = [:]
     private var catalogTask: Task<Void, Never>?
     private var checkTask: Task<Void, Never>?
 
@@ -552,8 +554,11 @@ public final class RunnerTab {
             }
             local.readings = .asking
             if local.choices == nil { listModels(runningSocket: socket) }
-            watchLocal(roles.passiveReadings(socket: socket))
+            watchLocal(roles.passiveReadings(socket: socket), socket: socket)
         case .noSupervisor:
+            local.pulls = []
+            downloadIDs.removeAll()
+            local.submitting.removeAll()
             local.primary = nil
             local.controllerRunning = false
             local.readings = .asking
@@ -577,7 +582,7 @@ public final class RunnerTab {
         }
     }
 
-    private func watchLocal(_ stream: AsyncThrowingStream<RunnerReadings, Error>) {
+    private func watchLocal(_ stream: AsyncThrowingStream<RunnerReadings, Error>, socket: String) {
         stopLocalReadings()
         local.readings = .asking
         localReadings = Task { [weak self] in
@@ -586,6 +591,7 @@ public final class RunnerTab {
                     guard !Task.isCancelled, let self else { return }
                     let old = self.local.transportServer?.condition.code
                     self.local.readings = .live(snapshot)
+                    self.followDownloads(snapshot.pulls, socket: socket)
                     if !self.local.transportBusy && old != self.local.transportServer?.condition.code { self.local.transportNote = nil }
                     self.localChanged()
                     try await Task.sleep(nanoseconds: 250_000_000)
@@ -598,6 +604,8 @@ public final class RunnerTab {
     }
 
     private func stopLocalReadings() {
+        inventoryTask?.cancel()
+        inventoryTask = nil
         localReadings?.cancel()
         localReadings = nil
     }
@@ -693,14 +701,65 @@ public final class RunnerTab {
               local.candidates.contains(where: { $0.spec == key && $0.files == request.files }),
               local.browser.progress == nil else { return }
         local.browser.selected = nil
-        local.browser.notice = "Requesting download of " + RunnerControl.shown(key)
+        local.browser.notice = nil
+        local.downloadNotice = nil
+        local.submitting.insert(key)
         localChanged()
-        catalogTask = Task { [weak self] in
-            let result = await roles.manage(.init("Download", "model.pull", download: request))
-            guard let self, !Task.isCancelled else { return }
-            self.local.browser.notice = result.first?.title
-            self.groups = result
-            self.onChange?()
+        // Once submitted, a change of filter or a new header check must not
+        // discard the acknowledgment. The watch can arrive before it.
+        Task { [weak self] in
+            let result = await roles.requestDownload(request)
+            guard let self else { return }
+            switch result {
+            case .success(let id):
+                if self.local.pulls.contains(where: { $0.operation_id == id }) {
+                    self.local.submitting.remove(key)
+                } else {
+                    self.downloadIDs[id] = key
+                }
+            case .failure(let why):
+                self.local.submitting.remove(key)
+                self.local.downloadNotice = why
+            }
+            self.localChanged()
+        }
+    }
+
+    /// The watch initially includes recent history. Fold it by operation ID,
+    /// including transfers that finished while the tab was hidden.
+    private func followDownloads(_ pulls: [RunnerOperation], socket: String) {
+        let finished = Set(local.pulls.filter(\.finished).map(\.operation_id))
+        let previous = local.downloading
+        local.pulls = pulls
+        var refresh = false
+        for op in pulls {
+            if let key = downloadIDs.removeValue(forKey: op.operation_id) { local.submitting.remove(key) }
+            guard op.finished, !finished.contains(op.operation_id), let key = op.target else { continue }
+            let name = RunnerControl.shown(key)
+            if op.phase == "done" {
+                if previous.contains(key) {
+                    let check = op.result?.check == "sha256" ? "Checksum verified" : "Checksum unavailable"
+                    local.downloadNotice = "Downloaded " + name + ". " + check + "."
+                }
+                if previous.contains(key) || (local.choices != nil && !local.listing) { refresh = true }
+            } else if previous.contains(key) {
+                let reason = op.error?.message ?? op.phase
+                local.downloadNotice = name + " · " + RunnerControl.shown(reason)
+            }
+        }
+        guard refresh, let roles else { return }
+        // Only refresh the inventory. Keep the current choice, fit, sort,
+        // browse page and any other active download intact.
+        inventoryTask?.cancel()
+        inventoryTask = Task { [weak self] in
+            let result = await roles.listLocal(runningSocket: socket)
+            guard !Task.isCancelled, let self else { return }
+            if case .success(let listed) = result, let choices = RunnerLocal.decodeChoices(listed.choices) {
+                self.local.choices = choices
+            } else {
+                self.local.downloadNotice = "Download finished. Refresh local models to see the file."
+            }
+            self.localChanged()
         }
     }
 
@@ -777,9 +836,9 @@ public final class RunnerTab {
                 }
                 // An explicit list can start a controller or replace a dead socket.
                 // Keep the controls and readings on that same controller, unless hidden.
-                if runningSocket == nil, self.localReadings != nil, let stream = roles.readings() {
+                if runningSocket == nil, self.localReadings != nil, let socket = roles.connectedSocket, let stream = roles.readings() {
                     self.local.controllerRunning = true
-                    self.watchLocal(stream)
+                    self.watchLocal(stream, socket: socket)
                 }
                 self.local.choices = choices
                 self.local.primary = answer.primary

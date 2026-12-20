@@ -64,6 +64,7 @@ public struct RunnerLocal: Sendable {
         let runner_version: String?
         let free_disk_bytes: UInt64?
         var total_disk_bytes: UInt64? = nil
+        var cache_root: String? = nil
         let models: [Model]
         let profiles: [Profile]
         let errors: [String]
@@ -289,6 +290,9 @@ public struct RunnerLocal: Sendable {
     var readings: Readings = .none
     var choices: Choices?
     var browser = RunnerBrowser()
+    var pulls: [RunnerOperation] = []
+    var submitting = Set<String>()
+    var downloadNotice: String?
     var listing = false
     var listProblem: String?
     private var listedPrimary: Primary?
@@ -1045,7 +1049,14 @@ public struct RunnerLocal: Sendable {
 
     func studio(at now: Date, controls: Bool) -> Studio {
         let count = choices.map { c in String(c.models.count) + (c.models.count == 1 ? " model" : " models") + " on this computer" } ?? ""
-        return .init(browser: browserView(controls: controls), playback: controls ? playback : [], header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
+        func folder(_ path: String?, file: Bool) -> URL? {
+            guard let path, path.hasPrefix("/"), path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+            let url = URL(fileURLWithPath: path, isDirectory: !file)
+            return file ? url.deletingLastPathComponent() : url
+        }
+        return .init(modelFolder: folder(selectedModel?.path, file: true), cacheFolder: folder(choices?.cache_root, file: false),
+                     transfers: transfers, downloadNotice: downloadNotice, browser: browserView(controls: controls),
+                     playback: controls ? playback : [], header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
                      models: studioModels(), modelsCount: count)
     }
 
@@ -1288,6 +1299,9 @@ extension RunnerLocalView {
             public let mood: Mood
         }
 
+        public let modelFolder, cacheFolder: URL?
+        public let transfers: [Transfer]
+        public let downloadNotice: String?
         public let browser: Browser
         public let playback: [Action]
         public let header: Header

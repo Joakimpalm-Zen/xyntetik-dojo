@@ -72,6 +72,43 @@ import Testing
         #expect(inline.snapshot?.telemetry.first?.instance_id == id)
     }
 
+    @Test func aDownloadSurvivesWatchReconnectionAndOnlyFinishesAfterVerification() throws {
+        var monitor = RunnerMonitor(id: "test")
+        func feed(_ fields: [String: Any]) throws {
+            var object = fields
+            object["id"] = "test"
+            object["schema"] = RunnerControl.schema
+            try monitor.receive(JSONSerialization.data(withJSONObject: object))
+        }
+        let spec = "org/tiny:tiny"
+        var pull: [String: Any] = ["operation_id":"pull1", "target":spec, "kind":"pull", "phase":"fetching"]
+        try feed(["ok":true, "result":["supervisor":["protocol":1], "operations":[pull]] as [String: Any]])
+        #expect(monitor.snapshot?.pulls.first?.target == spec)
+        var card = RunnerLocal()
+        card.choices = try RunnerLocalTests.decode(RunnerLocal.Choices.self, RunnerLocalTests.choicesJSON)
+        card.choices?.catalog = [.init(spec: spec, files: ["tiny.gguf"], bytes: 100, architecture: "a", sparse: false)]
+        func sync() {
+            card.pulls = monitor.snapshot?.pulls ?? []
+        }
+        sync()
+        #expect(card.candidates.isEmpty)
+        #expect(card.view().studio.transfers.first?.fraction == nil)
+        for n in [25, 100] {
+            pull["progress"] = ["done_bytes":n, "total_bytes":100]
+            try feed(["event":"operation", "data":pull])
+            sync()
+            #expect(card.view().studio.transfers.count == 1)
+            #expect(card.view().studio.transfers.first?.fraction == Double(n)/100)
+        }
+        #expect(card.view().studio.transfers.first?.detail.contains("Verifying") == true)
+        pull["phase"] = "failed"
+        try feed(["event":"operation", "data":pull])
+        sync()
+        #expect(card.candidates.first?.spec == spec)
+        try feed(["event":"removed", "data":["object":"operation", "id":"pull1"]])
+        #expect(monitor.snapshot?.pulls.isEmpty == true)
+    }
+
     @Test func staleCountsKeepTheirAgeButCannotAttributeLiveWork() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let data = try Data(contentsOf: root.appendingPathComponent("dojo-runner/tests/contract/telemetry.json"))

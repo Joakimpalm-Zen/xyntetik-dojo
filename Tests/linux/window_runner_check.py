@@ -530,10 +530,10 @@ def managing(dojo, env, display, folder, hands, port):
                 print("%s: Status showed load, speed and reuse, then paused and resumed the right server" % NAME)
                 # Both menus have an Edit button. The previous coordinates can
                 # still be on disk while the single-profile reply is in flight.
-                fresh = wait_for(ours, lambda s: not s["runnerLooking"] and "example" in s["runnerGroups"]
-                                 and "larger" not in s["runnerGroups"] and "runnerEdit" in s["where"],
-                                 "the single-profile menu did not replace the switch review")
-                hands.click(fresh["where"]["runnerEdit"])
+                wait_for(ours, lambda s: not s["runnerLooking"] and "example" in s["runnerGroups"]
+                         and "larger" not in s["runnerGroups"] and "runnerEdit" in s["where"],
+                         "the single-profile menu did not replace the switch review")
+                hands.click(place(ours, "runnerEdit", "no Edit in single-profile menu"))
                 profile = dict(schema="dojo.runner.profile.v1", profile_id="example", revision=7, min_runner="1.25.0",
                                model=dict(path="/tmp/model.gguf"), server=dict(kv="q8", slots=1))
                 reply("profile.get", dict(profile_id="example"), profile)
@@ -663,7 +663,7 @@ def managing(dojo, env, display, folder, hands, port):
                 with observer, observer.makefile("rb") as watch_file:
                     observer.settimeout(5)
                     query = json.loads(watch_file.readline())
-                    if query["op"] != "watch" or query["params"] != dict(topics=["telemetry", "machine"]):
+                    if query["op"] != "watch" or query["params"] != dict(topics=["telemetry", "machine", "operation"]):
                         failed("expected one read-only watch on a separate socket")
                     envelope = dict(schema=query["schema"], id=query["id"])
                     with open(os.path.join(CONTRACT, "telemetry.json")) as fixture:
@@ -895,7 +895,7 @@ def card(dojo, env, display, folder, hands, port):
               dict(path="/m/huge.gguf", name="huge.gguf", repo="org/huge", bytes=90 * GIB, parts=2, complete=True, in_cache=True,
                    profiles=[])]
     sup.answers["model.choices"] = dict(checked_at="2026-12-19T10:00:00Z", runner_version="1.27.0", free_disk_bytes=400 * GIB,
-                                        total_disk_bytes=1000 * GIB, models=models, errors=[],
+                                        total_disk_bytes=1000 * GIB, cache_root="/cache", models=models, errors=[],
                                         catalog=[dict(spec="org/tiny:tiny", files=["tiny.gguf"], bytes=2 * GIB,
                                                       architecture="qwen3", sparse=False),
                                                  dict(spec="org/large:large", files=["large.gguf"], bytes=12 * GIB,
@@ -1201,14 +1201,30 @@ def card(dojo, env, display, folder, hands, port):
             failed("selecting a catalogue row downloaded it")
         sup.answers["model.pull"] = dict(operation_id="download")
         hands.click(place(ours, "runnerCard:download", "no verified download button"))
-        # A request reaching the socket does not mean the reply has been
-        # drawn. The reply expands the server controls and moves the card.
-        wait_for(ours, lambda s: s["runnerAdvancedOpen"] and "runnerCard:download" not in s["where"]
-                 and any(row.startswith("Operation download requested") for row in s["runnerGroups"]),
-                 "the window did not show the requested download")
+        wait_for(ours, lambda s: sup.asked("model.pull") and s["runnerCard"]["transfers"]
+                 and not s["runnerCard"]["catalog"] and not s["runnerAdvancedOpen"]
+                 and "runnerCard:download" not in s["where"], "the request did not move to Local models")
         if sup.asked("model.pull") != [sup.answers["fit.check"]["question"]]:
             failed("the download changed the reviewed revision or files")
-        print("%s: catalog filter, explicit check and revision-pinned download" % NAME)
+        op = dict(operation_id="download", kind="pull", target="org/mixed:mixed")
+        sup.push("operation", dict(op, phase="fetching", progress=dict(done_bytes=2 * GIB, total_bytes=8 * GIB)))
+        transferring = wait_for(ours, lambda s: any(t["title"] == "mixed" and "25%" in t["detail"] and t["fraction"] == .25
+                                  for t in s["runnerCard"]["transfers"]), "no inline progress for the download")
+        if not {"runnerCard:folder", "runnerCard:cacheFolder"} <= set(transferring["where"]):
+            failed("the selected model and download cache should both have folder buttons")
+        picture("downloading")
+        sup.push("operation", dict(op, phase="fetching", progress=dict(done_bytes=8 * GIB, total_bytes=8 * GIB)))
+        wait_for(ours, lambda s: any("Verifying" in t["detail"] for t in s["runnerCard"]["transfers"]),
+                 "100% must not count as a completed download")
+        sup.answers["model.choices"]["models"].append(dict(path="/cache/mixed.gguf", name="mixed.gguf", repo="org/mixed",
+                                                           bytes=8 * GIB, parts=1, complete=True, in_cache=True, profiles=[]))
+        sup.push("operation", dict(op, phase="done", result=dict(check="sha256", revision="a" * 40)))
+        wait_for(ours, lambda s: not s["runnerCard"]["transfers"] and not s["runnerCard"]["catalog"]
+                 and s["runnerCard"]["model"] == transferring["runnerCard"]["model"]
+                 and "Checksum verified" in s["runnerCard"]["downloadNotice"]
+                 and any("mixed" in row[0] for row in s["runnerCard"]["studio"]["models"]),
+                 "the finished model did not appear locally with the prior selection preserved")
+        print("%s: catalog filter, explicit check, pinned download, live progress and local inventory" % NAME)
 
         # A previous controller may survive the app update. Keep the last list and explain how to reconnect.
         choices = sup.answers.pop("model.choices")

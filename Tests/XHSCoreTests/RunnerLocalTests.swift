@@ -420,6 +420,20 @@ import Testing
         #expect(!card.view().actions.contains { $0.enabled && ["save", "start"].contains($0.id) })
     }
 
+    @Test func theSelectedModelAndTheDownloadCacheMayBeInDifferentFolders() throws {
+        var card = try Self.listed()
+        card.choices?.cache_root = "/another cache/hf"
+        let studio = card.view().studio
+        #expect(studio.modelFolder?.path == "/m")
+        #expect(studio.cacheFolder?.path == "/another cache/hf")
+        card.model = nil
+        #expect(card.view().studio.modelFolder == nil)
+        for value in ["relative", "https://example.test", "/bad\npath"] {
+            card.choices?.cache_root = value
+            #expect(card.view().studio.cacheFolder == nil)
+        }
+    }
+
     @Test func studioHeaderAndModelsList() throws {
         var card = RunnerLocal(unified: false)
         card.controllerRunning = false

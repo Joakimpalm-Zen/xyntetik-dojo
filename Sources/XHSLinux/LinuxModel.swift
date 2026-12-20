@@ -360,7 +360,10 @@ final class LinuxModel {
         let meters: [RunnerLocalView.Studio.Meter]
         let note: RunnerLocalView.Line?
     }
+    private var drawnTransfers: [RunnerLocalView.Studio.Transfer] = []
     private struct CardControls: Equatable {
+        let modelFolder, cacheFolder: URL?
+        let downloadNotice: String?
         let browser: RunnerLocalView.Studio.Browser
         let setup: RunnerLocalView.Studio.Setup
         let list: [RunnerLocalView.Studio.Model]
@@ -432,10 +435,22 @@ final class LinuxModel {
             drawnPlayback = studio.playback
             for action in drawnPlayback { dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0) }
         }
-        let controls = CardControls(browser: studio.browser, setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
+        func drawTransfers(create: Bool) {
+            guard create || drawnTransfers != studio.transfers else { return }
+            drawnTransfers = studio.transfers
+            dojo_app_runner_transfers(app, create ? 1 : 0)
+            for item in drawnTransfers {
+                dojo_app_runner_transfer(app, item.title, item.detail, item.fraction ?? -1)
+            }
+        }
+        let controls = CardControls(modelFolder: studio.modelFolder, cacheFolder: studio.cacheFolder,
+                                    downloadNotice: studio.downloadNotice, browser: studio.browser, setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
                                     models: view.models, contexts: view.contexts, model: view.model, context: view.context,
                                     preview: view.preview, note: view.note, receipt: view.receipt)
-        guard controls != drawnControls else { return }
+        guard controls != drawnControls else {
+            drawTransfers(create: false)
+            return
+        }
         drawnControls = controls
         dojo_app_runner_card_begin(app, 1)
         func choice(_ key: String, _ options: [RunnerLocalView.Option], _ selected: String?) {
@@ -502,11 +517,19 @@ final class LinuxModel {
         choice("order", browser.orders, browser.order)
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_heading(app, "LOCAL MODELS", studio.modelsCount, 5, 1)
+        drawTransfers(create: true)
+        if let notice = studio.downloadNotice { dojo_app_runner_card_line(app, notice, 0) }
         for model in studio.models {
             dojo_app_runner_card_model(app, model.id, model.title, model.detail, model.size, model.selected ? 1 : 0, model.mood == .warn ? 2 : 0)
         }
         if studio.models.isEmpty, let note = view.modelsNote {
             dojo_app_runner_card_line(app, note.text, Self.tone(note.tone))
+        }
+        if let folder = studio.modelFolder {
+            dojo_app_runner_folder(app, "runner-card-folder", "Open selected model folder", folder.path)
+        }
+        if let folder = studio.cacheFolder, folder != studio.modelFolder {
+            dojo_app_runner_folder(app, "runner-card-cacheFolder", "Open download cache", folder.path)
         }
         if browser.family != "All" {
             dojo_app_runner_card_line(app, "Analyze local files to identify any unknown model types.", 1)
@@ -618,7 +641,7 @@ final class LinuxModel {
                      "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
                      "runnerCard:start", "runnerCard:model", "runnerCard:context", "runnerCard:row0", "runnerCard:row1",
                      "runnerCard:row2", "runnerCard:row3", "runnerCard:details", "runnerCard:MoE", "runnerCard:Dense", "runnerCard:All", "runnerCard:order",
-                     "runnerCard:download", "runnerCard:verifyCatalog"] {
+                     "runnerCard:download", "runnerCard:verifyCatalog", "runnerCard:folder", "runnerCard:cacheFolder"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
@@ -668,6 +691,10 @@ final class LinuxModel {
                     "actions": card.actions.map { ["id": $0.id, "title": $0.title, "enabled": $0.enabled] },
                     "note": card.note ?? "",
                     "receipt": card.receipt,
+                    "transfers": card.studio.transfers.map {
+                        ["title": $0.title, "detail": $0.detail, "fraction": $0.fraction ?? -1] as [String: Any]
+                    },
+                    "downloadNotice": card.studio.downloadNotice ?? "",
                     "catalog": card.studio.browser.rows.map(\.title),
                     "studio": [
                         "header": [card.studio.header.title, card.studio.header.state ?? "", card.studio.header.detail],

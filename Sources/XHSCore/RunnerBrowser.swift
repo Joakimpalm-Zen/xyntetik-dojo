@@ -85,7 +85,9 @@ extension RunnerLocal {
             return max(0, total - used)
         }.max() ?? 0
         let capacity = machine?.ram_available_bytes.bytes().map { $0 + gpu }
+        let active = downloading
         return entries.filter { item in
+            if active.contains(item.spec) { return false }
             if browser.family != "All" && item.family != browser.family { return false }
             if let free = choices.free_disk_bytes, item.bytes > free { return false }
             if let capacity, Double(item.bytes) > capacity { return false }

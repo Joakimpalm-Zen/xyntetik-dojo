@@ -51,6 +51,7 @@ struct DojoApp {
     // The card above the rows: its two parts, the part being drawn, the row of buttons being filled, and the
     // part that holds the rows, which opens and closes.
     GtkWidget *runner_card[2];
+    GtkWidget *runner_transfers;
     GtkAdjustment *runner_width;
     GtkWidget *runner_card_target;
     GtkWidget *runner_card_actions;
@@ -912,6 +913,7 @@ const char *dojo_app_runner_value(DojoApp *app, const char *key) {
 
 void dojo_app_runner_card_begin(DojoApp *app, int part) {
     if (part < 0 || part > 1 || !app->runner_card[part]) return;
+    if (part == 1) app->runner_transfers = NULL;
     GtkWidget *box = app->runner_card[part];
     GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(app->window));
     if (focus && gtk_widget_is_ancestor(focus, box)) gtk_widget_grab_focus(app->runner_refresh);
@@ -950,6 +952,58 @@ void dojo_app_runner_card_line(DojoApp *app, const char *text, int tone) {
     gtk_label_set_selectable(GTK_LABEL(row), TRUE);
     gtk_widget_set_hexpand(row, TRUE);
     runner_card_add(app, row);
+}
+
+// Byte updates must leave the pickers, disclosures and keyboard focus alone.
+void dojo_app_runner_transfers(DojoApp *app, int create) {
+    if (create) {
+        app->runner_transfers = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+        runner_card_add(app, app->runner_transfers);
+    }
+    GtkWidget *box = app->runner_transfers;
+    if (!box) return;
+    GtkWidget *row;
+    while ((row = gtk_widget_get_first_child(box))) gtk_box_remove(GTK_BOX(box), row);
+    gtk_widget_set_visible(box, FALSE);
+}
+
+void dojo_app_runner_transfer(DojoApp *app, const char *title, const char *detail, double fraction) {
+    if (!app->runner_transfers) return;
+    GtkBox *box = GTK_BOX(app->runner_transfers);
+    GtkWidget *name = runner_card_label(title, 0);
+    gtk_widget_add_css_class(name, "dojo-runner-model-name");
+    gtk_box_append(box, name);
+    if (fraction >= 0) {
+        GtkWidget *bar = gtk_progress_bar_new();
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(bar), fraction);
+        gtk_box_append(box, bar);
+    }
+    gtk_box_append(box, runner_card_label(detail, 1));
+    gtk_widget_set_visible(app->runner_transfers, TRUE);
+}
+
+static void runner_open_folder(GtkButton *button, gpointer data) {
+    DojoApp *app = data;
+    const char *path = g_object_get_data(G_OBJECT(button), "folder");
+    if (!g_file_test(path, G_FILE_TEST_IS_DIR)) {
+        gtk_button_set_label(button, "Folder unavailable");
+        return;
+    }
+    GFile *folder = g_file_new_for_path(path);
+    char *uri = g_file_get_uri(folder);
+    gtk_show_uri(GTK_WINDOW(app->window), uri, GDK_CURRENT_TIME);
+    g_free(uri);
+    g_object_unref(folder);
+}
+
+void dojo_app_runner_folder(DojoApp *app, const char *id, const char *title, const char *path) {
+    GtkWidget *button = gtk_button_new_with_label(title);
+    gtk_widget_set_halign(button, GTK_ALIGN_START);
+    gtk_widget_set_tooltip_text(button, path);
+    gtk_widget_add_css_class(button, id);
+    g_object_set_data_full(G_OBJECT(button), "folder", g_strdup(path), g_free);
+    g_signal_connect(button, "clicked", G_CALLBACK(runner_open_folder), app);
+    runner_card_add(app, button);
 }
 
 void dojo_app_runner_card_push(DojoApp *app, int kind) {

@@ -167,6 +167,9 @@ void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title
 // The Studio layout's pieces. Containers: kind 0 a card, 1 a row of equal columns, 2 a column, 3 a row,
 // 4 paired controls in the setup card; pop
 // goes back to the one before. Line tones as above, and 4 good, 5 a caption, 6 a title, 7 small.
+void dojo_app_runner_transfers(DojoApp *app, int create);
+void dojo_app_runner_transfer(DojoApp *app, const char *title, const char *detail, double fraction);
+void dojo_app_runner_folder(DojoApp *app, const char *id, const char *title, const char *path);
 void dojo_app_runner_card_push(DojoApp *app, int kind);
 void dojo_app_runner_card_pop(DojoApp *app);
 // A part that opens and closes, with a title: what is added next goes into it, until pop. It stays open or closed

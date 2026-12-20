@@ -972,6 +972,23 @@ public final class RunnerRoles {
         return Self.primary(status)
     }
 
+    var connectedSocket: String? { connection?.socketPath }
+
+    /// The catalog button submits only the reviewed revision and files.
+    /// The normal watch follows the operation, including after a desktop restart.
+    func requestDownload(_ selection: RunnerDownload) async -> Checked<String> {
+        do {
+            guard let connection else { return .failure("Reconnect the controller to download.") }
+            let reply = try await connection.ask("model.pull", [:], payload: JSONEncoder().encode(selection))
+            guard let id = reply.operation_id, !id.isEmpty else { throw Failure.invalid }
+            return .success(id)
+        } catch Failure.refused(let why) {
+            return .failure(RunnerControl.shown(why))
+        } catch {
+            return .failure("Download request could not be confirmed. Refresh to check its status.")
+        }
+    }
+
     func verifyCatalog(_ item: RunnerCatalogModel) async -> RunnerBrowser.Result {
         guard let program, case .success(let helper) = RunnerControl.helper(beside: program),
               let connection = try? await channel(using: helper) else {
@@ -1253,20 +1270,7 @@ extension RunnerRoles {
 }
 
 private struct Reply: Decodable {
-    struct Problem: Decodable {
-        let message: String
-        let code: String?
-        let part: Int?
-        struct Details: Decodable {
-            struct Recovery: Decodable {
-                struct Reason: Decodable { let message: String? }
-                let rollback: String?
-                let restore_error, cleanup_error: Reason?
-            }
-            let `switch`: Recovery?
-        }
-        let details: Details?
-    }
+    typealias Problem = RunnerOperation.Problem
     struct Profile: Decodable { let profile_id: String; let revision: UInt64?; let error: String? }
     struct Binding: Decodable { let profile_id, endpoint_id: String? }
     struct Bindings: Decodable { let primary, helper: Binding? }
@@ -1291,16 +1295,7 @@ private struct Reply: Decodable {
         let `override`: RunnerOverride?
         let restart_needed: [String]?
     }
-    struct Operation: Decodable {
-        let operation_id, phase: String
-        let waiting_for: [String]?
-        let kind, target: String?
-        struct Progress: Decodable { let done_bytes: UInt64; let total_bytes: UInt64? }
-        let progress: Progress?
-        var finished: Bool { ["done", "cancelled", "failed"].contains(phase) }
-        let result: RunnerDownload.Receipt?
-        let error: Problem?
-    }
+    typealias Operation = RunnerOperation
     struct Installed: Decodable { let version: String; let binary_checks: [String] }
     struct Offer: Decodable { let version: String; let size_bytes: UInt64 }
     struct Cached: Decodable {

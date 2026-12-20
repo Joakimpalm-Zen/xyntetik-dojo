@@ -9,6 +9,9 @@ public struct RunnerMeter: Sendable, Equatable {
 struct RunnerReadings: Decodable, Sendable {
     let telemetry: [Server]
     let machine: Machine?
+    // A standalone telemetry fixture has no operations. The watch supplies them separately.
+    enum CodingKeys: CodingKey { case telemetry, machine }
+    var pulls: [RunnerOperation] = []
 
     struct Measure: Decodable, Sendable {
         let value: Double?
@@ -209,6 +212,7 @@ struct RunnerMonitor {
             let supervisor: Supervisor?
             let telemetry: [RunnerReadings.Server]?
             let machine: RunnerReadings.Machine?
+            let operations: [RunnerOperation]?
         }
         let result: Initial?
     }
@@ -228,9 +232,11 @@ struct RunnerMonitor {
             guard frame.ok == true, frame.event == nil, let first = frame.result else { throw Problem.invalid }
             // Some supervisors send status, then replay each existing object.
             guard first.telemetry != nil || first.supervisor?.protocol != nil else { throw Problem.invalid }
-            snapshot = RunnerReadings(telemetry: first.telemetry ?? [], machine: first.machine)
+            snapshot = RunnerReadings(telemetry: first.telemetry ?? [], machine: first.machine,
+                                      pulls: (first.operations ?? []).filter { $0.kind == "pull" })
             return
         }
+        var pulls = current.pulls
         var servers = current.telemetry
         var machine = current.machine
         switch frame.event {
@@ -244,14 +250,22 @@ struct RunnerMonitor {
             } else {
                 servers.append(next)
             }
+        case "operation":
+            let next = try decoder.decode(Change<RunnerOperation>.self, from: line).data
+            if next.kind == "pull" {
+                guard !next.operation_id.isEmpty, let target = next.target, !target.isEmpty else { throw Problem.invalid }
+                pulls.removeAll { $0.operation_id == next.operation_id }
+                pulls.append(next)
+            }
         case "removed":
             let removed = try decoder.decode(Change<Removal>.self, from: line).data
+            if removed.object == "operation" { pulls.removeAll { $0.operation_id == removed.id } }
             if removed.object == "machine" { machine = nil }
             if removed.object == "telemetry" {
                 servers.removeAll { ($0.instance_id ?? $0.endpoint_id) == removed.id }
             }
         default: throw Problem.invalid
         }
-        snapshot = RunnerReadings(telemetry: servers, machine: machine)
+        snapshot = RunnerReadings(telemetry: servers, machine: machine, pulls: pulls)
     }
 }

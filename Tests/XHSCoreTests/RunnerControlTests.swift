@@ -321,6 +321,27 @@ import Testing
 
     // MARK: the tab
 
+    #if os(Linux)
+    @Test @MainActor func cudaConsentPersistsAcrossTabsAndCanBeRevoked() throws {
+        let (app, _) = try Self.standIn("exit 1")
+        let root = app.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = StatePaths(root: root.appendingPathComponent("private-state"))
+        func reopen() throws -> RunnerTab {
+            let roles = RunnerRoles(program: app, home: nil)
+            return try #require(RunnerTab(beside: app, roles: roles, preferences: paths))
+        }
+        let first = try reopen()
+        #expect(first.localView.studio.setup.cuda == false)
+        first.localAction("cudaOn")
+        let second = try reopen()
+        #expect(second.localView.studio.setup.cuda == true)
+        second.localAction("cudaOff")
+        let third = try reopen()
+        #expect(third.localView.studio.setup.cuda == false)
+    }
+    #endif
+
     /// Waits on the main actor, which the tab's own work needs meanwhile.
     @MainActor static func wait(_ seconds: TimeInterval = 20, until done: () -> Bool) async {
         let end = Date().addingTimeInterval(seconds)
