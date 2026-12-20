@@ -17,6 +17,17 @@ Everything the [README](../README.md) leaves out: what each part of the window d
 - Each pane header shows the name, kind, host, model, queued messages and the state as a mark, also on the tabs: a grey dashed ring starting, a blue triangle running, a green dot idle, an exclamation mark on an orange disc at a prompt, a red ring exited. The pointer on a mark names the state. The pane with the keys has a lighter header with a teal line along its foot, like the selected tab; closing it hands the keys to the pane in its place. A pane at a prompt has a coral ring, and the All tab counts the panes waiting. A turn that finished stays marked on its tab and header until you view the pane: with the app in front, the pane has the keys, so in the grid that takes a click. A prompt or a finish in a pane you cannot see also sends a Mac notification, which opens that pane, and the Dock badge counts what you have not viewed. These come from harness hooks only, once per event, and macOS asks your permission for the notifications and the badge the first time. The panes without the keys sit one step darker, with the bands in them.
 - The app runs a bus on `127.0.0.1:7788`. Every harness in the window can call its operations: `panes`, `send`, `read`, `state`, `watch` and `label`.
 
+### Studio messages on Ubuntu
+
+Local Claude, Codex, Deshi and pi panes open Studio when the CLI is ready. Remote panes and Antigravity start in Terminal. The view button beside Expand switches between Studio and the live terminal in that pane. The same process and session stay open.
+
+- **Enter** sends the draft. **Shift+Enter** adds a line. Drop a file on the editor to insert its quoted path. Paste images in Terminal if the CLI supports them.
+- While the agent works, Enter queues one follow-up. **Esc** cancels the queued send and keeps the text. The square stop button interrupts the current turn. A permission prompt cancels the queue and shows Terminal. Answer the actual prompt there.
+- With no send pending, **Esc** opens Terminal. Use it for slash menus, tool details, sign-in and earlier output. Switching views, focusing a pane and resizing keep the draft. Closing the pane discards it after confirmation.
+- Dojo checks for an empty CLI editor before pasting. It checks the resulting text or paste indicator before pressing Enter. If it cannot confirm the paste, inspect Terminal before retrying. The text may already be there.
+
+Studio keeps the latest 80 entries in the window. It shows Studio submissions, delivered peer messages, tool names and final replies reported by the CLI. Local pi and Deshi send their final reply to the desktop when it sets `DOJO_STUDIO=1`. A missing or oversized reply opens Terminal. There is no separate saved Studio transcript. The CLI keeps its usual session history.
+
 <a id="requirements"></a>
 ## Requirements
 
