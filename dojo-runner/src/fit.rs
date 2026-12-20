@@ -629,6 +629,7 @@ fn profile_plan_steps(
             .map_err(|m| NoRunner::Missing(m, Some(version.to_string())))?;
         if let Some(path) = raw["path"].as_str()
             && Path::new(path) != profile.model_path()
+            && (!Path::new(path).is_absolute() || normalized_path(Path::new(path)) != normalized_path(profile.model_path()))
         {
             return Err(NoRunner::Error(ApiError::new(Code::InvalidRequest, "Runner reported a different model file")));
         }

@@ -446,6 +446,22 @@ fn auto_uses_only_an_advertised_full_offload_format_and_reports_its_own_bytes() 
 }
 
 #[test]
+fn a_resolved_model_folder_in_the_fit_reply_is_the_same_file() {
+    let h = Home::new();
+    let folder = h.dir.path().join("models");
+    let alias = h.dir.path().join("external");
+    std::fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, &alias).unwrap();
+    h.made(&alias);
+    let mut raw = fit("fits", "f16", 40, 65536);
+    raw["path"] = json!(folder.canonicalize().unwrap().join("one.gguf"));
+    file(&h, &folder.join("one.gguf"), &json!({"fit":raw}).to_string());
+    h.profile_for("one", &alias.join("one.gguf"), json!({"context":{"mode":"auto"}}));
+    let reply = h.supervisor().fit_preview_until(&ask(json!({"profile_id":"one"})), &|| false).unwrap();
+    assert_eq!(reply["answer"], "fits");
+}
+
+#[test]
 fn a_different_file_in_the_fit_reply_is_never_used() {
     let h = Home::new();
     let mut raw = fit("fits", "f16", 40, 65536);
