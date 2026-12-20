@@ -945,6 +945,32 @@ pub struct Ask {
     pub cpu_moe: Value,
     #[serde(default)]
     pub inkling2_cuda: Value,
+    /// The desktop's file picker uses the same planning path before and after a download.
+    #[serde(default)]
+    preview: Option<CatalogPreview>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogPreview {
+    context: Value,
+    #[serde(default)]
+    cuda_opt_in: bool,
+    #[serde(default)]
+    qwen4_extended_context: bool,
+}
+
+impl CatalogPreview {
+    fn file(&self, path: PathBuf) -> PreviewAsk {
+        PreviewAsk {
+            path: Some(path),
+            profile_id: None,
+            context: Some(self.context.clone()),
+            cuda_opt_in: self.cuda_opt_in,
+            qwen4_extended_context: self.qwen4_extended_context,
+            inkling2_cuda: false,
+        }
+    }
 }
 
 /// What a profile check says of `server.x`, said of `x`.
@@ -1100,6 +1126,18 @@ pub fn check_model(
     let spec = hub::parse_spec(&ask.model)?;
     // The settings are looked at before anybody is asked anything.
     ask.profile(Path::new("/fit.gguf"))?;
+    if let Some(settings) = &ask.preview {
+        if ask.context.is_some()
+            || ask.kv.is_some()
+            || ask.slots.is_some()
+            || ask.gpu.is_some()
+            || !ask.cpu_moe.is_null()
+            || !ask.inkling2_cuda.is_null()
+        {
+            return Err(ApiError::new(Code::InvalidRequest, "a catalogue preview cannot also set manual fit options"));
+        }
+        preview_profile(paths, &settings.file("/fit.gguf".into()))?;
+    }
     let mut question = ask.question();
     let incomplete = |q: &Value, rv: Option<String>, m: Missing| {
         let mut v = incomplete_fit(q.clone(), rv, running.clone(), m.code, m.message, m.part);
@@ -1163,8 +1201,25 @@ pub fn check_model(
         if cut_short(&raw) && !whole.iter().all(|w| *w) {
             continue;
         }
+        // The first read established that every header is present. Reuse these exact files
+        // for the whole ladder and any CUDA probe, without fetching a second revision.
+        let mut v = if let Some(settings) = &ask.preview {
+            let mut answer = preview(paths, env, limits, &settings.file(folder.0.join(names[0])), running, cancel)?;
+            for k in ["model", "revision", "files"] {
+                answer["question"][k] = question[k].take();
+            }
+            if let Some(fields) = answer["question"].as_object_mut() {
+                fields.remove("model_path");
+                fields.remove("profile_id");
+            }
+            if let Some(fields) = answer["fit"].as_object_mut() {
+                fields.remove("path");
+            }
+            answer
+        } else {
+            interpret_fit_v1(question, version, running, raw)
+        };
         drop((files, folder));
-        let mut v = interpret_fit_v1(question, version, running, raw);
         v["source"] = json!("header");
         v["header_bytes"] = json!(have.iter().sum::<u64>());
         let (download, free) = download_here(paths, env, limits, &spec.repo, &parts, &sizes);
