@@ -262,7 +262,25 @@ fn preview_then_start(h: &Home, s: &Arc<Supervisor>, name: &str, model: &Path) -
     assert_eq!(done(s, &op).phase, dojo_runner::contract::Phase::Done, "{name}");
     let listed = serde_json::to_value(instance(s, name)).unwrap();
     let _ = h;
-    (v, words_of(model), listed)
+    let words = words_of(model);
+    let launch = &v["launch"];
+    assert!(Path::new(launch["binary"].as_str().unwrap()).is_absolute());
+    let args = launch["arguments"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap()).collect::<Vec<_>>().join(" ");
+    let expected = args
+        .replace("--port PORT", &format!("--port {}", listed["port"]))
+        .replace("--parent-pid PID", &format!("--parent-pid {}", std::process::id()));
+    assert_eq!(expected, words);
+    (v, words, listed)
+}
+
+#[test]
+fn the_preview_includes_settings_only_used_when_serving() {
+    let h = Home::new();
+    let s = h.supervisor();
+    let how = json!({"fit":fit("fits", "f16", 40, 32768)});
+    let model = h.profile("idle", how, json!({"context":{"mode":"fixed","tokens":8192}, "idle_unload_s":120}));
+    let (_, words, _) = preview_then_start(&h, &s, "idle", &model);
+    assert!(words.ends_with("-c 8192 --ttl 120"));
 }
 
 #[test]
@@ -374,6 +392,8 @@ if [ "$RUNNER_INKLING2_CUDA" = 1 ]; then echo '{gpu}'; else echo '{cpu}'; fi"#
     let b = preview(&s, json!({"path":path,"inkling2_cuda":true}));
     let global = preview(&s, json!({"path":path,"cuda_opt_in":true}));
     assert_eq!(global["question"]["inkling2_cuda"], true);
+    assert_eq!(a["launch"]["environment"], json!({}));
+    assert_eq!(global["launch"]["environment"], json!({"RUNNER_INKLING2_CUDA":"1"}));
     assert_eq!(global["chosen"], b["chosen"]);
     assert_eq!(b["chosen"]["tokens"], 131072);
     assert_eq!(b["chosen"]["may_page"], false);
@@ -496,6 +516,7 @@ fn an_extended_window_needs_a_matching_plan_at_preview_and_start() {
     let (v, words, _) = preview_then_start(&h, &s, "wide", &path);
     assert_eq!(v["question"]["qwen4_extended_context"], true);
     assert!(words.ends_with("-c 1048576"));
+    assert_eq!(v["launch"]["environment"], json!({"RUNNER_QWEN4_CTX_CAP":"1048576"}));
     let env = std::fs::read_to_string(path.with_extension("gguf.env")).unwrap();
     assert!(env.contains("RUNNER_QWEN4_CTX_CAP=1048576"));
     assert!(!env.contains("RUNNER_INKLING2_CUDA"));

@@ -1153,6 +1153,9 @@ fn catalogue_previews_plan_the_selected_context_on_the_pinned_headers() {
         assert_eq!(v["question"]["files"], json!(["M.gguf"]));
         assert_eq!(v["question"]["revision"], REV);
         assert_eq!(v["question"]["context"], tokens);
+        let args = v["launch"]["arguments"].as_array().unwrap();
+        assert_eq!(args[6], "MODEL_DIR/M.gguf");
+        assert_eq!(args[8], tokens.to_string());
         assert_eq!(v["question"]["inkling2_cuda"], false);
         assert_eq!(v["trained_context"], 8192);
         assert_eq!(v["steps"].as_array().unwrap().last().unwrap()["context"], tokens);

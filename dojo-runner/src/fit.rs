@@ -1271,6 +1271,13 @@ pub fn check_model(
                 fields.remove("model_path");
                 fields.remove("profile_id");
             }
+            // The temporary header file disappears after this check. Only the
+            // basename of the first part is known until Runner downloads it.
+            if let Some(args) = answer.pointer_mut("/launch/arguments").and_then(Value::as_array_mut)
+                && let Some(model) = args.iter_mut().skip_while(|word| **word != "-m").nth(1)
+            {
+                *model = json!(format!("MODEL_DIR/{}", names[0]));
+            }
             if let Some(fields) = answer["fit"].as_object_mut() {
                 fields.remove("path");
             }
@@ -1755,6 +1762,15 @@ fn preview_once(
                 step["answer"] = v["answer"].clone();
                 step["kv_format"] = v["kv_format"].clone();
             }
+            // Only the profile's model switches belong here. Never copy the process
+            // environment or the private local override into a desktop preview.
+            let args = profile.serve_arguments("PORT".into(), "PID".into(), chosen.as_ref().map(|c| (c.tokens, c.kv.as_deref())));
+            let environment: BTreeMap<_, _> = profile.environment().into_iter().collect();
+            v["launch"] = json!({
+                "binary": binary.to_string_lossy(),
+                "arguments": args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(),
+                "environment": environment
+            });
             v["chosen"] = json!(chosen);
             // Opt-in capabilities come from the backend's checked model,
             // independent of its file name or which desktop requested it.
