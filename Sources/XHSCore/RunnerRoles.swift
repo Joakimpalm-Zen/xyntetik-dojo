@@ -1027,7 +1027,8 @@ public final class RunnerRoles {
             switch p.answer {
             case "fits", "fits_with_kv", "partial_gpu":
                 if p.chosen?.may_page == true {
-                    return .init(detail: "No full fit now. Try a fixed size for GPU + CPU.", rejected: true, preview: p, downloadBytes: bytes)
+                    let why = p.answer == "partial_gpu" ? RunnerLocal.unconfirmedSplit : "Auto could not confirm a fit. Check a fixed size."
+                    return .init(detail: why, rejected: true, preview: p, downloadBytes: bytes)
                 }
                 guard let tokens = p.context, tokens > 0, q.context == tokens,
                       tokens <= (p.trained_context ?? Int.max) else {

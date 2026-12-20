@@ -466,6 +466,36 @@ pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
     Some(ask)
 }
 
+/// Only fall back to a layer split Runner approved for this cache, with
+/// enough space in each pool. A layer count alone is not a memory estimate.
+fn measured_split(raw: &Value, tokens: u32, kv: Option<&str>) -> Option<Chosen> {
+    let code = fit_code(raw);
+    if !matches!(code, "fits" | "fits_with_kv")
+        || raw["verdict"]["plan"] != "device"
+        || raw["context"]["effective"].as_u64()? != u64::from(tokens)
+        || !raw["refusal"].is_null()
+        || raw["gates"].as_array().is_some_and(|g| !g.is_empty())
+    {
+        return None;
+    }
+    let format = raw["verdict"]["kv_format"].as_str()?;
+    let device = &raw["plans"]["device"];
+    let placement = &device["placement"];
+    let split = &placement["per_kv_format"][format];
+    let layers = raw["model"]["layers"].as_u64()?;
+    let available = device["available_host_bytes"].as_u64().or_else(|| raw["machine"]["available_ram_bytes"].as_u64())?;
+    if !KV_ORDER.contains(&format)
+        || kv.is_some_and(|asked| asked != format)
+        || !(1..layers).contains(&split["gpu_layers"].as_u64()?)
+        || split["layers"].as_u64()? != layers
+        || split["host_bytes"].as_u64()? > available
+        || split["device_bytes"].as_u64()? > placement["budget_bytes"].as_u64()?
+    {
+        return None;
+    }
+    Some(Chosen { tokens, kv: (kv.is_none() && code == "fits_with_kv").then(|| format.to_owned()), may_page: false })
+}
+
 /// What a start of `profile` would be refused for by the fit's facts about the model and the computer, field by
 /// field: what Runner would otherwise do without in silence, or refuse to load. Read in Runner 1.26.0's source.
 pub fn gates(profile: &Profile, raw: &Value) -> Vec<(&'static str, String)> {
@@ -636,9 +666,6 @@ fn profile_plan_steps(
                     fits = None;
                 }
             }
-            if !above {
-                tell(Some(step), &raw, Some(fits.is_some()));
-            }
             answers.push((step, raw));
             if let Some(ask_kv) = fits {
                 found = Some(Chosen { tokens: step, kv: ask_kv, may_page: false });
@@ -646,10 +673,17 @@ fn profile_plan_steps(
             }
         }
         let smallest = limit.map_or(PAGE_FALLBACK, |t| t.min(PAGE_FALLBACK));
-        let chosen = found.unwrap_or_else(|| {
+        let eligible = |step: u32| limit.is_none_or(|t| step <= t);
+        let split = || answers.iter().filter(|(step, _)| eligible(*step)).find_map(|(step, raw)| measured_split(raw, *step, kv));
+        let chosen = found.or_else(split).unwrap_or_else(|| {
             let native = answers.iter().any(|(_, raw)| direct_placement(raw).is_some());
             Chosen { tokens: smallest, kv: (kv.is_none() && !native).then(|| "q8".to_string()), may_page: true }
         });
+        for (step, raw) in &answers {
+            if eligible(*step) {
+                tell(Some(*step), raw, Some(!chosen.may_page && *step == chosen.tokens));
+            }
+        }
         let last = match answers.iter().position(|(asked, _)| *asked == chosen.tokens) {
             Some(i) => answers.swap_remove(i).1,
             None => answers.pop().map_or(Value::Null, |(_, raw)| raw),
@@ -1617,9 +1651,10 @@ fn no_model_file(profile: &Profile) -> Option<(&'static str, String)> {
 ///
 /// For an `auto` context, `steps` are the sizes asked, largest first (262144 down to 4096, none above the trained
 /// context, the trained context itself when it lies between them or below them), each with Runner's answer and `auto_takes`:
-/// whether a start takes it, which is a fit (with the profile's cache format or a smaller one) and, on a card with
-/// memory of its own, every layer on the card. `chosen` is the first taken, or when none is, `PAGE_FALLBACK` (16384,
-/// or the trained context when smaller) with `may_page`. For a fixed context there is one step, with `auto_takes` null and `chosen` null: a start asks for that
+/// whether a start takes it. Auto prefers full offload for layered plans, then a confirmed layer split.
+/// Direct placements must fit both memory budgets. When no step qualifies, `chosen` uses `PAGE_FALLBACK`
+/// (16384, or the limit when smaller) with `may_page`. For a fixed context there is one step, with
+/// `auto_takes` null and `chosen` null. A start asks for that
 /// context whatever the fit says.
 ///
 /// It runs Runner's fit and nothing else: no server is started, nothing is fetched, and nothing is written, not even
@@ -1711,6 +1746,15 @@ fn preview_once(
                 }
             }
             let mut v = interpret_fit_v1(question, runner_version, running, raw);
+            // The desktop labels placement and cache separately. The CLI's
+            // fit.check keeps its fits_with_kv answer and the original layer counts.
+            if v["answer"] == "fits_with_kv" && v["gpu_layers"].as_u64().zip(v["layers"].as_u64()).is_some_and(|(g, n)| g < n) {
+                v["answer"] = json!("partial_gpu");
+            }
+            if let Some(step) = steps.iter_mut().find(|step| step["auto_takes"] == true) {
+                step["answer"] = v["answer"].clone();
+                step["kv_format"] = v["kv_format"].clone();
+            }
             v["chosen"] = json!(chosen);
             // Opt-in capabilities come from the backend's checked model,
             // independent of its file name or which desktop requested it.

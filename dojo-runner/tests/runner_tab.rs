@@ -580,3 +580,31 @@ fn byte_placement_counts_device_and_host_separately_and_checks_budgets() {
     raw["plans"]["device"]["placement"]["device_bytes"] = Value::Null;
     assert_eq!(fits_at(&raw, None), None);
 }
+
+#[test]
+fn auto_prefers_full_layers_but_can_use_a_measured_split_without_paging() {
+    let h = Home::new();
+    let s = h.supervisor();
+    let mut split = fit("fits_with_kv", "q8", 18, 65536);
+    split["context"]["effective"] = json!(32768);
+    split["plans"]["device"]["placement"]["budget_bytes"] = json!(1500);
+    split["plans"]["device"]["placement"]["per_kv_format"]["q8"] =
+        json!({"gpu_layers":18,"layers":40,"host_bytes":3500,"device_bytes":1400,"device_weight_bytes":1200});
+    let mut short = split.clone();
+    short["plans"]["device"]["available_host_bytes"] = json!(3400);
+    short["context"]["effective"] = json!(65536);
+    let params = json!({"context":{"mode":"auto"}});
+    let model = h.profile("mixed", json!({"fit":short,"fit_at":{"32768":split}}), params.clone());
+    let (answer, words, _) = preview_then_start(&h, &s, "mixed", &model);
+    assert_eq!(answer["chosen"], json!({"tokens":32768,"kv":"q8","may_page":false}));
+    assert_eq!(answer["answer"], "partial_gpu");
+    assert_eq!(answer["steps"][1]["auto_takes"], true);
+    assert_eq!(answer["steps"][1]["answer"], "partial_gpu");
+    assert!(words.ends_with("-c 32768 --kv q8"), "{words}");
+    let m = h.profile("prefer", json!({"fit":short,"fit_at":{"32768":split,"8192":fit("fits","f16",40,65536)}}), params.clone());
+    let answer = preview(&s, json!({"path":m}));
+    assert_eq!(answer["chosen"]["tokens"], 8192);
+    assert_eq!(answer["steps"][1]["auto_takes"], false);
+    let m = h.profile("short", json!({"fit":short}), params);
+    assert_eq!(preview(&s, json!({"path":m}))["chosen"]["may_page"], true);
+}

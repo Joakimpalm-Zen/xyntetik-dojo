@@ -1147,8 +1147,8 @@ def card(dojo, env, display, folder, hands, port):
             "fit not checked" in title for title in s["runnerCard"]["models"]), "Check fits did not check every model")
         titles = checked["runnerCard"]["models"]
         if not (titles[0].startswith("big.gguf") and "fits, Auto 65536" in titles[0]
-                and titles[1].startswith("coder.gguf") and "no preset size fits now" in titles[1] and "fits," not in titles[1]
-                and titles[2].startswith("huge.gguf") and "no preset size fits now" in titles[2]):
+                and titles[1].startswith("coder.gguf") and "Needs 2.00 GiB more VRAM" in titles[1] and "fits," not in titles[1]
+                and titles[2].startswith("huge.gguf") and "Needs 38.00 GiB more VRAM" in titles[2]):
             failed("after Check fits: %s" % titles)
         picture("checked")
         print("%s: Check fits asked about each model; one where no preset fits is not shown as fitting" % NAME)
@@ -1252,9 +1252,18 @@ def card(dojo, env, display, folder, hands, port):
         if sup.asked("fit.check") or sup.asked("model.pull"):
             failed("opening the catalogue contacted the Hub")
         pinned = dict(model="org/mixed:mixed", revision="a" * 40, files=["mixed.gguf"])
-        sup.answers["fit.check"] = dict(file_fit, answer="fits", disk_short=False, download_bytes=8 * GIB,
+        # A native expert split has a fixed cache and no GPU layer count.
+        native = dict(file_fit, answer="fits", kv_format="fp8", gpu_layers=None, cuda_opt_in=False,
+                      chosen=dict(tokens=65536, kv=None, may_page=False),
+                      steps=[dict(context=65536, answer="fits", kv_format="fp8", auto_takes=True)],
+                      estimated_bars=[bar("vram", "Test GPU", 22, 5, [("weights", 4), ("cache_and_buffers", 1)]),
+                                      bar("host_ram", None, 40, 4, [("host_required", 4)])],
+                      fit=dict(verdict=dict(plan="device"), model=dict(architecture="test", sparse=True),
+                               plans=dict(device=dict(placement=dict(experts_on_host="exps_warm_mlock")))))
+        native["estimated_bars"][0]["budget_bytes"] = 22 * GIB
+        sup.answers["fit.check"] = dict(native, disk_short=False, download_bytes=8 * GIB,
                                          question=dict(pinned, context_mode="auto", context=65536,
-                                                       inkling2_cuda=True, qwen4_extended_context=False))
+                                                       inkling2_cuda=False, qwen4_extended_context=False))
         hands.click(place(ours, "runnerCard:search", "no model search"))
         for letter in "mix":
             hands.press(letter)
@@ -1278,6 +1287,11 @@ def card(dojo, env, display, folder, hands, port):
         probes = [dict(model=name, preview=opts) for name in ("org/large:large", "org/mixed:mixed")]
         if sup.asked("fit.check") != probes or sup.asked("model.pull"):
             failed("wrong online plan: %s" % sup.asked("fit.check"))
+        def shows_split(s):
+            view = s["runnerCard"]["studio"]
+            return "GPU + RAM" in view["status"] and view["tiles"] == ["RAM 4.0", "VRAM 5.0", "Disk 8.0"]
+
+        wait_for(ours, shows_split, "Discover lost the host experts or one of the memory pools")
         picture("online-review")
         # A failed attempt returns to the catalogue with a readable error.
         sup.answers["model.pull"] = dict(operation_id="failed-attempt")
@@ -1314,7 +1328,7 @@ def card(dojo, env, display, folder, hands, port):
                                                            bytes=8 * GIB, parts=1, complete=True, in_cache=True, profiles=[]))
         sup.hold_choices.clear()
         downloaded = dict(path="/cache/mixed.gguf", context="auto", cuda_opt_in=True)
-        preview(downloaded, "fits", 65536, dict(tokens=65536, kv="q8", may_page=False), [])
+        sup.previews[json.dumps(downloaded, sort_keys=True)] = native
         sup.push("operation", dict(op, phase="done", result=dict(check="sha256", revision="a" * 40, path=downloaded["path"])))
         waiting = wait_for(ours, lambda s: "Checksum verified" in s["runnerCard"]["downloadNotice"],
                            "no verification result")
@@ -1326,6 +1340,7 @@ def card(dojo, env, display, folder, hands, port):
                  and "Checksum verified" in s["runnerCard"]["downloadNotice"]
                  and any("mixed" in row[0] for row in s["runnerCard"]["studio"]["models"]),
                  "the verified file did not get a local recheck")
+        wait_for(ours, shows_split, "the local split differs from the checked download")
         print("%s: catalog filter, explicit check, pinned download, live progress and local inventory" % NAME)
 
         # Pause the previous server, then load the checked download without

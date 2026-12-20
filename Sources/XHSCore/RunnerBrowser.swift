@@ -145,8 +145,8 @@ extension RunnerLocal {
 
     var onlineEstimate: Preview? { onlineResult?.preview }
 
-    // Capacity screens out impossible files. Free memory is transient and
-    // belongs in the explanation, never in the identity of the list.
+    // A sparse file can exceed memory. Only Runner can size its active experts.
+    // Free memory is transient, so it only changes the unchecked hint.
     var candidates: [RunnerCatalogModel] {
         guard let choices, let entries = choices.catalog else { return [] }
         let machine = catalogMachine
@@ -157,7 +157,7 @@ extension RunnerLocal {
             if active.contains(item.spec) || !browser.matches(item.spec) { return false }
             if browser.family != "All" && item.family != browser.family { return false }
             if let total = choices.total_disk_bytes, item.bytes > total { return false }
-            if let capacity, Double(item.bytes) > capacity { return false }
+            if !item.sparse, let capacity, Double(item.bytes) > capacity { return false }
             return !choices.models.contains { $0.complete && item.matches($0) }
         }
     }
@@ -193,7 +193,9 @@ extension RunnerLocal {
             let result = b.results[item.spec]
             var hint = result?.detail ?? "Unchecked"
             if let free = choices?.free_disk_bytes, free < (result?.downloadBytes ?? item.bytes) { hint = "Free up disk space" }
-            else if result == nil, let available, Double(item.bytes) > available { hint = "Memory in use · unchecked" }
+            else if result == nil, let available, Double(item.bytes) > available {
+                hint = item.sparse ? "Check working set online" : "Memory in use · unchecked"
+            }
             let count = groups[item.group]?.count ?? 1
             let sizes = count > 1 ? " · \(count) sizes" : ""
             let repo = RunnerControl.shown(String(item.spec.prefix { $0 != ":" }))
@@ -216,7 +218,7 @@ extension RunnerLocal {
             checks.append(.init(id: "confirmed", title: b.confirmedOnly ? "Show all" : "Verified fits only", enabled: true))
         }
         let hint = choices?.catalog == nil ? "Load local models to read the bundled catalog."
-            : "Screened by machine capacity. Online checks read model headers only."
+            : "Online checks read headers only. MoE models can use less memory than their file size."
         let info = b.selected.flatMap { b.information[$0] }
         var sizes = Self.sizes(trained: info?.trained)
         if let cap = info?.extendedAbove, !sizes.contains(cap) { sizes.append(cap); sizes.sort(by: >) }

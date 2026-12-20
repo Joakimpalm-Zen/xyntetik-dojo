@@ -736,10 +736,12 @@ public struct RunnerLocal: Sendable {
     }
 
     /// Fits checked first, then not checked, then those that would page or not fit, then those with files missing.
+    static let unconfirmedSplit = "Auto could not confirm the GPU and CPU split. Check a fixed size."
+
     private func rank(_ m: Choices.Model) -> Int {
         if !m.complete { return 3 }
         guard let p = atAuto(m.path) else { return 1 }
-        if p.chosen?.may_page == false, ["fits", "fits_with_kv"].contains(p.answer) { return 0 }
+        if p.chosen?.may_page == false, p.shortage == nil, ["fits", "fits_with_kv", "partial_gpu"].contains(p.answer) { return 0 }
         return p.answer == "incomplete" ? 1 : 2
     }
 
@@ -749,7 +751,7 @@ public struct RunnerLocal: Sendable {
         if p.answer == "incomplete" { return "fit incomplete" }
         if let why = p.shortage { return why }
         guard let chosen = p.chosen else { return Self.verdict(p.answer).lowercased() }
-        if p.answer == "partial_gpu" { return "needs CPU and GPU · choose a fixed size" }
+        if p.answer == "partial_gpu" && chosen.may_page { return "needs CPU and GPU · choose a fixed size" }
         if chosen.may_page { return "no preset size fits now" }
         return "fits, Auto " + String(chosen.tokens)
     }
@@ -779,7 +781,7 @@ public struct RunnerLocal: Sendable {
         let trained = (answer ?? known)?.trained_context ?? info?.trained
         var auto = "Auto · largest fitting size"
         if let chosen = known?.chosen {
-            if known?.answer == "partial_gpu" { auto += " (no full GPU fit)" }
+            if known?.answer == "partial_gpu" { auto += chosen.may_page ? " (no full GPU fit)" : " (GPU + CPU · " + String(chosen.tokens) + ")" }
             else { auto += chosen.may_page ? " (none fits now: " + String(chosen.tokens) + ", may page)" : " (now " + String(chosen.tokens) + ")" }
         }
         var options = [RunnerLocalView.Option(id: "auto", title: auto)]
@@ -829,7 +831,9 @@ public struct RunnerLocal: Sendable {
         lines.append(.init("Runner's fit · " + head.joined(separator: " · "), tone: good ? .plain : .warn))
         if context == .auto, let chosen = p.chosen {
             if p.answer == "partial_gpu" {
-                lines.append(.init("No preset keeps every layer on the GPU. Runner can use CPU and GPU together at " + Self.tokens(chosen.tokens) + ".", tone: .warn))
+                let message = chosen.may_page ? Self.unconfirmedSplit
+                    : "Auto uses CPU and GPU together at " + Self.tokens(chosen.tokens) + ". Some layers run on the CPU."
+                lines.append(.init(message, tone: .warn))
             } else if chosen.may_page {
                 lines.append(.init("No size fits in memory now. A start would take " + Self.tokens(chosen.tokens)
                                    + (chosen.kv.map { " with KV " + RunnerControl.shown($0) } ?? "") + " and may page from disk, which is slow.",
@@ -1198,9 +1202,12 @@ public struct RunnerLocal: Sendable {
         default: break
         }
         guard let p else { return ("Fit not checked", .muted) }
-        if let why = p.shortage { return (why, .warn) }
+        if let why = p.shortage {
+            let prefix = p.chosen?.may_page == true ? "No preset size fits in memory now. " : ""
+            return (prefix + why, .warn)
+        }
         if p.chosen?.may_page == true {
-            if p.answer == "partial_gpu" { return ("Auto requires all layers on the GPU. Try a fixed size to share the load with the CPU.", .warn) }
+            if p.answer == "partial_gpu" { return (Self.unconfirmedSplit, .warn) }
             return ("No preset size fits in memory now; a start would page", .warn)
         }
         let size = p.context.map { " at " + String($0) + " tokens" } ?? ""
@@ -1331,8 +1338,8 @@ public struct RunnerLocal: Sendable {
         return out
     }
 
-    /// Why the checked answer for the choice keeps Set as default model off, or nil when it lets it go: a fit, or at a
-    /// fixed size some layers on the CPU (said in the preview). Paging, a failure to fit and an incomplete estimate
+    /// Why the checked answer for the choice keeps Set as default model off, or nil when it lets it go: a fit, or a
+    /// checked split with some layers on the CPU. Paging, a failure to fit and an incomplete estimate
     /// are each said in their own words.
     func saveRefusal() -> String? {
         if listing || listProblem != nil { return "Refresh the model list first." }

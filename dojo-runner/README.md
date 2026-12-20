@@ -28,11 +28,13 @@ The smallest profile:
 
 Save the document with `dojo-runner profile save small.json`. Use `dojo-runner profile options small` to see which
 settings the selected Runner and model can use, then `dojo-runner fit --profile small` to check memory.
-Add `"server": {"context": {"mode": "auto"}}` to have Runner estimate a context at each start. The controller takes
-the largest size that fits of 262144, 131072, 65536, 32768, 16384, 8192 and 4096 tokens, skipping sizes above the
-trained or runtime limit when known. On a GPU with memory of
-its own a size fits only with every layer on the card. When no size fits, it takes 16384 (or the trained limit when
-smaller) with a warning that the model may page. The Runner tab's preview asks the same questions and shows each
+Add `"server": {"context": {"mode": "auto"}}` to have Runner estimate a context at each start. The controller checks
+262144, 131072, 65536, 32768, 16384, 8192 and 4096 tokens. It includes the trained or runtime limit when
+below the top preset and skips sizes above that limit. For layer-based placement it prefers full GPU offload.
+If no preset fits on the card, it can choose the largest split that fits both memory budgets at the requested
+context and cache format. For direct placement, Runner reports device and host bytes separately. The controller
+checks both pools and preserves the native cache format. When no size fits, it takes 16384 tokens (or the
+limit when smaller) with a warning that the model may page. The Runner tab's preview asks the same questions and shows each
 answer. Available memory can change between the preview and the start.
 
 The desktop sends `fit.check` a catalogue model and a `preview` object with the context and device preferences.

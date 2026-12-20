@@ -73,7 +73,9 @@ Open [Runner](../README.md#local-runner-controller) to check free memory and see
 
 On Linux, **Enable CUDA where opt-in is required** applies to fit checks and new profiles for models that need the switch. Dojo remembers the setting. Models that use CUDA automatically keep doing so.
 
-Use **Fit details** to check what fits in memory now. A model’s trained context can exceed Runner’s default limit. For Qwen4, choose a fixed size marked **extended (experimental)** to try a longer window. The estimate checks available memory. Quality at that length may vary.
+Use **Fit details** to compare the estimated load with the memory available at the time of the check. **GPU + RAM** means Runner keeps some experts in system memory. The model file stays on disk. Free disk space cannot cover a shortfall in RAM or VRAM. After freeing memory, run the check again.
+
+For models that split by layer, Auto prefers keeping all layers on the GPU. If no preset allows that, it can choose a slower split when Runner confirms both memory budgets. A model’s trained context can exceed Runner’s default limit. For Qwen4, choose a fixed size marked **extended (experimental)** to try a longer window. The estimate checks available memory. Quality at that length may vary.
 
 Choose **Discover** to search the catalogue offline. Select a file size and context, then **Check fit online**. Review the estimate, revision and files before choosing **Download**. Follow progress and verification under **On device**. Use **Open selected model folder** or **Open download cache** to manage disk space, then **Refresh local models**.
 

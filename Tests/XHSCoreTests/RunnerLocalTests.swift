@@ -475,6 +475,7 @@ import Testing
         #expect(view.studio.models.first(where: { $0.selected })?.detail.contains("CPU and GPU") == true)
         #expect(view.contexts.first?.title.contains("GPU") == true)
         #expect(!view.preview.contains { $0.text.contains("No size fits") })
+        #expect(view.preview.contains { $0.text.contains("could not confirm") })
         card.observe(.init(telemetry: [paused], machine: try Self.machine()))
         #expect(card.answer == nil && card.atAuto(path) == nil)
         #expect(card.atAuto("other") != nil)
@@ -594,7 +595,8 @@ import Testing
         }
         let first = model("small", 2, false)
         let second = model("medium", 5, true)
-        card.choices?.catalog = [first, second, model("coder", 18, false), model("big", 60, true), model("oversize", 500, true)]
+        card.choices?.total_disk_bytes = 400 * 1_073_741_824
+        card.choices?.catalog = [first, second, model("too-dense", 120, false), model("coder", 18, false), model("big", 60, true), model("oversize", 500, true)]
         card.readings = .once(try Self.machine(free: 10))
         card.browser.order = "Largest"
         #expect(card.view().studio.browser.rows.map(\.title) == ["medium", "small"])
@@ -635,6 +637,26 @@ import Testing
         #expect(panel.rows.count == 1 && panel.variants.map(\.id) == [big.spec])
         card.browser.search = "coDER"
         #expect(card.view().studio.models.map(\.title) == ["coder"])
+    }
+
+    @Test func aCheckedSplitIsAnAutoFitAndSparseDiskSizeIsNotResidentRam() throws {
+        var card = try Self.listed()
+        let split = try Self.preview(answer: "partial_gpu", context: 32768, chosen: ["tokens": 32768, "may_page": false], steps: [])
+        card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), split)
+        card.verdicts["/m/coder.gguf"] = split
+        let view = card.view()
+        #expect(view.contexts.first?.title.contains("32768") == true)
+        #expect(view.studio.models.first?.detail.contains("Auto 32768") == true)
+        #expect(view.preview.contains { $0.text.contains("CPU and GPU together at 32768") })
+        #expect(view.studio.models.first?.detail.contains("fixed size") == false)
+        #expect(card.saveRefusal() == nil)
+        card.readings = .once(try Self.machine())
+        card.choices?.catalog = [RunnerCatalogModel(spec: "org/test:file", files: ["file.gguf"], bytes: 120 * 1_073_741_824,
+                                                   architecture: "test", sparse: true)]
+        card.browser.discover = true
+        #expect(card.view().studio.browser.rows.first?.detail.contains("working set") == true)
+        card.browser.confirmedOnly = true
+        #expect(card.view().studio.browser.rows.isEmpty)
     }
 
     @Test func nativeExpertPlacementAndShortfallsFollowTheDisplayedModel() throws {
