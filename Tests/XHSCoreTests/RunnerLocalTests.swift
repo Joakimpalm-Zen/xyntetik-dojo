@@ -58,7 +58,7 @@ import Testing
     ]
 
     static func preview(answer: String, context: Int?, chosen: [String: Any]?, steps: [[String: Any]], trained: Int = 131_072,
-                        vram: Double? = 29, ram: Double = 3) throws -> RunnerLocal.Preview {
+                        vram: Double? = 29, ram: Double = 3, launch: [String: Any]? = nil) throws -> RunnerLocal.Preview {
         var bars: [[String: Any]] = [["memory": "host_ram", "device": NSNull(), "parts": [["code": "host_required", "bytes": ram * gib]]]]
         if let vram {
             bars.insert(["memory": "vram", "device": "Test GPU", "parts": [["code": "weights", "bytes": (vram - 5) * gib],
@@ -66,6 +66,7 @@ import Testing
         }
         let none: Any = NSNull()
         let fields: [String: Any] = [
+            "launch": launch.map { $0 as Any } ?? none,
             "answer": answer, "checked_at": "2026-12-19T10:04:00Z", "runner_version": "1.27.0", "context": context.map { $0 as Any } ?? none,
             "kv_format": "q8", "gpu_layers": 48, "layers": 48, "chosen": chosen.map { $0 as Any } ?? none, "trained_context": trained,
             "steps": steps, "estimated_bars": bars, "missing": [] as [Any], "fit": ["refusal": none],
@@ -637,6 +638,37 @@ import Testing
         #expect(panel.rows.count == 1 && panel.variants.map(\.id) == [big.spec])
         card.browser.search = "coDER"
         #expect(card.view().studio.models.map(\.title) == ["coder"])
+    }
+
+    @Test func launchTextKeepsArgumentsSeparateAndHidesPrivateValues() throws {
+        let launch = RunnerLocal.Preview.Launch(binary: "/tools/runner",
+            arguments: ["--serve", "-m", "/models/$(echo one).gguf", "https://private@host/path?api_key=secret-value"],
+            environment: ["RUNNER_QWEN4_CTX_CAP": "1048576", "RUNNER_INKLING2_CUDA": "bad value"])
+        let command = try #require(launch.command)
+        #expect(command.hasPrefix("RUNNER_QWEN4_CTX_CAP=1048576 /tools/runner --serve -m '/models/$(echo one).gguf'"))
+        #expect(!command.contains("private") && !command.contains("secret-value") && !command.contains("bad value"))
+    }
+
+    @Test func launchPreviewQuotesTheCurrentChoiceAndNeverInheritsAnotherCheck() throws {
+        var card = try Self.listed()
+        let asked = RunnerLocal.Asked(path: "/m/coder.gguf", context: .auto)
+        let args = ["--serve", "--port", "PORT", "--parent-pid", "PID", "-m", "/m/O'Brien  model.gguf", "-c", "8192", "--ttl", "120"]
+        let launch: [String: Any] = ["binary": "/tools with spaces/runner", "arguments": args,
+                                     "environment": ["RUNNER_INKLING2_CUDA": "1", "PRIVATE": "never-display"]]
+        let preview = try Self.preview(answer: "fits", context: 8192, chosen: ["tokens": 8192, "may_page": false], steps: [], launch: launch)
+        card.check = .answer(asked, preview)
+        let command = try #require(card.view().studio.command)
+        #expect(command == "RUNNER_INKLING2_CUDA=1 '/tools with spaces/runner' --serve --port PORT --parent-pid PID -m " + Shell.quote(args[6]) + " -c 8192 --ttl 120")
+        card.browser.discover = true
+        #expect(card.view().studio.command == nil)
+        card.browser.discover = false
+        card.context = .tokens(4096)
+        #expect(card.view().studio.command == nil)
+        card.context = .auto
+        card.check = .checking(asked)
+        #expect(card.view().studio.command == nil)
+        card.check = .answer(asked, try Self.preview(answer: "fits", context: 8192, chosen: nil, steps: []))
+        #expect(card.view().studio.command == nil)
     }
 
     @Test func aCheckedSplitIsAnAutoFitAndSparseDiskSizeIsNotResidentRam() throws {

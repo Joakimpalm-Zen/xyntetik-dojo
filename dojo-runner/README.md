@@ -41,6 +41,11 @@ The desktop sends `fit.check` a catalogue model and a `preview` object with the 
 It plans against temporary headers from one revision. The answer includes the exact files, revision and download
 size together with the same steps as a local preview. The controller checks the requested selection again on pull.
 
+The desktop preview includes `launch.binary`, `launch.arguments` and `launch.environment` for the checked profile.
+The argument builder is shared with server startup. It uses `PORT` and `PID` for the managed port and parent
+process ID. A catalogue preview uses `MODEL_DIR` for the future download folder. Only model-specific profile
+settings appear in the environment. The desktop displays the preview as text and never executes it.
+
 For a local file, `fit.preview` accepts `cuda_opt_in: true`. The controller asks Runner to identify the model
 before applying any opt-in flag. With Runner 1.26, only Inkling 2 Mini needs `RUNNER_INKLING2_CUDA`. Other
 models keep their normal placement. The reply reports eligibility in `cuda_opt_in` and the applied choice in

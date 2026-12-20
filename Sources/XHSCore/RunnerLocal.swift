@@ -138,6 +138,26 @@ public struct RunnerLocal: Sendable {
         let estimated_bars: [Need]
         let missing: [Missing]
         let fit: Fit?
+        let launch: Launch?
+        struct Launch: Decodable, Sendable {
+            let binary: String
+            let arguments: [String]
+            let environment: [String: String]
+
+            // Display only. Never run this text or expose the supervisor's environment.
+            var command: String? {
+                guard !binary.isEmpty, arguments.first == "--serve" else { return nil }
+                let switches = ["RUNNER_INKLING2_CUDA", "RUNNER_QWEN4_CTX_CAP"].compactMap { key -> String? in
+                    guard let value = environment[key], UInt32(value) != nil else { return nil }
+                    return key + "=" + value
+                }
+                let words = ([binary] + arguments).map { word -> String in
+                    guard word.utf8.count <= 4096 else { return "[argument too long]" }
+                    return Shell.quote(RunnerControl.displayText(word))
+                }
+                return (switches + words).joined(separator: " ")
+            }
+        }
         /// What was asked about: a saved profile at its revision, or a file (`profile_id` "preview").
         struct Question: Decodable, Sendable {
             let profile_id: String?
@@ -1257,7 +1277,8 @@ public struct RunnerLocal: Sendable {
         return .init(modelFolder: folder(selectedModel?.path, file: true), cacheFolder: folder(choices?.cache_root, file: false),
                      transfers: transfers, downloadNotice: downloadNotice, browser: browserView(controls: controls),
                      playback: controls ? playback : [], header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
-                     models: studioModels(), modelsCount: count, diagnostics: diagnostics(at: now))
+                     models: studioModels(), modelsCount: count,
+                     command: (browser.discover ? onlineEstimate : answer)?.launch?.command, diagnostics: diagnostics(at: now))
     }
 
     // MARK: buttons
@@ -1531,6 +1552,11 @@ extension RunnerLocalView {
         public let setup: Setup
         public let models: [Model]
         public let modelsCount: String
+        public let command: String?
+        public var commandNote: String {
+            let note = "PORT and PID are assigned at launch. Auto rechecks available memory."
+            return browser.discover ? note + " MODEL_DIR is the future download folder." : note
+        }
         public let diagnostics: String
     }
 }

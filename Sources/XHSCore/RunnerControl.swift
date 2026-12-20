@@ -305,13 +305,17 @@ public enum RunnerControl {
     /// password: a token is often given as the name alone. So is the value of a query's key that says what it
     /// holds. Then the bus's own rules for secrets, which know the shapes of keys and tokens.
     public static func shown(_ text: String) -> String {
+        let out = displayText(text).split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+        return out.count > shownMax ? String(out.prefix(shownMax)) + " ..." : out
+    }
+
+    /// Keep significant spaces in a path or argument. The caller bounds its length.
+    static func displayText(_ text: String) -> String {
         var out = String(text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : Character($0) })
         for (regex, with) in [(userInAddress, "$1[redacted: credentials]@"), (secretInQuery, "$1[redacted: secret]")] {
             out = regex.stringByReplacingMatches(in: out, range: NSRange(location: 0, length: (out as NSString).length), withTemplate: with)
         }
-        out = Redact.apply(out, tokens: []).text
-        out = out.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
-        return out.count > shownMax ? String(out.prefix(shownMax)) + " ..." : out
+        return Redact.apply(out, tokens: []).text
     }
 
     // MARK: the tab's text

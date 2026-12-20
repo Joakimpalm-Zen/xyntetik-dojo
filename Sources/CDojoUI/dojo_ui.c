@@ -985,7 +985,7 @@ static GtkWidget *runner_card_label(const char *text, int tone) {
     gtk_label_set_wrap(GTK_LABEL(label), TRUE);
     gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
     static const char *classes[] = {NULL, "dojo-muted", "dojo-note", "dojo-runner-heading", "dojo-runner-good",
-                                    "dojo-runner-caption", "dojo-runner-title", "dojo-runner-small"};
+                                    "dojo-runner-caption", "dojo-runner-title", "dojo-runner-small", "dojo-runner-log"};
     if (tone > 0 && tone < (int)G_N_ELEMENTS(classes)) gtk_widget_add_css_class(label, classes[tone]);
     return label;
 }

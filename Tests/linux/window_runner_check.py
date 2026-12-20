@@ -929,10 +929,15 @@ def card(dojo, env, display, folder, hands, port):
                     parts=[dict(code=code, bytes=n * GIB) for code, n in parts])
 
     # The card has 48 GiB, of which Primary's server holds 20 and others 6: 22 are free. What fits needs less.
+    def launch(path, context, *extra):
+        return dict(binary="/bin/runner", environment={}, arguments=[
+            "--serve", "--port", "PORT", "--parent-pid", "PID", "-m", path, "-c", str(context), *extra])
+
     def preview(params, verdict, context, chosen, steps, vram=20):
         bars = [bar("vram", "Test GPU", 22, vram, [("weights", vram - 5), ("cache_and_buffers", 5)]),
                 bar("host_ram", None, 40, 3, [("host_required", 3)])]
         sup.previews[json.dumps(params, sort_keys=True)] = dict(
+            launch=launch(params.get("path", "/m/coder.gguf"), context, "--kv", "q8"),
             answer=verdict, checked_at="2026-12-19T10:04:00Z", runner_version="1.27.0", context=context, kv_format="q8",
             gpu_layers=48, layers=48, chosen=chosen, trained_context=131072, steps=steps, estimated_bars=bars, missing=[],
             fit=dict(refusal=None))
@@ -1253,7 +1258,7 @@ def card(dojo, env, display, folder, hands, port):
             failed("opening the catalogue contacted the Hub")
         pinned = dict(model="org/mixed:mixed", revision="a" * 40, files=["mixed.gguf"])
         # A native expert split has a fixed cache and no GPU layer count.
-        native = dict(file_fit, answer="fits", kv_format="fp8", gpu_layers=None, cuda_opt_in=False,
+        native = dict(file_fit, launch=launch("MODEL_DIR/mixed.gguf", 65536), answer="fits", kv_format="fp8", gpu_layers=None, cuda_opt_in=False,
                       chosen=dict(tokens=65536, kv=None, may_page=False),
                       steps=[dict(context=65536, answer="fits", kv_format="fp8", auto_takes=True)],
                       estimated_bars=[bar("vram", "Test GPU", 22, 5, [("weights", 4), ("cache_and_buffers", 1)]),
@@ -1292,6 +1297,9 @@ def card(dojo, env, display, folder, hands, port):
             return "GPU + RAM" in view["status"] and view["tiles"] == ["RAM 4.0", "VRAM 5.0", "Disk 8.0"]
 
         wait_for(ours, shows_split, "Discover lost the host experts or one of the memory pools")
+        wait_for(ours, lambda s: s["runnerCard"]["command"] ==
+                 "/bin/runner --serve --port PORT --parent-pid PID -m MODEL_DIR/mixed.gguf -c 65536",
+                 "Discover did not show the checked launch command")
         picture("online-review")
         # A failed attempt returns to the catalogue with a readable error.
         sup.answers["model.pull"] = dict(operation_id="failed-attempt")
@@ -1328,7 +1336,7 @@ def card(dojo, env, display, folder, hands, port):
                                                            bytes=8 * GIB, parts=1, complete=True, in_cache=True, profiles=[]))
         sup.hold_choices.clear()
         downloaded = dict(path="/cache/mixed.gguf", context="auto", cuda_opt_in=True)
-        sup.previews[json.dumps(downloaded, sort_keys=True)] = native
+        sup.previews[json.dumps(downloaded, sort_keys=True)] = dict(native, launch=launch(downloaded["path"], 65536))
         sup.push("operation", dict(op, phase="done", result=dict(check="sha256", revision="a" * 40, path=downloaded["path"])))
         waiting = wait_for(ours, lambda s: "Checksum verified" in s["runnerCard"]["downloadNotice"],
                            "no verification result")
@@ -1341,6 +1349,8 @@ def card(dojo, env, display, folder, hands, port):
                  and any("mixed" in row[0] for row in s["runnerCard"]["studio"]["models"]),
                  "the verified file did not get a local recheck")
         wait_for(ours, shows_split, "the local split differs from the checked download")
+        wait_for(ours, lambda s: s["runnerCard"]["command"].endswith("-m /cache/mixed.gguf -c 65536"),
+                 "the launch command did not switch to the checked local file")
         print("%s: catalog filter, explicit check, pinned download, live progress and local inventory" % NAME)
 
         # Pause the previous server, then load the checked download without
