@@ -901,6 +901,12 @@ public struct RunnerLocal: Sendable {
         if case .failed = readings, controllerRunning == true {
             result = .init(title: "Runner", state: "Status unavailable", mood: .warn, detail: "Refresh to reconnect.")
         }
+        if let server = transportServer, !Self.holdsNothing(server), server.condition.code != "unloaded" {
+            var notes = [result.detail]
+            if let tokens = server.loaded_context { notes.append(String(tokens) + " tokens loaded") }
+            if let layers = server.loaded_gpu_layers { notes.append(layers == 0 ? "CPU only" : String(layers) + " layers on GPU") }
+            result = .init(title: result.title, state: result.state, mood: result.mood, detail: notes.joined(separator: " · "))
+        }
         if let transportNote { result = .init(title: result.title, state: result.state, mood: result.mood, detail: transportNote) }
         return result
     }

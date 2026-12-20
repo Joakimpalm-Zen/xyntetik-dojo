@@ -60,6 +60,9 @@ fn the_effective_settings_come_from_both_halves_and_name_what_differs() {
     let v = listed(&s, "main");
     assert_eq!(v["asked"], json!({"source": "profile", "context": 8192, "kv": "q8", "slots": 2, "gpu": null}), "{v}");
     let e = &v["effective"];
+    let live = s.telemetry_get(None, None).unwrap();
+    assert_eq!(live["telemetry"][0]["loaded_context"], json!(8192));
+    assert_eq!(live["telemetry"][0]["loaded_gpu_layers"], json!(22));
     assert_eq!((&e["pid"], &e["started_at"], &e["load_generation"]), (&json!(i.pid), &json!(i.started_at), &json!(1)), "{e}");
     assert_eq!(
         (&e["context"], &e["slots"], &e["kv"], &e["device"], &e["gpu_layers"], &e["threads"]),

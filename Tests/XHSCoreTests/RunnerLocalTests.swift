@@ -378,6 +378,18 @@ import Testing
         #expect(setup.more.contains { $0.id == "save" && $0.enabled })
     }
 
+    @Test func loadedSettingsComeOnlyFromTheLiveServer() throws {
+        var card = try Self.listed()
+        var loaded = try Self.server("worker", code: "ok", ram: Self.measure(1024), vram: nil)
+        loaded.loaded_context = 8192
+        loaded.loaded_gpu_layers = 12
+        card.readings = .live(RunnerReadings(telemetry: [loaded], machine: try Self.machine()))
+        card.browser.discover = true
+        #expect(card.view().studio.header.detail.contains("8192 tokens loaded · 12 layers on GPU"))
+        card.readings = .once(try Self.machine())
+        #expect(!card.view().studio.header.detail.contains("tokens loaded"))
+    }
+
     @Test func studioSetupTilesStatusAndTheMainButton() throws {
         var card = try Self.listed()
         var setup = card.view().studio.setup
