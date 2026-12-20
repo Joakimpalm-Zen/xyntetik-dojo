@@ -367,6 +367,17 @@ import Testing
         #expect(meters[0].notes.first?.text.hasPrefix("Runner's share not known") == true)
     }
 
+    @Test func aCheckedSelectionCanStartWithoutChangingPrimary() throws {
+        var card = try Self.listed()
+        card.model = "/m/big.gguf"
+        #expect(card.view().studio.setup.primary?.enabled != true)
+        card.check = .answer(.init(path: "/m/big.gguf", context: .auto),
+                             try Self.preview(answer: "fits", context: 65536, chosen: ["tokens": 65536, "may_page": false], steps: []))
+        let setup = card.view().studio.setup
+        #expect(setup.primary == .init(id: "run", title: "Start model", enabled: true))
+        #expect(setup.more.contains { $0.id == "save" && $0.enabled })
+    }
+
     @Test func studioSetupTilesStatusAndTheMainButton() throws {
         var card = try Self.listed()
         var setup = card.view().studio.setup
@@ -475,7 +486,7 @@ import Testing
                                                         steps: [], trained: 131_072)
         let models = card.view().studio.models
         #expect(models.map(\.title) == ["big", "coder", "gone"])
-        #expect(models[0].detail == "org/big · trained for 131072 tokens · fits, Auto 32768" && models[0].mood == .good && models[0].size == "60.0 GiB")
+        #expect(models[0].detail == "org/big · trained for 131072 tokens · Fits on GPU · fits, Auto 32768" && models[0].mood == .good && models[0].size == "60.0 GiB")
         #expect(models[1].selected && models[1].mood == .muted && models[1].detail == "org/coder · fit not checked")
         #expect(models[2].mood == .warn && models[2].size == "size not known")
         #expect(card.view().studio.modelsCount == "3 models on this computer")
@@ -588,7 +599,46 @@ import Testing
         #expect(card.view().studio.browser.rows.map(\.title) == ["medium"])
         card.browser.results[second.spec] = .init(detail: "Does not fit", rejected: true)
         card.browser.confirmedOnly = false
-        #expect(card.view().studio.browser.rows.isEmpty)
+        #expect(card.view().studio.browser.rows.first?.detail.contains("Does not fit") == true)
+    }
+
+    @Test func discoveryGroupsOnlyRelatedVariantsAndKeepsBusyModelsVisible() throws {
+        var card = try Self.listed()
+        func entry(_ repo: String, _ title: String, _ size: Int) -> RunnerCatalogModel {
+            .init(spec: repo + ":" + title, files: [title + ".gguf"], bytes: UInt64(Self.gib) * UInt64(size),
+                  architecture: "test", sparse: false)
+        }
+        let small = entry("a/files", "Model-Q4_K_M", 5)
+        let big = entry("a/files", "Model-Q8_0", 22)
+        card.choices?.catalog = [big, small, entry("b/files", "Model-Q4_K_M", 7), entry("a/files", "Other-Q4_K_M", 8)]
+        card.readings = .once(try Self.machine(free: 1))
+        card.browser.discover = true
+        card.browser.selected = big.spec
+        var panel = card.view().studio.browser
+        #expect(panel.rows.count == 3)
+        #expect(panel.variants.map(\.id) == [small.spec, big.spec])
+        #expect(panel.rows.contains { $0.selected && $0.detail.contains("in use") })
+        card.browser.search = "Q8"
+        panel = card.view().studio.browser
+        #expect(panel.rows.count == 1 && panel.variants.map(\.id) == [big.spec])
+        card.browser.search = "coDER"
+        #expect(card.view().studio.models.map(\.title) == ["coder"])
+    }
+
+    @Test func headerChecksKeepTheContextAndForgetOldDevicePlans() throws {
+        var card = try Self.listed()
+        let choice = RunnerCatalogModel(spec: "org/test:file", files: ["file.gguf"], bytes: 42, architecture: "sample", sparse: false)
+        card.choices?.catalog = [choice]
+        card.browser.selected = choice.spec
+        card.browser.discover = true
+        card.browser.context = .tokens(65536)
+        let settings = card.browser.settings(cuda: true)
+        #expect(settings["context"] as? Int == 65536 && settings["cuda_opt_in"] as? Bool == true)
+        let pull = RunnerDownload(model: choice.spec, revision: String(repeating: "a", count: 40), files: choice.files)
+        card.browser.results[choice.spec] = .init(detail: "Fits", download: pull)
+        card.setCUDA(true)
+        #expect(card.browser.results.isEmpty)
+        #expect(card.view().studio.setup.primary?.id == "checkOnline")
     }
 
     @Test func extendedContextNeedsAnExplicitChoiceForThisFileAndAnExactFitReply() throws {

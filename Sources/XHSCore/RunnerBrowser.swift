@@ -9,6 +9,25 @@ struct RunnerCatalogModel: Equatable, Decodable, Sendable {
     let sparse: Bool
 
     var title: String { String(spec.split(separator: ":").last ?? "") }
+    // Strip only a recognized final quantization. A shared repository
+    // alone does not establish that two files hold the same model.
+    var group: String {
+        let lower = title.lowercased()
+        for sep in lower.indices.reversed() where lower[sep] == "-" || lower[sep] == "." {
+            let suffix = lower[lower.index(after: sep)...]
+            let quant = suffix.split(separator: "-").first ?? ""
+            let digits = quant.drop(while: { $0 == "i" || $0 == "q" })
+            if ["f16", "bf16", "f32"].contains(quant) ||
+                ((quant.hasPrefix("q") || quant.hasPrefix("iq")) && digits.first?.isNumber == true) {
+                let stem = String(lower[..<sep])
+                let base = stem.hasSuffix("-ud") ? String(stem.dropLast(3)) : stem
+                let tail = String(suffix.dropFirst(quant.count))
+                return String(spec.prefix { $0 != ":" }) + ":" + base + tail + "/" + architecture + "/" + family
+            }
+        }
+        return spec
+    }
+
     var family: String { sparse ? "MoE" : "Dense" }
     func matches(_ model: RunnerLocal.Choices.Model) -> Bool {
         guard let file = files.first else { return false }
@@ -23,9 +42,37 @@ struct RunnerBrowser: Sendable {
         let detail: String
         var download: RunnerDownload?
         var rejected = false
+        var preview: RunnerLocal.Preview?
+        var downloadBytes: UInt64?
     }
 
+    var discover = false
+    var search = ""
+    var context = RunnerLocal.Context.auto
+    var extended = false
+    var information: [String: RunnerLocal.Preview.Fit.Model] = [:]
     var family = "All"
+
+    func matches(_ name: String) -> Bool {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty || name.localizedCaseInsensitiveContains(query)
+    }
+
+    func settings(cuda: Bool) -> [String: Any] {
+        var settings: [String: Any] = ["cuda_opt_in": cuda, "qwen4_extended_context": extended]
+        switch context {
+        case .auto: settings["context"] = "auto"
+        case .tokens(let n): settings["context"] = n
+        }
+        return settings
+    }
+
+    mutating func invalidate() {
+        results.removeAll()
+        confirmedOnly = false
+        notice = nil
+    }
+
     var order = "Fit first"
     var results: [String: Result] = [:]
     var selected: String?
@@ -52,15 +99,20 @@ struct RunnerBrowser: Sendable {
 
 extension RunnerLocalView.Studio {
     public struct Browser: Equatable, Sendable {
+        public let discover: Bool
+        public let search: String
+        public let selected: String?
+        public let variants, contexts: [RunnerLocalView.Option]
+        public let context: String
         public let families, orders: [RunnerLocalView.Option]
         public let family, order: String
         public let analyze: RunnerLocalView.Action?
         public let rows: [Model]
         public let count, hint: String
         public let confirmedOnly: Bool
-        public var scrollKey: String { family + "/" + order + (confirmedOnly ? "/verified" : "") }
+        public var scrollKey: String { search + "/" + family + "/" + order + (confirmedOnly ? "/verified" : "") }
         public let notice: String?
-        public let checks: [RunnerLocalView.Action]
+        public let checks, transfers: [RunnerLocalView.Action]
     }
 }
 
@@ -70,66 +122,112 @@ extension RunnerLocal {
         return choices?.catalog?.first { $0.matches(m) }?.family
     }
 
-    /// Reject impossible file sizes before asking for any headers. Do not
-    /// count unified memory twice or silently substitute zero for unknowns.
+    var catalogMachine: RunnerReadings.Machine? {
+        switch readings {
+        case .live(let live): return live.machine
+        case .once(let reading): return reading
+        default: return nil
+        }
+    }
+
+    var onlineItem: RunnerCatalogModel? {
+        guard let key = browser.selected else { return nil }
+        return choices?.catalog?.first { $0.spec == key }
+    }
+
+    var onlineEstimate: Preview? {
+        browser.selected.flatMap { browser.results[$0]?.preview }
+    }
+
+    // Capacity screens out impossible files. Free memory is transient and
+    // belongs in the explanation, never in the identity of the list.
     var candidates: [RunnerCatalogModel] {
         guard let choices, let entries = choices.catalog else { return [] }
-        let machine: RunnerReadings.Machine?
-        switch readings {
-        case .live(let live): machine = live.machine
-        case .once(let reading): machine = reading
-        default: machine = nil
-        }
-        let gpu = unified ? 0 : machine?.gpus.compactMap { device -> Double? in
-            guard let total = device.vram_total_bytes?.bytes(), let used = device.vram_used_bytes?.bytes() else { return nil }
-            return max(0, total - used)
-        }.max() ?? 0
-        let capacity = machine?.ram_available_bytes.bytes().map { $0 + gpu }
+        let machine = catalogMachine
+        let gpu = unified ? 0 : machine?.gpus.compactMap { $0.vram_total_bytes?.bytes() }.max() ?? 0
+        let capacity = machine?.ram_total_bytes.bytes().map { $0 + gpu }
         let active = downloading
         return entries.filter { item in
-            if active.contains(item.spec) { return false }
+            if active.contains(item.spec) || !browser.matches(item.spec) { return false }
             if browser.family != "All" && item.family != browser.family { return false }
-            if let free = choices.free_disk_bytes, item.bytes > free { return false }
+            if let total = choices.total_disk_bytes, item.bytes > total { return false }
             if let capacity, Double(item.bytes) > capacity { return false }
             return !choices.models.contains { $0.complete && item.matches($0) }
         }
     }
 
+    private func onlineRank(_ item: RunnerCatalogModel) -> Int {
+        guard let result = browser.results[item.spec] else { return 2 }
+        if result.download == nil { return result.rejected ? 3 : 2 }
+        return result.preview?.answer == "partial_gpu" ? 1 : 0
+    }
+
     func browserView(controls: Bool) -> RunnerLocalView.Studio.Browser {
         typealias Action = RunnerLocalView.Action
+        typealias Option = RunnerLocalView.Option
         let b = browser
         let all = candidates
-        let visible = all.filter { item in
-            let check = b.results[item.spec]
-            return b.confirmedOnly ? check?.download != nil : check?.rejected != true
-        }.sorted { a, c in
-            b.earlier((a.title, a.bytes, b.results[a.spec]?.download == nil ? 1 : 0),
-                      (c.title, c.bytes, b.results[c.spec]?.download == nil ? 1 : 0))
+        let visible = all.filter { !b.confirmedOnly || b.results[$0.spec]?.download != nil }
+        let groups = Dictionary(grouping: visible, by: \.group).mapValues { list in
+            list.sorted { a, c in
+                (onlineRank(a), a.bytes, a.spec) < (onlineRank(c), c.bytes, c.spec)
+            }
         }
-        let rows: [Studio.Model] = visible.map { item in
+        let models = groups.values.compactMap { group in
+            group.first { $0.spec == b.selected } ?? group.first
+        }.sorted { a, c in
+            b.earlier((a.spec, a.bytes, onlineRank(a)), (c.spec, c.bytes, onlineRank(c)))
+        }
+        let availableGPU = unified ? 0 : catalogMachine?.gpus.compactMap { device -> Double? in
+            guard let total = device.vram_total_bytes?.bytes(), let used = device.vram_used_bytes?.bytes() else { return nil }
+            return max(0, total - used)
+        }.max() ?? 0
+        let available = catalogMachine?.ram_available_bytes.bytes().map { $0 + availableGPU }
+        let rows: [Studio.Model] = models.map { item in
             let result = b.results[item.spec]
+            var hint = result?.detail ?? "Unchecked"
+            if let free = choices?.free_disk_bytes, free < item.bytes { hint = "Free up disk space" }
+            else if result == nil, let available, Double(item.bytes) > available { hint = "Memory in use · unchecked" }
+            let count = groups[item.group]?.count ?? 1
+            let sizes = count > 1 ? " · \(count) sizes" : ""
+            let repo = RunnerControl.shown(String(item.spec.prefix { $0 != ":" }))
             return .init(id: "hub:" + item.spec, title: RunnerControl.shown(item.title),
-                         detail: item.family + " · " + (result?.detail ?? "Check headers for fit"),
+                         detail: item.family + sizes + " · " + hint + " · " + repo,
                          size: Self.gib(Double(item.bytes)) + " GiB", selected: b.selected == item.spec,
                          mood: result?.download != nil ? .good : .muted)
+        }
+        let group = onlineItem.flatMap { groups[$0.group] } ?? []
+        let variants = group.map { item in
+            let label = item.spec == group.first?.spec && group.count > 1
+                ? (onlineRank(item) < 2 ? "Recommended fit · " : (onlineRank(item) == 2 ? "Smallest unchecked · " : "")) : ""
+            return Option(id: item.spec, title: label + Self.gib(Double(item.bytes)) + " GiB · " + RunnerControl.shown(item.title))
         }
         var checks: [Action] = []
         if let progress = b.progress {
             checks.append(.init(id: "cancelCatalog", title: "Cancel · " + progress, enabled: true))
         } else if !all.isEmpty {
-            checks.append(.init(id: "verifyCatalog", title: "Check \(all.count) online", enabled: !listing && checkingAll == nil))
-            checks.append(.init(id: "confirmed", title: b.confirmedOnly ? "Show candidates" : "Verified fits only", enabled: true))
+            checks.append(.init(id: "verifyCatalog", title: "Check \(all.count) online", enabled: !listing && checkingAll == nil && !b.extended))
+            checks.append(.init(id: "confirmed", title: b.confirmedOnly ? "Show all" : "Verified fits only", enabled: true))
         }
-        if let key = b.selected, b.results[key]?.download != nil, b.progress == nil, visible.contains(where: { $0.spec == key }) {
-            checks.append(.init(id: "download", title: "Download selected", enabled: true))
+        let hint = choices?.catalog == nil ? "Load local models to read the bundled catalog."
+            : "Screened by machine capacity. Online checks read model headers only."
+        let info = b.selected.flatMap { b.information[$0] }
+        var sizes = Self.sizes(trained: info?.trained)
+        if let cap = info?.extendedAbove, !sizes.contains(cap) { sizes.append(cap); sizes.sort(by: >) }
+        let contexts = [Option(id: "auto", title: "Auto · largest fitting size")] + sizes.map { size in
+            Option(id: String(size), title: String(size) + (size > (info?.extendedAbove ?? Int.max) ? " · extended (experimental)" : ""))
         }
-        let hint = choices?.catalog == nil ? "Load the local model list with an updated controller to browse Runner’s catalog."
-            : "Filtered by file size and available memory. Select a model to check its headers online at 4,096 tokens. No weights are downloaded."
-        return .init(families: RunnerBrowser.families.map { .init(id: $0, title: $0) },
+        var transfers = pulls.filter { !$0.finished }.map { op in
+            Action(id: "cancel:" + op.operation_id, title: "Cancel " + RunnerControl.shown(String((op.target ?? "download").split(separator: ":").last ?? "download")), enabled: true)
+        }
+        if retryDownload != nil { transfers.append(.init(id: "retry", title: "Retry download", enabled: true)) }
+        return .init(discover: b.discover, search: b.search, selected: b.selected, variants: variants,
+                     contexts: contexts, context: b.context.id,
+                     families: RunnerBrowser.families.map { .init(id: $0, title: $0) },
                      orders: RunnerBrowser.orders.map { .init(id: $0, title: "Sort · " + $0) },
                      family: b.family, order: b.order,
                      analyze: controls ? actions().first { ["checkAll", "stopChecks"].contains($0.id) } : nil,
-                     rows: rows, count: String(visible.count), hint: hint, confirmedOnly: b.confirmedOnly,
-                     notice: b.notice, checks: checks)
+                     rows: rows, count: String(models.count), hint: hint, confirmedOnly: b.confirmedOnly,
+                     notice: b.notice, checks: checks, transfers: transfers)
     }
 }

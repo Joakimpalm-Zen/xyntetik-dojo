@@ -989,7 +989,16 @@ public final class RunnerRoles {
         }
     }
 
-    func verifyCatalog(_ item: RunnerCatalogModel) async -> RunnerBrowser.Result {
+    func cancelDownload(_ id: String) async -> String? {
+        guard let connection else { return "Reconnect Runner to cancel this download." }
+        do {
+            _ = try await connection.ask("operation.cancel", ["operation_id": id])
+            return nil
+        } catch Failure.refused(let why) { return RunnerControl.shown(why) }
+        catch { return "Could not confirm cancellation. Check transfer progress." }
+    }
+
+    func verifyCatalog(_ item: RunnerCatalogModel, browser: RunnerBrowser, cuda: Bool) async -> RunnerBrowser.Result {
         guard let program, case .success(let helper) = RunnerControl.helper(beside: program),
               let connection = try? await channel(using: helper) else {
             return .init(detail: "Reconnect the controller to check this model.")
@@ -997,19 +1006,35 @@ public final class RunnerRoles {
         let probe = connection.separate()
         defer { probe.quit() }
         do {
-            let body = try JSONSerialization.data(withJSONObject: ["model": item.spec, "context": 4096])
+            let body = try JSONSerialization.data(withJSONObject: ["model": item.spec, "preview": browser.settings(cuda: cuda)])
             let answer = try await probe.checkHeaders(body)
             guard let selection = answer.question?.accepted(for: item.spec), selection.files == item.files else {
                 return .init(detail: "Cannot verify the exact files. Check the repository.")
             }
-            if answer.disk_short == true { return .init(detail: "Not enough disk space", rejected: true) }
-            let code = answer.answer ?? "incomplete"
-            let detail = RunnerLocal.verdict(code)
-            switch code {
+            guard let raw = answer.raw, let p = RunnerLocal.decodePreview(raw), let q = p.question,
+                  q.context_mode != nil, q.matches(browser.context),
+                  q.qwen4_extended_context == browser.extended, q.inkling2_cuda == (cuda && p.cuda_opt_in == true) else {
+                return .init(detail: "Cannot confirm this context and device plan. Refresh Runner and check again.")
+            }
+            if answer.disk_short == true {
+                return .init(detail: "Free up disk space", rejected: true, preview: p)
+            }
+            let size = p.context.map { " · " + String($0) + " tokens" } ?? ""
+            let bytes = answer.download_bytes ?? item.bytes
+            switch p.answer {
             case "fits", "fits_with_kv", "partial_gpu":
-                return .init(detail: detail + " · 4,096 tokens", download: selection)
-            case "pages", "does_not_fit", "will_not_load": return .init(detail: detail, rejected: true)
-            default: return .init(detail: "Fit unknown. Retry the header check.")
+                if p.chosen?.may_page == true {
+                    return .init(detail: "No full fit now. Try a fixed size for GPU + CPU.", rejected: true, preview: p)
+                }
+                guard let tokens = p.context, tokens > 0, q.context == tokens,
+                      tokens <= (p.trained_context ?? Int.max) else {
+                    return .init(detail: "Choose a supported context.", rejected: true, preview: p)
+                }
+                return .init(detail: p.placement + size, download: selection, preview: p, downloadBytes: bytes)
+            case "pages", "does_not_fit", "will_not_load":
+                return .init(detail: "Insufficient memory now" + size, rejected: true, preview: p)
+            default:
+                return .init(detail: p.missing.first.map { RunnerControl.shown($0.message) } ?? "Fit unknown. Retry the header check.", preview: p)
             }
         } catch Failure.refused(let why) {
             return .init(detail: RunnerControl.shown(why))
@@ -1043,10 +1068,12 @@ public final class RunnerRoles {
         }
     }
 
-    /// Set as default model, one explicit press: a new profile for the model file when no saved one is reused, then Primary
-    /// set to it against the roles' revision. Nothing is started.
+    enum LocalUse { case primary, run, link }
+
+    /// The three actions share profile creation. Only a deliberate change
+    /// of default can write the roles file.
     func saveLocal(reuse: String?, checked: UInt64?, newName: String?, path: String, context: RunnerLocal.Context,
-                   revision: UInt64, cudaOptIn: Bool = false, extendedContext: Bool = false) async -> Checked<String> {
+                   revision: UInt64, cudaOptIn: Bool = false, extendedContext: Bool = false, use: LocalUse = .primary) async -> Checked<String> {
         guard let connection else { return .failure("The connection to the local controller ended. Refresh the local model list.") }
         do {
             if let reuse, let refusal = try await changed(reuse, since: checked, on: connection) { return .failure(refusal) }
@@ -1067,7 +1094,13 @@ public final class RunnerRoles {
                 id = saved.profile_id ?? newName
             }
             guard let id else { return .failure("No profile to make Primary.") }
-            _ = try await connection.ask("role.set", ["role": "primary", "profile_id": id], revision: revision)
+            switch use {
+            case .primary:
+                _ = try await connection.ask("role.set", ["role": "primary", "profile_id": id], revision: revision)
+            case .run:
+                _ = try await connection.ask("instance.start", ["name": id, "profile": id])
+            case .link: break
+            }
             return .success(id)
         } catch Failure.refused(let why) {
             return .failure(RunnerControl.shown(why))
@@ -1747,8 +1780,14 @@ private final class RunnerConnection: @unchecked Sendable {
                    let profile = object["result"] as? [String: Any] {
                     result.document = try JSONSerialization.data(withJSONObject: profile)
                 }
-                if ["model.choices", "fit.preview"].contains(name), let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
-                   let answer = object["result"] as? [String: Any] {
+                if ["model.choices", "fit.preview", "fit.check"].contains(name), let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
+                   var answer = object["result"] as? [String: Any] {
+                    // The pinned repository revision belongs to Selection. Preview
+                    // uses this same key for the numeric local profile revision.
+                    if name == "fit.check", var question = answer["question"] as? [String: Any] {
+                        question.removeValue(forKey: "revision")
+                        answer["question"] = question
+                    }
                     result.raw = try JSONSerialization.data(withJSONObject: answer)
                 }
                 return result
