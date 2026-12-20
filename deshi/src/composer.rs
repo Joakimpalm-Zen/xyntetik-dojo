@@ -721,6 +721,7 @@ struct Dock {
     theme: Theme,
     rows: usize,
     cols: usize,
+    studio: bool,
     statusline: String,
     task_lines: Vec<String>,
     extra_rows: usize,
@@ -785,10 +786,10 @@ impl Dock {
         let limit = (self.rows / 3).clamp(1, 10);
         let width = self.cols.saturating_sub(4);
         let mut window = Layout::new(buffer, width).window(buffer, limit);
-        // Keep enough of a long bus paste visible for Dojo to check the
+        // Keep enough of a long paste visible for Dojo to check the
         // complete draft before pressing Enter. Never mark a partial paste.
         if window.clipped && limit >= 2 && buffer.pasted_into_empty && !buffer.pasting
-            && buffer.cursor == buffer.chars.len() && buffer.chars.starts_with(&['[', 'f', 'r', 'o', 'm', ':', ' '])
+            && buffer.cursor == buffer.chars.len() && (self.studio || buffer.chars.starts_with(&['[', 'f', 'r', 'o', 'm', ':', ' ']))
         {
             let text = buffer.text();
             let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
@@ -877,7 +878,7 @@ impl PinnedComposer {
         let (rows, cols) = terminal_size();
         let mut this = Self {
             enabled: enabled && rows >= 8,
-            dock: Dock { theme, rows, cols, statusline: String::new(), task_lines: Vec::new(), extra_rows: 0, menu_rows: 0 },
+            dock: Dock { theme, rows, cols, studio: std::env::var("DOJO_STUDIO").as_deref() == Ok("1"), statusline: String::new(), task_lines: Vec::new(), extra_rows: 0, menu_rows: 0 },
             buffer: LineBuffer::new(),
             keybindings,
             commands: Vec::new(),
@@ -1802,18 +1803,25 @@ mod tests {
     #[test]
     fn only_a_complete_unedited_paste_into_an_empty_editor_gets_a_marker() {
         let dock = Dock {
-            rows: 14, cols: 38, theme: Theme::new(false), task_lines: Vec::new(),
+            studio: false, rows: 14, cols: 38, theme: Theme::new(false), task_lines: Vec::new(),
             statusline: String::new(), extra_rows: 0, menu_rows: 0,
         };
         let mut input = LineBuffer::new();
         let body = (0..24).map(|i| format!("line{i:02}: {}", "abcdef".repeat(14)))
             .collect::<Vec<_>>().join("\n");
+        let mut draft = LineBuffer::new();
+        draft.start_paste();
+        for ch in body.chars() { draft.insert(ch); }
+        draft.pasting = false;
+        assert!(dock.window(&draft).clipped);
         let text = format!("[from: peer] {body}");
         input.start_paste();
         for ch in text.chars() { input.insert(ch); }
         assert!(dock.window(&input).clipped);
         input.pasting = false;
         assert_eq!(dock.window(&input).lines[0], "[paste 2244 03a279796180d9763200]");
+        let dock = Dock { studio: true, ..dock };
+        assert!(dock.window(&draft).lines[0].starts_with("[paste "));
         input.insert('x');
         assert!(dock.window(&input).clipped);
         input.start_paste();

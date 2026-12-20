@@ -106,4 +106,35 @@ import Testing
         _ = bus.handle(path: "/hook", token: token, body: body(["hook_event_name":"Stop"]))
         #expect(completions == 1)
     }
+
+    @Test func piRequiresItsOwnMarkerIncludingExactLineOrUTF16Count() throws {
+        let rule = String(repeating: "─", count: 40)
+        func screen(_ row: String, _ footer: String = "12% used") -> PaneScreen {
+            PaneScreen(lines: [rule, row, rule, "work", footer], cursorLine: 1)
+        }
+        let editor = try #require(StudioEditor(kind: .pi, screen: screen(""), columns: 40))
+        let lines = String(repeating: "a\n", count: 13) + "b"
+        let large = String(repeating: "🪴", count: 520)
+        #expect(editor.received(lines, screen: screen("[paste #1 +14 lines]"), columns: 40))
+        #expect(editor.received(large, screen: screen("[paste #25 1040 chars]"), columns: 40))
+        for value in ["[paste #1 +13 lines]", "[paste #a +14 lines]", "[paste # +14 lines]", "[paste #1 +14 lines]x"] {
+            #expect(!editor.received(lines, screen: screen(value), columns: 40))
+        }
+        #expect(!editor.received(lines, screen: screen("[paste #1 +14 lines]", "12% changed"), columns: 40))
+        #expect(StudioEditor(kind: .pi, screen: screen("draft"), columns: 40) == nil)
+        #expect(StudioEditor(kind: .pi, screen: screen("", "Select"), columns: 40) == nil)
+    }
+
+    @Test func theLongDeshiSummaryAlsoWorksForTheOwner() throws {
+        let rule = String(repeating: "─", count: 42)
+        let text = String(repeating: "line\n", count: 20) + "last"
+        let footer = "Deshi · ctx 1k"
+        let idle = PaneScreen(lines: [rule, "❯ ", rule, footer], cursorLine: 1)
+        let editor = try #require(StudioEditor(kind: .deshi, screen: idle, columns: 44))
+        let data = Data(text.utf8)
+        let summary = "❯ [paste \(data.count) \(BusRecord.hash(data).prefix(20))]"
+        let screen = PaneScreen(lines: [rule, summary, "  line", "  last", rule, footer], cursorLine: 3)
+        #expect(editor.received(text, screen: screen, columns: 44))
+        #expect(!editor.received("x" + text, screen: screen, columns: 44))
+    }
 }

@@ -376,10 +376,10 @@ public enum Composer {
                 if afterPaste, let pasted {
                     let visible = rows(to: closing)
                     if first.hasPrefix("[paste ") {
-                        // Only a bracketed bus paste into an empty editor can
+                        // Only a bracketed paste into an empty editor can
                         // produce this summary. A matching suffix alone is unsafe.
                         let bytes = Data(pasted.utf8)
-                        guard pasted.hasPrefix("[from: "), before?.composer.isEmpty == true,
+                        guard before?.composer.isEmpty == true,
                               first == "[paste \(bytes.count) \(BusRecord.hash(bytes).prefix(20))]",
                               cursorLine == nil || cursorLine == closing - 1 + dropped
                         else { return nil }

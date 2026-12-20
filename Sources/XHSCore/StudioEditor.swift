@@ -35,7 +35,19 @@ struct StudioEditor {
         guard screen.alternate == alternate else { return false }
         if kind == .pi {
             guard let echo = Self.pi(screen) else { return false }
-            return Composer.sameText(echo.composer, text) && echo.under == before.under
+            guard echo.under == before.under else { return false }
+            if Composer.sameText(echo.composer, text) { return true }
+            // Pi collapses pastes over ten lines or 1000 JS string units.
+            // Accept only a single numbered placeholder of the expected size.
+            let prefix = "[paste #"
+            guard echo.composer.hasPrefix(prefix) else { return false }
+            let rest = echo.composer.dropFirst(prefix.count)
+            let id = rest.prefix { $0.isASCII && $0.isNumber }
+            guard !id.isEmpty, id.first != "0", id.count <= 9 else { return false }
+            let suffix = rest.dropFirst(id.count)
+            let lines = text.utf8.filter { $0 == 10 }.count + 1
+            if lines > 10 { return suffix == " +\(lines) lines]" }
+            return text.utf16.count > 1000 && suffix == " \(text.utf16.count) chars]"
         }
         return Composer.shown(kind: kind, lines: screen.lines, cursorLine: screen.cursorLine,
                               afterPaste: true, pasted: text, before: before,
