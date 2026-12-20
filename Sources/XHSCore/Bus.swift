@@ -367,6 +367,7 @@ public final class Bus {
     private var panes: [Pane] = []
     /// Called after any change a pane header shows.
     public var onChange: (() -> Void)?
+    public var onStudioEntry: ((String, StudioEntry) -> Void)?
     /// A pane's session id changed.
     public var onSession: (() -> Void)?
     /// A pane reported, through a hook, something the owner may want to know. See `Attention`.
@@ -1345,6 +1346,9 @@ public final class Bus {
                       let count = event["count"] as? Int, let limit = event["limit"] as? Int {
                 pane.stop = WorkerStop(reason: reason, count: count, limit: limit)
             }
+        }
+        if pane.state != .exited, let onStudioEntry, let entry = StudioEntry(event, tokens: secretTokens) {
+            onStudioEntry(pane.name, entry)
         }
         // SessionStart may carry `model`; Claude Code's PostModelSwitch carries the new one as `to_model`.
         var named = (event["to_model"] ?? event["model"]) as? String

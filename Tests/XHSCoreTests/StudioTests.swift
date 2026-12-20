@@ -74,4 +74,24 @@ import Testing
         for _ in 0..<24 where !callbacks.isEmpty { callbacks.removeFirst()() }
         #expect(io.written.count == 1)
     }
+
+    @Test func studioOnlyShowsFinalRepliesAndToolNames() throws {
+        var entries = [String]()
+        bus.onStudioEntry = { name, entry in
+            #expect(name == "worker")
+            entries.append(entry.text)
+        }
+        for args in [
+            ["hook_event_name":"PostToolUse", "tool_name":"Read", "tool_input":"hidden"],
+            ["hook_event_name":"PermissionRequest", "last_assistant_message":"private"],
+            ["hook_event_name":"Stop", "last_assistant_message":"Done " + token, "reasoning":"private"]
+        ] {
+            let data = try JSONSerialization.data(withJSONObject: args)
+            _ = bus.handle(path: "/hook", token: token, body: data)
+        }
+        #expect(entries.count == 2)
+        #expect(entries.first == "Read")
+        #expect(entries.last?.hasPrefix("Done") == true)
+        #expect(!entries.joined().contains(token))
+    }
 }

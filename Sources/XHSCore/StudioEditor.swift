@@ -57,3 +57,27 @@ struct StudioEditor {
         return Composer.Look(composer: lines[(top + 1)..<bottom].joined(), under: footer)
     }
 }
+
+/// Live display only. Do not copy hook envelopes, tool arguments or reasoning into the feed.
+public struct StudioEntry {
+    public let tool: Bool
+    public let text: String
+
+    init?(_ event: [String: Any], tokens: [String]) {
+        let raw: String
+        switch event["hook_event_name"] as? String {
+        case "Stop":
+            guard let reply = event["last_assistant_message"] as? String, reply.utf8.count <= 32768 else { return nil }
+            tool = false
+            raw = reply
+        case "PostToolUse":
+            guard let name = (event["tool_name"] ?? event["tool"]) as? String, name.utf8.count <= 96,
+                  name.allSatisfy({ $0.isLetter || $0.isNumber || "_.:-".contains($0) }) else { return nil }
+            tool = true
+            raw = name
+        default: return nil
+        }
+        text = Redact.apply(Delivery.sanitize(raw), tokens: tokens).text
+        if text.isEmpty { return nil }
+    }
+}
