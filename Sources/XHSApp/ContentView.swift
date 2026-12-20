@@ -697,14 +697,14 @@ private struct DeshiCommandButton: View {
             .fixedSize()
             .popover(isPresented: $open.value) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Allow this shell command?").font(.headline)
+                    Text(verbatim: card.heading).font(.headline)
                     Text(verbatim: "Starting folder  " + (item.directory.isEmpty ? NSHomeDirectory() : item.directory))
                     ScrollView {
                         Text(verbatim: card.preview)
                             .font(.system(.callout, design: .monospaced))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(height: 160)
+                    }.scrollIndicators(.visible).frame(height: 160)
                     HStack {
                         Spacer()
                         Button("Use terminal") { choose(nil) }

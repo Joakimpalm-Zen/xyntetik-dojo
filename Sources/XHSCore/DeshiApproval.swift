@@ -11,6 +11,18 @@ public struct DeshiApproval: Identifiable, Sendable {
     public enum Choice: String, Sendable { case once = "allow_once", deny }
     public let id = UUID()
     public let preview: String
+    public var heading: String {
+        let count = preview.utf8.filter { $0 == 10 }.count + 1
+        return "Allow this shell command? · " + (count == 1 ? "1 line" : "\(count) lines")
+    }
+
+    private static func reviewable(_ text: String) -> Bool {
+        let lines = text.components(separatedBy: "\n")
+        return lines.count <= 4 && lines.allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            && !text.unicodeScalars.contains {
+                $0.properties.generalCategory == .format || [0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2065].contains($0.value)
+            }
+    }
     let request, run: UUID
 
     static func decode(_ line: Data, tokens: [String]) -> Self? {
@@ -22,7 +34,7 @@ public struct DeshiApproval: Identifiable, Sendable {
               let request = DeshiActivity.uuid(fields["approval_id"]), let run = DeshiActivity.uuid(fields["run_id"]),
               let body = fields["preview"] as? [String: String], body.count == 2, body["kind"] == "command",
               let text = body["text"], (1...4096).contains(text.utf8.count),
-              text.rangeOfCharacter(from: .whitespacesAndNewlines.inverted) != nil,
+              reviewable(text),
               text.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)
                 .subtracting(CharacterSet(charactersIn: "\n\t"))) == nil,
               Redact.apply(text, tokens: tokens).count == 0 else { return nil }

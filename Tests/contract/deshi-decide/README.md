@@ -31,9 +31,8 @@ Only the main session's prompt for a plain `bash` call, in v1:
 - the arguments are `command` and nothing else that changes how it runs (`background` and `fresh` may be present
   only as `false`, their default; `timeout_secs` or anything else keeps the prompt in the terminal);
 - Runner did not synthesize the arguments;
-- the command is not empty, at most 4096 bytes, and has no character that shows differently from what runs: no
-  control character other than tab and newline (so no escape sequences, NUL or carriage return) and no invisible or
-  direction-changing one;
+- the command has one to four nonblank lines, fits in 4096 bytes and contains no Unicode format character,
+  invisible filler or combining grapheme joiner. Tab and newline are the only allowed controls;
 - the persistent shell is still in the workspace Deshi started in. After a `cd` elsewhere the desktop could not
   say where the command runs, so the terminal asks alone.
 

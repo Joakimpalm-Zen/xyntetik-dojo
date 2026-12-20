@@ -88,7 +88,7 @@ While connected, the sidebar shows **Running** for a local model that is still s
 3. When **Review command** appears, read the whole command, scrolling if needed. **Allow once** grants only that call. **Deny** refuses it. **Use terminal** returns you to the unanswered prompt. You can also answer directly in the terminal while the preview is open.
 4. Use **Show diffs** to compare the before and after snapshots Deshi saved for its edits and writes. Check the checkout separately for changes made by shell commands. A turn can end with work still open. Check the Bocka status and review the evidence the worker gave.
 
-Command review works for plain shell commands in an interactive local Deshi pane. Dojo and Deshi check each other's process identity over a private connection. Closing the preview alone gives no answer. A message on the bus cannot approve a command. For other tools, incomplete previews or older Deshi versions, answer in the terminal.
+Command review works for plain shell commands in an interactive local Deshi pane. The card shows the line count. Commands with blank lines, more than four lines or hidden formatting go to the terminal for review. Multiline commands can be approved only once at the prompt. Dojo and Deshi check each other's process identity over a private connection. Closing the preview alone gives no answer. A message on the bus cannot approve a command. For other tools, incomplete previews or older Deshi versions, answer in the terminal.
 
 <a id="remote-panes"></a>
 ## Remote panes

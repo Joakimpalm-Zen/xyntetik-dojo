@@ -17,6 +17,17 @@ import Testing
         let data = try offer("echo ok")
         let card = try #require(DeshiApproval.decode(data, tokens: []))
         #expect(card.preview == "echo ok")
+        #expect(card.heading.contains("1 line"))
+        let four = try offer("one\ntwo\nthree\nfour")
+        #expect(DeshiApproval.decode(four, tokens: [])?.heading.contains("4 lines") == true)
+        for text in ["one\n\nlast", "one\n \t \nlast", "one\ntwo\nthree\nfour\nfive", "one\n"] {
+            let line = try offer(text)
+            #expect(DeshiApproval.decode(line, tokens: []) == nil)
+        }
+        for scalar in [0xad, 0x600, 0x605, 0xe0001, 0xe0020, 0xe007f, 0x1d173, 0x1d17a, 0x3164, 0x115f, 0x1160, 0xffa0, 0x34f] {
+            let line = try offer("echo a" + String(Unicode.Scalar(scalar)!) + "b")
+            #expect(DeshiApproval.decode(line, tokens: []) == nil)
+        }
         #expect(card.request == id && card.run == run)
         for invalid in [try offer(""), try offer("a\u{202e}b"), try offer("a\u{1b}b"), try offer("echo " + marker),
                         try offer(String(repeating: "a", count: 4097)), try offer("x", ["v": true]),
