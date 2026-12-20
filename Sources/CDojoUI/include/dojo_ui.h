@@ -171,6 +171,7 @@ void dojo_app_runner_transfers(DojoApp *app, int create);
 void dojo_app_runner_transfer(DojoApp *app, const char *title, const char *detail, double fraction);
 void dojo_app_runner_folder(DojoApp *app, const char *id, const char *title, const char *path);
 void dojo_app_runner_card_push(DojoApp *app, int kind);
+void dojo_app_runner_diagnostics(DojoApp *app, const char *text, int create);
 double dojo_app_runner_catalog_offset(DojoApp *app);
 void dojo_app_runner_catalog(DojoApp *app, double offset, int rows);
 void dojo_app_runner_card_pop(DojoApp *app);

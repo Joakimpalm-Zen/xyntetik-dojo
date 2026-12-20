@@ -213,7 +213,21 @@ struct RunnerCard: View {
             }
             if let note = card.readingsNote { line(note) }
             columns {
-                panel { setup(studio.setup, wide: width >= 1080) }
+                VStack(spacing: 10) {
+                    panel { setup(studio.setup, wide: width >= 1080) }
+                    panel {
+                        VStack(alignment: .leading, spacing: 8) {
+                            caption("RUNNER TELEMETRY")
+                            ScrollView(.vertical) {
+                                Text(verbatim: studio.diagnostics)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(height: 190)
+                        }
+                    }
+                }
                 panel { models(studio) }
             }
         }

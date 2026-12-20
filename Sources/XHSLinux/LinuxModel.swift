@@ -360,6 +360,7 @@ final class LinuxModel {
         let meters: [RunnerLocalView.Studio.Meter]
         let note: RunnerLocalView.Line?
     }
+    private var drawnDiagnostics = ""
     private var drawnTransfers: [RunnerLocalView.Studio.Transfer] = []
     private struct CardControls: Equatable {
         let modelFolder, cacheFolder: URL?
@@ -443,12 +444,18 @@ final class LinuxModel {
                 dojo_app_runner_transfer(app, item.title, item.detail, item.fraction ?? -1)
             }
         }
+        func drawDiagnostics(create: Bool) {
+            guard create || drawnDiagnostics != studio.diagnostics else { return }
+            drawnDiagnostics = studio.diagnostics
+            dojo_app_runner_diagnostics(app, drawnDiagnostics, create ? 1 : 0)
+        }
         let controls = CardControls(modelFolder: studio.modelFolder, cacheFolder: studio.cacheFolder,
                                     downloadNotice: studio.downloadNotice, browser: studio.browser, setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
                                     models: view.models, contexts: view.contexts, model: view.model, context: view.context,
                                     preview: view.preview, note: view.note, receipt: view.receipt)
         guard controls != drawnControls else {
             drawTransfers(create: false)
+            drawDiagnostics(create: false)
             return
         }
         let catalogOffset = drawnControls?.browser.scrollKey == studio.browser.scrollKey ? dojo_app_runner_catalog_offset(app) : 0
@@ -471,6 +478,7 @@ final class LinuxModel {
         }
         let setup = studio.setup
         dojo_app_runner_card_push(app, 1)
+        dojo_app_runner_card_push(app, 2)
         dojo_app_runner_card_push(app, 0)
         dojo_app_runner_card_heading(app, "MODEL SETUP", "", 5, 1)
         if !view.models.isEmpty {
@@ -502,6 +510,11 @@ final class LinuxModel {
         for action in setup.more { dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0) }
         if let note = view.note { dojo_app_runner_card_line(app, note, 1) }
         for line in view.receipt { dojo_app_runner_card_line(app, line, 0) }
+        dojo_app_runner_card_pop(app)
+        dojo_app_runner_card_push(app, 0)
+        dojo_app_runner_card_heading(app, "RUNNER TELEMETRY", "", 5, 1)
+        drawDiagnostics(create: true)
+        dojo_app_runner_card_pop(app)
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_push(app, 0)
         let browser = studio.browser
@@ -697,6 +710,7 @@ final class LinuxModel {
                         ["title": $0.title, "detail": $0.detail, "fraction": $0.fraction ?? -1] as [String: Any]
                     },
                     "downloadNotice": card.studio.downloadNotice ?? "",
+                    "diagnostics": drawnDiagnostics,
                     "catalogOffset": dojo_app_runner_catalog_offset(app),
                     "catalog": card.studio.browser.rows.map(\.title),
                     "studio": [

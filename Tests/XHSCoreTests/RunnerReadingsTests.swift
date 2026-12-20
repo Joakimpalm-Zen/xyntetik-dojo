@@ -72,6 +72,52 @@ import Testing
         #expect(inline.snapshot?.telemetry.first?.instance_id == id)
     }
 
+    @Test func diagnosticsFollowTurnsAndEventsWithoutFreeTextOrSessionData() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        func first(_ key: String) throws -> [String: Any] {
+            let data = try Data(contentsOf: root.appendingPathComponent("dojo-runner/tests/contract/\(key).json"))
+            let fixture = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return try #require((fixture[key] as? [[String: Any]])?.first)
+        }
+        var monitor = RunnerMonitor(id: "test")
+        func feed(_ fields: [String: Any]) throws {
+            var object = fields
+            object["id"] = "test"
+            object["schema"] = RunnerControl.schema
+            try monitor.receive(JSONSerialization.data(withJSONObject: object))
+        }
+        try feed(["ok": true, "result": ["supervisor": ["protocol": 1]]])
+        let turn = try first("turns")
+        var event = try first("events")
+        try feed(["event": "event", "data": event])
+        try feed(["event": "turn", "data": turn])
+        try feed(["event": "turn", "data": ["new": "shape"]])
+        event["code"] = "low_confidence"
+        try feed(["event": "event", "data": event])
+        let snapshot = try #require(monitor.snapshot)
+        #expect(snapshot.recent.map(\.kind) == ["event", "turn"])
+        var card = RunnerLocal()
+        card.readings = .live(snapshot)
+        let text = card.diagnostics(at: Date())
+        #expect(text.contains("low_confidence") && text.contains("deshi-1") && text.contains("tok/s"))
+        for hidden in ["document_closed", "/items/3", "sess-alpha", "dojo-deshi-1-000042"] {
+            #expect(!text.contains(hidden))
+        }
+        let id = try #require(event["event_id"] as? String)
+        try feed(["event": "removed", "data": ["object": "event", "id": id]])
+        #expect(monitor.snapshot?.recent.map(\.kind) == ["turn"])
+        for n in (0..<30).reversed() {
+            event["event_id"] = "e\(n)"
+            event["at"] = String(format: "2026-12-19T13:00:%02d.000Z", n)
+            try feed(["event": "event", "data": event])
+        }
+        #expect(monitor.snapshot?.recent.count == 24)
+        #expect(monitor.snapshot?.recent.first?.id == "e29")
+        #expect(monitor.snapshot?.recent.last?.id == "e6")
+        card.readings = .failed("connection closed")
+        #expect(!card.diagnostics(at: Date()).contains("low_confidence"))
+    }
+
     @Test func aDownloadSurvivesWatchReconnectionAndOnlyFinishesAfterVerification() throws {
         var monitor = RunnerMonitor(id: "test")
         func feed(_ fields: [String: Any]) throws {

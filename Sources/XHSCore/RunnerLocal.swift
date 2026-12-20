@@ -1067,7 +1067,7 @@ public struct RunnerLocal: Sendable {
         return .init(modelFolder: folder(selectedModel?.path, file: true), cacheFolder: folder(choices?.cache_root, file: false),
                      transfers: transfers, downloadNotice: downloadNotice, browser: browserView(controls: controls),
                      playback: controls ? playback : [], header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
-                     models: studioModels(), modelsCount: count)
+                     models: studioModels(), modelsCount: count, diagnostics: diagnostics(at: now))
     }
 
     // MARK: buttons
@@ -1319,5 +1319,6 @@ extension RunnerLocalView {
         public let setup: Setup
         public let models: [Model]
         public let modelsCount: String
+        public let diagnostics: String
     }
 }

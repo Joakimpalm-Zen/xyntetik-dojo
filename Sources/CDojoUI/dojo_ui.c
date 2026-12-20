@@ -53,6 +53,7 @@ struct DojoApp {
     GtkWidget *runner_card[2];
     GtkWidget *runner_transfers;
     GtkWidget *runner_catalog;
+    GtkWidget *runner_diagnostics;
     GtkAdjustment *runner_width;
     GtkWidget *runner_card_target;
     GtkWidget *runner_card_actions;
@@ -300,6 +301,7 @@ static const char *STYLE =
     ".dojo-wordmark { font-weight: 600; font-size: 1.9em; letter-spacing: -1px; }"
     ".dojo-sub { font-weight: 500; font-size: 1.1em; color: @dojo_muted; }"
     ".dojo-muted { color: @dojo_muted; }"
+    ".dojo-runner-log { font-family: monospace; background: @dojo_inset; border-radius: 8px; padding: 8px; }"
     ".dojo-runner-heading { font-weight: bold; }"
     ".dojo-runner-card { background: @dojo_panel; border: 1px solid @dojo_line; border-radius: 12px; padding: 14px 16px; }"
     ".dojo-runner-caption { font-size: 0.82em; font-weight: bold; letter-spacing: 1px; color: @dojo_muted; }"
@@ -917,6 +919,7 @@ void dojo_app_runner_card_begin(DojoApp *app, int part) {
     if (part == 1) {
         app->runner_transfers = NULL;
         app->runner_catalog = NULL;
+        app->runner_diagnostics = NULL;
     }
     GtkWidget *box = app->runner_card[part];
     GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(app->window));
@@ -1022,6 +1025,25 @@ void dojo_app_runner_card_push(DojoApp *app, int kind) {
     runner_card_add(app, box);
     app->runner_card_stack[app->runner_card_depth++] = app->runner_card_target;
     app->runner_card_target = box;
+}
+
+// Readings may arrive several times a second. Leave the scroller and all
+// model controls in place while replacing the text.
+void dojo_app_runner_diagnostics(DojoApp *app, const char *text, int create) {
+    if (create) {
+        GtkWidget *scroll = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), 190);
+        GtkWidget *label = runner_card_label(text, 7);
+        gtk_widget_add_css_class(label, "dojo-runner-log");
+        gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+        gtk_label_set_yalign(GTK_LABEL(label), 0);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), label);
+        runner_card_add(app, scroll);
+        app->runner_diagnostics = label;
+    } else if (app->runner_diagnostics) {
+        gtk_label_set_text(GTK_LABEL(app->runner_diagnostics), text);
+    }
 }
 
 double dojo_app_runner_catalog_offset(DojoApp *app) {

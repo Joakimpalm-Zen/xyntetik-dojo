@@ -143,7 +143,8 @@ def place(path, name, said):
                 continue
         if not HANDS or 10 < where[1] < SIGHT:
             return where
-        wheel(HANDS[0], (750, 520), where[1] >= SIGHT)
+        # Use the gutter between columns, clear of the nested telemetry and catalogue scrollers.
+        wheel(HANDS[0], (792, 520), where[1] >= SIGHT)
         time.sleep(0.4)
         where = wait_for(path, lambda s: name in s["where"], said)["where"][name]
     failed("%s stays out of sight at %s" % (name, where))
@@ -336,8 +337,8 @@ def starting(dojo, env, display, folder, hands, port):
                          "Start Primary with no Primary did not say how to set one up")
                 print("%s: Start Primary with nothing set up explained the first setup and started nothing" % NAME)
                 # Set up: one explicit start, on the same connection.
-                ready = wait_for(ours, lambda s: not s["runnerLooking"] and "runnerStartPrimary" in s["where"], "Start Primary gone")
-                hands.click(ready["where"]["runnerStartPrimary"])
+                wait_for(ours, lambda s: not s["runnerLooking"] and "runnerStartPrimary" in s["where"], "Start Primary gone")
+                hands.click(place(ours, "runnerStartPrimary", "Start Primary gone"))
                 status(3, dict(profile_id="small"))
                 reply("role.resolve", dict(role="primary", base_revision=3), dict(wait="load-1"))
                 status(3, dict(profile_id="small"), [dict(kind="start", operation_id="load-1", phase="loading")])
@@ -427,10 +428,10 @@ def managing(dojo, env, display, folder, hands, port):
                 print("%s: Previous model and context were offered once, without a download" % NAME)
                 # The first button on the previous screen starts the override.
                 # Wait for the unassigned role before reading its replacement.
-                ready = wait_for(ours, lambda s: not s["runnerLooking"] and
+                wait_for(ours, lambda s: not s["runnerLooking"] and
                                  "Primary · Choose a profile below" in s["runnerGroups"] and
                                  "runnerChoice" in s["where"], "profile choice missing")
-                hands.click(ready["where"]["runnerChoice"])
+                hands.click(place(ours, "runnerChoice", "profile choice missing"))
                 reply("role.set", dict(role="primary", profile_id="example", base_revision=5), {})
                 menu(6, dict(profile_id="example"))
                 wait_for(ours, lambda s: "Primary · example" in s["runnerGroups"], "the role did not change")
@@ -663,7 +664,7 @@ def managing(dojo, env, display, folder, hands, port):
                 with observer, observer.makefile("rb") as watch_file:
                     observer.settimeout(5)
                     query = json.loads(watch_file.readline())
-                    if query["op"] != "watch" or query["params"] != dict(topics=["telemetry", "machine", "operation"]):
+                    if query["op"] != "watch" or query["params"] != dict(topics=["telemetry", "machine", "operation", "turn", "event"]):
                         failed("expected one read-only watch on a separate socket")
                     envelope = dict(schema=query["schema"], id=query["id"])
                     with open(os.path.join(CONTRACT, "telemetry.json")) as fixture:
@@ -763,8 +764,12 @@ def machine(vram_used):
 
 def primary_server(paused):
     held = (lambda n: measure(None, "unavailable", reason="Runner is not running")) if paused else (lambda n: measure(n * GIB))
-    bar = lambda memory, n: dict(memory=memory, device="Test GPU" if memory == "vram" else None, mode="live",
-                                 total=measure(64 * GIB), this_runner=held(n), other=measure(0), free=measure(0))
+    def bar(memory, n):
+        total, free = (48, 42 if paused else 22) if memory == "vram" else (64, 40)
+        other = total - free - (0 if paused else n)
+        return dict(memory=memory, device="Test GPU" if memory == "vram" else None, mode="live",
+                    total=measure(total * GIB), this_runner=held(n), other=measure(other * GIB), free=measure(free * GIB))
+
     return dict(name="primary", instance_id="inst-1", condition=dict(code="paused" if paused else "ok",
                                                                      message="Paused" if paused else "Ready", since="now"),
                 slots=dict(busy=measure(0, unit="slots"), total=measure(1, unit="slots")),
@@ -960,6 +965,17 @@ def card(dojo, env, display, folder, hands, port):
             failed("opening the tab must read only, without desktop registration: %s %s" % (calls(helper), sup.connections()))
         if now["runnerCard"]["model"] != "/m/coder.gguf" or now["runnerAdvancedOpen"]:
             failed("opening the tab did not select Primary with Advanced closed")
+        busy = primary_server(False)
+        busy["slots"]["busy"] = measure(1, unit="slots")
+        busy["live"] = [dict(slot=0, phase="decode", prompt_done=32, prompt_tokens=32, generated=12)]
+        sup.push("telemetry", busy)
+        sup.push("event", dict(event_id="warn1", at="2026-12-18T12:46:12.000Z", severity="warning",
+                               code="low_confidence", message="private payload", pane_name="deshi-1"))
+        now = wait_for(ours, lambda s: "low_confidence" in s["runnerCard"]["diagnostics"] and
+                       "slot 0 · decode · prompt 32/32 · 12 generated" in s["runnerCard"]["diagnostics"].lower(),
+                       "the telemetry panel missed live activity")
+        if "private payload" in now["runnerCard"]["diagnostics"]:
+            failed("raw event details in the telemetry panel")
         picture("open-running")
         print("%s: opening the tab read the catalogue and watched readings without starting anything" % NAME)
 
@@ -971,6 +987,8 @@ def card(dojo, env, display, folder, hands, port):
                           and s["runnerCard"]["bars"][1]["lines"][0] == wanted, "a paused server was not shown as holding no memory")
         if paused["runnerCard"]["bars"][1]["runner"] != 0 or paused["runnerCard"]["studio"]["meters"][1]["legend"] != ["Runner 0.0", "Other 6.0"]:
             failed("the memory with Primary paused: %s" % paused["runnerCard"]["bars"])
+        if "Paused" not in paused["runnerCard"]["diagnostics"] or "12 generated" in paused["runnerCard"]["diagnostics"]:
+            failed("the telemetry panel kept a previous request while paused")
         picture("paused")
         sup.push("telemetry", primary_server(False))
         sup.push("machine", machine(26))

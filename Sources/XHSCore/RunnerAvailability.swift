@@ -11,7 +11,7 @@ protocol RunnerWatch {
 }
 
 extension RunnerMonitor: RunnerWatch {
-    static let topics = ["telemetry", "machine", "operation"]
+    static let topics = ["telemetry", "machine", "operation", "turn", "event"]
 }
 
 struct RunnerAvailability: RunnerWatch {

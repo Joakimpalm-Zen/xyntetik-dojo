@@ -12,6 +12,7 @@ struct RunnerReadings: Decodable, Sendable {
     // A standalone telemetry fixture has no operations. The watch supplies them separately.
     enum CodingKeys: CodingKey { case telemetry, machine }
     var pulls: [RunnerOperation] = []
+    var recent: [Trace] = []
 
     struct Measure: Decodable, Sendable {
         let value: Double?
@@ -228,7 +229,7 @@ struct RunnerMonitor {
         let decoder = JSONDecoder()
         let frame = try decoder.decode(Frame.self, from: line)
         guard frame.id == id, frame.schema == RunnerControl.schema else { throw Problem.invalid }
-        guard let current = snapshot else {
+        guard var current = snapshot else {
             guard frame.ok == true, frame.event == nil, let first = frame.result else { throw Problem.invalid }
             // Some supervisors send status, then replay each existing object.
             guard first.telemetry != nil || first.supervisor?.protocol != nil else { throw Problem.invalid }
@@ -257,8 +258,17 @@ struct RunnerMonitor {
                 pulls.removeAll { $0.operation_id == next.operation_id }
                 pulls.append(next)
             }
+        case "turn":
+            // A history field unknown to this desktop must not interrupt
+            // live server readings or the progress of a download.
+            guard let t = try? decoder.decode(Change<RunnerHistory.Turn>.self, from: line) else { return }
+            current.record(.turn(t.data))
+        case "event":
+            guard let e = try? decoder.decode(Change<RunnerHistory.Event>.self, from: line) else { return }
+            current.record(.event(e.data))
         case "removed":
             let removed = try decoder.decode(Change<Removal>.self, from: line).data
+            current.recent.removeAll { $0.kind == removed.object && $0.id == removed.id }
             if removed.object == "operation" { pulls.removeAll { $0.operation_id == removed.id } }
             if removed.object == "machine" { machine = nil }
             if removed.object == "telemetry" {
@@ -266,6 +276,6 @@ struct RunnerMonitor {
             }
         default: throw Problem.invalid
         }
-        snapshot = RunnerReadings(telemetry: servers, machine: machine, pulls: pulls)
+        snapshot = RunnerReadings(telemetry: servers, machine: machine, pulls: pulls, recent: current.recent)
     }
 }
