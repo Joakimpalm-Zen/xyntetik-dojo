@@ -615,6 +615,43 @@ fn mac_output(path: &str, args: &[&str], timeout: Duration) -> String {
         .unwrap_or_default()
 }
 
+fn nvidia_sample(smi: &std::path::Path, full_gpu: bool, timeout: Duration) -> GpuDriverSample {
+    let gpu_flag = if full_gpu {
+        "--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,utilization.memory,power.draw,power.limit,temperature.gpu"
+    } else {
+        "--query-gpu=index,uuid,name,memory.total,memory.used"
+    };
+    let run_smi = |flag: &str| {
+        let mut c = Command::new(smi);
+        c.args([flag, "--format=csv,noheader,nounits"]).env_clear().env("PATH", "/usr/bin:/bin");
+        process::output_until_io(c, timeout, &|| false)
+    };
+    match run_smi(gpu_flag) {
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => GpuDriverSample::TimedOut,
+        Err(e) => GpuDriverSample::Error(e.to_string()),
+        Ok((ended, out)) if ended.code != Some(0) => {
+            let msg = String::from_utf8_lossy(&out).trim().lines().next().unwrap_or("nvidia-smi failed").to_string();
+            let msg = if msg.is_empty() { format!("nvidia-smi ended with {ended}") } else { msg };
+            GpuDriverSample::Error(msg)
+        }
+        Ok((_, out)) => {
+            let gpu_csv = String::from_utf8_lossy(&out).into_owned();
+            let apps_res = run_smi("--query-compute-apps=gpu_uuid,pid,used_gpu_memory");
+            match apps_res {
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => GpuDriverSample::TimedOut,
+                other => {
+                    let apps_csv =
+                        other.ok().filter(|(e, _)| e.code == Some(0)).map(|(_, b)| String::from_utf8_lossy(&b).into_owned());
+                    match parse_nvidia_smi_output(&gpu_csv, apps_csv.as_deref(), full_gpu) {
+                        Ok(cards) => GpuDriverSample::Cards(cards),
+                        Err(why) => GpuDriverSample::Error(why),
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn read_real_host(query: &HostQuery) -> HostSample {
     let at = crate::contract::now();
     #[cfg(not(target_os = "macos"))]
@@ -661,40 +698,7 @@ fn read_real_host(query: &HostQuery) -> HostSample {
         if !smi.is_file() {
             GpuDriverSample::CpuOnly { reason: "nvidia-smi was not found".into() }
         } else {
-            let gpu_flag = if query.full_gpu {
-                "--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,utilization.memory,power.draw,power.limit,temperature.gpu"
-            } else {
-                "--query-gpu=index,uuid,name,memory.total,memory.used"
-            };
-            let run_smi = |flag: &str| -> Result<(process::Ended, Vec<u8>), String> {
-                let mut c = Command::new(smi);
-                c.args([flag, "--format=csv,noheader,nounits"]).env_clear().env("PATH", "/usr/bin:/bin");
-                process::output_within(c, query.driver_timeout)
-            };
-            match run_smi(gpu_flag) {
-                Err(e) if e.contains("did not end within") => GpuDriverSample::TimedOut,
-                Err(e) => GpuDriverSample::Error(e),
-                Ok((ended, out)) if ended.code != Some(0) => {
-                    let msg = String::from_utf8_lossy(&out).trim().lines().next().unwrap_or("nvidia-smi failed").to_string();
-                    let msg = if msg.is_empty() { format!("nvidia-smi ended with {ended}") } else { msg };
-                    GpuDriverSample::Error(msg)
-                }
-                Ok((_, out)) => {
-                    let gpu_csv = String::from_utf8_lossy(&out).into_owned();
-                    let apps_res = run_smi("--query-compute-apps=gpu_uuid,pid,used_gpu_memory");
-                    match apps_res {
-                        Err(e) if e.contains("did not end within") => GpuDriverSample::TimedOut,
-                        other => {
-                            let apps_csv =
-                                other.ok().filter(|(e, _)| e.code == Some(0)).map(|(_, b)| String::from_utf8_lossy(&b).into_owned());
-                            match parse_nvidia_smi_output(&gpu_csv, apps_csv.as_deref(), query.full_gpu) {
-                                Ok(cards) => GpuDriverSample::Cards(cards),
-                                Err(why) => GpuDriverSample::Error(why),
-                            }
-                        }
-                    }
-                }
-            }
+            nvidia_sample(smi, query.full_gpu, query.driver_timeout)
         }
     };
 
@@ -2945,12 +2949,21 @@ GPU-BBB, 77, 12288";
 
         // 2. Driver hangs 3 times in a row: GPU figures transition to `stale` (keeping last value and `at`),
         //    while OS RAM and CPU load keep advancing!
+        let dir = tempfile::tempdir().unwrap();
+        let smi = dir.path().join("nvidia-smi");
+        use std::os::unix::fs::PermissionsExt;
         for step in 1..=3 {
+            // Stall the first query, then the per-process query after a good card list.
+            let reply = if step == 1 { String::new() } else {
+                format!("case $1 in --query-gpu=*) echo '{gpu_csv}'; exit 0;; esac")
+            };
+            std::fs::write(&smi, format!("#!/bin/sh\n{reply}\nexec sleep 10\n")).unwrap();
+            std::fs::set_permissions(&smi, std::fs::Permissions::from_mode(0o700)).unwrap();
             let now_step = t0 + Duration::from_secs(step * 15);
             tracker.apply(
                 HostSample {
                     at: format!("2026-12-18T12:00:{:02}.000Z", step * 15),
-                    gpu: GpuDriverSample::TimedOut,
+                    gpu: nvidia_sample(&smi, true, Duration::from_millis(250)),
                     ram_total_bytes: FieldReading::Measured(64 * ONE_GIB),
                     ram_available_bytes: FieldReading::Measured((48 - step) * ONE_GIB),
                     load_1m: FieldReading::Measured(2.0 + step as f64),
@@ -2962,6 +2975,8 @@ GPU-BBB, 77, 12288";
                 3,
                 Duration::from_secs(10),
             );
+            assert!(!tracker.should_poll_gpu(now_step + Duration::from_secs(9)));
+            assert!(tracker.should_poll_gpu(now_step + Duration::from_secs(10)));
             let want_gpu_state = if step < 3 { MeasurementState::Measured } else { MeasurementState::Stale };
             let mv_step = tracker.machine_view(&[77]);
             assert_eq!(mv_step.gpus[0].utilization_pct.state, want_gpu_state);
