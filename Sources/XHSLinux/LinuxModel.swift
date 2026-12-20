@@ -158,6 +158,7 @@ final class LinuxModel {
             MainActor.assumeIsolated {
                 guard let tab = LinuxModel.from(ctx).runnerTab else { return }
                 if k == "model" { tab.chooseModel(v) } else if k == "context" { tab.chooseContext(v) }
+                else { tab.browse(k, v) }
             }
         }
         callbacks.runner_card_action = { ctx, id in
@@ -325,8 +326,8 @@ final class LinuxModel {
             self.drawnGroupCount = tab.groups.count
             dojo_app_runner_clear(app)
             if tab.canManage && !tab.looking {
-                dojo_app_runner_action(app, tab.groups.isEmpty ? "Manage" : "Update controls", -1, -1)
-                dojo_app_runner_action(app, "Start Primary", LinuxModel.startPrimaryGroup, 1)
+                dojo_app_runner_action(app, tab.groups.isEmpty ? "Manage server settings" : "Refresh server settings", -1, -1)
+                dojo_app_runner_action(app, "Start default model", LinuxModel.startPrimaryGroup, 1)
             }
             for (index, group) in tab.groups.enumerated() {
                 if let fields = group.comparison {
@@ -360,6 +361,7 @@ final class LinuxModel {
         let note: RunnerLocalView.Line?
     }
     private struct CardControls: Equatable {
+        let browser: RunnerLocalView.Studio.Browser
         let setup: RunnerLocalView.Studio.Setup
         let list: [RunnerLocalView.Studio.Model]
         let count: String
@@ -371,6 +373,7 @@ final class LinuxModel {
         let note: String?
         let receipt: [String]
     }
+    private var drawnPlayback: [RunnerLocalView.Action] = []
     private var drawnMemory: CardMemory?
     private var drawnControls: CardControls?
     private var drawnGroupCount = 0
@@ -425,7 +428,11 @@ final class LinuxModel {
             dojo_app_runner_card_pop(app)
             if let note = view.readingsNote { dojo_app_runner_card_line(app, note.text, Self.tone(note.tone)) }
         }
-        let controls = CardControls(setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
+        if studio.playback != drawnPlayback {
+            drawnPlayback = studio.playback
+            for action in drawnPlayback { dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0) }
+        }
+        let controls = CardControls(browser: studio.browser, setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
                                     models: view.models, contexts: view.contexts, model: view.model, context: view.context,
                                     preview: view.preview, note: view.note, receipt: view.receipt)
         guard controls != drawnControls else { return }
@@ -461,6 +468,9 @@ final class LinuxModel {
             choice("context", view.contexts, view.context)
             dojo_app_runner_card_pop(app)
             dojo_app_runner_card_pop(app)
+            if let cuda = setup.cuda {
+                dojo_app_runner_card_action(app, cuda ? "cudaOff" : "cudaOn", "Use CUDA for Inkling (opt in)", 1)
+            }
             dojo_app_runner_card_line(app, setup.explanation, 1)
             dojo_app_runner_card_heading(app, "Estimated load", setup.tilesNote, 3, 1)
             for tile in setup.tiles { dojo_app_runner_card_tile(app, tile.title, tile.figure) }
@@ -481,6 +491,15 @@ final class LinuxModel {
         for line in view.receipt { dojo_app_runner_card_line(app, line, 0) }
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_push(app, 0)
+        let browser = studio.browser
+        func button(_ action: RunnerLocalView.Action) {
+            dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0)
+        }
+        if let analyze = browser.analyze { button(analyze) }
+        dojo_app_runner_card_push(app, 4)
+        choice("family", browser.families, browser.family)
+        choice("order", browser.orders, browser.order)
+        dojo_app_runner_card_pop(app)
         dojo_app_runner_card_heading(app, "LOCAL MODELS", studio.modelsCount, 5, 1)
         for model in studio.models {
             dojo_app_runner_card_model(app, model.id, model.title, model.detail, model.size, model.selected ? 1 : 0, model.mood == .warn ? 2 : 0)
@@ -488,6 +507,17 @@ final class LinuxModel {
         if studio.models.isEmpty, let note = view.modelsNote {
             dojo_app_runner_card_line(app, note.text, Self.tone(note.tone))
         }
+        if browser.family != "All" {
+            dojo_app_runner_card_line(app, "Analyze local files to identify any unknown model types.", 1)
+        }
+        dojo_app_runner_card_heading(app, "UNDOWNLOADED MODELS", browser.count, 5, 1)
+        dojo_app_runner_card_line(app, browser.hint, 1)
+        for action in browser.checks { button(action) }
+        if let notice = browser.notice { dojo_app_runner_card_line(app, notice, 0) }
+        for item in browser.rows {
+            dojo_app_runner_card_model(app, item.id, item.title, item.detail, item.size, item.selected ? 1 : 0, 0)
+        }
+        for action in browser.navigation { button(action) }
         dojo_app_runner_card_pop(app)
         dojo_app_runner_card_pop(app)
     }
@@ -583,9 +613,11 @@ final class LinuxModel {
         guard let app, let drivenState else { return }
         var places: [String: [Double]] = [:]
         for what in ["panesTab", "appearance", "themeSystem", "themeLight", "themeDark", "planTab", "runnerTab", "runnerRefresh", "runnerManage", "runnerChoice", "runnerSwitch", "runnerReview", "runnerSwitchConfirm", "runnerVersions", "runnerInstall", "runnerHub", "runnerModel", "runnerHeaders", "runnerDownload", "runnerLive", "runnerHistory", "runnerSettings", "runnerDetails", "runnerEdit", "runnerContext", "runnerMore", "runnerBack", "runnerOptions", "runnerCPU", "runnerSave", "runnerStartPrimary", "runnerStatus", "runnerStatusAction", "allTab", "visibleTab", "pane", "focusPane", "restoreGrid", "paneClose", "close", "issue", "runnerAdvanced",
+                     "runnerCard:play", "runnerCard:pause", "runnerCard:stop", "runnerCard:cudaOn", "runnerCard:cudaOff",
                      "runnerCard:list", "runnerCard:check", "runnerCard:checkAll", "runnerCard:stopChecks", "runnerCard:save",
                      "runnerCard:start", "runnerCard:model", "runnerCard:context", "runnerCard:row0", "runnerCard:row1",
-                     "runnerCard:row2", "runnerCard:row3", "runnerCard:details"] {
+                     "runnerCard:row2", "runnerCard:row3", "runnerCard:details", "runnerCard:MoE", "runnerCard:Dense", "runnerCard:All", "runnerCard:order",
+                     "runnerCard:download", "runnerCard:verifyCatalog"] {
             var x = 0.0, y = 0.0
             if dojo_app_test_place(app, what, &x, &y) != 0 { places[what] = [x.rounded(), y.rounded()] }
         }
@@ -635,6 +667,7 @@ final class LinuxModel {
                     "actions": card.actions.map { ["id": $0.id, "title": $0.title, "enabled": $0.enabled] },
                     "note": card.note ?? "",
                     "receipt": card.receipt,
+                    "catalog": card.studio.browser.rows.map(\.title),
                     "studio": [
                         "header": [card.studio.header.title, card.studio.header.state ?? "", card.studio.header.detail],
                         "meters": card.studio.meters.map { m -> [String: Any] in

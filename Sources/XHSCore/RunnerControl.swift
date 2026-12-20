@@ -409,6 +409,7 @@ public final class RunnerTab {
     private func localChanged() { (onLocalChange ?? onChange)?() }
     private var localReadings: Task<Void, Never>?
     private var localTask: Task<Void, Never>?
+    private var catalogTask: Task<Void, Never>?
     private var checkTask: Task<Void, Never>?
 
     /// The tab for the control program beside `program`. Nil where nothing has its name: then a window has no
@@ -426,6 +427,7 @@ public final class RunnerTab {
     /// that was fit to run then can have been replaced by a link since, and a link is never run.
     public func look() {
         guard !looking else { return }
+        local.transportNote = nil
         task?.cancel()
         stopMonitoring()
         groups = []
@@ -480,7 +482,7 @@ public final class RunnerTab {
                     }
                 } catch {}
                 if !Task.isCancelled {
-                    self?.groups = [.init("Readings stopped. Update controls to reconnect.")]
+                    self?.groups = [.init("Readings stopped. Refresh server settings to reconnect.")]
                     self?.set([], looking: false)
                 }
             }
@@ -527,6 +529,7 @@ public final class RunnerTab {
         task?.cancel()
         task = nil
         localTask?.cancel()
+        cancelCatalog()
         local.listing = false
         checkTask?.cancel()
         local.checkingAll = nil
@@ -546,21 +549,9 @@ public final class RunnerTab {
             }
             local.readings = .asking
             if local.choices == nil { listModels(runningSocket: socket) }
-            let stream = roles.passiveReadings(socket: socket)
-            localReadings = Task { [weak self] in
-                do {
-                    for try await snapshot in stream {
-                        guard !Task.isCancelled, let self else { return }
-                        self.local.readings = .live(snapshot)
-                        self.localChanged()
-                        try await Task.sleep(nanoseconds: 250_000_000)
-                    }
-                } catch {}
-                guard !Task.isCancelled, let self else { return }
-                self.local.readings = .failed("the supervisor's readings stopped. Refresh reads again")
-                self.localChanged()
-            }
+            watchLocal(roles.passiveReadings(socket: socket))
         case .noSupervisor:
+            local.primary = nil
             local.controllerRunning = false
             local.readings = .asking
             localReadings = Task { [weak self, timeout] in
@@ -583,6 +574,26 @@ public final class RunnerTab {
         }
     }
 
+    private func watchLocal(_ stream: AsyncThrowingStream<RunnerReadings, Error>) {
+        stopLocalReadings()
+        local.readings = .asking
+        localReadings = Task { [weak self] in
+            do {
+                for try await snapshot in stream {
+                    guard !Task.isCancelled, let self else { return }
+                    let old = self.local.transportServer?.condition.code
+                    self.local.readings = .live(snapshot)
+                    if !self.local.transportBusy && old != self.local.transportServer?.condition.code { self.local.transportNote = nil }
+                    self.localChanged()
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                }
+            } catch {}
+            guard !Task.isCancelled, let self else { return }
+            self.local.readings = .failed("the supervisor's readings stopped. Refresh reads again")
+            self.localChanged()
+        }
+    }
+
     private func stopLocalReadings() {
         localReadings?.cancel()
         localReadings = nil
@@ -592,6 +603,20 @@ public final class RunnerTab {
     public func localAction(_ id: String) {
         guard roles != nil else { return }
         switch id {
+        case "play", "pause", "stop": playback(id)
+        case "prev": local.browser.page = max(0, local.browser.page - 1); localChanged()
+        case "next": local.browser.page += 1; localChanged()
+        case "confirmed":
+            local.browser.confirmedOnly.toggle()
+            local.browser.page = 0
+            localChanged()
+        case "verifyCatalog": verify(local.candidates, batch: true)
+        case "cancelCatalog": cancelCatalog(); localChanged()
+        case "download": downloadSelected()
+        case "cudaOn", "cudaOff":
+            guard local.cudaChoice != nil else { return }
+            local.setCUDA(id == "cudaOn")
+            checkChoice()
         case "list": listModels()
         case "check": checkChoice()
         case "checkAll": checkAll()
@@ -602,8 +627,103 @@ public final class RunnerTab {
         }
     }
 
+    public func browse(_ key: String, _ id: String) {
+        switch key {
+        case "family" where RunnerBrowser.families.contains(id): local.browser.family = id
+        case "order" where RunnerBrowser.orders.contains(id): local.browser.order = id
+        default: return
+        }
+        local.browser.page = 0
+        local.browser.selected = nil
+        local.browser.notice = nil
+        localChanged()
+    }
+
+    private func cancelCatalog() {
+        catalogTask?.cancel()
+        catalogTask = nil
+        local.browser.progress = nil
+    }
+
+    private func verify(_ items: [RunnerCatalogModel], batch: Bool) {
+        guard let roles, !items.isEmpty else { return }
+        cancelCatalog()
+        local.browser.notice = nil
+        local.browser.selected = batch ? nil : items.first?.spec
+        local.browser.progress = "Checking headers"
+        localChanged()
+        catalogTask = Task { [weak self] in
+            var fits = 0
+            for (index, item) in items.enumerated() {
+                guard !Task.isCancelled else { return }
+                let result = await roles.verifyCatalog(item)
+                guard !Task.isCancelled, let self else { return }
+                self.local.browser.results[item.spec] = result
+                if result.download != nil { fits += 1 }
+                self.local.browser.progress = "\(index + 1) of \(items.count)"
+                if !batch, self.local.browser.selected == item.spec {
+                    self.local.browser.notice = RunnerControl.shown(item.spec) + " · " + result.detail
+                }
+                self.localChanged()
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.local.browser.progress = nil
+            if batch { self.local.browser.notice = "\(fits) of \(items.count) checked models have a verified fit." }
+            self.localChanged()
+        }
+    }
+
+    private func downloadSelected() {
+        guard let roles, let key = local.browser.selected, let request = local.browser.results[key]?.download,
+              local.candidates.contains(where: { $0.spec == key && $0.files == request.files }),
+              local.browser.progress == nil else { return }
+        local.browser.selected = nil
+        local.browser.notice = "Requesting download of " + RunnerControl.shown(key)
+        localChanged()
+        catalogTask = Task { [weak self] in
+            let result = await roles.manage(.init("Download", "model.pull", download: request))
+            guard let self, !Task.isCancelled else { return }
+            self.local.browser.notice = result.first?.title
+            self.groups = result
+            self.onChange?()
+        }
+    }
+
+    private func playback(_ id: String) {
+        guard let roles, !looking, local.playback.contains(where: { $0.id == id && $0.enabled }) else { return }
+        let server = local.transportServer
+        let op = id == "play" ? "instance.resume" : "instance." + id
+        let start = id == "play" && server?.condition.code != "paused"
+        let instance = server?.instance_id
+        guard start || instance != nil else { return }
+        local.transportBusy = true
+        local.transportNote = id == "play" ? "Starting…" : "Waiting for active work to finish…"
+        set([], looking: true)
+        task = Task { [weak self] in
+            let rows: [RunnerRoles.Group]
+            if !start, let instance {
+                rows = await roles.manage(.init(id, op, ["instance_id": instance]))
+            } else {
+                rows = await roles.startPrimary()
+            }
+            guard let self, !Task.isCancelled else { return }
+            if let primary = await roles.localPrimary() { self.local.primary = primary }
+            guard !Task.isCancelled else { return }
+            self.local.transportBusy = false
+            self.local.transportNote = rows.first?.title
+            self.set([], looking: false)
+            if case .live = self.local.readings { return }
+            self.look()
+        }
+    }
+
     /// The owner chose a model in the list: Runner's fit is asked about it at the context shown.
     public func chooseModel(_ path: String) {
+        if path.hasPrefix("hub:") {
+            guard let item = local.candidates.first(where: { "hub:" + $0.spec == path }) else { return }
+            verify([item], batch: false)
+            return
+        }
         guard local.choices?.models.contains(where: { $0.path == path }) == true, local.model != path else { return }
         local.model = path
         local.receipt = []
@@ -622,6 +742,11 @@ public final class RunnerTab {
         guard let roles, !local.listing else { return }
         stopChecks()
         checkTask?.cancel()
+        local.check = .none
+        local.receipt = []
+        local.verdicts.removeAll()
+        cancelCatalog()
+        local.browser = RunnerBrowser()
         local.listing = true
         local.listProblem = nil
         localChanged()
@@ -635,9 +760,16 @@ public final class RunnerTab {
                     self.local.listProblem = "The local controller's model list is not in the form this Dojo reads."
                     break
                 }
+                // An explicit list can start a controller or replace a dead socket.
+                // Keep the controls and readings on that same controller, unless hidden.
+                if runningSocket == nil, self.localReadings != nil, let stream = roles.readings() {
+                    self.local.controllerRunning = true
+                    self.watchLocal(stream)
+                }
                 self.local.choices = choices
                 self.local.primary = answer.primary
-                self.local.verdicts = self.local.verdicts.filter { path, _ in choices.models.contains { $0.path == path } }
+                self.local.metadata.removeAll()
+                self.local.deviceChoices = self.local.deviceChoices.filter { path, _ in choices.models.contains { $0.path == path } }
                 if !choices.models.contains(where: { $0.path == self.local.model }) {
                     // Primary's model is shown first; then the first complete one. No fit is asked for it.
                     let primary = answer.primary.profile.flatMap { id in choices.profiles.first { $0.profile_id == id } }
@@ -659,22 +791,13 @@ public final class RunnerTab {
         checkTask?.cancel()
         let asked = RunnerLocal.Asked(path: path, context: local.context)
         let question = local.question(path: path, context: local.context)
+        if asked.context == .auto { local.verdicts[path] = nil }
         local.check = .checking(asked)
         localChanged()
         checkTask = Task { [weak self] in
             let answer = await roles.previewLocal(question)
             guard let self, !Task.isCancelled else { return }
-            switch answer {
-            case .success(let data):
-                if let preview = RunnerLocal.decodePreview(data) {
-                    self.local.check = .answer(asked, preview)
-                    if asked.context == .auto { self.local.verdicts[path] = preview }
-                } else {
-                    self.local.check = .failed(asked, "its answer is not in the form this Dojo reads")
-                }
-            case .failure(let why):
-                self.local.check = .failed(asked, why)
-            }
+            self.local.receive(answer, for: asked)
             self.localChanged()
         }
     }
@@ -683,7 +806,7 @@ public final class RunnerTab {
     private func checkAll() {
         guard let roles, let models = local.choices?.models.filter(\.complete), !models.isEmpty, local.checkingAll == nil else { return }
         checkTask?.cancel()
-        if case .checking = local.check { local.check = .none }
+        local.beginAnalysis()
         local.checkingAll = (0, models.count)
         localChanged()
         localTask = Task { [weak self] in
@@ -691,9 +814,7 @@ public final class RunnerTab {
                 guard let question = self?.local.question(path: model.path, context: .auto) else { return }
                 let answer = await roles.previewLocal(question)
                 guard let self, !Task.isCancelled else { return }
-                if case .success(let data) = answer, let preview = RunnerLocal.decodePreview(data) {
-                    self.local.verdicts[model.path] = preview
-                }
+                self.local.receive(answer, for: .init(path: model.path, context: .auto))
                 self.local.checkingAll = (n + 1, models.count)
                 self.localChanged()
             }
@@ -719,11 +840,12 @@ public final class RunnerTab {
         let name = reuse == nil ? local.newProfileName() : nil
         guard reuse != nil || name != nil else { return }
         let context = local.context
+        let cuda = local.usesCUDA(model.path)
         local.receipt = ["Saving…"]
         localChanged()
         localTask = Task { [weak self] in
             let saved = await roles.saveLocal(reuse: reuse, checked: checked, newName: name, path: model.path, context: context,
-                                              revision: revision)
+                                              revision: revision, inklingCUDA: cuda)
             guard let self, !Task.isCancelled else { return }
             switch saved {
             case .success(let id):
@@ -770,7 +892,7 @@ public final class RunnerTab {
         guard let monitoring else { return }
         self.monitoring = nil
         monitoring.cancel()
-        groups = [.init("Readings paused. Update controls to reconnect.")]
+        groups = [.init("Readings paused. Refresh server settings to reconnect.")]
         set([], looking: false)
     }
 

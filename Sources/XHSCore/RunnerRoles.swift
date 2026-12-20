@@ -60,9 +60,9 @@ public final class RunnerRoles {
     }
 
     /// What to do when no model is set up for Primary: the same words in a pane and in the Runner tab.
-    nonisolated public static let setupSteps = "No model is set up for Primary yet. In the Runner tab, choose Start Primary: "
-        + "it restores the model that the previous local picker used when Runner has it cached. "
-        + "Otherwise choose Manage, then List cached models or New profile, and Use for Primary."
+    nonisolated public static let setupSteps = "No model is set up for Primary yet. In the Runner tab, choose a local model and select Set as default model. "
+        + "Start default model can restore a previous cached choice. "
+        + "For other files, open Developer/advanced options, then Manage server settings and Create profile from GGUF."
     /// The same in a pane, which has to be opened again afterwards.
     nonisolated public static let paneSetupSteps = setupSteps + " Then open this pane again."
 
@@ -205,7 +205,7 @@ public final class RunnerRoles {
         }
         history = nil
         func editor(_ draft: RunnerProfileForm, problem: String? = nil, retry: Bool = false) -> [Group] {
-            let submit = draft.isHub ? Control(retry ? "Try again" : "Check headers", "fit.check") : Control("Save profile", "profile.save")
+            let submit = draft.isHub ? Control(retry ? "Try again" : "Check model headers", "fit.check") : Control("Save profile", "profile.save")
             var buttons = [submit]
             if !draft.isHub {
                 let page = draft.page
@@ -281,7 +281,7 @@ public final class RunnerRoles {
                           instance.origin == "managed", instance.started_at == action.params["started_at"],
                           instance.effective?.started_at == nil || instance.effective?.started_at == instance.started_at,
                           instance.effective?.pid == nil || instance.effective?.pid == instance.pid else {
-                        return [Group("The server changed. Update controls to inspect its current settings.")]
+                        return [Group("The server changed. Refresh server settings to inspect its current settings.")]
                     }
                     return RunnerSettings.rows(instance.name, asked: instance.asked, effective: instance.effective,
                                                differences: instance.differences ?? [], artifact: instance.artifact,
@@ -293,7 +293,7 @@ public final class RunnerRoles {
                     guard let role = action.params["role"], action.revision == status.roles?.revision,
                           let current = Self.switchSource(role, status),
                           current.instance_id == action.params["instance_id"] else {
-                        return [Group("The server or role changed. Update controls before switching.")]
+                        return [Group("The server or role changed. Refresh server settings before switching.")]
                     }
                     return switchOptions(role, current, status, profiles.profiles ?? [])
                 }
@@ -369,7 +369,7 @@ public final class RunnerRoles {
                 case "profile.save":
                     let id = r.profile_id ?? ""
                     receipt = [Group("Saved " + RunnerControl.shown(id) + ". Running instances have not changed.",
-                                     [Control("Check fit", "fit.check", ["profile_id": id])])]
+                                     [Control("Estimate profile memory", "fit.check", ["profile_id": id])])]
                 case "version.list", "version.check", "version.select": receipt = try r.versionRows()
                 case "inventory.list": receipt = try r.inventory()
                 case "fit.check":
@@ -491,18 +491,18 @@ public final class RunnerRoles {
                 let label = show(p.profile_id)
                 let params = ["profile_id": p.profile_id]
                 let actions = assign("profile_id", p.profile_id) +
-                    [Control("Check fit", "fit.check", params), Control("Edit", "profile.get", params)]
+                    [Control("Estimate profile memory", "fit.check", params), Control("Edit profile", "profile.get", params)]
                 rows.append(p.error == nil ? Group(label, actions) : Group(label + " · invalid profile"))
             }
-            rows.append(Group("Local GGUF file", [Control("New profile", "newProfile")]))
+            rows.append(Group("Local GGUF file", [Control("Create profile from GGUF", "newProfile")]))
             for e in status.endpoints ?? [] {
                 rows.append(Group(show(e.name) + " · attached, managed elsewhere", assign("endpoint_id", e.endpoint_id)))
             }
         } else {
             rows.append(Group("Cannot read the configured roles."))
         }
-        rows.append(Group("Runner on this computer", [Control("Versions", "version.list"),
-                                                       Control("Check before download", "hubForm")]))
+        rows.append(Group("Runner on this computer", [Control("Manage Runner versions", "version.list"),
+                                                       Control("Check a Hugging Face model", "hubForm")]))
         var seenSwitches = Set<String>()
         for op in (status.operations ?? []).reversed() where op.kind == "switch" {
             guard let role = op.target, seenSwitches.insert(role).inserted else { continue }
@@ -549,19 +549,19 @@ public final class RunnerRoles {
                 rows.append(Group("Any partial files remain in the local cache."))
             }
         }
-        rows.append(Group("Local activity and memory", [Control("Live readings", "live")]))
+        rows.append(Group("Local activity and memory", [Control("Monitor live usage", "live")]))
         for instance in status.instances ?? [] {
-            var actions = [Control("Recent turns", "history", ["instance_id": instance.instance_id, "name": instance.name])]
+            var actions = [Control("View recent requests", "history", ["instance_id": instance.instance_id, "name": instance.name])]
             if instance.origin == "managed", let start = instance.started_at,
                instance.asked != nil || instance.effective != nil || instance.artifact != nil {
-                actions.append(Control("Loaded settings", "settings", ["instance_id": instance.instance_id, "started_at": start]))
+                actions.append(Control("View loaded settings", "settings", ["instance_id": instance.instance_id, "started_at": start]))
             }
             rows.append(Group(show(instance.name), actions))
         }
         for endpoint in status.endpoints ?? [] {
-            rows.append(Group(show(endpoint.name), [Control("Recent turns", "history", ["endpoint_id": endpoint.endpoint_id, "name": endpoint.name])]))
+            rows.append(Group(show(endpoint.name), [Control("View recent requests", "history", ["endpoint_id": endpoint.endpoint_id, "name": endpoint.name])]))
         }
-        rows.append(Group("Runner cache on this computer", [Control("List cached models", "inventory.list")]))
+        rows.append(Group("Runner cache on this computer", [Control("Inspect cached files", "inventory.list")]))
         for i in status.instances ?? [] {
             let id = ["instance_id": i.instance_id]
             var actions: [Control] = []
@@ -581,10 +581,10 @@ public final class RunnerRoles {
                 continue
             }
             if i.pause != nil {
-                actions.append(Control("Resume", "instance.resume", id))
+                actions.append(Control("Resume server", "instance.resume", id))
             } else if ["serving", "unloaded", "loading"].contains(i.state) {
-                actions = [Control("Pause when idle", "instance.pause", id), Control("Restart", "instance.restart", id),
-                           Control("Stop", "instance.stop", id)]
+                actions = [Control("Pause when idle", "instance.pause", id), Control("Restart server", "instance.restart", id),
+                           Control("Stop server", "instance.stop", id)]
             }
             rows.append(Group("\(show(i.name)) · \(state) · started by \(show(i.started_by))", actions))
             if i.warnings?.contains("context_may_page") == true {
@@ -928,7 +928,7 @@ public final class RunnerRoles {
     }
 
     /// On opening the tab we know the running supervisor's socket. Only the explicit
-    /// List models button may create a controller when there is none.
+    /// Load local models button may create a controller when there is none.
     func listLocal(runningSocket: String? = nil) async -> Checked<RunnerLocal.Listed> {
         do {
             let client: RunnerConnection
@@ -958,7 +958,7 @@ public final class RunnerRoles {
             return .success(.init(choices: raw, primary: Self.primary(status)))
         } catch Failure.refused(let why) {
             if why.contains("no operation") && why.contains("model.choices") {
-                return .failure("An older controller is still running. Once its servers are idle, run dojo runner shutdown in a terminal, then choose List models.")
+                return .failure("An older controller is still running. Once its servers are idle, run dojo runner shutdown in a terminal, then reload the local model list.")
             }
             return .failure(RunnerControl.shown(why))
         } catch {
@@ -966,17 +966,46 @@ public final class RunnerRoles {
         }
     }
 
-    /// Primary again, after a press changed it: on the connection that List models made, never a new one.
+    /// Primary again, after a press changed it: on the connection that Load local models made, never a new one.
     func localPrimary() async -> RunnerLocal.Primary? {
         guard let connection, let status = try? await connection.ask("status", [:]) else { return nil }
         return Self.primary(status)
+    }
+
+    func verifyCatalog(_ item: RunnerCatalogModel) async -> RunnerBrowser.Result {
+        guard let program, case .success(let helper) = RunnerControl.helper(beside: program),
+              let connection = try? await channel(using: helper) else {
+            return .init(detail: "Reconnect the controller to check this model.")
+        }
+        let probe = connection.separate()
+        defer { probe.quit() }
+        do {
+            let body = try JSONSerialization.data(withJSONObject: ["model": item.spec, "context": 4096])
+            let answer = try await probe.checkHeaders(body)
+            guard let selection = answer.question?.accepted(for: item.spec), selection.files == item.files else {
+                return .init(detail: "Cannot verify the exact files. Check the repository.")
+            }
+            if answer.disk_short == true { return .init(detail: "Not enough disk space", rejected: true) }
+            let code = answer.answer ?? "incomplete"
+            let detail = RunnerLocal.verdict(code)
+            switch code {
+            case "fits", "fits_with_kv", "partial_gpu":
+                return .init(detail: detail + " · 4,096 tokens", download: selection)
+            case "pages", "does_not_fit", "will_not_load": return .init(detail: detail, rejected: true)
+            default: return .init(detail: "Fit unknown. Retry the header check.")
+            }
+        } catch Failure.refused(let why) {
+            return .init(detail: RunnerControl.shown(why))
+        } catch {
+            return .init(detail: "Could not read the model headers.")
+        }
     }
 
     /// Only a deliberate choice or fit check needs a desktop connection.
     func previewLocal(_ question: [String: Any]) async -> Checked<Data> {
         guard let program, case .success(let helper) = RunnerControl.helper(beside: program),
               let connection = try? await channel(using: helper) else {
-            return .failure("The connection to the local controller ended. List models again.")
+            return .failure("The connection to the local controller ended. Refresh the local model list.")
         }
         let probe = connection.separate()
         defer { probe.quit() }
@@ -997,19 +1026,20 @@ public final class RunnerRoles {
         }
     }
 
-    /// Save as Primary, one explicit press: a new profile for the model file when no saved one is reused, then Primary
+    /// Set as default model, one explicit press: a new profile for the model file when no saved one is reused, then Primary
     /// set to it against the roles' revision. Nothing is started.
     func saveLocal(reuse: String?, checked: UInt64?, newName: String?, path: String, context: RunnerLocal.Context,
-                   revision: UInt64) async -> Checked<String> {
-        guard let connection else { return .failure("The connection to the local controller ended. List models again.") }
+                   revision: UInt64, inklingCUDA: Bool = false) async -> Checked<String> {
+        guard let connection else { return .failure("The connection to the local controller ended. Refresh the local model list.") }
         do {
             if let reuse, let refusal = try await changed(reuse, since: checked, on: connection) { return .failure(refusal) }
             var id = reuse
             if id == nil, let newName {
                 guard path.hasPrefix("/"), !path.contains("="), path.rangeOfCharacter(from: .controlCharacters) == nil else {
-                    return .failure("This model's path cannot be saved in a profile from here. Use Advanced controls.")
+                    return .failure("This model's path cannot be saved in a profile from here. Use Developer/advanced options.")
                 }
-                var server: [String: Any] = ["slots": 1, "kv": "auto", "gpu": ["mode": "auto"]]
+                var server: [String: Any] = ["slots": 1]
+                if inklingCUDA { server["inkling2_cuda"] = true }
                 switch context {
                 case .auto: server["context"] = ["mode": "auto"]
                 case .tokens(let n): server["context"] = ["mode": "fixed", "tokens": n] as [String: Any]
@@ -1024,7 +1054,7 @@ public final class RunnerRoles {
         } catch Failure.refused(let why) {
             return .failure(RunnerControl.shown(why))
         } catch {
-            return .failure("Cannot confirm the save. List models again to see what was saved.")
+            return .failure("Cannot confirm the save. Refresh the local model list to see what was saved.")
         }
     }
 
@@ -1034,7 +1064,7 @@ public final class RunnerRoles {
         let list = try await connection.ask("profile.list", [:])
         let name = RunnerControl.shown(profile)
         guard let now = list.profiles?.first(where: { $0.profile_id == profile }), now.error == nil else {
-            return "Profile " + name + " is gone or cannot be read. List models again."
+            return "Profile " + name + " is gone or cannot be read. Refresh the local model list."
         }
         guard let checked, now.revision == checked else {
             return "Profile " + name + " changed since its fit was checked. Check fit again."
@@ -1045,12 +1075,12 @@ public final class RunnerRoles {
     /// The card's Start Primary, one explicit press: only while Primary is still the profile whose fit was checked,
     /// at the revision checked, and then by the roles' revision. Its server, if one is up, loads its model again.
     func startLocal(profile: String, checked: UInt64?) async -> Checked<String> {
-        guard let connection else { return .failure("The connection to the local controller ended. List models again.") }
+        guard let connection else { return .failure("The connection to the local controller ended. Refresh the local model list.") }
         do {
             let status = try await connection.ask("status", [:])
             guard status.local_override?.takesPrimary != true, status.roles?.roles?.primary?.profile_id == profile,
                   let revision = status.roles?.revision else {
-                return .failure("Primary changed since its fit was checked. List models again.")
+                return .failure("Primary changed since its fit was checked. Refresh the local model list.")
             }
             if let refusal = try await changed(profile, since: checked, on: connection) { return .failure(refusal) }
             let started = try await connection.ask("role.resolve", ["role": "primary"], revision: revision)
@@ -1062,7 +1092,7 @@ public final class RunnerRoles {
         } catch Failure.refused(let why) {
             return .failure(RunnerControl.shown(why))
         } catch {
-            return .failure("Cannot confirm the start. List models again to see what runs.")
+            return .failure("Cannot confirm the start. Refresh the local model list to see what runs.")
         }
     }
 
@@ -1398,7 +1428,7 @@ private struct Reply: Decodable {
                 if model.auxiliary == true { parts.append("auxiliary") }
                 if let path = model.path, path.hasPrefix("/"), model.complete == true, model.auxiliary == false,
                    path.rangeOfCharacter(from: .controlCharacters) == nil {
-                    choices.append(.init("New profile", "newProfile", ["path": path]))
+                    choices.append(.init("Create profile from GGUF", "newProfile", ["path": path]))
                 }
                 rows.append(.init(RunnerControl.shown(parts.joined(separator: " · ")), choices))
             }

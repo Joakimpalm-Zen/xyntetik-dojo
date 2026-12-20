@@ -18,7 +18,7 @@ struct RunnerRows: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if let card = model.runnerLocal { RunnerCard(card: card, width: bounds.size.width) }
-                    DisclosureGroup(isExpanded: $advanced.value) { advancedRows } label: { Text("Advanced controls").bold() }
+                    DisclosureGroup(isExpanded: $advanced.value) { advancedRows } label: { Text("Developer/advanced options").bold() }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -37,9 +37,9 @@ struct RunnerRows: View {
         VStack(alignment: .leading, spacing: 8) {
             if model.runnerTab?.canManage == true {
                 HStack {
-                    Button(model.runnerGroups.isEmpty ? "Manage" : "Update controls") { model.runnerTab?.manage() }
+                    Button(model.runnerGroups.isEmpty ? "Manage server settings" : "Refresh server settings") { model.runnerTab?.manage() }
                         .help("Connect to the local supervisor, starting it if needed")
-                    Button("Start Primary") { model.runnerTab?.startPrimary() }
+                    Button("Start default model") { model.runnerTab?.startPrimary() }
                         .help("Start the model set up for Primary, through the local supervisor")
                 }
                 .buttonStyle(.quiet)
@@ -191,6 +191,14 @@ struct RunnerCard: View {
                         Text(verbatim: studio.header.detail).foregroundStyle(Color(Theme.muted))
                     }
                     Spacer()
+                    ForEach(studio.playback, id: \.id) { action in
+                        Button(action.title) { model.runnerTab?.localAction(action.id) }
+                            .buttonStyle(.quiet)
+                            .disabled(!action.enabled || model.runnerLooking)
+                            .help(action.id == "play" ? "Resume the paused server or start Primary" :
+                                action.id == "pause" ? "Release memory after active requests finish" :
+                                "Stop this server. New requests may start it again.")
+                    }
                     Button("Refresh") { model.runnerTab?.look() }
                         .help("Look again. It starts nothing")
                         .buttonStyle(.quiet)
@@ -308,15 +316,44 @@ struct RunnerCard: View {
             .accessibilityHidden(true)
     }
 
+    private func cardAction(_ action: RunnerLocalView.Action) -> some View {
+        Button(action.title) { model.runnerTab?.localAction(action.id) }
+            .buttonStyle(.quiet)
+            .disabled(!action.enabled)
+    }
+
     private func models(_ studio: Studio) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let browser = studio.browser
+        return VStack(alignment: .leading, spacing: 8) {
+            if let analyze = browser.analyze { cardAction(analyze) }
+            Picker("Type", selection: Binding(get: { browser.family }, set: { model.runnerTab?.browse("family", $0) })) {
+                ForEach(browser.families, id: \.id) { item in Text(verbatim: item.title).tag(item.id) }
+            }.pickerStyle(.segmented)
+            Picker("Order", selection: Binding(get: { browser.order }, set: { model.runnerTab?.browse("order", $0) })) {
+                ForEach(browser.orders, id: \.id) { item in Text(verbatim: item.title).tag(item.id) }
+            }
             HStack {
                 Image(systemName: "list.bullet")
                 caption("LOCAL MODELS")
                 Spacer()
                 Text(verbatim: studio.modelsCount).font(.caption).foregroundStyle(Color(Theme.muted))
             }
-            ForEach(studio.models, id: \.id) { item in
+            modelRows(studio.models)
+            if studio.models.isEmpty, let note = card.modelsNote { line(note) }
+            if browser.family != "All" { Text("Analyze local files to identify unknown model types.").font(.caption) }
+            Divider()
+            heading("UNDOWNLOADED MODELS", aside: browser.count)
+            Text(verbatim: browser.hint).font(.caption)
+            ForEach(browser.checks, id: \.id) { item in cardAction(item) }
+            if let notice = browser.notice { Text(verbatim: notice) }
+            modelRows(browser.rows)
+            HStack { ForEach(browser.navigation, id: \.id) { item in cardAction(item) } }
+        }
+    }
+
+    private func modelRows(_ rows: [Studio.Model]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(rows, id: \.id) { item in
                 Button { model.runnerTab?.chooseModel(item.id) } label: {
                     HStack(spacing: 10) {
                         cube(selected: item.selected)
@@ -336,9 +373,7 @@ struct RunnerCard: View {
                 }
                 .buttonStyle(.plain)
             }
-            if studio.models.isEmpty, let note = card.modelsNote {
-                line(note)
-            }
+
         }
     }
 }

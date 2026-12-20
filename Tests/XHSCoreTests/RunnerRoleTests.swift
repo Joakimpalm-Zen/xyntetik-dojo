@@ -532,7 +532,7 @@ import Testing
         let after = await roles.manage(pause)
         #expect(after.contains { $0.title == "Memory released" })
         #expect(after.flatMap(\.actions).contains { $0.op == "override.on" })
-        #expect(after.first { $0.title.hasPrefix("coder · paused") }?.actions.map(\.title) == ["Resume"])
+        #expect(after.first { $0.title.hasPrefix("coder · paused") }?.actions.map(\.title) == ["Resume server"])
         let external = try #require(after.first { $0.title.hasPrefix("external ·") })
         #expect(external.actions.map(\.title) == ["Use for Primary", "Use for Helper"])
         let useHelper = try #require(external.actions.last)

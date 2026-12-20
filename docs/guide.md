@@ -56,7 +56,7 @@ Choose **New pane**, pick Claude, Codex, pi, Deshi or Antigravity, fill in the h
 
 A local Pi or Deshi pane uses the Runner role set up in the Runner tab, Primary unless you chose Helper for it, and starts that role's model when nothing serves it yet. The header names the role and the model. If a role is missing, Dojo explains how to set up Primary. The Runner tab manages local servers only. Saved Runner panes from earlier versions are skipped.
 
-Open [Runner](../README.md#local-runner-controller) to check free memory and see which local models fit. **List models** shows the local choices. Pick a model and use **Context** to choose Auto or a fixed size. **Fit details** gives the estimate behind the preview. **Save as Primary** sets the choice for new panes. **Start Primary** starts it. Open **Advanced controls** for the full list of actions.
+Open [Runner](../README.md#local-runner-controller) to check free memory and see which local models fit. **Load local models** shows the local choices. Pick a model and use **Context** to choose Auto or a fixed size. **Fit details** gives the estimate behind the preview. **Set as default model** sets the choice for new panes. **Start default model** starts it. Open **Developer/advanced options** for the full list of actions.
 
 While connected, the sidebar shows **Running** for a local model that is still serving, even when it has no requests. Use **Yield GPU** in the status bar to pause the selected instance. See [local models with Runner](../README.md#local-runner-controller).
 

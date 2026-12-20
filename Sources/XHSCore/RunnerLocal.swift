@@ -58,6 +58,7 @@ public struct RunnerLocal: Sendable {
             let context: Context?
             let kv: String?
             let error: String?
+            var inkling2_cuda: Bool? = nil
         }
         let checked_at: String?
         let runner_version: String?
@@ -66,6 +67,7 @@ public struct RunnerLocal: Sendable {
         let models: [Model]
         let profiles: [Profile]
         let errors: [String]
+        var catalog: [RunnerCatalogModel]? = nil
     }
 
     /// `fit.preview`: what a start of one choice would take now, in Runner's own answer.
@@ -85,6 +87,14 @@ public struct RunnerLocal: Sendable {
         struct Fit: Decodable, Sendable {
             struct Refusal: Decodable, Sendable { let message: String? }
             let refusal: Refusal?
+            struct Model: Decodable, Sendable {
+                let architecture: String?
+                let sparse: Bool?
+            }
+            struct Verdict: Decodable, Sendable { let plan: String? }
+            let model: Model?
+            let verdict: Verdict?
+            let path: String?
         }
         /// One pool's share of an estimate: the parts Runner's fit counts in it.
         struct Need: Decodable, Sendable {
@@ -108,7 +118,12 @@ public struct RunnerLocal: Sendable {
         let missing: [Missing]
         let fit: Fit?
         /// What was asked about: a saved profile at its revision, or a file (`profile_id` "preview").
-        struct Question: Decodable, Sendable { let profile_id: String?; let revision: UInt64? }
+        struct Question: Decodable, Sendable {
+            let profile_id: String?
+            let revision: UInt64?
+            let model_path: String?
+            let inkling2_cuda: Bool?
+        }
         var question: Question? = nil
     }
 
@@ -130,7 +145,7 @@ public struct RunnerLocal: Sendable {
         var loading: Bool { serving != nil && ["loading", "starting"].contains(state) }
     }
 
-    /// What List models brought: the raw `model.choices` answer, and Primary from the status beside it.
+    /// What Load local models brought: the raw `model.choices` answer, and Primary from the status beside it.
     struct Listed: Sendable, Equatable {
         let choices: Data
         let primary: Primary
@@ -161,21 +176,84 @@ public struct RunnerLocal: Sendable {
     struct MachineProblem: Error { let why: String }
 
     /// The question `fit.preview` is asked for the choice: the model's own saved profile when one has the context
-    /// chosen (its settings are what a start uses), else the file as Save as Primary would save it.
+    /// chosen (its settings are what a start uses), else the file as Set as default model would save it.
     /// The saved profile a choice is: one of the model's own, readable, with the context chosen; Primary's when it
     /// is one of those, since its settings (cache format, limits) are what a start of Primary uses.
+    var deviceChoices: [String: Bool] = [:]
+    var metadata: [String: Preview.Fit.Model] = [:]
+
+    func usesCUDA(_ path: String) -> Bool {
+        if let choice = deviceChoices[path] { return choice }
+        return choices?.profiles.contains { $0.path == path && $0.profile_id == primary?.profile && $0.inkling2_cuda == true } == true
+    }
+
+    var cudaChoice: Bool? {
+        #if os(Linux)
+        guard let model else { return nil }
+        let name = URL(fileURLWithPath: model).lastPathComponent.lowercased()
+        let known = metadata[model]?.architecture
+        let inkling = known.map { $0 == "inkling2_loop" } ?? (name.hasPrefix("inkling-2") || name.hasPrefix("inkling2"))
+        if inkling || usesCUDA(model) { return usesCUDA(model) }
+        #endif
+        return nil
+    }
+
+    mutating func setCUDA(_ enabled: Bool) {
+        guard let model, let was = cudaChoice, was != enabled else { return }
+        deviceChoices[model] = enabled
+        verdicts[model] = nil
+        check = .none
+        receipt = []
+    }
+
+    /// Both individual and batch checks must describe the file that the owner
+    /// selected. A profile can be edited between listing and previewing it.
+    mutating func receive(_ reply: Checked<Data>, for asked: Asked) {
+        let current = asked.path == model && asked.context == context
+        let why: String
+        switch reply {
+        case .failure(let message): why = message
+        case .success(let data):
+            if let preview = Self.decodePreview(data) {
+                let paths = [preview.question?.model_path, preview.fit?.path].compactMap { $0 }
+                let deviceMatches = preview.question?.inkling2_cuda.map { $0 == usesCUDA(asked.path) } ?? true
+                if paths.allSatisfy({ $0 == asked.path }) && deviceMatches {
+                    if let info = preview.fit?.model { metadata[asked.path] = info }
+                    if asked.context == .auto { verdicts[asked.path] = preview }
+                    if current { check = .answer(asked, preview) }
+                    return
+                }
+                why = "The file or CUDA setting changed. Refresh local models before rechecking."
+            } else {
+                why = "Invalid fit report"
+            }
+        }
+        if asked.context == .auto { verdicts[asked.path] = nil }
+        if current { check = .failed(asked, why) }
+    }
+
+    mutating func beginAnalysis() {
+        verdicts.removeAll()
+        if context == .auto { check = .none }
+        if case .checking = check { check = .none }
+    }
+
     func savedProfile(path: String, context: Context) -> Choices.Profile? {
         guard let m = choices?.models.first(where: { $0.path == path }) else { return nil }
-        let matches = choices?.profiles.filter { m.profiles.contains($0.profile_id) && $0.error == nil && $0.context == context } ?? []
+        let matches = choices?.profiles.filter { m.profiles.contains($0.profile_id) && $0.error == nil && $0.context == context
+            && ($0.inkling2_cuda ?? false) == usesCUDA(path) } ?? []
         return matches.first { $0.profile_id == primary?.profile } ?? matches.first
     }
 
     func question(path: String, context: Context) -> [String: Any] {
         if let saved = savedProfile(path: path, context: context) { return ["profile_id": saved.profile_id] }
+        var request: [String: Any] = ["path": path]
         switch context {
-        case .auto: return ["path": path, "context": "auto"]
-        case .tokens(let n): return ["path": path, "context": n]
+        case .auto: request["context"] = "auto"
+        case .tokens(let n): request["context"] = n
         }
+        if usesCUDA(path) { request["inkling2_cuda"] = true }
+        return request
     }
 
     /// Where the memory figures come from.
@@ -210,6 +288,7 @@ public struct RunnerLocal: Sendable {
     var controllerRunning: Bool?
     var readings: Readings = .none
     var choices: Choices?
+    var browser = RunnerBrowser()
     var listing = false
     var listProblem: String?
     private var listedPrimary: Primary?
@@ -218,7 +297,7 @@ public struct RunnerLocal: Sendable {
         get {
             guard var current = listedPrimary, let code = primaryServer()?.condition.code else { return listedPrimary }
             switch code {
-            case "idle", "working", "memory_low", "waiting_for_slot", "rebuilding_prefix", "slow_decode": current.state = "serving"
+            case "ok", "idle", "working", "memory_low", "waiting_for_slot", "rebuilding_prefix", "slow_decode": current.state = "serving"
             case "paused", "stopped", "unloaded", "loading", "failed", "draining", "not_answering": current.state = code
             default: break
             }
@@ -519,11 +598,11 @@ public struct RunnerLocal: Sendable {
         if listing { return .init("Listing the models on this computer…", tone: .muted) }
         if let listProblem { return .init(RunnerControl.shown(listProblem), tone: .warn) }
         guard let choices else {
-            return .init("Models are listed when you press List models. That connects to the local controller, starting it "
+            return .init("Models are listed when you press Load local models. That connects to the local controller, starting it "
                          + "if it is not running. No model is loaded.", tone: .muted)
         }
         var lines: [String] = []
-        if choices.models.isEmpty { lines.append("No local models found. Use Advanced controls to add a GGUF file or check a download.") }
+        if choices.models.isEmpty { lines.append("No local models found. Use Developer/advanced options to add a GGUF file or check a download.") }
         lines += choices.errors.map(RunnerControl.shown)
         if let at = Self.clock(choices.checked_at) { lines.append("Listed at " + at + ". Downloaded means the files are complete; it says nothing of fit.") }
         return lines.isEmpty ? nil : .init(lines.joined(separator: " "), tone: choices.errors.isEmpty ? .muted : .warn)
@@ -548,9 +627,12 @@ public struct RunnerLocal: Sendable {
 
     func modelOptions() -> [RunnerLocalView.Option] {
         guard let choices else { return [] }
-        let sorted = choices.models.enumerated().sorted { a, b in
+        let sorted = choices.models.enumerated().filter { _, m in
+            m.path == model || browser.family == "All" || family(m) == browser.family
+        }.sorted { a, b in
             let (ra, rb) = (rank(a.element), rank(b.element))
-            return ra != rb ? ra < rb : a.offset < b.offset
+            if browser.order == "Fit first" { return ra != rb ? ra < rb : a.offset < b.offset }
+            return browser.earlier((Self.name(a.element), a.element.bytes, ra), (Self.name(b.element), b.element.bytes, rb))
         }
         return sorted.map { _, m in
             var parts = [RunnerControl.shown(m.name ?? URL(fileURLWithPath: m.path).lastPathComponent)]
@@ -600,7 +682,7 @@ public struct RunnerLocal: Sendable {
         }
         guard let p = answer else {
             if selectedModel?.complete == false { return [.init("Files of this model are missing, so Runner's fit cannot read it.", tone: .warn)] }
-            return [.init("Fit not checked for this choice. Press Check fit, or choose a model or a context.", tone: .muted)]
+            return [.init("Fit not checked for this choice. Choose a model or context, or press Recheck selected model.", tone: .muted)]
         }
         var lines: [RunnerLocalView.Line] = []
         let good = ["fits", "fits_with_kv"].contains(p.answer)
@@ -680,7 +762,56 @@ public struct RunnerLocal: Sendable {
         return r.telemetry.first { $0.name == name }
     }
 
+    var transportNote: String?
+    var transportBusy = false
+
+    // Only the watch supplies live, managed instance IDs. Never act on the model
+    // highlighted in the browser or on an attached endpoint.
+    var transportServer: RunnerReadings.Server? {
+        guard case .live(let snapshot) = readings else { return nil }
+        let managed = snapshot.telemetry.filter { $0.instance_id?.isEmpty == false && $0.endpoint_id == nil }
+        let active = managed.filter { !Self.holdsNothing($0) }
+        let candidates = active.isEmpty ? managed.filter { $0.condition.code == "paused" } : active
+        return candidates.first { $0.name == primary?.serving } ?? candidates.first
+    }
+
+    var playback: [RunnerLocalView.Action] {
+        let server = transportServer
+        let code = server?.condition.code
+        let available = !transportBusy && !listing
+        let paused = code == "paused"
+        let primaryReady = primary?.profile != nil || primary?.localFile != nil
+        let canStart = server == nil && primaryReady && primary?.loaded != true && primary?.loading != true
+        let canPause = server != nil && !paused && !["draining", "loading", "starting", "not_answering"].contains(code ?? "")
+        return [
+            .init(id: "play", title: "Play", enabled: available && (paused || canStart || (code == "unloaded" && server?.name == primary?.serving))),
+            .init(id: "pause", title: "Pause", enabled: available && canPause),
+            .init(id: "stop", title: "Stop", enabled: available && server != nil && !paused),
+        ]
+    }
+
     func studioHeader() -> Studio.Header {
+        var result = primaryHeader()
+        if let server = transportServer, server.name != primary?.serving {
+            let code = server.condition.code ?? "unknown"
+            let state: String
+            switch code {
+            case "ok", "idle", "working", "memory_low", "waiting_for_slot", "rebuilding_prefix", "slow_decode": state = "Running"
+            default: state = RunnerControl.shown(code.replacingOccurrences(of: "_", with: " ").capitalized)
+            }
+            result = .init(title: "Runner · " + RunnerControl.shown(server.name), state: state,
+                           mood: state == "Running" ? .good : state == "Paused" ? .muted : .plain,
+                           detail: state == "Paused" ? "The model has released its memory. Play resumes this server."
+                                                     : RunnerControl.shown(server.condition.message))
+        }
+        if case .failed = readings, controllerRunning == true {
+            result = .init(title: "Runner", state: "Status unavailable", mood: .warn, detail: "Refresh to reconnect.")
+        }
+        if let transportNote { result = .init(title: result.title, state: result.state, mood: result.mood, detail: transportNote) }
+        return result
+    }
+
+    private func primaryHeader() -> Studio.Header {
         if let primary {
             let title, source: String
             if let file = primary.localFile {
@@ -693,7 +824,7 @@ public struct RunnerLocal: Sendable {
                 title = path.flatMap { p in choices?.models.first { $0.path == p } }.map(Self.name) ?? RunnerControl.shown(profile)
                 source = "Profile " + RunnerControl.shown(profile)
             } else {
-                return .init(title: "Primary is not set", state: nil, mood: .muted,
+                return .init(title: "Primary is not set", state: "Stopped", mood: .muted,
                              detail: "Choose a model below and save it as Primary.")
             }
             guard let serving = primary.serving else {
@@ -723,11 +854,11 @@ public struct RunnerLocal: Sendable {
         } else { servers = [] }
         switch controllerRunning {
         case true?:
-            return .init(title: "Runner on this computer", state: "Controller running", mood: .good,
-                         detail: servers.isEmpty ? "List models to see Primary and the models here." : "Servers · " + servers.joined(separator: " · "))
+            return .init(title: "Runner on this computer", state: servers.isEmpty ? "No active model" : "Checking", mood: .muted,
+                         detail: servers.isEmpty ? "Load local models to see Primary and the models here." : "Servers · " + servers.joined(separator: " · "))
         case false?:
             return .init(title: "Runner on this computer", state: "Controller not running", mood: .muted,
-                         detail: "Nothing is managed. List models starts the local controller only.")
+                         detail: "Nothing is managed. Load local models starts the controller without loading a model.")
         case nil:
             return .init(title: "Runner on this computer", state: nil, mood: .muted, detail: "Not checked yet.")
         }
@@ -793,7 +924,7 @@ public struct RunnerLocal: Sendable {
     func diskMeter() -> Studio.Meter {
         let title = "Disk"
         guard let choices, let free = choices.free_disk_bytes.map({ Double($0) }) else {
-            let why = choices == nil ? "Read with the models: press List models." : "Runner's download cache could not be read."
+            let why = choices == nil ? "Read with the models: press Load local models." : "Runner's download cache could not be read."
             return .init(title: title, total: nil, figure: nil, unit: "GiB free", segments: [], estimate: nil, estimateFits: true,
                          legend: [], notes: [.init(why, tone: .muted)])
         }
@@ -812,7 +943,7 @@ public struct RunnerLocal: Sendable {
     func studioSetup(controls: Bool) -> Studio.Setup {
         let m = selectedModel
         let p = answer
-        var modelHint = "List models to choose", modelMood = Studio.Mood.muted
+        var modelHint = "Load local models to choose", modelMood = Studio.Mood.muted
         if let m {
             if !m.complete { modelHint = "Files missing"; modelMood = .warn }
             else if let verdict = atAuto(m.path), verdict.answer != "incomplete" {
@@ -822,13 +953,20 @@ public struct RunnerLocal: Sendable {
             } else { modelHint = "Fit not checked" }
         }
         let auto = context == .auto
-        let explanation = auto
+        var explanation = auto
             ? "Auto: the largest preset size that fits the memory free now, chosen again at each start."
             : "A fixed size starts as asked, whatever the fit says."
+        let cpu = p?.fit?.verdict?.plan == "host"
+        var settings: [String] = []
+        if cpu { settings.append("CPU only") }
+        else if let layers = p?.gpu_layers, let total = p?.layers { settings.append("GPU layers \(layers)/\(total)") }
+        if let kv = p?.kv_format { settings.append("KV " + RunnerControl.shown(kv)) }
+        if let profile = reusableProfile() { settings.append("Saved profile " + RunnerControl.shown(profile)) }
+        if !settings.isEmpty { explanation += " " + settings.joined(separator: " · ") }
         let ram = p.flatMap { needIn(p: $0, unified ? "unified" : "host_ram") }
         let vram = p.flatMap { needIn(p: $0, "vram") }
         var tiles = [Studio.Tile(title: unified ? "Unified" : "RAM", figure: ram.map(Self.gib) ?? "–")]
-        if !unified { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? "–")) }
+        if !unified { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? (cpu ? "CPU only" : "–"))) }
         tiles.append(.init(title: "Disk", figure: m.flatMap { $0.bytes }.map { Self.gib(Double($0)) } ?? "–"))
         var tilesNote = "GiB · check fit for Runner's estimate"
         if p != nil { tilesNote = "GiB · Runner's estimate" + (Self.clock(p?.checked_at).map { " at " + $0 } ?? "") }
@@ -836,6 +974,9 @@ public struct RunnerLocal: Sendable {
         // The first line of an answer is the status's, said again: the rest is warnings, shown, or details, folded.
         let lines = Array(previewLines().dropFirst(p == nil ? 0 : 1))
         var warnings = lines.filter { $0.tone == .warn }
+        if cudaChoice == true && vram != nil && ram == nil {
+            warnings.append(.init("Runner reports VRAM only for this CUDA plan. Host RAM use is unknown.", tone: .muted))
+        }
         if choices?.models.isEmpty == false, let note = modelsNote(), note.tone == .warn { warnings.append(note) }
         let details = p == nil ? [] : previewLines().filter { $0.tone != .warn || $0 == previewLines().first }
         let all = controls ? actions() : []
@@ -845,11 +986,11 @@ public struct RunnerLocal: Sendable {
         // The choice is what Primary serves now, or is loading: nothing to save or start.
         if choiceIsPrimary, primary?.loaded == true { primaryAction = controls ? .init(id: "loaded", title: "Loaded", enabled: false) : nil }
         if choiceIsPrimary, primary?.loading == true { primaryAction = controls ? .init(id: "loaded", title: "Loading", enabled: false) : nil }
-        return .init(modelHint: modelHint, modelMood: modelMood, contextHint: auto ? "Largest fit" : "Fixed size",
+        return .init(cuda: cudaChoice, modelHint: modelHint, modelMood: modelMood, contextHint: auto ? "Largest fit" : "Fixed size",
                      explanation: explanation, tiles: tiles, tilesNote: tilesNote, status: status, statusMood: mood,
                      warnings: warnings, details: details,
                      primary: selectedModel == nil ? nil : primaryAction,
-                     more: all.filter { !["save", "start"].contains($0.id) })
+                     more: all.filter { !["save", "start", "checkAll", "stopChecks"].contains($0.id) })
     }
 
     private func needIn(p: Preview, _ memory: String) -> Double? {
@@ -883,8 +1024,11 @@ public struct RunnerLocal: Sendable {
     func studioModels() -> [Studio.Model] {
         guard let choices else { return [] }
         let order = modelOptions().map(\.id)
-        return order.compactMap { id in choices.models.first { $0.path == id } }.map { m in
+        return order.compactMap { id in choices.models.first { $0.path == id } }.filter { m in
+            browser.family == "All" || family(m) == browser.family
+        }.map { m in
             var detail: [String] = []
+            if let kind = family(m) { detail.append(kind) }
             if let repo = m.repo { detail.append(RunnerControl.shown(repo)) }
             let verdict = atAuto(m.path)
             if let trained = verdict?.trained_context { detail.append(String(trained / 1024) + "k max") }
@@ -902,7 +1046,7 @@ public struct RunnerLocal: Sendable {
 
     func studio(at now: Date, controls: Bool) -> Studio {
         let count = choices.map { c in String(c.models.count) + (c.models.count == 1 ? " model" : " models") + " on this computer" } ?? ""
-        return .init(header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
+        return .init(browser: browserView(controls: controls), playback: controls ? playback : [], header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
                      models: studioModels(), modelsCount: count)
     }
 
@@ -946,42 +1090,42 @@ public struct RunnerLocal: Sendable {
 
     func actions() -> [RunnerLocalView.Action] {
         if choices == nil {
-            return [.init(id: "list", title: "List models", enabled: !listing)]
+            return [.init(id: "list", title: "Load local models", enabled: !listing)]
         }
-        var out: [RunnerLocalView.Action] = [.init(id: "list", title: "List again", enabled: !listing && checkingAll == nil)]
+        var out: [RunnerLocalView.Action] = [.init(id: "list", title: "Refresh local models", enabled: !listing && checkingAll == nil)]
         let busy: Bool = { if case .checking = check { return true }; return checkingAll != nil }()
         let complete = selectedModel?.complete == true
-        out.append(.init(id: "check", title: "Check fit", enabled: complete && !busy))
+        out.append(.init(id: "check", title: "Recheck selected model", enabled: complete && !busy))
         if let progress = checkingAll {
             out.append(.init(id: "stopChecks", title: "Stop checking (\(progress.done) of \(progress.total))", enabled: true))
         } else {
-            out.append(.init(id: "checkAll", title: "Check fits", enabled: !busy && choices?.models.contains { $0.complete } == true))
+            out.append(.init(id: "checkAll", title: "Analyze what models fit this machine", enabled: !busy && choices?.models.contains { $0.complete } == true))
         }
         let blocked = primary?.elsewhere != nil || primary?.revision == nil
         let checked = saveRefusal() == nil
-        out.append(.init(id: "save", title: "Save as Primary", enabled: complete && !blocked && checked && !busy && newOrReused != nil))
+        out.append(.init(id: "save", title: "Set as default model", enabled: complete && !blocked && checked && !busy && newOrReused != nil))
         // Start goes with the choice only when that choice is Primary already and its fit was checked as above.
         if choiceIsPrimary, primary?.loaded != true, primary?.loading != true {
-            out.append(.init(id: "start", title: "Start Primary", enabled: checked && !busy))
+            out.append(.init(id: "start", title: "Start default model", enabled: checked && !busy))
         }
         return out
     }
 
-    /// Why the checked answer for the choice keeps Save as Primary off, or nil when it lets it go: a fit, or at a
+    /// Why the checked answer for the choice keeps Set as default model off, or nil when it lets it go: a fit, or at a
     /// fixed size some layers on the CPU (said in the preview). Paging, a failure to fit and an incomplete estimate
     /// are each said in their own words.
     func saveRefusal() -> String? {
         if listing || listProblem != nil { return "Refresh the model list first." }
-        if choiceIsPrimary && primary?.state == "paused" { return "Resume Primary in Advanced controls." }
-        guard let p = answer else { return "Check fit first: Save as Primary needs Runner's answer for this choice." }
+        if choiceIsPrimary && primary?.state == "paused" { return "Press Play above to resume Primary." }
+        guard let p = answer else { return "Recheck the selected model before setting it as the default." }
         if p.chosen?.may_page == true {
-            return "No preset size fits in memory now, so Save as Primary is off here. A profile that may page can be saved in Advanced controls."
+            return "No preset size fits in memory now, so Set as default model is off here. A profile that may page can be saved in Developer/advanced options."
         }
         switch p.answer {
         case "fits", "fits_with_kv", "partial_gpu": return nil
-        case "pages": return "Runner says this would page from disk, so Save as Primary is off here. Choose a smaller context or another model."
-        case "incomplete": return "Runner's estimate is incomplete, so Save as Primary is off until a check completes."
-        default: return "Runner says this does not fit, so Save as Primary is off here. Choose a smaller context or another model."
+        case "pages": return "Runner says this would page from disk, so Set as default model is off here. Choose a smaller context or another model."
+        case "incomplete": return "Runner's estimate is incomplete, so Set as default model is off until a check completes."
+        default: return "Runner says this does not fit, so Set as default model is off here. Choose a smaller context or another model."
         }
     }
 
@@ -993,18 +1137,18 @@ public struct RunnerLocal: Sendable {
         if choiceIsPrimary, primary?.loaded == true { return "This is what Primary serves now." }
         if choiceIsPrimary, primary?.loading == true { return "Primary is loading this now." }
         if let elsewhere = primary?.elsewhere {
-            return "Save as Primary is off while Primary is " + RunnerControl.shown(elsewhere) + ". Change that in Advanced controls."
+            return "Set as default model is off while Primary is " + RunnerControl.shown(elsewhere) + ". Change that in Developer/advanced options."
         }
-        if primary?.revision == nil { return "Save as Primary needs the configured roles, which could not be read." }
+        if primary?.revision == nil { return "Set as default model needs the configured roles, which could not be read." }
         if let refusal = saveRefusal() { return refusal }
         let ctx = context == .auto ? "context Auto" : "context " + context.id
         var text: String
         if let reuse = reusableProfile() {
-            text = "Save as Primary makes profile " + RunnerControl.shown(reuse) + " Primary for new panes."
+            text = "Use profile " + RunnerControl.shown(reuse) + " as Primary for new panes."
         } else if let name = newProfileName() {
-            text = "Save as Primary saves profile " + RunnerControl.shown(name) + " (" + ctx + ", KV and GPU layers Runner's choice, one slot) and makes it Primary for new panes."
+            text = "Save profile " + RunnerControl.shown(name) + " (" + ctx + ", KV and GPU layers Runner's choice, one slot) and use it as Primary for new panes."
         } else {
-            return "No free profile name for this model. Save one in Advanced controls."
+            return "No free profile name for this model. Save one in Developer/advanced options."
         }
         text += " Nothing starts"
         if let serving = primary?.serving, primary?.loaded == true || primary?.loading == true {
@@ -1116,6 +1260,7 @@ extension RunnerLocalView {
         }
 
         public struct Setup: Equatable, Sendable {
+            public var cuda: Bool? = nil
             public let modelHint: String
             public let modelMood: Mood
             public let contextHint: String
@@ -1129,7 +1274,7 @@ extension RunnerLocalView {
             public let warnings: [Line]
             /// Runner's answer in full, for a part that opens: the sizes asked, the estimate's parts and its source.
             public let details: [Line]
-            /// The main button: Save as Primary, Start Primary, or Loaded (off) when the choice is what runs.
+            /// The main button: Set as default model, Start Primary, or Loaded (off) when the choice is what runs.
             public let primary: Action?
             /// The others: List, Check fit, Check fits or Stop checking.
             public let more: [Action]
@@ -1144,6 +1289,8 @@ extension RunnerLocalView {
             public let mood: Mood
         }
 
+        public let browser: Browser
+        public let playback: [Action]
         public let header: Header
         public let meters: [Meter]
         public let setup: Setup

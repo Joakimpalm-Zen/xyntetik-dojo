@@ -174,7 +174,14 @@ fn incomplete_fit(
 pub fn interpret_fit_v1(question: Value, runner_version: String, running: Vec<String>, raw: Value) -> Value {
     let verdict_code = raw["verdict"]["code"].as_str().unwrap_or("unknown");
     let plan = raw["verdict"]["plan"].as_str();
-    let kv_format = raw["verdict"]["kv_format"].as_str();
+    // Runner can recommend one format in the verdict and give the actual
+    // selected format a different placement. Keep the original report intact.
+    let formats = &raw["plans"]["device"]["placement"]["per_kv_format"];
+    let kv_format = question["kv"]
+        .as_str()
+        .filter(|k| formats[*k].is_object())
+        .or_else(|| raw["detail"]["inkling2_loop"]["cache_kv_format"].as_str())
+        .or_else(|| raw["verdict"]["kv_format"].as_str());
     let model_layers = raw["model"]["layers"].as_i64();
     let per_kv = if plan == Some("device") {
         kv_format.map(|kv| &raw["plans"]["device"]["placement"]["per_kv_format"][kv]).filter(|v| v.is_object())
@@ -191,7 +198,7 @@ pub fn interpret_fit_v1(question: Value, runner_version: String, running: Vec<St
     let gpu = raw["machine"]["gpu"].as_str();
     let context = raw["context"]["effective"].as_i64();
     let checked_at = now();
-    let estimated_bars = crate::telemetry::estimated_bars_from_fit(&checked_at, &raw);
+    let estimated_bars = crate::telemetry::estimated_bars_for_format(&checked_at, &raw, kv_format);
 
     json!({
         "question": question,
@@ -382,6 +389,18 @@ pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
     }
     // Runner's fit tries the formats in order and names the first that fits, whatever was asked.
     let first = raw["verdict"]["kv_format"].as_str()?;
+    if raw["verdict"]["plan"] == "device" && raw["model"]["architecture"] == "inkling2_loop" {
+        // Inkling places whole expert stacks, not a count of layers.
+        let dev = &raw["detail"]["inkling2_loop"]["device"];
+        if !matches!(dev["placed"].as_str(), Some("all_weights" | "experts_on_host")) {
+            return None;
+        }
+        let actual = raw["detail"]["inkling2_loop"]["cache_kv_format"].as_str();
+        if let Some(want) = kv {
+            return (actual == Some(want)).then_some(None);
+        }
+        return Some((code == "fits_with_kv" && actual != Some(first) && KV_ORDER.contains(&first)).then(|| first.to_owned()));
+    }
     let at = |k: &str| KV_ORDER.iter().position(|x| *x == k);
     let (used, ask) = match kv {
         None => (first, (code == "fits_with_kv").then(|| first.to_string())),
@@ -392,6 +411,13 @@ pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
         let layers = raw["model"]["layers"].as_i64()?;
         let on_card = raw["plans"]["device"]["placement"]["per_kv_format"][used]["gpu_layers"].as_i64()?;
         if on_card < layers {
+            if kv.is_none() {
+                let placement = &raw["plans"]["device"]["placement"];
+                let alt = placement["full_offload_kv_format"].as_str()?;
+                if KV_ORDER.contains(&alt) && placement["per_kv_format"][alt]["gpu_layers"].as_i64() == Some(layers) {
+                    return Some(Some(alt.to_owned()));
+                }
+            }
             return None;
         }
     }
@@ -516,9 +542,15 @@ fn profile_plan_steps(
         if cancelled() {
             return Err(NoRunner::Error(ApiError::new(Code::Cancelled, "the fit was cancelled")));
         }
-        run_fit(binary, args, env, &profile.environment(), limits, version, cancelled)
+        let raw = run_fit(binary, args, env, &profile.environment(), limits, version, cancelled)
             .map_err(NoRunner::Error)?
-            .map_err(|m| NoRunner::Missing(m, Some(version.to_string())))
+            .map_err(|m| NoRunner::Missing(m, Some(version.to_string())))?;
+        if let Some(path) = raw["path"].as_str()
+            && Path::new(path) != profile.model_path()
+        {
+            return Err(NoRunner::Error(ApiError::new(Code::InvalidRequest, "Runner reported a different model file")));
+        }
+        Ok(raw)
     };
     let kv = profile.kv().filter(|k| *k != "auto");
     let (chosen, raw) = if auto {
@@ -531,10 +563,22 @@ fn profile_plan_steps(
         while answers.len() <= LADDER.len()
             && let Some(step) = auto_sizes(trained).into_iter().find(|s| !answers.iter().any(|(asked, _)| asked == s))
         {
-            let raw = ask(profile.fit_arguments_at(step))?;
+            let mut raw = ask(profile.fit_arguments_at(step))?;
             trained = raw["context"]["trained"].as_u64().filter(|t| *t > 0).map(|t| t.min(u64::from(u32::MAX)) as u32);
             let above = trained.is_some_and(|t| step > t);
-            let fits = if above { None } else { fits_at(&raw, kv) };
+            let mut fits = if above { None } else { fits_at(&raw, kv) };
+            // Inkling reports byte counts for the requested cache, even when
+            // the verdict suggests a different one. Measure that choice too.
+            if let Some(Some(ref format)) = fits
+                && raw["model"]["architecture"] == "inkling2_loop"
+            {
+                let mut args = profile.fit_arguments_at(step);
+                args.extend(["--kv".into(), format.into()]);
+                raw = ask(args)?;
+                if fits_at(&raw, Some(format)).is_none() {
+                    fits = None;
+                }
+            }
             if !above {
                 tell(Some(step), &raw, Some(fits.is_some()));
             }
@@ -1279,6 +1323,7 @@ fn saved_profiles(profiles_dir: &Path) -> Vec<Value> {
                     "path": (!path.as_os_str().is_empty()).then(|| path.to_path_buf()),
                     "context": context,
                     "kv": doc["server"]["kv"],
+                    "inkling2_cuda": profile.inkling2_cuda(),
                     "error": null,
                 })
             }
@@ -1368,6 +1413,7 @@ pub fn choices(paths: &Paths, env: &Env, limits: &Limits) -> Value {
         "cache_root": cached.as_ref().map_or(Value::Null, |c| c["cache_root"].clone()),
         "free_disk_bytes": cached.as_ref().map_or(Value::Null, |c| c["free_disk_bytes"].clone()),
         "total_disk_bytes": cached.as_ref().and_then(|c| disk_bytes(c["cache_root"].as_str())).map(|(_, total)| total),
+        "catalog": serde_json::from_str::<Value>(include_str!("../models.json")).expect("built-in Runner catalogue"),
         "models": models,
         "profiles": profiles,
         "errors": errors,
@@ -1379,6 +1425,8 @@ pub fn choices(paths: &Paths, env: &Env, limits: &Limits) -> Value {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewAsk {
+    #[serde(default)]
+    pub inkling2_cuda: bool,
     #[serde(default)]
     pub profile_id: Option<String>,
     #[serde(default)]
@@ -1400,6 +1448,9 @@ fn preview_profile(paths: &Paths, ask: &PreviewAsk) -> Result<Profile, ApiError>
     };
     match (&ask.profile_id, &ask.path) {
         (Some(id), None) => {
+            if ask.inkling2_cuda {
+                return Err(wrong("inkling2_cuda", "a saved profile has its own setting"));
+            }
             let (_, mut doc) = Profile::document(&paths.profiles(), id)?;
             if let Some(context) = context {
                 if !doc["server"].is_object() {
@@ -1413,7 +1464,7 @@ fn preview_profile(paths: &Paths, ask: &PreviewAsk) -> Result<Profile, ApiError>
             if !path.is_absolute() {
                 return Err(wrong("path", "is an absolute path"));
             }
-            let server = json!({"context": context.unwrap_or_else(|| json!({"mode": "auto"}))});
+            let server = json!({"context": context.unwrap_or_else(|| json!({"mode": "auto"})),"inkling2_cuda":ask.inkling2_cuda});
             let doc = json!({"schema": PROFILE_SCHEMA, "profile_id": "preview", "model": {"path": path}, "server": server});
             Profile::parse("preview", &doc.to_string()).map_err(as_request)
         }
@@ -1456,6 +1507,7 @@ pub fn preview(
 ) -> Result<Value, ApiError> {
     let profile = preview_profile(paths, ask)?;
     let mut question = profile.fit_question();
+    question["inkling2_cuda"] = json!(profile.inkling2_cuda());
     question["context_mode"] = json!(if profile.context_is_auto() { "auto" } else { "fixed" });
     let empty = |v: Value| {
         let mut v = v;
@@ -1483,6 +1535,18 @@ pub fn preview(
     };
     match profile_plan_steps(&binary, &runner_version, env, limits, &profile, cancel, &mut tell) {
         Ok((chosen, raw)) => {
+            if profile.inkling2_cuda()
+                && (raw["model"]["architecture"] != "inkling2_loop" || raw["plans"]["device"]["placement"]["backend"] != "cuda")
+            {
+                return Ok(empty(incomplete_fit(
+                    question,
+                    Some(runner_version),
+                    running,
+                    "cuda_unavailable",
+                    "Runner did not return an Inkling CUDA plan. Turn CUDA off or check the installed Runner and driver.".into(),
+                    None,
+                )));
+            }
             let trained = raw["context"]["trained"].clone();
             if let Some(choice) = &chosen {
                 question["context"] = json!(choice.tokens);
