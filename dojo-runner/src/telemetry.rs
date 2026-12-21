@@ -1336,7 +1336,10 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
 
     let mut mapped = 0;
     let shared = crate::fit::nemo_shared(raw);
-    if plan == Some("device") {
+    let metal = raw["plans"]["device"]["placement"]["backend"] == "metal";
+    // Generic Metal and NemoChonk include the shared buffers in the host
+    // total. Only Inkling reports host products and device bytes apart.
+    if plan == Some("device") && (!metal || raw["model"]["architecture"] == "inkling2_loop") {
         let placement = &raw["plans"]["device"]["placement"];
         let budget = placement["budget_bytes"].as_u64();
         let per_kv = kv.and_then(|k| placement["per_kv_format"].get(k)).filter(|v| v.is_object());
@@ -1366,7 +1369,13 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
                     .unwrap_or(0)
                     .saturating_add(det.get("ladder_bytes").and_then(Value::as_u64).unwrap_or(0));
                 let needed = dev_weights.saturating_add(non_weights);
-                let parts = device_parts(needed, Some(dev_weights), det.get("reserve_bytes").and_then(Value::as_u64));
+                // Inkling measures free space after reserving its buffers,
+                // but includes them in non_weight_bytes. Compare both totals
+                // before reservation. reserve_bytes caps the whole placement.
+                let held = det.get("buffer_bytes").and_then(Value::as_u64).unwrap_or(0).min(non_weights);
+                let cap = det.get("reserve_bytes").and_then(Value::as_u64).filter(|v| *v > 0).unwrap_or(u64::MAX);
+                let budget_bytes = budget_bytes.saturating_add(held).min(cap);
+                let parts = device_parts(needed, Some(dev_weights), det.get("kept_bytes").and_then(Value::as_u64));
                 bars.push(finish_estimated_bar(
                     MemorySpace::Vram,
                     gpu_name.clone(),
@@ -1398,12 +1407,14 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
         (req, avail)
     };
 
-    let metal = raw["plans"]["device"]["placement"]["backend"] == "metal";
     if (shared || metal)
         && let Some(device) = bars.pop()
     {
         let host = req_host.unwrap_or(0);
-        let budget = if shared { avail_host } else { device.budget_bytes };
+        // Host products count against unified RAM, outside Metal's GPU
+        // working set. Limit the combined estimate by both constraints.
+        let budget =
+            if shared { avail_host } else { device.budget_bytes.map(|b| b.saturating_add(host).min(avail_host.unwrap_or(u64::MAX))) };
         if let Some(budget) = budget {
             let mut parts = device.parts;
             if host > 0 {
@@ -1415,13 +1426,11 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
         return bars;
     }
     if let (Some(req), Some(avail)) = (req_host, avail_host) {
-        let mac_cpu = cfg!(target_os = "macos")
-            && plan == Some("host")
-            && matches!(raw["model"]["architecture"].as_str(), Some("inkling2_loop" | "nemochonk"));
+        let mac_cpu = cfg!(target_os = "macos") && plan == Some("host");
         let space = if metal || mac_cpu { MemorySpace::Unified } else { MemorySpace::HostRam };
         let device = if space == MemorySpace::Unified { gpu_name } else { None };
         let parts = vec![EstimatedBarPart { code: "host_required".into(), bytes: req }];
-        bars.push(finish_estimated_bar(space, device, checked_at, avail, req, parts, None));
+        bars.push(finish_estimated_bar(space, device, checked_at, avail, req, parts, (space == MemorySpace::Unified).then_some(avail)));
     }
 
     bars

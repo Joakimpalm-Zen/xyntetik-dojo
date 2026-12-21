@@ -99,12 +99,16 @@ public struct RunnerLocal: Sendable {
                 enum CodingKeys: CodingKey { case architecture, sparse }
             }
             struct Verdict: Decodable, Sendable { let plan: String? }
+            struct Machine: Decodable, Sendable { let gpu: String? }
+            struct Note: Decodable, Sendable { let code: String? }
+            let machine: Machine?
+            let notes: [Note]?
             struct Window: Decodable, Sendable { let cap: Int? }
             let context: Window?
             let model: Model?
             struct Plans: Decodable, Sendable {
                 struct Device: Decodable, Sendable {
-                    struct Placement: Decodable, Sendable { let experts_on_host: String? }
+                    struct Placement: Decodable, Sendable { let experts_on_host, backend, mode: String? }
                     let placement: Placement?
                 }
                 let device: Device?
@@ -203,11 +207,29 @@ public struct RunnerLocal: Sendable {
             }
         }
 
-        var placement: String {
+        // Older Metal fits size unified RAM under host even when the GPU
+        // participates. Only name a backend when Runner identified one.
+        var cpuOnly: Bool {
+            guard header_cpu_only != true, fit?.verdict?.plan == "host" else { return false }
+            return fit?.machine?.gpu == nil || fit?.plans?.device?.placement?.mode == "cpu"
+                || fit?.notes?.contains(where: { $0.code == "runs_on_cpu" }) == true
+        }
+
+        var execution: String? {
             if header_cpu_only == true { return "CPU estimate · check GPU after download" }
+            if fit?.verdict?.plan == "host" { return cpuOnly ? "CPU only" : "GPU placement unknown" }
+            guard fit?.verdict?.plan == "device" else { return nil }
+            let device = fit?.plans?.device?.placement
+            let mixed = device?.mode == "mixed" || device?.mode == "partial" || hostExperts || answer == "partial_gpu"
+            if device?.backend == "metal" { return mixed ? "Metal + CPU" : "Metal" }
+            if device?.backend == "cuda", device?.mode == "mixed" { return "CUDA + CPU" }
+            return nil
+        }
+
+        var placement: String {
+            if let execution { return execution }
             if hostExperts { return "GPU + RAM" }
             if answer == "partial_gpu" { return "GPU + CPU · slower" }
-            if fit?.verdict?.plan == "host" { return "CPU only" }
             if let gpu_layers, gpu_layers > 0, gpu_layers == layers { return "Fits on GPU" }
             return "Fits"
         }
@@ -878,6 +900,7 @@ public struct RunnerLocal: Sendable {
         var head = [Self.verdict(p.answer)]
         if let n = p.context { head.append(Self.tokens(n)) }
         if let kv = p.kv_format { head.append("KV " + RunnerControl.shown(kv)) }
+        if let execution = p.execution { head.append(execution) }
         if let on = p.gpu_layers, let all = p.layers { head.append("\(on) of \(all) layers on the GPU") }
         lines.append(.init("Runner's fit · " + head.joined(separator: " · "), tone: good ? .plain : .warn))
         if context == .auto, let chosen = p.chosen {
@@ -1162,11 +1185,9 @@ public struct RunnerLocal: Sendable {
         var explanation = auto
             ? "Auto checks presets up to 262144 tokens and chooses the largest fit at each start."
             : "A fixed size starts as asked, whatever the fit says."
-        let cpu = p?.fit?.verdict?.plan == "host"
         var settings: [String] = []
-        if p?.header_cpu_only == true { settings.append("CPU estimate · check GPU after download") }
-        else if cpu { settings.append("CPU only") }
-        else if p?.hostExperts == true { settings.append("Some experts stay in RAM") }
+        if let execution = p?.execution { settings.append(execution) }
+        if p?.hostExperts == true { settings.append("Some experts stay in RAM") }
         else if let layers = p?.gpu_layers, let total = p?.layers { settings.append("GPU layers \(layers)/\(total)") }
         if let kv = p?.kv_format { settings.append("KV " + RunnerControl.shown(kv)) }
         if !online, let profile = reusableProfile() { settings.append("Saved profile " + RunnerControl.shown(profile)) }
@@ -1175,7 +1196,7 @@ public struct RunnerLocal: Sendable {
         let ram = p.flatMap { needIn(p: $0, shared ? "unified" : "host_ram") }
         let vram = p.flatMap { needIn(p: $0, "vram") }
         var tiles = [Studio.Tile(title: shared ? "Unified" : "RAM", figure: ram.map(Self.gib) ?? "–")]
-        if !shared { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? (cpu ? "CPU only" : "–"))) }
+        if !shared { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? (p?.cpuOnly == true ? "CPU only" : "–"))) }
         let fileBytes = online ? onlineItem?.bytes : m?.bytes
         tiles.append(.init(title: "Disk", figure: fileBytes.map { Self.gib(Double($0)) } ?? "–"))
         var tilesNote = "GiB · check fit for Runner's estimate"

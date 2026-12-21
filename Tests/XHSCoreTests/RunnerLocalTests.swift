@@ -141,6 +141,30 @@ import Testing
         #expect(card.view().bars[0].lines[0].text.hasPrefix("Runner none running"))
     }
 
+    @Test func metalPlacementSeparatesMemoryFromExecution() throws {
+        var card = try Self.listed()
+        card.unified = true
+        for (plan, mode, reason, label) in [
+            ("device", "mixed", "", "Metal + CPU"),
+            ("device", "full", "", "Metal"),
+            ("device", "partial", "", "Metal + CPU"),
+            ("host", "", "", "GPU placement unknown"),
+            ("host", "", "runs_on_cpu", "CPU only"),
+            ("host", "cpu", "", "CPU only")
+        ] {
+            var fit: [String: Any] = ["verdict": ["plan": plan], "machine": ["gpu": "Apple GPU"]]
+            if !mode.isEmpty { fit["plans"] = ["device": ["placement": ["backend": "metal", "mode": mode]]] }
+            if !reason.isEmpty { fit["notes"] = [["code": reason]] }
+            let p = try Self.decode(RunnerLocal.Preview.self, [
+                "answer": "fits", "context": 4096, "steps": [], "missing": [], "fit": fit,
+                "estimated_bars": [["memory": "unified", "parts": [["code": "host_required", "bytes": 2 * Self.gib]]]],
+            ])
+            card.check = .answer(.init(path: "/m/coder.gguf", context: .auto), p)
+            #expect(p.placement == label)
+            #expect(card.view().studio.setup.explanation.contains(label))
+        }
+    }
+
     @Test func unifiedMemoryIsOnePoolCountedOnce() throws {
         var card = RunnerLocal(unified: true)
         card.readings = .once(try Self.machine())

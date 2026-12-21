@@ -37,6 +37,12 @@ checks both pools and preserves the native cache format. When no size fits, it t
 limit when smaller) with a warning that the model may page. The Runner tab's preview asks the same questions and shows each
 answer. Available memory can change between the preview and the start.
 
+On Apple silicon, the preview counts unified memory once. Metal can run every layer, share layers with the
+CPU or run individual operations in a CPU graph. Older Runner versions can report a host memory estimate
+without saying where the work runs. Dojo shows “GPU placement unknown” when the GPU is visible and the
+report leaves that question open. A selected Inkling device plan can identify Metal or CUDA even when
+Runner leaves the GPU name blank.
+
 The desktop sends `fit.check` a catalogue model and a `preview` object with the context and device preferences.
 It plans against temporary headers from one revision. The answer includes the exact files, revision and download
 size together with the same steps as a local preview. The controller checks the requested selection again on pull.
