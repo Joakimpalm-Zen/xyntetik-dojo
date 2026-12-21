@@ -1369,7 +1369,13 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
                     .unwrap_or(0)
                     .saturating_add(det.get("ladder_bytes").and_then(Value::as_u64).unwrap_or(0));
                 let needed = dev_weights.saturating_add(non_weights);
-                let parts = device_parts(needed, Some(dev_weights), det.get("reserve_bytes").and_then(Value::as_u64));
+                // Inkling measures free space after reserving its buffers,
+                // but includes them in non_weight_bytes. Compare both totals
+                // before reservation. reserve_bytes caps the whole placement.
+                let held = det.get("buffer_bytes").and_then(Value::as_u64).unwrap_or(0).min(non_weights);
+                let cap = det.get("reserve_bytes").and_then(Value::as_u64).filter(|v| *v > 0).unwrap_or(u64::MAX);
+                let budget_bytes = budget_bytes.saturating_add(held).min(cap);
+                let parts = device_parts(needed, Some(dev_weights), det.get("kept_bytes").and_then(Value::as_u64));
                 bars.push(finish_estimated_bar(
                     MemorySpace::Vram,
                     gpu_name.clone(),
@@ -1405,7 +1411,10 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
         && let Some(device) = bars.pop()
     {
         let host = req_host.unwrap_or(0);
-        let budget = if shared { avail_host } else { device.budget_bytes };
+        // Host products count against unified RAM, outside Metal's GPU
+        // working set. Limit the combined estimate by both constraints.
+        let budget =
+            if shared { avail_host } else { device.budget_bytes.map(|b| b.saturating_add(host).min(avail_host.unwrap_or(u64::MAX))) };
         if let Some(budget) = budget {
             let mut parts = device.parts;
             if host > 0 {

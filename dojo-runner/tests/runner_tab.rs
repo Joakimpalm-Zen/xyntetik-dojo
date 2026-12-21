@@ -662,10 +662,30 @@ fn native_plans_account_for_host_weights_and_shared_memory() {
     assert_eq!(cuda["estimated_bars"][1]["memory"], "host_ram");
     assert_eq!(cuda["estimated_bars"][1]["parts"][0]["bytes"], 500);
     ink["plans"]["device"]["placement"]["backend"] = json!("metal");
+    ink["machine"]["available_ram_bytes"] = json!(1500);
     let metal = report(ink);
     assert_eq!(metal["estimated_bars"].as_array().unwrap().len(), 1);
     assert_eq!(metal["estimated_bars"][0]["memory"], "unified");
     assert_eq!(metal["estimated_bars"][0]["short_bytes"], 100);
+}
+
+#[test]
+fn inkling_budget_and_usage_include_the_same_buffers_once() {
+    use dojo_runner::fit::interpret_fit_v1;
+    for backend in ["metal", "cuda"] {
+        let mut ink = fit("fits", "q8", 0, 8192);
+        ink["model"]["architecture"] = json!("inkling2_loop");
+        ink["detail"] = json!({"inkling2_loop":{"device":{"placed":"all_weights","device_weight_bytes":1000,
+            "non_weight_bytes":200,"host_weight_bytes":50,"buffer_bytes":100,"kept_bytes":20,"reserve_bytes":1200}}});
+        // 1,200 allowed for the GPU, 100 already held. The host can cover the 50 on top.
+        ink["plans"]["device"] = json!({"placement":{"budget_bytes":1100,"backend":backend}});
+        let report = interpret_fit_v1(json!({}), "1.26.0".into(), vec![], ink);
+        let bar = &report["estimated_bars"][0];
+        assert_eq!(bar["budget_bytes"], if backend == "metal" { 1250 } else { 1200 });
+        assert!(bar["short_bytes"].is_null());
+        assert_eq!(bar["parts"][1], json!({"code":"cache_and_buffers","bytes":180}));
+        assert_eq!(bar["parts"][2], json!({"code":"headroom","bytes":20}));
+    }
 }
 
 #[test]
