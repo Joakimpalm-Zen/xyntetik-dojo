@@ -803,6 +803,13 @@ fn metal_auto_accepts_mixed_graphs_and_counts_unified_memory_once() {
     assert_eq!(v["estimated_bars"][0]["memory"], "unified");
     assert_eq!(v["estimated_bars"][0]["parts"][0]["bytes"], 4000);
     assert!(v["gpu_layers"].is_null());
+    // Missing layer counts used to send every preset to the 16K paging fallback.
+    let h = Home::new();
+    let how = json!({"fit":fit("does_not_fit", "f16", 0, 1048576), "fit_at":{"131072":raw}});
+    let path = h.profile("mixed", how, json!({"context":{"mode":"auto"}}));
+    let (preview, words, _) = preview_then_start(&h, &h.supervisor(), "mixed", &path);
+    assert_eq!(preview["chosen"], json!({"tokens":131072,"may_page":false,"kv":null}));
+    assert!(words.ends_with("-c 131072"), "{words}");
     raw["plans"]["device"]["required_host_bytes"] = json!(5000);
     assert_eq!(fits_at(&raw, None), None);
     raw["plans"]["device"]["required_host_bytes"] = json!(4000);
