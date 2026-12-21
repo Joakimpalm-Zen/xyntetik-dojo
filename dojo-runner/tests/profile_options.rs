@@ -119,3 +119,21 @@ fn it_takes_a_saved_profile_or_a_draft_and_nothing_else() {
     let e = s.profile_options(draft(wrong)).unwrap_err();
     assert_eq!((e.code, &e.details["field"]), (Code::ProfileInvalid, &json!("server.slots")));
 }
+
+#[test]
+fn inkling_device_plan_without_a_gpu_name_enables_expert_placement_only_when_selected() {
+    let h = Home::new();
+    let s = h.supervisor();
+    for (backend, plan, expected) in [("metal", "device", "yes"), ("cuda", "device", "yes"), ("metal", "host", "no")] {
+        let mut raw = moe_fit();
+        raw["model"]["architecture"] = json!("inkling2_loop");
+        raw["machine"]["gpu"] = Value::Null;
+        raw["verdict"]["plan"] = json!(plan);
+        raw["plans"]["device"]["placement"] = json!({"backend": backend, "device": null, "per_kv_format": null});
+        let id = format!("{backend}-{plan}");
+        h.profile(&id, json!({"fit": raw}), json!({"cpu_moe":"all"}));
+        let v = s.profile_options(saved(&id)).unwrap();
+        assert_eq!(field(&v, "server.cpu_moe")["available"], expected, "{id}");
+        assert_eq!(v["problems"].as_array().unwrap().is_empty(), expected == "yes", "{id}");
+    }
+}

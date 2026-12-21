@@ -213,7 +213,7 @@ pub fn interpret_fit_v1(question: Value, runner_version: String, running: Vec<St
         other => other.to_string(),
     };
     let available_ram_bytes = raw["machine"]["available_ram_bytes"].as_u64();
-    let gpu = raw["machine"]["gpu"].as_str();
+    let gpu = fit_gpu(&raw);
     let context = raw["context"]["effective"].as_i64();
     let checked_at = now();
     let estimated_bars = crate::telemetry::estimated_bars_for_format(&checked_at, &raw, kv_format);
@@ -558,6 +558,36 @@ fn measured_split(raw: &Value, tokens: u32, kv: Option<&str>) -> Option<Chosen> 
     Some(Chosen { tokens, kv: (kv.is_none() && code == "fits_with_kv").then(|| format.to_owned()), may_page: false })
 }
 
+// Runner 1.26 Inkling reports the selected backend even when both names are
+// null. A rejected device plan can remain in the report beside a host verdict.
+fn fit_gpu(raw: &Value) -> Option<&str> {
+    let placement = &raw["plans"]["device"]["placement"];
+    let name = raw["machine"]["gpu"].as_str().filter(|s| !s.trim().is_empty());
+    if raw["verdict"]["plan"] != "device" {
+        return name;
+    }
+    name.or_else(|| placement["device"].as_str().filter(|s| !s.trim().is_empty())).or_else(|| match placement["backend"].as_str()? {
+        "metal" => Some("Metal"),
+        "cuda" => Some("CUDA"),
+        _ => None,
+    })
+}
+
+fn expert_refusal(raw: &Value) -> Option<&'static str> {
+    let model = &raw["model"];
+    if model["architecture"] == "nemochonk" {
+        Some("NemoChonk places its experts by a plan of its own and does not read --cpu-moe")
+    } else if model["sparse"] != true || model["experts"].as_i64().unwrap_or(0) <= 0 {
+        Some("this model has no expert banks to keep on the CPU")
+    } else if raw["notes"].as_array().is_some_and(|notes| notes.iter().any(|note| note["code"] == "runs_on_cpu")) {
+        Some("Runner keeps this model on the CPU already")
+    } else if fit_gpu(raw).is_none() {
+        Some("Runner sees no GPU here, so the expert banks are on the CPU already")
+    } else {
+        None
+    }
+}
+
 /// What a start of `profile` would be refused for by the fit's facts about the model and the computer, field by
 /// field: what Runner would otherwise do without in silence, or refuse to load. Read in Runner 1.26.0's source.
 pub fn gates(profile: &Profile, raw: &Value) -> Vec<(&'static str, String)> {
@@ -587,15 +617,10 @@ pub fn gates(profile: &Profile, raw: &Value) -> Vec<(&'static str, String)> {
             format!("Runner reads {} for Inkling 2 Mini only, and this model is {arch}", crate::profile::INKLING2_CUDA),
         ));
     }
-    if profile.cpu_moe().is_some() {
-        let sparse = model["sparse"] == json!(true) && model["experts"].as_i64().is_some_and(|n| n > 0);
-        if arch == "nemochonk" {
-            out.push(("server.cpu_moe", "NemoChonk places its experts by a plan of its own and does not read --cpu-moe".into()));
-        } else if !sparse {
-            out.push(("server.cpu_moe", "this model has no expert banks to keep on the CPU".into()));
-        } else if raw["machine"]["gpu"].is_null() {
-            out.push(("server.cpu_moe", "Runner sees no GPU here, so the expert banks are on the CPU already".into()));
-        }
+    if profile.cpu_moe().is_some()
+        && let Some(reason) = expert_refusal(raw)
+    {
+        out.push(("server.cpu_moe", reason.into()));
     }
     let declared = model["nextn_blocks_declared"].as_i64().unwrap_or(0);
     let refused_mtp = || {
@@ -902,18 +927,10 @@ pub fn options(
                     option("no", Some("places expert banks beside a GPU, and gpu is off".into()))
                 } else if raw_model.is_none() {
                     unknown("whether the model has expert banks")
+                } else if let Some(reason) = raw.as_ref().and_then(expert_refusal) {
+                    option("no", Some(reason.into()))
                 } else {
-                    let sparse = raw_model.is_some_and(|m| m["sparse"] == json!(true) && m["experts"].as_i64().is_some_and(|n| n > 0));
-                    let gpu = raw.as_ref().is_some_and(|r| !r["machine"]["gpu"].is_null());
-                    if arch == "nemochonk" {
-                        option("no", Some("NemoChonk places its experts by a plan of its own and does not read --cpu-moe".into()))
-                    } else if !sparse {
-                        option("no", Some("this model has no expert banks to keep on the CPU".into()))
-                    } else if !gpu {
-                        option("no", Some("Runner sees no GPU here, so the expert banks are on the CPU already".into()))
-                    } else {
-                        option("yes", None)
-                    }
+                    option("yes", None)
                 };
                 let a = e["available"].clone();
                 e["choices"] = json!(["all", "auto", "layers"].map(|v| json!({"value": v, "available": a, "reason": null})));
