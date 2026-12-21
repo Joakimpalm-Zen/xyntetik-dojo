@@ -8,7 +8,7 @@
 #     bin/bocka-relay   -> bocka
 #     bin/deshi
 #     bin/dojo-runner
-#     lib/dojo/         dojo-mcp.py, dojo-pi.ts, runner-start.sh
+#     lib/dojo/         dojo-mcp.py, dojo-pi.ts
 #     share/doc/        LICENSE, THIRD-PARTY-NOTICES, README.md
 #     VERSION
 #
@@ -45,7 +45,7 @@ top="$stage/$name"
 rm -rf "$stage"
 mkdir -p "$top/bin" "$top/lib/dojo" "$top/share/doc"
 
-cp tools/dojo-mcp.py tools/dojo-pi.ts tools/runner-start.sh "$top/lib/dojo/"
+cp tools/dojo-mcp.py tools/dojo-pi.ts "$top/lib/dojo/"
 ln -s ../lib/dojo/dojo-mcp.py "$top/bin/dojo"
 cp "$plan_bin/bocka" "$top/bin/bocka"
 ln -s bocka "$top/bin/bocka-relay"
@@ -57,7 +57,7 @@ printf '%s\n' "$version" > "$top/VERSION"
 
 find "$top" -type d -exec chmod 755 {} +
 find "$top" -type f -exec chmod 644 {} +
-chmod 755 "$top/bin/dojo-runner" "$top/bin/bocka" "$top/bin/deshi" "$top/lib/dojo/dojo-mcp.py" "$top/lib/dojo/runner-start.sh"
+chmod 755 "$top/bin/dojo-runner" "$top/bin/bocka" "$top/bin/deshi" "$top/lib/dojo/dojo-mcp.py"
 
 # The same bytes from the same files: names in order, no owner, no time of making.
 archive="$root/build/xyntetik-dojo-cli_linux_${machine}.tar.gz"

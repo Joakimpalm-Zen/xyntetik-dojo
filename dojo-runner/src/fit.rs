@@ -61,6 +61,11 @@ fn profile_model_usage(profiles_dir: &Path) -> BTreeMap<PathBuf, Vec<String>> {
     map
 }
 
+pub(crate) fn cache_root(env: &Env) -> Option<PathBuf> {
+    let get = |key: &str| env.get(OsStr::new(key)).filter(|v| !v.is_empty()).map(PathBuf::from);
+    get("RUNNER_HF_CACHE").map(|p| Path::new("/").join(p)).or_else(|| get("HOME").map(|h| h.join(".cache/xyntetik-runner/hf")))
+}
+
 /// Ask the selected Runner for `cached --json --sizes-only` (or `cached --json` when `digests` is set).
 pub fn inventory(paths: &Paths, env: &Env, limits: &Limits, digests: bool) -> Result<Value, ApiError> {
     process::cpu_runs_runner()?;
@@ -73,6 +78,14 @@ pub fn inventory(paths: &Paths, env: &Env, limits: &Limits, digests: bool) -> Re
         cmd.arg("--sizes-only");
     }
     cmd.env_clear().envs(env).current_dir("/");
+    // Runner refuses links during inventory. Resolve only the user-selected
+    // root, keeping the no-follow rule for everything inside it.
+    if let Some(root) = cache_root(env)
+        && root.is_symlink()
+        && let Ok(real) = root.canonicalize()
+    {
+        cmd.env("RUNNER_HF_CACHE", real);
+    }
     let timeout = if digests { limits.inventory_digest_timeout } else { limits.inventory_timeout };
     let (ended, out) = process::output_within(cmd, timeout)
         .map_err(|e| ApiError::new(Code::Internal, e).with("runner_version", runner_version.as_str()))?;
@@ -172,6 +185,11 @@ fn incomplete_fit(
 
 /// Interpret a validated `xyntetik.runner.fit.v1` object into Dojo's fit answer fields without computing placement math.
 pub fn interpret_fit_v1(question: Value, runner_version: String, running: Vec<String>, raw: Value) -> Value {
+    if let Some(reason) = qwen_gate(&raw) {
+        let mut v = incomplete_fit(question, Some(runner_version), running, "qwen4_unverified", reason.into(), None);
+        v["fit"] = raw;
+        return v;
+    }
     let verdict_code = fit_code(&raw);
     let plan = raw["verdict"]["plan"].as_str();
     // Runner can recommend one format in the verdict and give the actual
@@ -257,7 +275,7 @@ pub(crate) fn run_fit(
 ) -> Result<Result<Value, Missing>, ApiError> {
     let mut cmd = Command::new(binary);
     // The same environment as the start that follows: the profile's own variables change the plan.
-    cmd.args(args).env_clear().envs(env).envs(extra.iter().map(|(k, v)| (k, v))).current_dir("/");
+    cmd.args(&args).env_clear().envs(env).envs(extra.iter().map(|(k, v)| (k, v))).current_dir("/");
     // A question that is taken back ends Runner at once, not when it answers.
     let (ended, out) = process::output_until(cmd, limits.fit_timeout, cancel).map_err(|e| {
         if e == process::STOPPED {
@@ -288,6 +306,25 @@ pub(crate) fn run_fit(
             "unsupported_schema",
             format!("Runner {runner_version} returned fit schema {shown}, expected {FIT_SCHEMA}"),
         )));
+    }
+    // Runner 1.26's NemoChonk planner assumes 16 GiB of CUDA memory when
+    // Metal cannot give a discrete budget. The Mac loader actually uses CPU.
+    #[cfg(target_os = "macos")]
+    if raw["model"]["architecture"] == "nemochonk"
+        && raw["verdict"]["plan"] == "device"
+        && raw["plans"]["device"]["placement"]["backend"] == "cuda"
+        && raw["plans"]["device"]["placement"]["budget_bytes"] == 16_u64 << 30
+    {
+        let mut cpu = args;
+        if let Some(position) = cpu.iter().position(|a| a == "--gpu") {
+            if cpu.get(position + 1).is_none_or(|a| a == "off") {
+                return Ok(Err(Missing::new("unsupported_plan", "Runner did not return a CPU plan for NemoChonk on this Mac")));
+            }
+            cpu[position + 1] = "off".into();
+        } else {
+            cpu.extend(["--gpu".into(), "off".into()]);
+        }
+        return run_fit(binary, cpu, env, extra, limits, runner_version, cancel);
     }
     Ok(Ok(raw))
 }
@@ -387,12 +424,17 @@ fn inkling_split(raw: &Value) -> bool {
     dev["placed"] == "experts_on_host" || dev["ladder_stacks"].as_u64().unwrap_or(0) > 0 || dev["ladder_bytes"].as_u64().unwrap_or(0) > 0
 }
 
+fn qwen_gate(raw: &Value) -> Option<&str> {
+    let gate = raw["gates"].as_array()?.iter().find(|g| g["code"] == "qwen4_unverified")?;
+    Some(gate["message"].as_str().unwrap_or("Runner has not verified this Qwen4 configuration"))
+}
+
 fn fit_code(raw: &Value) -> &str {
     let code = raw["verdict"]["code"].as_str().unwrap_or("unknown");
     if matches!(code, "fits" | "fits_with_kv")
         && raw["verdict"]["plan"] == "device"
-        && raw["model"]["architecture"] == "inkling2_loop"
-        && inkling_split(raw)
+        && ((raw["model"]["architecture"] == "inkling2_loop" && inkling_split(raw))
+            || (raw["model"]["architecture"] == "nemochonk" && raw["plans"]["device"]["placement"]["experts_on_host"] == "exps_warm_mlock"))
     {
         return "partial_gpu";
     }
@@ -406,9 +448,23 @@ pub(crate) fn direct_placement(raw: &Value) -> Option<&Value> {
     (raw["verdict"]["plan"] == "device" && placement["per_kv_format"].is_null() && placement["device_bytes"].is_u64()).then_some(placement)
 }
 
+/// Runner 1.26 reports a fallback discrete budget for NemoChonk on GB10,
+/// where CPU and GPU allocations actually share one pool.
+pub(crate) fn nemo_shared(raw: &Value) -> bool {
+    let placement = &raw["plans"]["device"]["placement"];
+    raw["model"]["architecture"] == "nemochonk"
+        && placement["device"]
+            .as_str()
+            .or_else(|| raw["machine"]["gpu"].as_str())
+            .is_some_and(|name| name.split_whitespace().any(|part| part.eq_ignore_ascii_case("GB10")))
+}
+
 /// Whether Auto takes this size. Some(None) leaves the cache to Runner.
 /// Layered plans prefer full offload. A native placement has its own budget for each pool.
 pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
+    if qwen_gate(raw).is_some() {
+        return None;
+    }
     let code = raw["verdict"]["code"].as_str()?;
     if code != "fits" && code != "fits_with_kv" {
         return None;
@@ -434,8 +490,11 @@ pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
         if code != "fits"
             || kv.is_some_and(|want| want != first)
             || device["kv_format"].as_str().is_some_and(|used| used != first)
-            || placement["device_bytes"].as_u64()? > placement["budget_bytes"].as_u64()?
-            || device["required_host_bytes"].as_u64()? > host
+            || if nemo_shared(raw) {
+                placement["device_bytes"].as_u64()?.checked_add(device["required_host_bytes"].as_u64()?)? > host
+            } else {
+                placement["device_bytes"].as_u64()? > placement["budget_bytes"].as_u64()? || device["required_host_bytes"].as_u64()? > host
+            }
         {
             return None;
         }
@@ -478,15 +537,18 @@ fn measured_split(raw: &Value, tokens: u32, kv: Option<&str>) -> Option<Chosen> 
     {
         return None;
     }
-    let format = raw["verdict"]["kv_format"].as_str()?;
+    let first = raw["verdict"]["kv_format"].as_str()?;
+    let format = kv.unwrap_or(first);
+    let at = |k: &str| KV_ORDER.iter().position(|v| *v == k);
+    if at(format)? < at(first)? {
+        return None;
+    }
     let device = &raw["plans"]["device"];
     let placement = &device["placement"];
     let split = &placement["per_kv_format"][format];
     let layers = raw["model"]["layers"].as_u64()?;
     let available = device["available_host_bytes"].as_u64().or_else(|| raw["machine"]["available_ram_bytes"].as_u64())?;
-    if !KV_ORDER.contains(&format)
-        || kv.is_some_and(|asked| asked != format)
-        || !(1..layers).contains(&split["gpu_layers"].as_u64()?)
+    if !(1..layers).contains(&split["gpu_layers"].as_u64()?)
         || split["layers"].as_u64()? != layers
         || split["host_bytes"].as_u64()? > available
         || split["device_bytes"].as_u64()? > placement["budget_bytes"].as_u64()?
@@ -500,6 +562,9 @@ fn measured_split(raw: &Value, tokens: u32, kv: Option<&str>) -> Option<Chosen> 
 /// field: what Runner would otherwise do without in silence, or refuse to load. Read in Runner 1.26.0's source.
 pub fn gates(profile: &Profile, raw: &Value) -> Vec<(&'static str, String)> {
     use crate::profile::DraftSource;
+    if let Some(why) = qwen_gate(raw) {
+        return vec![("server.gpu", why.to_owned())];
+    }
     let model = &raw["model"];
     let Some(arch) = model["architecture"].as_str() else {
         let why = raw["refusal"]["message"].as_str().unwrap_or("it gave no facts about the model");
@@ -629,6 +694,7 @@ fn profile_plan_steps(
             .map_err(|m| NoRunner::Missing(m, Some(version.to_string())))?;
         if let Some(path) = raw["path"].as_str()
             && Path::new(path) != profile.model_path()
+            && (!Path::new(path).is_absolute() || normalized_path(Path::new(path)) != normalized_path(profile.model_path()))
         {
             return Err(NoRunner::Error(ApiError::new(Code::InvalidRequest, "Runner reported a different model file")));
         }
@@ -1253,7 +1319,14 @@ pub fn check_model(
             return stopped(Stop::Cancelled, &question);
         }
         let profile = ask.profile(&folder.0.join(names[0]))?;
-        let raw = match run_fit(&binary, profile.fit_arguments(), env, &profile.environment(), limits, &version, cancel)? {
+        // Inkling's device planner decodes weights. A partial GGUF can
+        // answer only the CPU question. Keep the downloaded bytes pinned.
+        let partial = !whole.iter().all(|w| *w);
+        let mut header_env = env.clone();
+        if partial {
+            header_env.insert("RUNNER_INKLING2_METAL".into(), "0".into());
+        }
+        let raw = match run_fit(&binary, profile.fit_arguments(), &header_env, &profile.environment(), limits, &version, cancel)? {
             Ok(raw) => raw,
             Err(m) => return stopped(m.into(), &question),
         };
@@ -1263,7 +1336,16 @@ pub fn check_model(
         // The first read established that every header is present. Reuse these exact files
         // for the whole ladder and any CUDA probe, without fetching a second revision.
         let mut v = if let Some(settings) = &ask.preview {
-            let mut answer = preview(paths, env, limits, &settings.file(folder.0.join(names[0])), running, cancel)?;
+            let mut file = settings.file(folder.0.join(names[0]));
+            let cpu_only = partial && raw["model"]["architecture"] == "inkling2_loop";
+            if cpu_only {
+                file.cuda_opt_in = false;
+            }
+            let mut answer = preview(paths, &header_env, limits, &file, running, cancel)?;
+            if cpu_only {
+                answer["header_cpu_only"] = json!(true);
+                answer["cuda_opt_in"] = json!(false);
+            }
             for k in ["model", "revision", "files"] {
                 answer["question"][k] = question[k].take();
             }
@@ -1728,6 +1810,9 @@ fn preview_once(
     };
     match profile_plan_steps(&binary, &runner_version, env, limits, &profile, cancel, &mut tell) {
         Ok((chosen, raw)) => {
+            if let Some(why) = qwen_gate(&raw) {
+                return Ok(empty(incomplete_fit(question, Some(runner_version), running, "qwen4_unverified", why.into(), None)));
+            }
             if profile.inkling2_cuda()
                 && (raw["model"]["architecture"] != "inkling2_loop" || raw["plans"]["device"]["placement"]["backend"] != "cuda")
             {
@@ -1774,7 +1859,7 @@ fn preview_once(
             v["chosen"] = json!(chosen);
             // Opt-in capabilities come from the backend's checked model,
             // independent of its file name or which desktop requested it.
-            v["cuda_opt_in"] = json!(v["fit"]["model"]["architecture"] == "inkling2_loop");
+            v["cuda_opt_in"] = json!(cfg!(target_os = "linux") && v["fit"]["model"]["architecture"] == "inkling2_loop");
             v["extended_context"] = json!(
                 v["fit"]["model"]["architecture"] == "qwen4exp"
                     && v["fit"]["context"]["cap"].as_u64().is_some_and(|cap| Some(cap) < trained.as_u64())

@@ -95,7 +95,10 @@ class VersionTests(unittest.TestCase):
     def test_upgrade_uses_the_previous_package_and_checks_user_data(self):
         root = Path(HERE).parent
         flow = (root / ".github/workflows/release.yml").read_text()
-        self.assertIn("dpkg --compare-versions", flow)
+        self.assertIn("releases/assets/903435873", flow)
+        self.assertIn("b9291b833d6a0b82f7b97a688409b722dbbac6ccb1aaad443a89af1b1c555092  previous.deb", flow)
+        self.assertIn('dpkg --compare-versions "$candidate" gt "$old"', flow)
+        self.assertIn('cmp /tmp/before-panes.json "$HOME/.dojo/panes.json"', flow)
         self.assertIn("sha256sum --check previous.sha256", flow)
         self.assertIn("cmp /tmp/before.toml", flow)
         self.assertIn("dpkg-query -W", flow)

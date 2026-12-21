@@ -160,7 +160,10 @@ fn pull(target: &str, args: &[String]) -> ! {
     }
     let ran = |child: Option<u32>| {
         let said = json!({"args": args, "pid": std::process::id(), "child": child});
-        std::fs::write(cache.join(".fake-pull-ran"), said.to_string()).unwrap();
+        // The polling test must never see a partially written report.
+        let pending = cache.join(".fake-pull-ran.tmp");
+        std::fs::write(&pending, said.to_string()).unwrap();
+        std::fs::rename(pending, cache.join(".fake-pull-ran")).unwrap();
     };
     ran(None);
     let repo = target.split(':').next().unwrap().replace('/', "--");
@@ -239,7 +242,7 @@ fn header_fit(first: &std::path::Path, args: &[String]) -> ! {
     };
     let bad = parts.iter().find(|p| !header(p).is_some_and(|(needs, broken, has)| has >= needs && !broken));
     let machine = json!({"available_ram_bytes": 34_359_738_368_u64, "gpu": null});
-    let (code, fit) = match bad {
+    let (code, mut fit) = match bad {
         Some(p) => (
             1,
             json!({
@@ -262,6 +265,14 @@ fn header_fit(first: &std::path::Path, args: &[String]) -> ! {
             }),
         ),
     };
+    if first.file_name().unwrap() == "Inkling.gguf" && code == 0 {
+        fit["model"]["architecture"] = json!("inkling2_loop");
+        if std::env::var("RUNNER_INKLING2_CUDA").as_deref() == Ok("1")
+            || (cfg!(target_os = "macos") && std::env::var("RUNNER_INKLING2_METAL").as_deref() != Ok("0"))
+        {
+            fit["verdict"] = json!({"code":"unknown","plan":"device"});
+        }
+    }
     println!("{fit}");
     std::process::exit(code);
 }

@@ -3650,7 +3650,7 @@ Suggest a short session title.")),
                             let (choice, by) = prompt_permission_with(
                                 self.theme,
                                 &tc.function.name,
-                                &arg_summary,
+                                &crate::tools::approval_detail(&tc.function.name, &parsed_args, &arg_summary),
                                 scope_key.as_deref(),
                                 closure_synthesized,
                                 desk,
@@ -5393,7 +5393,7 @@ Suggest a short session title.")),
                             let choice = prompt_permission(
                                 self.theme,
                                 &format!("subagent:{} {}", profile.name, tc.function.name),
-                                &summary,
+                                &crate::tools::approval_detail(&tc.function.name, &parsed, &summary),
                                 scope.as_deref(),
                                 closure_synthesized,
                             );

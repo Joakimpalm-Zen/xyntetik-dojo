@@ -1218,6 +1218,23 @@ impl Approval {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PermissionKeys {
+    scope: bool,
+    session: bool,
+}
+
+impl PermissionKeys {
+    fn line(self, input: &str) -> Approval {
+        match input.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => Approval::AllowOnce,
+            "s" | "scope" if self.scope => Approval::AllowScope,
+            "a" | "always" if self.session => Approval::AllowSession,
+            _ => Approval::Deny,
+        }
+    }
+}
+
 pub fn prompt_permission(
     theme: Theme,
     tool: &str,
@@ -1264,8 +1281,13 @@ pub fn prompt_permission_with(
             )
         );
     }
-    let allow_scope = scope_label.is_some() && !closure_warning;
+    let multiline = detail.contains('\n') && tool.split_whitespace().last() == Some("bash");
+    let keys = PermissionKeys {
+        scope: scope_label.is_some() && !closure_warning && !multiline,
+        session: !multiline,
+    };
     let choices = match scope_label {
+        _ if multiline => "[y] once / [n] deny:".to_string(),
         Some(sc) if !closure_warning => {
             if let Some(description) = crate::tools::describe_bash_scope(sc) {
                 println!("  {}", theme.yellow(&description));
@@ -1287,7 +1309,7 @@ pub fn prompt_permission_with(
 
     #[cfg(unix)]
     if stdin_is_tty() {
-        return read_permission_key_tty(theme, allow_scope, desk);
+        return read_permission_key_tty(theme, keys, desk);
     }
     let _ = desk;
 
@@ -1295,19 +1317,14 @@ pub fn prompt_permission_with(
     if io::stdin().read_line(&mut input).is_err() {
         return (Approval::Deny, AnsweredBy::Terminal);
     }
-    let choice = match input.trim().to_ascii_lowercase().as_str() {
-        "y" | "yes" => Approval::AllowOnce,
-        "s" | "scope" if allow_scope => Approval::AllowScope,
-        "a" | "always" => Approval::AllowSession,
-        _ => Approval::Deny,
-    };
+    let choice = keys.line(&input);
     (choice, AnsweredBy::Terminal)
 }
 
 #[cfg(unix)]
 fn read_permission_key_tty(
     theme: Theme,
-    allow_scope: bool,
+    options: PermissionKeys,
     desk: Option<(&crate::decide::Desk, crate::decide::Offer)>,
 ) -> (Approval, crate::decide::AnsweredBy) {
     use crate::decide::{AnsweredBy, DeskDecision};
@@ -1366,7 +1383,7 @@ fn read_permission_key_tty(
             let (keys, desk_events) = (fds[0].revents, if desk_fd.is_some() { fds[1].revents } else { 0 });
             // The terminal comes first.
             if keys != 0 {
-                match read_permission_key(theme, allow_scope) {
+                match read_permission_key(theme, options) {
                     Some(choice) => return terminal(choice),
                     None => continue,
                 }
@@ -1380,7 +1397,7 @@ fn read_permission_key_tty(
             // A key typed in the same moment still decides.
             let mut key = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
             while libc::poll(&mut key, 1, 0) > 0 && key.revents != 0 {
-                if let Some(choice) = read_permission_key(theme, allow_scope) {
+                if let Some(choice) = read_permission_key(theme, options) {
                     return terminal(choice);
                 }
                 key.revents = 0;
@@ -1421,7 +1438,7 @@ const ANSWER_QUIET_MS: i32 = 40;
 /// answer key followed at once by more input is text meant for somewhere else, and denies.
 fn decide_permission_key(
     next: &mut dyn FnMut(i32) -> KeyRead,
-    allow_scope: bool,
+    options: PermissionKeys,
 ) -> Option<(Approval, &'static str)> {
     const TYPED: &str = "no (typed text is not an answer)";
     const PASTED: &str = "no (pasted text is not an answer)";
@@ -1432,8 +1449,8 @@ fn decide_permission_key(
     };
     let answer = match b {
         b'y' | b'Y' => (Approval::AllowOnce, "yes"),
-        b's' | b'S' if allow_scope => (Approval::AllowScope, "scope"),
-        b'a' | b'A' => (Approval::AllowSession, "always"),
+        b's' | b'S' if options.scope => (Approval::AllowScope, "scope"),
+        b'a' | b'A' if options.session => (Approval::AllowSession, "always"),
         b'n' | b'N' | b'\r' | b'\n' | 0x03 | 0x04 => return Some((Approval::Deny, "no")),
         0x1b => {
             let first = match next(30) {
@@ -1492,7 +1509,7 @@ fn decide_permission_key(
 /// After an answer, whatever else is waiting on the keyboard is dropped, so it is neither read
 /// as a later answer nor sent on to the model.
 #[cfg(unix)]
-fn read_permission_key(theme: Theme, allow_scope: bool) -> Option<Approval> {
+fn read_permission_key(theme: Theme, options: PermissionKeys) -> Option<Approval> {
     let mut next = |ms: i32| -> KeyRead {
         unsafe {
             let mut pfd = libc::pollfd {
@@ -1514,7 +1531,7 @@ fn read_permission_key(theme: Theme, allow_scope: bool) -> Option<Approval> {
             }
         }
     };
-    let (choice, word) = decide_permission_key(&mut next, allow_scope)?;
+    let (choice, word) = decide_permission_key(&mut next, options)?;
     unsafe {
         let _ = libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
     }
@@ -1540,13 +1557,25 @@ mod tests {
                 reads += 1;
                 read
             };
-            decide_permission_key(&mut next, allow_scope)
+            decide_permission_key(&mut next, PermissionKeys { scope: allow_scope, session: true })
         };
         (decision, reads)
     }
 
     fn typed(text: &[u8]) -> Vec<KeyRead> {
         text.iter().map(|&b| KeyRead::Byte(b)).collect()
+    }
+
+    #[test]
+    fn once_only_denies_persistent_answers_on_both_input_paths() {
+        let keys = PermissionKeys { scope: false, session: false };
+        for key in ["s", "scope", "a", "always"] {
+            assert_eq!(keys.line(key), Approval::Deny);
+            let mut input = typed(key.as_bytes()).into_iter();
+            let result = decide_permission_key(&mut |_| input.next().unwrap_or(KeyRead::Quiet), keys);
+            assert_eq!(result.unwrap().0, Approval::Deny);
+        }
+        assert_eq!(keys.line("yes"), Approval::AllowOnce);
     }
 
     #[test]

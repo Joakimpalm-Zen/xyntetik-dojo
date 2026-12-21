@@ -58,6 +58,50 @@ struct RunnerBrowser: Sendable {
         return query.isEmpty || name.localizedCaseInsensitiveContains(query)
     }
 
+    func checked(_ item: RunnerCatalogModel, cuda: Bool, question: RunnerDownload.Selection?,
+                 preview: RunnerLocal.Preview?, downloadBytes: UInt64?, diskShort: Bool) -> Result {
+        // An early failure has neither pinned files nor a chosen context. It can never authorize a download.
+        if let p = preview, p.answer == "incomplete", let problem = p.missing.first {
+            return .init(detail: RunnerControl.shown(problem.message), preview: p)
+        }
+        guard let selection = question?.accepted(for: item.spec), selection.files == item.files else {
+            return .init(detail: "Cannot verify the exact files. Check the repository.")
+        }
+        guard let p = preview, let q = p.question,
+              q.context_mode != nil, q.matches(context),
+              q.qwen4_extended_context == extended, q.inkling2_cuda == (cuda && p.cuda_opt_in == true) else {
+            return .init(detail: "Cannot confirm this context and device plan. Refresh Runner and check again.")
+        }
+        let bytes = downloadBytes ?? item.bytes
+        if diskShort {
+            return .init(detail: "Free up disk space", rejected: true, preview: p, downloadBytes: bytes)
+        }
+        if p.answer == "will_not_load", !["no_memory", "mtp_partial_split"].contains(p.fit?.refusal?.code ?? "") {
+            let why = p.fit?.refusal?.message.map(RunnerControl.shown) ?? "Runner cannot load this model."
+            return .init(detail: why, rejected: true, preview: p, downloadBytes: bytes)
+        }
+        if let why = p.shortage {
+            return .init(detail: why, rejected: true, preview: p, downloadBytes: bytes)
+        }
+        let size = p.context.map { " · " + String($0) + " tokens" } ?? ""
+        switch p.answer {
+        case "fits", "fits_with_kv", "partial_gpu":
+            if p.chosen?.may_page == true {
+                let why = p.answer == "partial_gpu" ? RunnerLocal.unconfirmedSplit : "Auto could not confirm a fit. Check a fixed size."
+                return .init(detail: why, rejected: true, preview: p, downloadBytes: bytes)
+            }
+            guard let tokens = p.context, tokens > 0, q.context == tokens,
+                  tokens <= (p.trained_context ?? Int.max) else {
+                return .init(detail: "Choose a supported context.", rejected: true, preview: p, downloadBytes: bytes)
+            }
+            return .init(detail: p.placement + size, download: selection, preview: p, downloadBytes: bytes)
+        case "pages", "does_not_fit", "will_not_load":
+            return .init(detail: "Insufficient memory now" + size, rejected: true, preview: p, downloadBytes: bytes)
+        default:
+            return .init(detail: p.missing.first.map { RunnerControl.shown($0.message) } ?? "Fit unknown. Retry the header check.", preview: p)
+        }
+    }
+
     func settings(cuda: Bool) -> [String: Any] {
         var settings: [String: Any] = ["cuda_opt_in": cuda, "qwen4_extended_context": extended]
         switch context {

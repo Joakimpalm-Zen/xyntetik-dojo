@@ -167,6 +167,17 @@ import Testing
 
     // MARK: models and contexts
 
+    @Test func anEarlierRunnerIsOfferedBeforeAnOnlineInstall() throws {
+        var card = RunnerLocal()
+        card.choices = try Self.decode(RunnerLocal.Choices.self, [
+            "earlier_runner": "1.25.1", "models": [], "profiles": [], "errors": ["The next start will copy in the earlier Runner 1.25.1."]
+        ] as [String: Any])
+        let view = card.view()
+        #expect(view.actions.first?.title == "Use earlier Runner 1.25.1")
+        #expect(!view.actions.contains { $0.id == "versions" })
+        #expect(view.modelsNote?.text.hasPrefix("The next start") == true)
+    }
+
     @Test func theListIsANotePressUntilListedAndDownloadedIsNotAFit() throws {
         var card = RunnerLocal(unified: false)
         #expect(card.view().actions.map(\.id) == ["list"])
@@ -606,6 +617,35 @@ import Testing
         #expect(filtered.rows.last?.title == "file-1")
     }
 
+    @Test func anEarlyHeaderFailureShowsTheControllersReasonWithoutOfferingADownload() throws {
+        let item = RunnerCatalogModel(spec: "o/m", files: ["M.gguf"], bytes: 42, architecture: "test", sparse: false)
+        let data = try Data(contentsOf: repoRoot.appendingPathComponent("dojo-runner/tests/contract/preview-incomplete.json"))
+        let preview = try #require(RunnerLocal.decodePreview(data))
+        #expect(preview.steps.isEmpty && preview.question?.context_mode == nil)
+        let result = RunnerBrowser().checked(item, cuda: false, question: nil, preview: preview, downloadBytes: nil, diskShort: false)
+        #expect(result.detail.contains("HF_TOKEN"))
+        #expect(result.download == nil)
+    }
+
+    @Test func onlyMemoryRefusalsSayMemoryIsInsufficient() throws {
+        let item = RunnerCatalogModel(spec: "o/m", files: ["M.gguf"], bytes: 42, architecture: "test", sparse: false)
+        let selection = try Self.decode(RunnerDownload.Selection.self, [
+            "model": item.spec, "files": item.files, "revision": String(repeating: "a", count: 40)
+        ] as [String: Any])
+        for code in ["unreadable", "unsupported", "no_memory", "mtp_partial_split"] {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "answer": "will_not_load", "steps": [], "estimated_bars": [], "missing": [],
+                "question": ["context_mode": "auto", "inkling2_cuda": false, "qwen4_extended_context": false] as [String: Any],
+                "fit": ["refusal": ["code": code, "message": "Reason from Runner"]]
+            ] as [String: Any])
+            let preview = try #require(RunnerLocal.decodePreview(data))
+            let result = RunnerBrowser().checked(item, cuda: false, question: selection, preview: preview, downloadBytes: nil, diskShort: false)
+            #expect(result.rejected && result.download == nil)
+            let memory = ["no_memory", "mtp_partial_split"].contains(code)
+            #expect(result.detail == (memory ? "Insufficient memory now" : "Reason from Runner"))
+        }
+    }
+
     @Test func catalogFiltersBothListsAndKeepsEstimatesSeparateFromVerifiedFits() throws {
         var card = try Self.listed()
         func model(_ name: String, _ size: Int, _ sparse: Bool) -> RunnerCatalogModel {
@@ -798,6 +838,30 @@ import Testing
         card.selectContext(.auto)
         #expect(card.extended == nil)
         #expect(card.question(path: path, context: size)["qwen4_extended_context"] == nil)
+    }
+
+    @Test func aResolvedFitPathAndSharedMemoryReferToTheSelectedFile() throws {
+        let root = fixtureDirectory.appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let model = root.appendingPathComponent("m.gguf")
+        try Data().write(to: model)
+        let link = root.appendingPathComponent("alias")
+        try fm.createSymbolicLink(at: link, withDestinationURL: root)
+        var card = try Self.listed()
+        let asked = RunnerLocal.Asked(path: link.appendingPathComponent("m.gguf").path, context: .auto)
+        card.model = asked.path
+        let payload: [String: Any] = [
+            "answer": "fits", "steps": [], "missing": [], "header_cpu_only": true,
+            "fit": ["path": model.resolvingSymlinksInPath().path],
+            "question": ["model_path": asked.path],
+            "estimated_bars": [["memory": "unified", "parts": [["code": "weights", "bytes": Self.gib]]]]
+        ]
+        card.receive(.success(try JSONSerialization.data(withJSONObject: payload)), for: asked)
+        #expect(card.answer?.placement.contains("CPU estimate") == true)
+        #expect(card.view().studio.setup.tiles.first?.title == "Unified")
+        #expect(card.view().studio.setup.tiles.first?.figure == "1.0")
     }
 
     @Test func aProfileEditedDuringFitCannotSupplyAnotherFilesEstimate() throws {

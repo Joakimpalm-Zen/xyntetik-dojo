@@ -7,6 +7,10 @@ import Testing
 /// the app's start waited 60.3 seconds (measured under a temporary home). The install runs off the main
 /// thread now, after the bus has started, and says how it went when it is done.
 @Suite struct ToolInstallTests {
+    @Test func onlyTheShimAndPiExtensionAreCopied() {
+        #expect(ToolInstall.files.sorted() == ["dojo-mcp.py", "dojo-pi.ts"])
+    }
+
     /// A stand-in for the shim: says whether its stdin is /dev/null, then takes its time.
     static func standIn(_ folder: URL, sleep: Double) throws -> (script: URL, said: URL) {
         let said = folder.appendingPathComponent("said")

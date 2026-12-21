@@ -584,15 +584,19 @@ fn mac_readings(system: &str, vm: &str) -> (FieldReading<u64>, FieldReading<u64>
     let load = get("vm.loadavg:")
         .and_then(|v| v.strip_prefix('{')?.strip_suffix('}')?.split_whitespace().next()?.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v >= 0.);
-    // Free pages already include speculative pages. Inactive pages are potentially
-    // reclaimable. Never treat that estimate as a guarantee a model will load.
+    // vm_stat splits speculative pages out of Mach's free_count. Match Runner's
+    // estimate of free, inactive and purgeable pages, without promising a fit.
     let available = (|| {
         let size = vm.lines().next()?.split_once("page size of ")?.1.split_whitespace().next()?.parse::<u64>().ok()?;
         if !size.is_power_of_two() {
             return None;
         }
         let pages = |key| vm.lines().find_map(|l| l.strip_prefix(key)?.trim().trim_end_matches('.').parse::<u64>().ok());
-        pages("Pages free:")?.checked_add(pages("Pages inactive:")?)?.checked_mul(size)
+        pages("Pages free:")?
+            .checked_add(pages("Pages speculative:")?)?
+            .checked_add(pages("Pages inactive:")?)?
+            .checked_add(pages("Pages purgeable:")?)?
+            .checked_mul(size)
     })();
     (
         total.map(FieldReading::Measured).unwrap_or_else(|| FieldReading::Unavailable("Missing memory size".into())),
@@ -613,6 +617,47 @@ fn mac_output(path: &str, args: &[&str], timeout: Duration) -> String {
         .filter(|(e, _)| e.code == Some(0))
         .and_then(|(_, data)| String::from_utf8(data).ok())
         .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn mac_memory(timeout: Duration) -> (FieldReading<u64>, FieldReading<u64>, FieldReading<f64>) {
+    mac_readings(&mac_output("/usr/sbin/sysctl", &["hw.memsize", "vm.loadavg"], timeout), &mac_output("/usr/bin/vm_stat", &[], timeout))
+}
+
+fn nvidia_sample(smi: &std::path::Path, full_gpu: bool, timeout: Duration) -> GpuDriverSample {
+    let gpu_flag = if full_gpu {
+        "--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,utilization.memory,power.draw,power.limit,temperature.gpu"
+    } else {
+        "--query-gpu=index,uuid,name,memory.total,memory.used"
+    };
+    let run_smi = |flag: &str| {
+        let mut c = Command::new(smi);
+        c.args([flag, "--format=csv,noheader,nounits"]).env_clear().env("PATH", "/usr/bin:/bin");
+        process::output_until_io(c, timeout, &|| false)
+    };
+    match run_smi(gpu_flag) {
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => GpuDriverSample::TimedOut,
+        Err(e) => GpuDriverSample::Error(e.to_string()),
+        Ok((ended, out)) if ended.code != Some(0) => {
+            let msg = String::from_utf8_lossy(&out).trim().lines().next().unwrap_or("nvidia-smi failed").to_string();
+            let msg = if msg.is_empty() { format!("nvidia-smi ended with {ended}") } else { msg };
+            GpuDriverSample::Error(msg)
+        }
+        Ok((_, out)) => {
+            let gpu_csv = String::from_utf8_lossy(&out).into_owned();
+            let apps_res = run_smi("--query-compute-apps=gpu_uuid,pid,used_gpu_memory");
+            match apps_res {
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => GpuDriverSample::TimedOut,
+                other => {
+                    let apps_csv = other.ok().filter(|(e, _)| e.code == Some(0)).map(|(_, b)| String::from_utf8_lossy(&b).into_owned());
+                    match parse_nvidia_smi_output(&gpu_csv, apps_csv.as_deref(), full_gpu) {
+                        Ok(cards) => GpuDriverSample::Cards(cards),
+                        Err(why) => GpuDriverSample::Error(why),
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn read_real_host(query: &HostQuery) -> HostSample {
@@ -648,10 +693,7 @@ fn read_real_host(query: &HostQuery) -> HostSample {
     }
 
     #[cfg(target_os = "macos")]
-    let (ram_total_bytes, ram_available_bytes, load_1m) = mac_readings(
-        &mac_output("/usr/sbin/sysctl", &["hw.memsize", "vm.loadavg"], query.driver_timeout),
-        &mac_output("/usr/bin/vm_stat", &[], query.driver_timeout),
-    );
+    let (ram_total_bytes, ram_available_bytes, load_1m) = mac_memory(query.driver_timeout);
     let gpu = if !query.poll_gpu {
         GpuDriverSample::Skipped
     } else if cfg!(target_os = "macos") {
@@ -661,40 +703,7 @@ fn read_real_host(query: &HostQuery) -> HostSample {
         if !smi.is_file() {
             GpuDriverSample::CpuOnly { reason: "nvidia-smi was not found".into() }
         } else {
-            let gpu_flag = if query.full_gpu {
-                "--query-gpu=index,uuid,name,memory.total,memory.used,utilization.gpu,utilization.memory,power.draw,power.limit,temperature.gpu"
-            } else {
-                "--query-gpu=index,uuid,name,memory.total,memory.used"
-            };
-            let run_smi = |flag: &str| -> Result<(process::Ended, Vec<u8>), String> {
-                let mut c = Command::new(smi);
-                c.args([flag, "--format=csv,noheader,nounits"]).env_clear().env("PATH", "/usr/bin:/bin");
-                process::output_within(c, query.driver_timeout)
-            };
-            match run_smi(gpu_flag) {
-                Err(e) if e.contains("did not end within") => GpuDriverSample::TimedOut,
-                Err(e) => GpuDriverSample::Error(e),
-                Ok((ended, out)) if ended.code != Some(0) => {
-                    let msg = String::from_utf8_lossy(&out).trim().lines().next().unwrap_or("nvidia-smi failed").to_string();
-                    let msg = if msg.is_empty() { format!("nvidia-smi ended with {ended}") } else { msg };
-                    GpuDriverSample::Error(msg)
-                }
-                Ok((_, out)) => {
-                    let gpu_csv = String::from_utf8_lossy(&out).into_owned();
-                    let apps_res = run_smi("--query-compute-apps=gpu_uuid,pid,used_gpu_memory");
-                    match apps_res {
-                        Err(e) if e.contains("did not end within") => GpuDriverSample::TimedOut,
-                        other => {
-                            let apps_csv =
-                                other.ok().filter(|(e, _)| e.code == Some(0)).map(|(_, b)| String::from_utf8_lossy(&b).into_owned());
-                            match parse_nvidia_smi_output(&gpu_csv, apps_csv.as_deref(), query.full_gpu) {
-                                Ok(cards) => GpuDriverSample::Cards(cards),
-                                Err(why) => GpuDriverSample::Error(why),
-                            }
-                        }
-                    }
-                }
-            }
+            nvidia_sample(smi, query.full_gpu, query.driver_timeout)
         }
     };
 
@@ -817,6 +826,7 @@ impl MachineTracker {
         self.ram_available_bytes = sample.ram_available_bytes.into_measurement("bytes", &at, "os");
         self.load_1m = sample.load_1m.into_measurement("load", &at, "os");
         self.cores = sample.cores.into_measurement("cores", &at, "os");
+        self.processes.clear();
         for (pid, proc_ram) in sample.processes {
             self.processes.insert(pid, (at.clone(), proc_ram));
         }
@@ -1324,6 +1334,8 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
     let plan = raw["verdict"]["plan"].as_str();
     let gpu_name = raw["plans"]["device"]["placement"]["device"].as_str().or_else(|| raw["machine"]["gpu"].as_str()).map(str::to_string);
 
+    let mut mapped = 0;
+    let shared = crate::fit::nemo_shared(raw);
     if plan == Some("device") {
         let placement = &raw["plans"]["device"]["placement"];
         let budget = placement["budget_bytes"].as_u64();
@@ -1348,6 +1360,11 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
                 && let (Some(dev_weights), Some(non_weights)) =
                     (det.get("device_weight_bytes").and_then(Value::as_u64), det.get("non_weight_bytes").and_then(Value::as_u64))
             {
+                mapped = det
+                    .get("host_weight_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .saturating_add(det.get("ladder_bytes").and_then(Value::as_u64).unwrap_or(0));
                 let needed = dev_weights.saturating_add(non_weights);
                 let parts = device_parts(needed, Some(dev_weights), det.get("reserve_bytes").and_then(Value::as_u64));
                 bars.push(finish_estimated_bar(
@@ -1367,7 +1384,8 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
         let dev_plan = &raw["plans"]["device"];
         let req = kv
             .and_then(|k| dev_plan["placement"]["per_kv_format"][k]["host_bytes"].as_u64())
-            .or_else(|| dev_plan["required_host_bytes"].as_u64());
+            .or_else(|| dev_plan["required_host_bytes"].as_u64())
+            .or((mapped > 0).then_some(mapped));
         let avail = dev_plan["available_host_bytes"]
             .as_u64()
             .or_else(|| raw["machine"]["available_ram_bytes"].as_u64())
@@ -1380,9 +1398,27 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
         (req, avail)
     };
 
+    let metal = raw["plans"]["device"]["placement"]["backend"] == "metal";
+    if (shared || metal)
+        && let Some(device) = bars.pop()
+    {
+        let host = req_host.unwrap_or(0);
+        let budget = if shared { avail_host } else { device.budget_bytes };
+        if let Some(budget) = budget {
+            let mut parts = device.parts;
+            if host > 0 {
+                parts.push(EstimatedBarPart { code: "host_required".into(), bytes: host });
+            }
+            let total = parts.iter().fold(0u64, |sum, p| sum.saturating_add(p.bytes));
+            bars.push(finish_estimated_bar(MemorySpace::Unified, gpu_name, checked_at, budget, total, parts, Some(budget)));
+        }
+        return bars;
+    }
     if let (Some(req), Some(avail)) = (req_host, avail_host) {
-        let backend = raw["plans"]["device"]["placement"]["backend"].as_str();
-        let space = if backend == Some("metal") { MemorySpace::Unified } else { MemorySpace::HostRam };
+        let mac_cpu = cfg!(target_os = "macos")
+            && plan == Some("host")
+            && matches!(raw["model"]["architecture"].as_str(), Some("inkling2_loop" | "nemochonk"));
+        let space = if metal || mac_cpu { MemorySpace::Unified } else { MemorySpace::HostRam };
         let device = if space == MemorySpace::Unified { gpu_name } else { None };
         let parts = vec![EstimatedBarPart { code: "host_required".into(), bytes: req }];
         bars.push(finish_estimated_bar(space, device, checked_at, avail, req, parts, None));
@@ -2689,12 +2725,23 @@ mod tests {
     }
 
     #[test]
+    fn host_samples_drop_old_processes() {
+        let mut tracker = MachineTracker::default();
+        for pid in [77, 88] {
+            let mut sample = HostSample::unavailable("test");
+            sample.processes.insert(pid, ProcRamSample { rss_anon_plus_shmem_bytes: ONE_GIB, rss_file_bytes: 0 });
+            tracker.apply(sample, false, Instant::now(), 3, Duration::ZERO);
+            assert_eq!(tracker.processes.keys().copied().collect::<Vec<_>>(), [pid]);
+        }
+    }
+
+    #[test]
     fn mac_sample_keeps_available_an_estimate_and_uses_the_reported_page_size() {
-        let vm = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 62217.\nPages inactive: 116591.\nPages speculative: 13597.";
+        let vm = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 62217.\nPages inactive: 116591.\nPages speculative: 13597.\nPages purgeable: 237.";
         let (total, available, load) = mac_readings("hw.memsize: 8589934592\nvm.loadavg: { 1.70 1.97 2.02 }", vm);
         assert_eq!(total, FieldReading::Measured(8589934592));
         let m = available.into_measurement("bytes", "now", "os");
-        assert_eq!(m.value, Some((62217 + 116591) * 16384));
+        assert_eq!(m.value, Some((62217 + 116591 + 13597 + 237) * 16384));
         assert_eq!(m.state, MeasurementState::Estimated);
         assert_eq!(load, FieldReading::Measured(1.70));
         for broken in [vm.replace("inactive", "unknown"), vm.replace("16384", "0"), vm.replace("62217", "18446744073709551615")] {
@@ -2945,12 +2992,19 @@ GPU-BBB, 77, 12288";
 
         // 2. Driver hangs 3 times in a row: GPU figures transition to `stale` (keeping last value and `at`),
         //    while OS RAM and CPU load keep advancing!
+        let dir = tempfile::tempdir().unwrap();
+        let smi = dir.path().join("nvidia-smi");
+        use std::os::unix::fs::PermissionsExt;
         for step in 1..=3 {
+            // Stall the first query, then the per-process query after a good card list.
+            let reply = if step == 1 { String::new() } else { format!("case $1 in --query-gpu=*) echo '{gpu_csv}'; exit 0;; esac") };
+            std::fs::write(&smi, format!("#!/bin/sh\n{reply}\nexec sleep 10\n")).unwrap();
+            std::fs::set_permissions(&smi, std::fs::Permissions::from_mode(0o700)).unwrap();
             let now_step = t0 + Duration::from_secs(step * 15);
             tracker.apply(
                 HostSample {
                     at: format!("2026-12-18T12:00:{:02}.000Z", step * 15),
-                    gpu: GpuDriverSample::TimedOut,
+                    gpu: nvidia_sample(&smi, true, Duration::from_millis(250)),
                     ram_total_bytes: FieldReading::Measured(64 * ONE_GIB),
                     ram_available_bytes: FieldReading::Measured((48 - step) * ONE_GIB),
                     load_1m: FieldReading::Measured(2.0 + step as f64),
@@ -2962,6 +3016,8 @@ GPU-BBB, 77, 12288";
                 3,
                 Duration::from_secs(10),
             );
+            assert!(!tracker.should_poll_gpu(now_step + Duration::from_secs(9)));
+            assert!(tracker.should_poll_gpu(now_step + Duration::from_secs(10)));
             let want_gpu_state = if step < 3 { MeasurementState::Measured } else { MeasurementState::Stale };
             let mv_step = tracker.machine_view(&[77]);
             assert_eq!(mv_step.gpus[0].utilization_pct.state, want_gpu_state);

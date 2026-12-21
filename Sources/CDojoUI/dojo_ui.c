@@ -2589,7 +2589,7 @@ static void decision_button(DojoPane *pane, GtkWidget *row, const char *key, con
     gtk_box_append(GTK_BOX(row), button);
 }
 
-void dojo_pane_request(DojoPane *pane, const char *key, const char *workspace, const char *preview) {
+void dojo_pane_request(DojoPane *pane, const char *key, const char *title, const char *workspace, const char *preview) {
     if (!pane->live || !pane->activity) return;
     if (pane->request) {
         gtk_menu_button_popdown(GTK_MENU_BUTTON(pane->request));
@@ -2604,7 +2604,7 @@ void dojo_pane_request(DojoPane *pane, const char *key, const char *workspace, c
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(pane->request), popover);
     GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_popover_set_child(GTK_POPOVER(popover), column);
-    GtkWidget *heading = gtk_label_new("Allow this shell command?");
+    GtkWidget *heading = gtk_label_new(title);
     gtk_widget_add_css_class(heading, "heading");
     gtk_label_set_xalign(GTK_LABEL(heading), 0);
     gtk_box_append(GTK_BOX(column), heading);
@@ -2616,6 +2616,7 @@ void dojo_pane_request(DojoPane *pane, const char *key, const char *workspace, c
     gtk_box_append(GTK_BOX(column), folder);
     GtkWidget *scroll = gtk_scrolled_window_new();
     gtk_widget_set_size_request(scroll, 480, 160);
+    gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(scroll), FALSE);
     GtkWidget *text = gtk_text_view_new();
     gtk_text_view_set_editable(GTK_TEXT_VIEW(text), FALSE);
     gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(text), FALSE);

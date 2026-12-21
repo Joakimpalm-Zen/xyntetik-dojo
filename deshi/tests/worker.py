@@ -436,6 +436,47 @@ class Worker(unittest.TestCase):
         self.assertFalse(self.server.lookups)
         self.assertFalse(self.requests)
 
+    def test_composer_shows_a_draft_after_shrinking_below_eight_rows(self):
+        import fcntl
+        import signal
+        import struct
+        import termios
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80')
+        self.play(reply('Ready'))
+        master, proc, until = self.open_terminal(['start'])
+        until(b'Ready')
+        until(b'\x1b[22;3H').clear()
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 5, 32, 0, 0))
+        proc.send_signal(signal.SIGWINCH)
+        until(b'\x1b[J').clear()
+        os.write(master, b'my draft')
+        self.assertIn(b'\x1b[5;1H', until(b'my draft', timeout=2))
+        os.write(master, b'\x03')
+
+    def test_narrow_deshi_pane_keeps_the_context_marker_after_resize(self):
+        import fcntl
+        import re
+        import signal
+        import struct
+        import termios
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80', DOJO_PANE='worker', DOJO_TOKEN='local-test', DOJO_PORT=str(self.server.server_port))
+        self.play(reply('Ready'))
+        master, proc, until = self.open_terminal(['start'])
+        until(b'Ready')
+        until(b'\x1b[22;3H').clear()
+        for cols in (18, 12, 24):
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 24, cols, 0, 0))
+            proc.send_signal(signal.SIGWINCH)
+            data = until(b'\x1b[22;3H', timeout=3)
+            row = data.split(b'\x1b[24;1H')[-1].split(b'\x1b8')[0]
+            text = re.sub(rb'\x1b\[[0-9;]*[a-zA-Z]', b'', row).decode()
+            self.assertIn(' · ctx ', text)
+            self.assertLess(len(text), cols)
+            data.clear()
+        os.write(master, b'\x03')
+
     def test_composer_survives_resize_and_keeps_a_live_draft(self):
         import fcntl
         import signal
@@ -537,6 +578,20 @@ class Worker(unittest.TestCase):
         os.write(master, b'/session\r')
         until(b'Session:')
         self.assertEqual(len(self.requests), 2)
+
+    def test_multiline_bash_prompt_shows_the_whole_command_and_refuses_always(self):
+        command = 'echo first' + '\n' * 41 + 'printf ran > ran'
+        self.play(reply(calls=[call('bash', command=command)]), reply('Finished'))
+        hooks, until, keys = self.pane()
+        screen = bytes(until(b'[n] deny:'))
+        self.assertIn(b'printf ran > ran', screen.split(b'Allow bash')[-1])
+        self.assertIn(b'42 lines', screen)
+        self.assertNotIn(b'always', screen)
+        keys(b'a', b': no')
+        until(b'Finished')
+        self.assertFalse((self.root / 'ran').exists())
+        self.wait_for(lambda: self.resolved(hooks))
+        self.assertEqual(self.resolved(hooks), [('deny', 'terminal')])
 
     def test_typed_text_at_approval_cannot_grant_access_or_steer(self):
         self.text_at_approval(b'please list files\r', b'no (typed text is not an answer)')

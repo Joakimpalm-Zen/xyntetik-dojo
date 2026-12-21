@@ -120,6 +120,7 @@ import Testing
         let (program, _) = try RunnerControlTests.standIn("""
         test "$*" = "ensure --json" || exit 2
         echo ensure >> "\(dir.path)/calls"
+        sleep 0.1
         echo '{"schema":"dojo.runner.v1","ok":true,"result":{"socket":"\(dir.path)/test"}}'
         """)
         let home = program.deletingLastPathComponent()
@@ -142,8 +143,9 @@ import Testing
                     s.sendall((json.dumps(answer)+'\n').encode())
         catalogue = [('status', {}), ('model.choices', dict(models=[], profiles=[], errors=[]))]
         exchange(*catalogue)
-        exchange(('desktop.hello', {}), ('status', 'controller refused the request'))
         exchange(*catalogue)
+        exchange(('desktop.hello', {}), ('status', 'controller refused the request'))
+        exchange(('status', {}), ('inventory.list', {}), catalogue[-1])
         """#, dir.appendingPathComponent("test").path]
         let mock = try TestProgram.start("/usr/bin/env", arguments, environment: ["PATH": "/usr/bin:/bin"])
         defer { mock.stop() }
@@ -151,7 +153,9 @@ import Testing
         let roles = RunnerRoles(program: program, home: home.path)
         defer { roles.quit() }
         func ensures() throws -> String { try String(contentsOf: dir.appendingPathComponent("calls"), encoding: .utf8) }
-        guard case .success = await roles.listLocal() else { Issue.record("Initial list failed"); return }
+        async let first = roles.listLocal()
+        async let second = roles.listLocal()
+        guard case .success = await first, case .success = await second else { Issue.record("Initial lists failed"); return }
         let refusal = await roles.listLocal()
         #expect(refusal == .failure("controller refused the request"))
         #expect(try ensures() == "ensure\n")
@@ -160,7 +164,7 @@ import Testing
             return
         }
         #expect(try ensures() == "ensure\n")
-        guard case .success = await roles.listLocal() else { Issue.record("List after shutdown failed"); return }
+        guard case .success = await roles.listLocal(useEarlier: true) else { Issue.record("List after shutdown failed"); return }
         #expect(try ensures() == "ensure\nensure\n")
         _ = mock.output.readDataToEndOfFile()
         mock.outputEnded()
@@ -777,6 +781,10 @@ import Testing
         let data = Data(#"{"request_id":"r","runner_telemetry":{"prompt_cached_tokens":3000,"prompt_eval_tokens":500,"generation_tokens":600}}"#.utf8)
         let used = try JSONDecoder().decode(RunnerTurn.self, from: data).tokensUsed
         #expect(used == 4100)
+        let attached = Data(#"{"request_id":"r","context_tokens":4321}"#.utf8)
+        #expect(try JSONDecoder().decode(RunnerTurn.self, from: attached).tokensUsed == 4321)
+        let cut = Data(#"{"request_id":"r","context_tokens":5,"harness":{"cut_off":true}}"#.utf8)
+        #expect(try JSONDecoder().decode(RunnerTurn.self, from: cut).tokensUsed == nil)
         var next = RunnerRoles.Target(url: "http://127.0.0.1:8080/v1", model: "next", role: "primary", instance: "i-2")
         let binding = RunnerRoles.Binding(id: "b", name: "one", kind: .pi, target: next, busy: false)
         next.context = 4096

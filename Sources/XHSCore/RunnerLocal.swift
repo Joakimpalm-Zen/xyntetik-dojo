@@ -63,6 +63,7 @@ public struct RunnerLocal: Sendable {
         }
         let checked_at: String?
         let runner_version: String?
+        var earlier_runner: String? = nil
         let free_disk_bytes: UInt64?
         var total_disk_bytes: UInt64? = nil
         var cache_root: String? = nil
@@ -87,7 +88,7 @@ public struct RunnerLocal: Sendable {
         }
         struct Missing: Decodable, Sendable { let message: String }
         struct Fit: Decodable, Sendable {
-            struct Refusal: Decodable, Sendable { let message: String? }
+            struct Refusal: Decodable, Sendable { let code, message: String? }
             let refusal: Refusal?
             struct Model: Decodable, Sendable {
                 let architecture: String?
@@ -178,6 +179,7 @@ public struct RunnerLocal: Sendable {
         }
         var question: Question? = nil
         var cuda_opt_in: Bool? = nil
+        var header_cpu_only: Bool? = nil
         var extended_context: Bool? = nil
 
         var hostExperts: Bool {
@@ -202,6 +204,7 @@ public struct RunnerLocal: Sendable {
         }
 
         var placement: String {
+            if header_cpu_only == true { return "CPU estimate · check GPU after download" }
             if hostExperts { return "GPU + RAM" }
             if answer == "partial_gpu" { return "GPU + CPU · slower" }
             if fit?.verdict?.plan == "host" { return "CPU only" }
@@ -244,7 +247,16 @@ public struct RunnerLocal: Sendable {
 
     static func decodeChoices(_ data: Data) -> Choices? { try? JSONDecoder().decode(Choices.self, from: data) }
 
-    static func decodePreview(_ data: Data) -> Preview? { try? JSONDecoder().decode(Preview.self, from: data) }
+    static func decodePreview(_ data: Data) -> Preview? {
+        let decoder = JSONDecoder()
+        if let preview = try? decoder.decode(Preview.self, from: data) { return preview }
+        // A Hub check can stop before it asks Runner about any context sizes.
+        guard var reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              reply["answer"] as? String == "incomplete", reply["steps"] == nil else { return nil }
+        reply["steps"] = []
+        guard let normalized = try? JSONSerialization.data(withJSONObject: reply) else { return nil }
+        return try? decoder.decode(Preview.self, from: normalized)
+    }
 
     /// The words the controller program wrote for `machine --json`, as a reading, or why it is none.
     static func machine(_ output: Data, exit: Int32) -> Result<RunnerReadings.Machine, MachineProblem> {
@@ -329,7 +341,12 @@ public struct RunnerLocal: Sendable {
                 let paths = [preview.question?.model_path, preview.fit?.path].compactMap { $0 }
                 let deviceMatches = preview.question?.inkling2_cuda.map { $0 == usesCUDA(asked.path) } ?? true
                 let windowMatches = (preview.question?.qwen4_extended_context ?? false) == (extended == asked)
-                if paths.allSatisfy({ $0 == asked.path }) && deviceMatches && windowMatches && preview.question?.matches(asked.context) != false {
+                let sameFile = paths.allSatisfy { path in
+                    path == asked.path || (path.hasPrefix("/") && asked.path.hasPrefix("/") &&
+                        URL(fileURLWithPath: path).resolvingSymlinksInPath().path ==
+                        URL(fileURLWithPath: asked.path).resolvingSymlinksInPath().path)
+                }
+                if sameFile && deviceMatches && windowMatches && preview.question?.matches(asked.context) != false {
                     remember(preview, for: asked.path)
                     if asked.context == .auto { verdicts[asked.path] = preview }
                     if current { check = .answer(asked, preview) }
@@ -762,8 +779,8 @@ public struct RunnerLocal: Sendable {
                          + "if it is not running. No model is loaded.", tone: .muted)
         }
         var lines: [String] = []
-        if choices.models.isEmpty { lines.append("No local models found. Link an existing GGUF or choose Discover.") }
-        if choices.runner_version == nil { lines.append("Install Runner checks the latest release online before you confirm.") }
+        if choices.models.isEmpty && choices.earlier_runner == nil { lines.append("No local models found. Link an existing GGUF or choose Discover.") }
+        if choices.runner_version == nil && choices.earlier_runner == nil { lines.append("Install Runner checks the latest release online before you confirm.") }
         lines += choices.errors.map(RunnerControl.shown)
         if let at = Self.clock(choices.checked_at) { lines.append("Listed at " + at + ". Downloaded means the files are complete; it says nothing of fit.") }
         return lines.isEmpty ? nil : .init(lines.joined(separator: " "), tone: choices.errors.isEmpty ? .muted : .warn)
@@ -1147,16 +1164,18 @@ public struct RunnerLocal: Sendable {
             : "A fixed size starts as asked, whatever the fit says."
         let cpu = p?.fit?.verdict?.plan == "host"
         var settings: [String] = []
-        if cpu { settings.append("CPU only") }
+        if p?.header_cpu_only == true { settings.append("CPU estimate · check GPU after download") }
+        else if cpu { settings.append("CPU only") }
         else if p?.hostExperts == true { settings.append("Some experts stay in RAM") }
         else if let layers = p?.gpu_layers, let total = p?.layers { settings.append("GPU layers \(layers)/\(total)") }
         if let kv = p?.kv_format { settings.append("KV " + RunnerControl.shown(kv)) }
         if !online, let profile = reusableProfile() { settings.append("Saved profile " + RunnerControl.shown(profile)) }
         if !settings.isEmpty { explanation += " " + settings.joined(separator: " · ") }
-        let ram = p.flatMap { needIn(p: $0, unified ? "unified" : "host_ram") }
+        let shared = unified || p?.estimated_bars.contains { $0.memory == "unified" } == true
+        let ram = p.flatMap { needIn(p: $0, shared ? "unified" : "host_ram") }
         let vram = p.flatMap { needIn(p: $0, "vram") }
-        var tiles = [Studio.Tile(title: unified ? "Unified" : "RAM", figure: ram.map(Self.gib) ?? "–")]
-        if !unified { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? (cpu ? "CPU only" : "–"))) }
+        var tiles = [Studio.Tile(title: shared ? "Unified" : "RAM", figure: ram.map(Self.gib) ?? "–")]
+        if !shared { tiles.append(.init(title: "VRAM", figure: vram.map(Self.gib) ?? (cpu ? "CPU only" : "–"))) }
         let fileBytes = online ? onlineItem?.bytes : m?.bytes
         tiles.append(.init(title: "Disk", figure: fileBytes.map { Self.gib(Double($0)) } ?? "–"))
         var tilesNote = "GiB · check fit for Runner's estimate"
@@ -1337,8 +1356,9 @@ public struct RunnerLocal: Sendable {
         if choices == nil {
             return [.init(id: "list", title: "Load local models", enabled: !listing)]
         }
-        var out: [RunnerLocalView.Action] = [.init(id: "list", title: "Refresh local models", enabled: !listing && checkingAll == nil)]
-        if choices?.runner_version == nil {
+        let listTitle = choices?.earlier_runner.map { "Use earlier Runner " + RunnerControl.shown($0) } ?? "Refresh local models"
+        var out: [RunnerLocalView.Action] = [.init(id: "list", title: listTitle, enabled: !listing && checkingAll == nil)]
+        if choices?.runner_version == nil && choices?.earlier_runner == nil {
             if let installer {
                 out.append(.init(id: "install", title: installer.title, enabled: !listing))
             } else {

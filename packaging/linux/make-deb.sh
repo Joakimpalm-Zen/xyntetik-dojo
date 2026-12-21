@@ -52,7 +52,7 @@ mkdir -p "$pkg/DEBIAN" "$pkg/usr/lib/xyntetik-dojo/tools" "$pkg/usr/lib/xyntetik
 
 cp "$program" "$pkg/usr/lib/xyntetik-dojo/xyntetik-dojo"
 strip "$pkg/usr/lib/xyntetik-dojo/xyntetik-dojo"
-cp tools/dojo-mcp.py tools/dojo-pi.ts tools/runner-start.sh "$pkg/usr/lib/xyntetik-dojo/tools/"
+cp tools/dojo-mcp.py tools/dojo-pi.ts "$pkg/usr/lib/xyntetik-dojo/tools/"
 ln -s ../lib/xyntetik-dojo/xyntetik-dojo "$pkg/usr/bin/xyntetik-dojo"
 # The tool is the dojo command when it is called by that name, so the link is the command.
 ln -s ../lib/xyntetik-dojo/tools/dojo-mcp.py "$pkg/usr/bin/dojo"
@@ -136,7 +136,7 @@ CONTROL
 
 find "$pkg" -type d -exec chmod 755 {} +
 find "$pkg" -type f -exec chmod 644 {} +
-chmod 755 "$pkg/usr/lib/xyntetik-dojo/xyntetik-dojo" "$pkg/usr/lib/xyntetik-dojo/tools/runner-start.sh" \
+chmod 755 "$pkg/usr/lib/xyntetik-dojo/xyntetik-dojo" \
     "$pkg/usr/lib/xyntetik-dojo/tools/dojo-mcp.py" "$pkg/usr/lib/xyntetik-bocka/xyntetik-bocka" \
     "$pkg/usr/bin/bocka" "$pkg/usr/bin/deshi" "$pkg/usr/lib/xyntetik-dojo/dojo-runner"
 

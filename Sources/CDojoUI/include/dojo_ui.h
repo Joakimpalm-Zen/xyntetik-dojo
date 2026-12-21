@@ -284,7 +284,7 @@ void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
 // markup; the state's raw name, which picks the dot's colour; the word shown for the state; and whether
 // the pane has something the owner has not seen, which marks its tab.
 void dojo_pane_link(DojoPane *pane, const char *id);
-void dojo_pane_request(DojoPane *pane, const char *key, const char *workspace, const char *preview);
+void dojo_pane_request(DojoPane *pane, const char *key, const char *title, const char *workspace, const char *preview);
 void dojo_pane_activity(DojoPane *pane, const char *summary, const char *changes, int available);
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
                           const char *state, const char *state_word, int unseen, int can_reopen);

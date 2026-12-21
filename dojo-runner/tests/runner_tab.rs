@@ -334,6 +334,24 @@ fn the_sizes_of_an_automatic_context() {
 }
 
 #[test]
+fn inventory_follows_a_link_only_at_the_cache_root() {
+    let h = Home::new();
+    let storage = h.dir.path().join("drive");
+    std::fs::create_dir(&storage).unwrap();
+    let link = h.dir.path().join(".cache/xyntetik-runner/hf");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&storage, &link).unwrap();
+    let mut env = h.outside().around;
+    for explicit in [false, true] {
+        if explicit {
+            env.insert("RUNNER_HF_CACHE".into(), link.clone().into_os_string());
+        }
+        let inventory = dojo_runner::fit::inventory(&h.paths, &env, &h.limits, false).unwrap();
+        assert_eq!(inventory["cache_root"], json!(storage.canonicalize().unwrap()));
+    }
+}
+
+#[test]
 fn the_model_picker_includes_the_default_cache_without_redirecting_downloads() {
     let h = Home::new();
     let local = h.dir.path().join("old/ink.gguf");
@@ -388,9 +406,14 @@ if [ "$RUNNER_INKLING2_CUDA" = 1 ]; then echo '{gpu}'; else echo '{cpu}'; fi"#
     let s = h.supervisor();
     let a = preview(&s, json!({"path":path}));
     assert_eq!(a["fit"]["verdict"]["plan"], "host");
-    assert_eq!(a["cuda_opt_in"], true);
+    assert_eq!(a["cuda_opt_in"], cfg!(target_os = "linux"));
     let b = preview(&s, json!({"path":path,"inkling2_cuda":true}));
     let global = preview(&s, json!({"path":path,"cuda_opt_in":true}));
+    if cfg!(target_os = "macos") {
+        assert_eq!(global["question"]["inkling2_cuda"], false);
+        assert_eq!(global["launch"]["environment"], json!({}));
+        return;
+    }
     assert_eq!(global["question"]["inkling2_cuda"], true);
     assert_eq!(a["launch"]["environment"], json!({}));
     assert_eq!(global["launch"]["environment"], json!({"RUNNER_INKLING2_CUDA":"1"}));
@@ -443,6 +466,22 @@ fn auto_uses_only_an_advertised_full_offload_format_and_reports_its_own_bytes() 
     assert_eq!(v["fit"]["verdict"]["kv_format"], "f16");
     assert_eq!(v["estimated_bars"][0]["parts"][0]["bytes"], 700);
     assert_eq!(v["estimated_bars"][1]["parts"][0]["bytes"], 90);
+}
+
+#[test]
+fn a_resolved_model_folder_in_the_fit_reply_is_the_same_file() {
+    let h = Home::new();
+    let folder = h.dir.path().join("models");
+    let alias = h.dir.path().join("external");
+    std::fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, &alias).unwrap();
+    h.made(&alias);
+    let mut raw = fit("fits", "f16", 40, 65536);
+    raw["path"] = json!(folder.canonicalize().unwrap().join("one.gguf"));
+    file(&h, &folder.join("one.gguf"), &json!({"fit":raw}).to_string());
+    h.profile_for("one", &alias.join("one.gguf"), json!({"context":{"mode":"auto"}}));
+    let reply = h.supervisor().fit_preview_until(&ask(json!({"profile_id":"one"})), &|| false).unwrap();
+    assert_eq!(reply["answer"], "fits");
 }
 
 #[test]
@@ -572,6 +611,63 @@ fn byte_placement_preview_and_start_keep_runners_native_cache() {
     assert_eq!(v["estimated_bars"][0]["short_bytes"], 100);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_mac_rechecks_a_placeholder_nemo_cuda_budget_on_cpu() {
+    let h = Home::new();
+    let model = h.dir.path().join("nemo.gguf");
+    file(&h, &model, "test");
+    let mut device = byte_plan("fits");
+    device["plans"]["device"]["placement"]["budget_bytes"] = json!(16u64 << 30);
+    let mut cpu = device.clone();
+    cpu["verdict"]["plan"] = json!("host");
+    cpu["plans"] = json!({"host":{"required_host_bytes":4000,"available_host_bytes":4500}});
+    install_script(
+        &h,
+        "1.26.0",
+        &format!(
+            r#"
+if [ "$1" = "--version" ]; then echo "runner 1.26.0"; exit 0; fi
+case " $* " in
+  *" --gpu off "*) echo '{cpu}' ;;
+  *) echo '{device}' ;;
+esac"#
+        ),
+    );
+    let v = preview(&h.supervisor(), json!({"path":model, "context":131072}));
+    assert_eq!(v["fit"]["verdict"]["plan"], "host");
+    assert_eq!(v["estimated_bars"][0]["memory"], "unified");
+    assert_eq!(v["estimated_bars"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn native_plans_account_for_host_weights_and_shared_memory() {
+    use dojo_runner::fit::interpret_fit_v1;
+    let report = |raw| interpret_fit_v1(json!({}), "1.26.0".into(), vec![], raw);
+    let mut nemo = byte_plan("fits");
+    assert_eq!(report(nemo.clone())["answer"], "partial_gpu");
+    let place = &mut nemo["plans"]["device"]["placement"];
+    place["device"] = json!("NVIDIA GB10");
+    place["budget_bytes"] = json!(16u64 << 30);
+    let v = report(nemo);
+    assert_eq!(v["estimated_bars"].as_array().unwrap().len(), 1);
+    assert_eq!(v["estimated_bars"][0]["short_bytes"], 800);
+
+    let mut ink = fit("fits", "q8", 0, 8192);
+    ink["model"]["architecture"] = json!("inkling2_loop");
+    ink["detail"] = json!({"inkling2_loop":{"device":{"placed":"experts_on_host","device_weight_bytes":1000,
+        "non_weight_bytes":100,"host_weight_bytes":200,"ladder_bytes":300}}});
+    ink["plans"]["device"] = json!({"placement":{"budget_bytes":1500,"backend":"cuda"}});
+    let cuda = report(ink.clone());
+    assert_eq!(cuda["estimated_bars"][1]["memory"], "host_ram");
+    assert_eq!(cuda["estimated_bars"][1]["parts"][0]["bytes"], 500);
+    ink["plans"]["device"]["placement"]["backend"] = json!("metal");
+    let metal = report(ink);
+    assert_eq!(metal["estimated_bars"].as_array().unwrap().len(), 1);
+    assert_eq!(metal["estimated_bars"][0]["memory"], "unified");
+    assert_eq!(metal["estimated_bars"][0]["short_bytes"], 100);
+}
+
 #[test]
 fn byte_placement_counts_device_and_host_separately_and_checks_budgets() {
     use dojo_runner::fit::{fits_at, interpret_fit_v1};
@@ -600,6 +696,39 @@ fn byte_placement_counts_device_and_host_separately_and_checks_budgets() {
     assert_eq!(fits_at(&raw, None), None);
     raw["plans"]["device"]["placement"]["device_bytes"] = Value::Null;
     assert_eq!(fits_at(&raw, None), None);
+}
+
+#[test]
+fn an_unverified_qwen_route_cannot_be_chosen_or_started() {
+    let h = Home::new();
+    let mut raw = fit("fits", "f16", 40, 8192);
+    raw["model"]["architecture"] = json!("qwen4exp");
+    raw["gates"] = json!([{"code":"qwen4_unverified","message":"unverified geometry"}]);
+    assert_eq!(dojo_runner::fit::fits_at(&raw, None), None);
+    let path = h.profile("gated", json!({"fit":raw}), json!({"context":{"mode":"auto"}}));
+    let s = h.supervisor();
+    let p = preview(&s, json!({"path":path}));
+    assert_eq!(p["answer"], "incomplete");
+    assert_eq!(p["missing"][0]["message"], "unverified geometry");
+    let op = done(&s, &s.start("gated", Some("gated"), None, dojo_runner::contract::StartedBy::Cli).unwrap());
+    assert_eq!(op.error.unwrap().code, Code::OptionUnavailable);
+    assert!(words_of(&path).is_empty());
+}
+
+#[test]
+fn an_explicit_cache_uses_its_own_measured_split() {
+    let h = Home::new();
+    let mut raw = fit("fits", "f16", 12, 32768);
+    raw["context"]["effective"] = json!(32768);
+    raw["plans"]["device"]["placement"]["budget_bytes"] = json!(1500);
+    raw["plans"]["device"]["placement"]["per_kv_format"]["q8"] =
+        json!({"gpu_layers":18,"layers":40,"host_bytes":3500,"device_bytes":1400,"device_weight_bytes":1200});
+    h.profile("mixed", json!({"fit":raw}), json!({"context":{"mode":"auto"},"kv":"q8"}));
+    let s = h.supervisor();
+    let v = preview(&s, json!({"profile_id":"mixed"}));
+    assert_eq!(v["chosen"], json!({"tokens":32768,"kv":null,"may_page":false}));
+    assert_eq!(v["gpu_layers"], 18);
+    assert_eq!(v["kv_format"], "q8");
 }
 
 #[test]

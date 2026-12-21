@@ -442,6 +442,9 @@ fn uses_bash_subcommand_scope(program: &str) -> bool {
 /// Derives a remembered scope for a bash command (e.g. `cargo test` -> `bash(cargo test*)`).
 /// Commands with shell syntax require a fresh approval.
 pub fn bash_scope_key(command: &str) -> Option<String> {
+    if command.contains('\n') {
+        return None;
+    }
     let trimmed = command.trim();
     if trimmed.is_empty()
         || trimmed.chars().any(|c| {
@@ -585,6 +588,32 @@ pub struct ToolOutcome {
     pub diff_preview: Option<String>,
 }
 
+/// Show every shell word at approval time. Keep terminal controls visible as text.
+fn display_command(command: &str) -> String {
+    let mut text = String::new();
+    for c in command.chars() {
+        if crate::decide::shows_as_it_runs(c) {
+            text.push(c);
+        } else {
+            text.extend(c.escape_unicode());
+        }
+    }
+    text
+}
+
+pub(crate) fn approval_detail(name: &str, args: &Value, summary: &str) -> String {
+    if name != "bash" {
+        return summary.to_owned();
+    }
+    let command = args.get("command").and_then(Value::as_str).unwrap_or("?");
+    let text = display_command(command);
+    if command.contains('\n') {
+        format!("({} lines)\n{text}\n", command.split('\n').count())
+    } else {
+        text
+    }
+}
+
 pub fn summarize_tool_args(name: &str, args: &Value) -> String {
     match name {
         "outline" => args
@@ -619,7 +648,7 @@ pub fn summarize_tool_args(name: &str, args: &Value) -> String {
         "bash" => {
             let cmd = args.get("command").and_then(Value::as_str).unwrap_or("?");
             let first = cmd.lines().next().unwrap_or(cmd);
-            clip_with_ellipsis(first, 80)
+            display_command(&clip_with_ellipsis(first, 80))
         }
         JOB_POLL | JOB_STOP => args
             .get("job_id")
@@ -1983,6 +2012,16 @@ mod tests {
         let scope = bash_scope_key("rm scratch.log").unwrap();
         assert!(describe_bash_scope(&scope).unwrap().contains("first word exactly \"rm\", any arguments"));
         assert!(describe_bash_scope("mcp__test__*").is_none());
+    }
+
+    #[test]
+    fn approval_keeps_long_commands_and_escapes_terminal_controls() {
+        let long = format!("echo {} tail", "a".repeat(200));
+        assert_eq!(approval_detail("bash", &json!({"command": long}), "short"), long);
+        let unsafe_text = "echo first\r\u{1b}[2Kecho last";
+        let shown = approval_detail("bash", &json!({"command": unsafe_text}), "short");
+        assert_eq!(shown, r"echo first\u{d}\u{1b}[2Kecho last");
+        assert_eq!(bash_scope_key("echo first\n"), None);
     }
 
     #[test]

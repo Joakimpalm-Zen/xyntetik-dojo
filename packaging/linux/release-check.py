@@ -225,7 +225,7 @@ def archive(path, scratch):
             if not (m.isfile() or m.isdir() or m.issym()):
                 failed("the archive's entry %s is not a file, a folder or a link" % m.name)
         want = {"", "VERSION", "bin", "bin/bocka", "bin/bocka-relay", "bin/deshi", "bin/dojo", "bin/dojo-runner", "lib", "lib/dojo",
-                "lib/dojo/dojo-mcp.py", "lib/dojo/dojo-pi.ts", "lib/dojo/runner-start.sh", "share", "share/doc",
+                "lib/dojo/dojo-mcp.py", "lib/dojo/dojo-pi.ts", "share", "share/doc",
                 "share/doc/LICENSE", "share/doc/README.md", "share/doc/THIRD-PARTY-NOTICES"}
         have = {m.name[len(top):].lstrip("/") for m in members}
         if have != want:

@@ -272,9 +272,9 @@ final class LinuxPane: PaneIO {
         shownRequest = card?.id
         if let card {
             let folder = workspace.isEmpty ? NSHomeDirectory() : workspace
-            dojo_pane_request(ui, card.id.uuidString, "Starting folder  " + folder, card.preview)
+            dojo_pane_request(ui, card.id.uuidString, card.heading, "Starting folder  " + folder, card.preview)
         } else {
-            dojo_pane_request(ui, nil, nil, nil)
+            dojo_pane_request(ui, nil, nil, nil, nil)
         }
     }
 

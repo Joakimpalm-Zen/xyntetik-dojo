@@ -398,12 +398,12 @@ fn a_file_that_is_named_twice_with_two_digests_is_refused() {
     s.shutdown(true).unwrap();
 }
 
-/// Where Dojo's earlier Runner pane kept its Runner (`tools/runner-start.sh`): `~/.dojo/runner/runner`.
+/// Where Dojo's earlier Runner pane kept its Runner: `~/.dojo/runner/runner`.
 fn earlier(h: &Home) -> std::path::PathBuf {
     h.paths.local_folder().join("runner")
 }
 
-/// The earlier Runner, as the start script left it: open to its group, as the usual umask leaves a file.
+/// The earlier Runner executable: open to its group, as the usual umask leaves a file.
 fn put_earlier(h: &Home, bytes: &[u8]) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let at = earlier(h);
@@ -541,6 +541,62 @@ fn the_earlier_runner_and_the_remembered_model_come_back_before_any_start() {
     let roles = s.status().unwrap();
     assert_eq!(serde_json::to_value(&roles).unwrap()["roles"]["roles"]["primary"]["profile_id"], json!("previous"));
     assert_eq!(std::fs::read_to_string(h.paths.local_folder().join("model")).unwrap(), "org/base:Q8_0\n", "the old files stay");
+    s.shutdown(true).unwrap();
+}
+
+#[test]
+fn earlier_runner_paths_need_not_be_utf8_to_be_shown() {
+    use std::os::unix::ffi::OsStrExt;
+    let at = Path::new(std::ffi::OsStr::from_bytes(b"home-\xff/runner"));
+    let earlier = releases::Earlier { path: at.into(), version: None, usable: false, reason: None };
+    assert_eq!(json!(earlier)["path"], at.to_string_lossy().as_ref());
+}
+
+// The macOS filesystem rejects invalid UTF-8 before any of these paths can be created.
+#[cfg(target_os = "linux")]
+#[test]
+fn version_and_status_paths_can_contain_non_utf8_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let (h, _mirror) = empty();
+    let dir = h.dir.path().join(std::ffi::OsStr::from_bytes(b"home-\xff"));
+    let paths = dojo_runner::setup::Paths { runner: dir.join("runner-control"), run: dir.join("run") };
+    paths.prepare().unwrap();
+    let earlier = releases::earlier_place(&paths);
+    std::fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+    std::fs::write(&earlier, "unknown").unwrap();
+    let s = Supervisor::new(paths.clone(), DOJO_RUNNER.into(), h.limits.clone(), h.outside());
+    assert_eq!(s.versions()["earlier"]["path"], earlier.to_string_lossy().as_ref());
+    let binary = paths.versions().join("1.25.1/runner");
+    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    std::fs::write(&binary, "runner").unwrap();
+    let list = s.versions();
+    assert_eq!(list["versions"][0]["binary"], binary.to_string_lossy().as_ref());
+    assert_eq!(list["next_start"], binary.canonicalize().unwrap().to_string_lossy().as_ref());
+    assert!(s.status().is_ok());
+    s.shutdown(true).unwrap();
+}
+
+#[test]
+fn the_runner_tab_reports_the_earlier_version_without_copying_or_running_it() {
+    let (mut h, _mirror) = empty();
+    let marker = h.dir.path().join("ran");
+    let bytes = marking("1.25.1", &marker);
+    put_earlier(&h, &bytes);
+    pinned(&mut h, "1.25.1", &bytes);
+    h.profile("saved", json!({}), json!({}));
+    let s = h.supervisor();
+    let list = s.model_choices().unwrap();
+    assert_eq!(list["earlier_runner"], "1.25.1");
+    assert!(list["runner_version"].is_null());
+    assert!(!list["errors"].to_string().contains("no Runner is installed"));
+    let ask = serde_json::from_value(json!({"profile_id":"saved"})).unwrap();
+    let preview = s.fit_preview_until(&ask, &|| false).unwrap();
+    assert_eq!(preview["answer"], "incomplete");
+    assert!(preview["missing"][0]["message"].as_str().unwrap().contains("1.25.1"));
+    assert!(left(&h).is_empty() && !marker.exists());
+    s.version_select("path").unwrap();
+    assert!(s.model_choices().unwrap()["earlier_runner"].is_null());
+    assert!(left(&h).is_empty() && !marker.exists());
     s.shutdown(true).unwrap();
 }
 

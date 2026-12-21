@@ -108,7 +108,13 @@ pub fn output_within(command: Command, timeout: Duration) -> Result<(Ended, Vec<
 pub const STOPPED: &str = "it was stopped";
 
 /// `output_within`, and ended at once, with `STOPPED`, when `stop` says so. It is asked every 50 ms.
-pub fn output_until(mut command: Command, timeout: Duration, stop: &dyn Fn() -> bool) -> Result<(Ended, Vec<u8>), String> {
+pub fn output_until(command: Command, timeout: Duration, stop: &dyn Fn() -> bool) -> Result<(Ended, Vec<u8>), String> {
+    output_until_io(command, timeout, stop).map_err(|e| e.to_string())
+}
+
+/// Keep timeouts distinct for callers that back off after a hung program.
+pub(crate) fn output_until_io(mut command: Command, timeout: Duration, stop: &dyn Fn() -> bool) -> std::io::Result<(Ended, Vec<u8>)> {
+    use std::io::{Error, ErrorKind};
     let what = command.get_program().to_string_lossy().into_owned();
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let until = Instant::now() + timeout;
@@ -119,7 +125,7 @@ pub fn output_until(mut command: Command, timeout: Duration, stop: &dyn Fn() -> 
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            other => break other.map_err(|e| format!("cannot run {what}: {e}"))?,
+            other => break other.map_err(|e| Error::other(format!("cannot run {what}: {e}")))?,
         }
     };
     let mut stdout = child.stdout.take().expect("piped");
@@ -138,12 +144,12 @@ pub fn output_until(mut command: Command, timeout: Duration, stop: &dyn Fn() -> 
             Ok(None) if Instant::now() >= until => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{what} did not answer within {} s", timeout.as_secs_f64()));
+                return Err(Error::new(ErrorKind::TimedOut, format!("{what} did not answer within {} s", timeout.as_secs_f64())));
             }
             Ok(None) if looks.is_multiple_of(5) && stop() => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(STOPPED.into());
+                return Err(Error::other(STOPPED));
             }
             Ok(None) => {
                 looks = looks.wrapping_add(1);
@@ -151,15 +157,15 @@ pub fn output_until(mut command: Command, timeout: Duration, stop: &dyn Fn() -> 
             }
             Err(e) => {
                 let _ = child.kill();
-                return Err(format!("{what}: {e}"));
+                return Err(Error::other(format!("{what}: {e}")));
             }
         }
     };
     // A program it left behind can hold the pipe open. What has ended is not waited for longer than this.
     let left = until.saturating_duration_since(Instant::now()).max(Duration::from_millis(200));
-    let out = rx.recv_timeout(left).map_err(|_| format!("{what} left its output open"))?;
+    let out = rx.recv_timeout(left).map_err(|_| Error::other(format!("{what} left its output open")))?;
     if out.len() as u64 > OUTPUT_MAX {
-        return Err(format!("{what} wrote too much"));
+        return Err(Error::other(format!("{what} wrote too much")));
     }
     Ok((ended, out))
 }

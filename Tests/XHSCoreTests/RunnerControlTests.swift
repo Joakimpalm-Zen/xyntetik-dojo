@@ -439,3 +439,47 @@ import Testing
         #expect(RunnerControl.text(.noSupervisor) == "No Runner supervisor runs, so nothing is managed here.\nThis status check started and changed nothing.")
     }
 }
+
+@Suite struct RunnerSocketTests {
+    @Test func aLargeRequestSurvivesBackPressureAndHasABoundedWait() throws {
+        var sockets: [Int32] = [-1, -1]
+        #if canImport(Darwin)
+        let stream = SOCK_STREAM
+        #else
+        let stream = Int32(SOCK_STREAM.rawValue)
+        #endif
+        try #require(socketpair(AF_UNIX, stream, 0, &sockets) == 0)
+        let writer = sockets[0], reader = sockets[1]
+        let file = FileHandle(fileDescriptor: reader, closeOnDealloc: true)
+        defer { close(writer) }
+        var size: Int32 = 4096
+        try #require(setsockopt(writer, SOL_SOCKET, SO_SNDBUF, &size, socklen_t(MemoryLayout<Int32>.size)) == 0)
+        try #require(fcntl(writer, F_SETFL, O_NONBLOCK) == 0)
+        let line = Data(repeating: 65, count: 512 * 1024) + Data([10])
+        #expect(throws: (any Error).self) {
+            try RunnerSocket.sendAll(line, to: writer, until: DispatchTime.now().uptimeNanoseconds + 50_000_000)
+        }
+        var buf = [UInt8](repeating: 0, count: 16384)
+        while recv(reader, &buf, buf.count, Int32(MSG_DONTWAIT)) > 0 {}
+        // The parallel test suite can occupy every dispatch worker. Start the
+        // reader before timing the transfer and let it own its descriptor.
+        let ready = DispatchSemaphore(value: 0)
+        let received = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            ready.signal()
+            if (try? file.readToEnd()) == line { received.signal() }
+        }
+        try #require(ready.wait(timeout: .now() + 15) == .success)
+        try RunnerSocket.sendAll(line, to: writer, until: DispatchTime.now().uptimeNanoseconds + 15_000_000_000)
+        shutdown(writer, Int32(SHUT_WR))
+        #expect(received.wait(timeout: .now() + 15) == .success)
+    }
+
+    @Test func operationsThatCanWaitForAStartHaveLongerDeadlines() {
+        for name in ["instance.start", "instance.stop", "instance.restart", "instance.pause", "operation.get",
+                     "role.resolve", "inventory.list", "model.choices"] {
+            #expect(RunnerSocket.timeout(name) >= 55)
+        }
+        #expect(RunnerSocket.timeout("status") == 3)
+    }
+}

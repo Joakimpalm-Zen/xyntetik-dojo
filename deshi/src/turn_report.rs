@@ -240,10 +240,11 @@ impl OpenTurn {
         let generated = completion.or(output);
         let context = total
             .filter(|t| *t > 0)
-            .or_else(|| prompt.zip(generated).map(|(p, g)| p + g).filter(|t| *t > 0))
+            .or_else(|| prompt.zip(generated).map(|(p, g)| p.saturating_add(g)).filter(|t| *t > 0))
             .or_else(|| {
                 let (cached, eval) = (engine("prompt_cached_tokens")?, engine("prompt_eval_tokens")?);
-                Some(cached + eval + generated.or(engine("generation_tokens")).unwrap_or(0)).filter(|t| *t > 0)
+                let tokens = generated.or(engine("generation_tokens")).unwrap_or(0);
+                Some(cached.saturating_add(eval).saturating_add(tokens)).filter(|t| *t > 0)
             });
         let finish = if end.cut_off { None } else { short_word(end.finish_reason.map(Value::from).as_ref(), token) };
         json!({ "turn": {
@@ -328,6 +329,21 @@ mod tests {
                                       usage: Some(&usage), ..TurnEnd::default() }, None)["turn"].clone();
         assert_eq!(t["harness"], json!({ "cut_off": true }));
         assert!(t["first_visible_at"].is_null() && t["finish_reason"].is_null() && t["usage"].is_null());
+    }
+
+    #[test]
+    fn context_totals_saturate_for_large_runner_counts() {
+        let open = OpenTurn::new("dojo-large", None, "test").unwrap();
+        let usage = json!({"prompt_tokens": u64::MAX, "completion_tokens": 1});
+        let cached = json!({"prompt_cached_tokens": u64::MAX, "prompt_eval_tokens": 1});
+        let generated = json!({"prompt_cached_tokens": 1, "prompt_eval_tokens": 1, "generation_tokens": u64::MAX});
+        for end in [
+            TurnEnd { usage: Some(&usage), ..TurnEnd::default() },
+            TurnEnd { telemetry: Some(&cached), ..TurnEnd::default() },
+            TurnEnd { telemetry: Some(&generated), ..TurnEnd::default() },
+        ] {
+            assert_eq!(open.ended(&end, None)["turn"]["context_tokens"], json!(u64::MAX));
+        }
     }
 
     #[test]

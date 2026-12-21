@@ -2179,7 +2179,7 @@ public final class Bus {
         (status, (try? JSONSerialization.data(withJSONObject: ["error": message], options: [.sortedKeys])) ?? Data())
     }
 
-    /// What the Runner start script says it serves ("Serving REPO[:TAG] ..."), as the file's own name.
+    /// What an earlier Runner pane said it served ("Serving REPO[:TAG] ..."), as the file's own name.
     static func servingLine(_ screen: String) -> String? {
         guard let line = screen.split(separator: "\n").first(where: { $0.hasPrefix("Serving ") }),
               let repo = line.dropFirst("Serving ".count).split(separator: " ").first else { return nil }

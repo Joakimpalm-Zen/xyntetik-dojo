@@ -70,7 +70,11 @@ class Changes(unittest.TestCase):
         # Its lock and manifest are in the notices of the package.
         for path in ("dojo-runner/Cargo.lock", "dojo-runner/Cargo.toml"):
             self.assertEqual(self.jobs(path, present=all_three), {"ci", "runner-linux", "deb"}, path)
-        # Nothing of the other programs runs for it, and it runs for nothing of theirs.
+        # The Swift app and core tests decode the controller's contract fixtures.
+        fixture = "dojo-runner/tests/contract/telemetry.json"
+        self.assertEqual(self.jobs(fixture, present=all_three), {"ci", "linux", "runner-linux", "contracts"})
+        self.assertEqual(self.jobs(fixture, present=all_three, public=False), {"linux", "runner-linux", "contracts"})
+        # Unrelated sources still run independently.
         self.assertEqual(self.jobs("deshi/a.rs", present=all_three), {"deshi-linux", "contracts"})
         self.assertEqual(self.jobs("Sources/a.swift", present=all_three), {"ci", "linux", "contracts"})
         self.assertEqual(self.jobs("dojo-runner/src/a.rs", "bocka/a", present=all_three),

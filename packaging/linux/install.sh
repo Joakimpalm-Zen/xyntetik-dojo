@@ -34,7 +34,7 @@ install -m 755 "$root/dojo-runner/target/release/dojo-runner" "$lib/.dojo-runner
 mv -f "$lib/.dojo-runner.installing" "$lib/dojo-runner"
 cp "$program" "$lib/.xyntetik-dojo.installing"
 mv -f "$lib/.xyntetik-dojo.installing" "$lib/xyntetik-dojo"
-cp "$root/tools/dojo-mcp.py" "$root/tools/dojo-pi.ts" "$root/tools/runner-start.sh" "$lib/tools/"
+cp "$root/tools/dojo-mcp.py" "$root/tools/dojo-pi.ts" "$lib/tools/"
 ln -sf "$lib/xyntetik-dojo" "$bin/xyntetik-dojo"
 python3 "$root/packaging/linux/make-icon.py" "$icon" >/dev/null
 cat > "$launcher" <<LAUNCHER

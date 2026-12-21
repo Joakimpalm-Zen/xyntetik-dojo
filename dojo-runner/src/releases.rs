@@ -471,7 +471,7 @@ pub fn installed(paths: &Paths) -> Vec<(String, PathBuf)> {
     all
 }
 
-/// Where Dojo's earlier Runner pane kept the Runner it fetched (`tools/runner-start.sh`): `~/.dojo/runner/runner`.
+/// Where Dojo's earlier Runner pane kept the Runner it fetched: `~/.dojo/runner/runner`.
 pub fn earlier_place(paths: &Paths) -> PathBuf {
     paths.local_folder().join("runner")
 }
@@ -479,12 +479,17 @@ pub fn earlier_place(paths: &Paths) -> PathBuf {
 /// What the earlier Runner is, as a start with nothing installed or chosen would take it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Earlier {
+    #[serde(serialize_with = "show_path")]
     pub path: PathBuf,
     /// The release whose built-in digest its bytes have.
     pub version: Option<String>,
     /// Such a start copies it in and uses the copy.
     pub usable: bool,
     pub reason: Option<String>,
+}
+
+fn show_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
 }
 
 const EARLIER_STAGING: &str = ".earlier.part";

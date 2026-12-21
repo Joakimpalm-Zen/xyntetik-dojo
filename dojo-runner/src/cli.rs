@@ -442,7 +442,7 @@ pub fn run() -> i32 {
         && let Ok(Ok(v)) = &mut asked
         && let (Some(o), Ok(p)) = (v.as_object_mut(), &paths)
     {
-        o.insert("socket".into(), json!(p.socket()));
+        o.insert("socket".into(), json!(p.socket().to_string_lossy()));
     }
     if wait && let Ok(Ok(v)) = &asked {
         let id = v["operation_id"].clone();

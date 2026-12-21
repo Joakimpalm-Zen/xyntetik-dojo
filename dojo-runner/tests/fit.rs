@@ -94,7 +94,7 @@ fn recorded_fit(verdict: Value, model_layers: Option<i64>, gpu: Option<&str>, de
             Value::Null
         },
         "refusal": refusal,
-        "gates": [{"code": "qwen4_unverified", "switch": "RUNNER_ALLOW_UNVERIFIED_QWEN4=1", "context_cap": 33215, "message": "gated"}],
+        "gates": [],
         "notes": [{"code": "kv_ring_possible", "message": "KV is the flat cache"}],
         "detail": null
     })

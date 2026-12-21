@@ -23,6 +23,7 @@ pub const WIRE: u64 = 1;
 pub const MAX_LINE_BYTES: usize = 64 * 1024;
 /// The longest command offered. A longer one is asked about in the terminal only, never cut short.
 pub const MAX_COMMAND_BYTES: usize = 4096;
+const MAX_COMMAND_LINES: usize = 4;
 /// The desktop has this long to take the whole offer. Then the connection is closed and the terminal asks alone.
 pub const OFFER_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -95,7 +96,10 @@ pub fn offer(tool: &str, args: &Value, synthesized: bool, approval_id: &str, run
         }
     }
     let command = command?;
-    if command.trim().is_empty() || command.len() > MAX_COMMAND_BYTES || !command.chars().all(shows_as_it_runs) {
+    if command.len() > MAX_COMMAND_BYTES
+        || command.split('\n').enumerate().any(|(i, line)| i >= MAX_COMMAND_LINES || line.trim().is_empty())
+        || !command.chars().all(shows_as_it_runs)
+    {
         return None;
     }
     let body = json!({
@@ -123,14 +127,17 @@ pub fn shell_in_workspace(shell: Option<&std::path::Path>, workspace: &std::path
 }
 
 /// A character a preview may hold: one that shows on screen as what runs.
-fn shows_as_it_runs(c: char) -> bool {
+pub(crate) fn shows_as_it_runs(c: char) -> bool {
     if c == '\n' || c == '\t' {
         return true;
     }
-    !c.is_control()
-        && !matches!(c,
-            '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
-            | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+    if c.is_ascii() {
+        return !c.is_control();
+    }
+    static HIDDEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[\p{Cf}\p{Cc}\p{Zl}\p{Zp}\u034F\u115F\u1160\u3164\uFFA0\u2065]").unwrap()
+    });
+    !HIDDEN.is_match(c.encode_utf8(&mut [0; 4]))
 }
 
 #[derive(Deserialize)]
@@ -493,6 +500,14 @@ mod tests {
         assert!(ok(json!({"command": "printf 'a\tb'\nls"})));
         assert!(ok(json!({"command": "x".repeat(MAX_COMMAND_BYTES)})));
         assert!(ok(json!({"command": "echo café ✓"})));
+        assert!(ok(json!({"command": "one\ntwo\nthree\nfour"})));
+        for command in ["one\n\nlast", "one\n \t \nlast", "one\ntwo\nthree\nfour\nfive", "one\n"] {
+            assert!(!ok(json!({"command": command})), "{command:?}");
+        }
+        for hidden in ['\u{ad}', '\u{600}', '\u{605}', '\u{e0001}', '\u{e0020}', '\u{e007f}', '\u{1d173}', '\u{1d17a}',
+                       '\u{3164}', '\u{115f}', '\u{1160}', '\u{ffa0}', '\u{34f}'] {
+            assert!(!ok(json!({"command": format!("echo a{hidden}b")})), "{hidden:?}");
+        }
         for args in [
             json!({"command": "ls", "timeout_secs": 60}),
             json!({"command": "ls", "background": true}),

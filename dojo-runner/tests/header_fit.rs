@@ -417,6 +417,18 @@ fn a_file_name_that_could_lead_elsewhere_fetches_nothing() {
     }
 }
 
+#[test]
+fn an_incomplete_catalogue_preview_matches_the_desktop_fixture() {
+    let h = Home::new();
+    let hub = StandIn::new();
+    hub.state.lock().unwrap().list_status = Some(403);
+    let (s, _ends) = supervisor(&h, hub.hub(), &[]);
+    let mut result = s.fit_model(&ask(json!({"model":"o/m","preview":{"context":"auto"}})), &|| false).unwrap();
+    result["checked_at"] = json!("2026-12-19T10:00:00Z");
+    let expected: Value = serde_json::from_str(include_str!("contract/preview-incomplete.json")).unwrap();
+    assert_eq!(result, expected);
+}
+
 /// What the Hub refuses, and a Hub that is not there: `access_denied` names `HF_TOKEN`, `not_found` and
 /// `no_network`. None of them is an error, and the question can be asked again.
 #[test]
@@ -813,6 +825,29 @@ fn a_failed_pull_shows_nothing_that_runner_said() {
     }
 }
 
+#[test]
+fn a_stalled_pull_times_out_and_releases_the_repository() {
+    let hub = StandIn::new();
+    let names = split_model(&hub, &[2 * MIB], true);
+    let mut how = instructions(&names, &[2 * MIB], 0);
+    how["hang"] = json!(true);
+    let (_h, s, _ends, cache) = pulling_with(&hub, &how, |l| l.download_stall = Duration::from_secs(2));
+    let op = s.pull("o/m:Q4", REV, None).unwrap();
+    until("pull started", Duration::from_secs(10), || ran(&cache).is_some_and(|r| r["child"].is_u64()));
+    let ids = ran(&cache).unwrap();
+    until("pull timed out", Duration::from_secs(6), || s.operation(&op.operation_id, false).unwrap().phase.over());
+    let failure = done(&s, &op).error.unwrap();
+    assert_eq!(failure.code, Code::DownloadFailed);
+    assert!(failure.retryable && failure.message.contains("stalled"));
+    for key in ["pid", "child"] {
+        until("process exited", Duration::from_secs(5), || !alive(ids[key].as_u64().unwrap() as u32));
+    }
+    how["hang"] = json!(false);
+    std::fs::write(cache.join(".fake-pull.json"), how.to_string()).unwrap();
+    let next = s.pull("o/m:Q4", REV, None).unwrap();
+    assert_eq!(done(&s, &next).phase, Phase::Done);
+}
+
 /// A cancel ends Runner and what it started, and what was fetched stays in Runner's cache.
 #[test]
 fn a_cancelled_pull_ends_runner_and_its_child_and_keeps_what_was_fetched() {
@@ -1139,6 +1174,22 @@ fn only_a_hub_profile_with_its_fit_fetches_and_a_hub_that_moved_stops_it() {
     let (phase, code, message) = error(&ended(&s, &op.operation_id).0);
     assert_eq!((phase, code), (Phase::Failed, Code::ModelChanged), "{message}");
     assert!(ran(&cache).is_none(), "Runner was not run");
+}
+
+#[test]
+fn an_inkling_header_only_previews_the_cpu_until_the_weights_are_present() {
+    let h = Home::new();
+    let hub = StandIn::new();
+    hub.put("Inkling.gguf", blob(40 * MIB, 4096));
+    let (s, _ends) = supervisor(&h, hub.hub(), &[]);
+    let v = s.fit_model(&ask(json!({"model":"o/m","preview":{"context":"auto","cuda_opt_in":true}})), &|| false).unwrap();
+    assert_eq!(v["answer"], "fits", "{v}");
+    assert_eq!(v["fit"]["model"]["architecture"], "inkling2_loop");
+    assert_eq!(v["fit"]["verdict"]["plan"], "host");
+    assert_eq!(v["header_cpu_only"], true);
+    assert_eq!(v["cuda_opt_in"], false);
+    assert_eq!(v["question"]["inkling2_cuda"], false);
+    assert_eq!(hub.ranges(), ["bytes=0-16777215"]);
 }
 
 #[test]

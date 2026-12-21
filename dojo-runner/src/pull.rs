@@ -204,7 +204,12 @@ pub fn run(
     });
     // Read, so that Runner never waits on a full pipe, and let go of.
     std::thread::spawn(move || drop(std::io::copy(&mut said, &mut std::io::sink())));
+    let fallback = root.is_none().then(|| crate::fit::cache_root(env)).flatten();
+    let root = root.or(fallback.as_deref());
     let mut told: Option<Instant> = None;
+    let mut advanced = Instant::now();
+    let mut high = 0;
+    let total = listed_total(&pinned.parts);
     let status = loop {
         if cancel() {
             end(&mut child, group, limits, &rx);
@@ -221,8 +226,19 @@ pub fn run(
         if let Some(r) = root
             && told.is_none_or(|t| t.elapsed() >= limits.progress_every)
         {
-            progress(done_bytes(r, &pinned.spec, &pinned.parts));
+            let done = done_bytes(r, &pinned.spec, &pinned.parts);
+            if done > high {
+                high = done;
+                advanced = Instant::now();
+            }
+            progress(done);
             told = Some(Instant::now());
+        }
+        // Verifying a complete large file can take longer than a network stall.
+        let limit = if total == Some(high) { limits.inventory_digest_timeout } else { limits.download_stall };
+        if advanced.elapsed() >= limit {
+            end(&mut child, group, limits, &rx);
+            return Err(ApiError::new(Code::DownloadFailed, "Runner's pull stalled. Retry the download.").retryable());
         }
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -250,6 +266,23 @@ fn is_digest(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn matches_part(path: &str, folder: &str, name: &str) -> bool {
+    let Some(dir) = path.strip_suffix(&format!("/{name}")) else { return false };
+    if dir.ends_with(&format!("/{folder}")) {
+        return true;
+    }
+    // A realpath on a case-insensitive volume uses the existing repository spelling.
+    // Accept that spelling only when both directory entries identify the same directory.
+    use std::os::unix::fs::MetadataExt;
+    let actual = Path::new(dir);
+    if !actual.is_absolute() || !actual.file_name().and_then(std::ffi::OsStr::to_str).is_some_and(|s| s.eq_ignore_ascii_case(folder)) {
+        return false;
+    }
+    let expected = actual.with_file_name(folder);
+    matches!((actual.symlink_metadata(), expected.symlink_metadata()), (Ok(a), Ok(b))
+        if a.is_dir() && b.is_dir() && a.dev() == b.dev() && a.ino() == b.ino())
+}
+
 /// What Runner says it fetched, held against the parts: each one exactly once, nothing else, every size the
 /// Hub's, and every digest the Hub's wherever the Hub has one. Returns the pull's result, and whether a part
 /// was held to its size only.
@@ -257,12 +290,12 @@ pub fn verify(pinned: &Pinned, answer: &[u8]) -> Result<(Value, bool), ApiError>
     let doc: Value =
         serde_json::from_slice(answer).map_err(|_| ApiError::new(Code::Internal, "Runner's pull wrote no answer that can be read"))?;
     let reported = doc["files"].as_array().ok_or_else(|| ApiError::new(Code::Internal, "Runner's pull answer names no files"))?;
-    let folder = format!("/{}/", pinned.spec.repo.replace('/', "--"));
+    let folder = pinned.spec.repo.replace('/', "--");
     let parts = &pinned.parts;
     let mut found: Vec<Vec<&Value>> = vec![vec![]; parts.len()];
     for f in reported {
         let path = f["path"].as_str().unwrap_or("");
-        let Some(at) = parts.iter().position(|p| path.ends_with(&format!("{folder}{}", p.name))) else {
+        let Some(at) = parts.iter().position(|p| matches_part(path, &folder, &p.name)) else {
             let why = "Runner fetched a file that is not one of the parts the fit read. What it fetched stays in Runner's cache";
             return Err(changed_model(why.into(), true));
         };
@@ -374,6 +407,18 @@ mod tests {
         );
         // Its size still has to be the Hub's.
         assert!(verify(&p, &answer(&[("M.gguf", 9, D1)])).is_err());
+    }
+
+    #[test]
+    fn only_a_volume_that_resolves_both_spellings_can_change_repository_case() {
+        let root = tempfile::tempdir().unwrap();
+        let actual = root.path().join("Org--Model");
+        std::fs::create_dir(&actual).unwrap();
+        let file = actual.join("Q4/model.gguf");
+        let text = file.to_str().unwrap();
+        assert_eq!(matches_part(text, "org--model", "Q4/model.gguf"), root.path().join("org--model").exists());
+        assert!(!matches_part(text, "Org--Model", "Q4/MODEL.gguf"));
+        assert!(!matches_part(text, "other--repo", "Q4/model.gguf"));
     }
 
     #[test]

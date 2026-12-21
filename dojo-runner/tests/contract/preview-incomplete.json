@@ -1,0 +1,36 @@
+{
+  "answer": "incomplete",
+  "available_ram_bytes": null,
+  "checked_at": "2026-12-19T10:00:00Z",
+  "context": null,
+  "disk_short": null,
+  "download_bytes": null,
+  "estimated_bars": [],
+  "fit": null,
+  "gpu": null,
+  "gpu_layers": null,
+  "header_bytes": null,
+  "kv_format": null,
+  "layers": null,
+  "missing": [
+    {
+      "code": "access_denied",
+      "message": "the Hub does not give repository o/m to this user. A gated or private repository needs HF_TOKEN in the shell's environment",
+      "part": null
+    }
+  ],
+  "question": {
+    "context": null,
+    "cpu_moe": null,
+    "files": null,
+    "gpu": null,
+    "inkling2_cuda": null,
+    "kv": null,
+    "model": "o/m",
+    "revision": null,
+    "slots": 1
+  },
+  "runner_version": "1.25.1",
+  "running": [],
+  "source": "header"
+}
