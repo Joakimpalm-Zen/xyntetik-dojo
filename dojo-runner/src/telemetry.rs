@@ -1336,7 +1336,10 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
 
     let mut mapped = 0;
     let shared = crate::fit::nemo_shared(raw);
-    if plan == Some("device") {
+    let metal = raw["plans"]["device"]["placement"]["backend"] == "metal";
+    // Generic Metal and NemoChonk include the shared buffers in the host
+    // total. Only Inkling reports host products and device bytes apart.
+    if plan == Some("device") && (!metal || raw["model"]["architecture"] == "inkling2_loop") {
         let placement = &raw["plans"]["device"]["placement"];
         let budget = placement["budget_bytes"].as_u64();
         let per_kv = kv.and_then(|k| placement["per_kv_format"].get(k)).filter(|v| v.is_object());
@@ -1398,7 +1401,6 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
         (req, avail)
     };
 
-    let metal = raw["plans"]["device"]["placement"]["backend"] == "metal";
     if (shared || metal)
         && let Some(device) = bars.pop()
     {
@@ -1415,13 +1417,11 @@ pub(crate) fn estimated_bars_for_format(checked_at: &str, raw: &Value, kv: Optio
         return bars;
     }
     if let (Some(req), Some(avail)) = (req_host, avail_host) {
-        let mac_cpu = cfg!(target_os = "macos")
-            && plan == Some("host")
-            && matches!(raw["model"]["architecture"].as_str(), Some("inkling2_loop" | "nemochonk"));
+        let mac_cpu = cfg!(target_os = "macos") && plan == Some("host");
         let space = if metal || mac_cpu { MemorySpace::Unified } else { MemorySpace::HostRam };
         let device = if space == MemorySpace::Unified { gpu_name } else { None };
         let parts = vec![EstimatedBarPart { code: "host_required".into(), bytes: req }];
-        bars.push(finish_estimated_bar(space, device, checked_at, avail, req, parts, None));
+        bars.push(finish_estimated_bar(space, device, checked_at, avail, req, parts, (space == MemorySpace::Unified).then_some(avail)));
     }
 
     bars

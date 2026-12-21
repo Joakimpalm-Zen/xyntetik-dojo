@@ -758,3 +758,49 @@ fn auto_prefers_full_layers_but_can_use_a_measured_split_without_paging() {
     let m = h.profile("short", json!({"fit":short}), params);
     assert_eq!(preview(&s, json!({"path":m}))["chosen"]["may_page"], true);
 }
+
+#[test]
+fn metal_auto_accepts_mixed_graphs_and_counts_unified_memory_once() {
+    use dojo_runner::fit::{fits_at, interpret_fit_v1};
+    let report = |raw| interpret_fit_v1(json!({}), "1.27.0".into(), vec![], raw);
+    let mut raw = byte_plan("fits");
+    raw["plans"]["device"]["placement"]["backend"] = json!("metal");
+    let v = report(raw.clone());
+    let bars = v["estimated_bars"].as_array().unwrap();
+    assert_eq!(bars.len(), 1);
+    assert_eq!(bars[0]["memory"], "unified");
+    // On Metal, NemoChonk's 4000 host bytes already include 1300 device bytes.
+    assert_eq!(bars[0]["budget_bytes"], 4500);
+    assert_eq!(bars[0]["parts"].as_array().unwrap().iter().map(|p| p["bytes"].as_u64().unwrap()).sum::<u64>(), 4000);
+
+    raw["model"]["architecture"] = json!("qwen4exp");
+    raw["verdict"]["kv_format"] = json!("f16");
+    raw["plans"]["device"]["kv_format"] = json!("f16");
+    raw["plans"]["device"]["placement"] =
+        json!({"backend":"metal","memory":"unified","mode":"mixed","per_kv_format":null,"budget_bytes":5000});
+    assert_eq!(fits_at(&raw, None), Some(None));
+    let v = report(raw.clone());
+    assert_eq!(v["estimated_bars"][0]["memory"], "unified");
+    assert_eq!(v["estimated_bars"][0]["parts"][0]["bytes"], 4000);
+    assert!(v["gpu_layers"].is_null());
+    raw["plans"]["device"]["required_host_bytes"] = json!(5000);
+    assert_eq!(fits_at(&raw, None), None);
+    raw["plans"]["device"]["required_host_bytes"] = json!(4000);
+    raw["plans"]["device"]["placement"]["backend"] = json!("cuda");
+    assert_eq!(fits_at(&raw, None), None);
+}
+
+#[test]
+fn metal_partial_auto_uses_the_shared_budget_without_a_second_vram_pool() {
+    let h = Home::new();
+    let mut raw = fit("fits", "f16", 6, 32768);
+    raw["context"]["effective"] = json!(32768);
+    raw["plans"]["device"] = json!({"required_host_bytes":3500,"available_host_bytes":4000,
+        "placement":{"backend":"metal","mode":"partial","memory":"unified","budget_bytes":1500,
+        "per_kv_format":{"f16":{"gpu_layers":6,"layers":40,"host_bytes":3500,"device_bytes":null}}}});
+    h.profile("split", json!({"fit":raw}), json!({"context":{"mode":"auto"}}));
+    let v = preview(&h.supervisor(), json!({"profile_id":"split"}));
+    assert_eq!(v["chosen"], json!({"tokens":32768,"kv":null,"may_page":false}));
+    assert_eq!(v["answer"], "partial_gpu");
+    assert_eq!(v["estimated_bars"][0]["parts"][0]["bytes"], 3500);
+}

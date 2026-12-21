@@ -459,6 +459,10 @@ pub(crate) fn nemo_shared(raw: &Value) -> bool {
             .is_some_and(|name| name.split_whitespace().any(|part| part.eq_ignore_ascii_case("GB10")))
 }
 
+fn unified_metal(placement: &Value) -> bool {
+    placement["backend"] == "metal" && placement["memory"] == "unified"
+}
+
 /// Whether Auto takes this size. Some(None) leaves the cache to Runner.
 /// Layered plans prefer full offload. A native placement has its own budget for each pool.
 pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
@@ -509,11 +513,17 @@ pub fn fits_at(raw: &Value, kv: Option<&str>) -> Option<Option<String>> {
         Some(_) => return None,
     };
     if raw["verdict"]["plan"] == "device" {
+        let device = &raw["plans"]["device"];
+        let placement = &device["placement"];
+        // The Metal Qwen4 graph uses device operations inside a host graph.
+        // Its fit has one memory estimate and no meaningful layer split.
+        if unified_metal(placement) && placement["mode"] == "mixed" && placement["per_kv_format"].is_null() {
+            return (device["required_host_bytes"].as_u64()? <= device["available_host_bytes"].as_u64()?).then_some(ask);
+        }
         let layers = raw["model"]["layers"].as_i64()?;
-        let on_card = raw["plans"]["device"]["placement"]["per_kv_format"][used]["gpu_layers"].as_i64()?;
+        let on_card = placement["per_kv_format"][used]["gpu_layers"].as_i64()?;
         if on_card < layers {
             if kv.is_none() {
-                let placement = &raw["plans"]["device"]["placement"];
                 let alt = placement["full_offload_kv_format"].as_str()?;
                 if KV_ORDER.contains(&alt) && placement["per_kv_format"][alt]["gpu_layers"].as_i64() == Some(layers) {
                     return Some(Some(alt.to_owned()));
@@ -551,7 +561,8 @@ fn measured_split(raw: &Value, tokens: u32, kv: Option<&str>) -> Option<Chosen> 
     if !(1..layers).contains(&split["gpu_layers"].as_u64()?)
         || split["layers"].as_u64()? != layers
         || split["host_bytes"].as_u64()? > available
-        || split["device_bytes"].as_u64()? > placement["budget_bytes"].as_u64()?
+        || !(unified_metal(placement) && placement["mode"] == "partial")
+            && split["device_bytes"].as_u64()? > placement["budget_bytes"].as_u64()?
     {
         return None;
     }
@@ -564,7 +575,7 @@ fn fit_gpu(raw: &Value) -> Option<&str> {
     let placement = &raw["plans"]["device"]["placement"];
     let name = raw["machine"]["gpu"].as_str().filter(|s| !s.trim().is_empty());
     if raw["verdict"]["plan"] != "device" {
-        return name;
+        return if placement["mode"] == "cpu" { None } else { name };
     }
     name.or_else(|| placement["device"].as_str().filter(|s| !s.trim().is_empty())).or_else(|| match placement["backend"].as_str()? {
         "metal" => Some("Metal"),
