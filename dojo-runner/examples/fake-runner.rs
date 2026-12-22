@@ -147,7 +147,8 @@ fn main() {
 
 /// `--pull REPO:TAG --json`, as the pull tests ask for it in `$RUNNER_HF_CACHE/.fake-pull.json`: `files`, each a
 /// `name` in the repository, `bytes` of the byte `fill`, and how it is reported (`report_name`, `report_sha256`,
-/// `twice`, `unreported`); `step` bytes at a time with `step_ms` between; `hang` after the first step, with a
+/// `twice`, `unreported`); `start_ms` before the first, as Runner asks the Hub; `step` bytes at a time with `step_ms`
+/// between; `verify_ms` with a whole `.part` before it is renamed, as Runner checks its digest; `hang` after the first step, with a
 /// child of its own, and with SIGTERM held off when `ignore_term` is set; `exit`, and `stderr` lines. It says it ran, with its number and its child's, in
 /// `.fake-pull-ran`. Files go where Runner puts them: `.part` first, renamed when whole.
 fn pull(target: &str, args: &[String]) -> ! {
@@ -170,6 +171,7 @@ fn pull(target: &str, args: &[String]) -> ! {
     let dir = cache.join(&repo);
     let step = how["step"].as_u64().unwrap_or(u64::MAX);
     let mut reported = vec![];
+    std::thread::sleep(Duration::from_millis(how["start_ms"].as_u64().unwrap_or(0)));
     for f in how["files"].as_array().unwrap() {
         let (name, bytes, fill) = (f["name"].as_str().unwrap(), f["bytes"].as_u64().unwrap(), f["fill"].as_u64().unwrap_or(0) as u8);
         let file = dir.join(name);
@@ -194,6 +196,7 @@ fn pull(target: &str, args: &[String]) -> ! {
             std::thread::sleep(Duration::from_millis(how["step_ms"].as_u64().unwrap_or(0)));
         }
         drop(out);
+        std::thread::sleep(Duration::from_millis(how["verify_ms"].as_u64().unwrap_or(0)));
         std::fs::rename(&part, &file).unwrap();
         let digest: String = sha2::Sha256::digest(vec![fill; bytes as usize]).iter().map(|b| format!("{b:02x}")).collect();
         let shown = dir.join(f["report_name"].as_str().unwrap_or(name));
