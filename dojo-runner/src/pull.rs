@@ -126,16 +126,26 @@ fn on_its_way(file: &Path) -> PathBuf {
     name.into()
 }
 
-/// How much of the parts is in Runner's cache under `root`: a finished part by its size, one on its way by its
-/// `.part`. `root` is where the user keeps the cache, and may be a link. Below it nothing is followed through a
-/// link: not the repository's folder, not a folder in it, not a file. No part counts for more than the Hub's
-/// size of it.
-pub fn done_bytes(root: &Path, spec: &Spec, parts: &[Listed]) -> u64 {
+/// What Runner's cache holds of one part: its bytes, finished or on their way, and whether it is whole. A
+/// `.part` with the Hub's size is whole too: Runner checks its digest before it renames it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Held {
+    bytes: u64,
+    whole: bool,
+}
+
+/// What the cache under `root` holds of each part, in the order of the parts: a finished part by its size, one
+/// on its way by its `.part`. `root` is where the user keeps the cache, and may be a link. Below it nothing is
+/// followed through a link: not the repository's folder, not a folder in it, not a file. No part counts for more
+/// than the Hub's size of it. None when a folder on the way to a part is there but is no real folder: then a part
+/// that grows looks like no part at all.
+fn held(root: &Path, spec: &Spec, parts: &[Listed]) -> Option<Vec<Held>> {
+    let there = |p: &Path| p.symlink_metadata().is_ok();
     let real_dir = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_dir());
     let size = |p: &Path| p.symlink_metadata().ok().filter(|m| m.is_file()).map(|m| m.len());
     let dir = root.join(spec.repo.replace('/', "--"));
     if !real_dir(&dir) {
-        return 0;
+        return (!there(&dir)).then(|| vec![Held::default(); parts.len()]);
     }
     parts
         .iter()
@@ -146,14 +156,63 @@ pub fn done_bytes(root: &Path, spec: &Spec, parts: &[Listed]) -> u64 {
             for step in steps {
                 at.push(step);
                 if !real_dir(&at) {
-                    return 0;
+                    return (!there(&at)).then_some(Held::default());
                 }
             }
             let file = at.join(leaf);
-            let have = size(&file).filter(|n| p.size.is_none_or(|s| *n == s)).or_else(|| size(&on_its_way(&file))).unwrap_or(0);
-            p.size.map_or(have, |s| have.min(s))
+            if let Some(n) = size(&file).filter(|n| p.size.is_none_or(|s| *n == s)) {
+                return Some(Held { bytes: n, whole: true });
+            }
+            let coming = size(&on_its_way(&file)).unwrap_or(0);
+            Some(Held { bytes: p.size.map_or(coming, |s| coming.min(s)), whole: p.size == Some(coming) })
         })
-        .fold(0, u64::saturating_add)
+        .collect()
+}
+
+/// How much of the parts is in Runner's cache under `root`, by the rules of `held`; nothing when it cannot be seen.
+pub fn done_bytes(root: &Path, spec: &Spec, parts: &[Listed]) -> u64 {
+    held(root, spec, parts).map_or(0, |all| all.iter().fold(0, |sum, h| sum.saturating_add(h.bytes)))
+}
+
+/// Whether Runner's pull has been quiet for longer than it may be. Any change in what the cache holds is a sign
+/// of life, a smaller count too: Runner removes a `.part` left by an earlier pull before it fetches that part
+/// again. Runner checks the digest of a whole part before it renames it, and of a part already in the cache
+/// before it keeps it, and writes nothing meanwhile. So while the cache holds a whole part and no part on its
+/// way has grown in this pull, the quiet may be such a check, and the longer limit applies.
+struct Quiet {
+    seen: Option<Vec<Held>>,
+    grew: Vec<bool>,
+    since: Instant,
+}
+
+impl Quiet {
+    fn new(now: Instant) -> Self {
+        Quiet { seen: None, grew: vec![], since: now }
+    }
+
+    fn look(&mut self, now: Instant, held: Vec<Held>) {
+        match &self.seen {
+            Some(before) if *before == held => return,
+            Some(before) => {
+                for ((grew, was), is) in self.grew.iter_mut().zip(before).zip(&held) {
+                    *grew |= !is.whole && is.bytes > was.bytes;
+                }
+            }
+            None => self.grew = vec![false; held.len()],
+        }
+        self.seen = Some(held);
+        self.since = now;
+    }
+
+    fn limit(&self, limits: &Limits) -> Duration {
+        let held = self.seen.as_deref().unwrap_or_default();
+        let fetching = held.iter().zip(&self.grew).any(|(h, grew)| *grew && !h.whole);
+        if !fetching && held.iter().any(|h| h.whole) { limits.inventory_digest_timeout } else { limits.download_stall }
+    }
+
+    fn stalled(&self, now: Instant, limits: &Limits) -> bool {
+        now.saturating_duration_since(self.since) >= self.limit(limits)
+    }
 }
 
 /// End Runner and what it started (its `curl`): the whole group. SIGTERM first; the grace ends when every
@@ -207,9 +266,9 @@ pub fn run(
     let fallback = root.is_none().then(|| crate::fit::cache_root(env)).flatten();
     let root = root.or(fallback.as_deref());
     let mut told: Option<Instant> = None;
-    let mut advanced = Instant::now();
-    let mut high = 0;
-    let total = listed_total(&pinned.parts);
+    let mut quiet = Quiet::new(Instant::now());
+    // Without a cache to look at, or with one that cannot be seen, there is no sign of life to wait for.
+    let mut watched = root.is_some();
     let status = loop {
         if cancel() {
             end(&mut child, group, limits, &rx);
@@ -226,17 +285,15 @@ pub fn run(
         if let Some(r) = root
             && told.is_none_or(|t| t.elapsed() >= limits.progress_every)
         {
-            let done = done_bytes(r, &pinned.spec, &pinned.parts);
-            if done > high {
-                high = done;
-                advanced = Instant::now();
-            }
-            progress(done);
+            let now = held(r, &pinned.spec, &pinned.parts);
+            progress(now.as_ref().map_or(0, |all| all.iter().fold(0, |sum, h| sum.saturating_add(h.bytes))));
             told = Some(Instant::now());
+            match now {
+                Some(all) => quiet.look(Instant::now(), all),
+                None => watched = false,
+            }
         }
-        // Verifying a complete large file can take longer than a network stall.
-        let limit = if total == Some(high) { limits.inventory_digest_timeout } else { limits.download_stall };
-        if advanced.elapsed() >= limit {
+        if watched && quiet.stalled(Instant::now(), limits) {
             end(&mut child, group, limits, &rx);
             return Err(ApiError::new(Code::DownloadFailed, "Runner's pull stalled. Retry the download.").retryable());
         }
@@ -351,6 +408,85 @@ mod tests {
             revision: "0123456789abcdef0123456789abcdef01234567".into(),
             parts: parts.iter().map(|(n, s, d)| Listed { name: n.to_string(), size: Some(*s), sha256: d.map(str::to_owned) }).collect(),
         }
+    }
+
+    fn part(bytes: u64, whole: bool) -> Held {
+        Held { bytes, whole }
+    }
+
+    fn stall_limits() -> Limits {
+        Limits { download_stall: Duration::from_secs(30), inventory_digest_timeout: Duration::from_secs(600), ..Limits::default() }
+    }
+
+    #[test]
+    fn a_fetch_that_stops_gets_the_short_limit() {
+        let (limits, t0) = (stall_limits(), Instant::now());
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut q = Quiet::new(t0);
+        q.look(at(0), vec![part(0, false), part(0, false)]);
+        q.look(at(1), vec![part(10, false), part(0, false)]);
+        q.look(at(20), vec![part(10, false), part(0, false)]);
+        assert!(!q.stalled(at(30), &limits));
+        assert!(q.stalled(at(31), &limits));
+    }
+
+    /// Runner checks a whole part before it renames it, and a part already in the cache before it keeps it.
+    #[test]
+    fn a_whole_part_and_nothing_growing_gets_the_long_limit() {
+        let (limits, t0) = (stall_limits(), Instant::now());
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        // The first part just became whole and the second is still to come.
+        let mut q = Quiet::new(t0);
+        q.look(at(0), vec![part(0, false), part(0, false)]);
+        q.look(at(1), vec![part(100, true), part(0, false)]);
+        assert!(!q.stalled(at(500), &limits));
+        assert!(q.stalled(at(601), &limits));
+        // The second part then grows and stops: that is a fetch again.
+        q.look(at(2), vec![part(100, true), part(5, false)]);
+        assert!(q.stalled(at(32), &limits));
+        // Every part whole: the last check.
+        q.look(at(3), vec![part(100, true), part(50, true)]);
+        assert!(!q.stalled(at(500), &limits));
+    }
+
+    /// A pull after an earlier one: the whole parts are checked first, while a `.part` from before sits still.
+    /// Runner then removes that `.part` and fetches the part from the start, below what the cache held.
+    #[test]
+    fn a_part_fetched_again_is_a_sign_of_life_even_though_it_starts_lower() {
+        let (limits, t0) = (stall_limits(), Instant::now());
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut q = Quiet::new(t0);
+        q.look(at(0), vec![part(100, true), part(40, false)]);
+        assert!(!q.stalled(at(300), &limits));
+        q.look(at(300), vec![part(100, true), part(0, false)]);
+        q.look(at(310), vec![part(100, true), part(10, false)]);
+        assert!(!q.stalled(at(339), &limits));
+        assert!(q.stalled(at(340), &limits));
+    }
+
+    #[test]
+    fn a_part_with_the_hubs_size_on_its_way_is_whole_and_a_linked_folder_cannot_be_seen() {
+        let root = tempfile::tempdir().unwrap();
+        let spec = hub::parse_spec("o/m:Q4").unwrap();
+        let parts = [
+            Listed { name: "Q4/a.gguf".into(), size: Some(100), sha256: None },
+            Listed { name: "Q4/b.gguf".into(), size: Some(50), sha256: None },
+        ];
+        // Nothing fetched yet: no folder, nothing held, and nothing hidden.
+        assert_eq!(held(root.path(), &spec, &parts), Some(vec![Held::default(); 2]));
+        let dir = root.path().join("o--m/Q4");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.gguf.part"), vec![0; 100]).unwrap();
+        std::fs::write(dir.join("b.gguf.part"), vec![0; 20]).unwrap();
+        assert_eq!(held(root.path(), &spec, &parts), Some(vec![part(100, true), part(20, false)]));
+        std::fs::rename(dir.join("a.gguf.part"), dir.join("a.gguf")).unwrap();
+        assert_eq!(held(root.path(), &spec, &parts), Some(vec![part(100, true), part(20, false)]));
+        // The repository's folder as a link: what grows there cannot be seen.
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::rename(root.path().join("o--m"), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.path().join("o--m")).unwrap();
+        assert_eq!(held(root.path(), &spec, &parts), None);
+        assert_eq!(done_bytes(root.path(), &spec, &parts), 0);
     }
 
     #[test]
