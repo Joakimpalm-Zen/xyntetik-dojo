@@ -91,6 +91,42 @@ import Testing
         #expect(working.io.typed == "[from: fable] status?\r")
     }
 
+    static let agent = "  ● Agent(research: Review docs) · Gemini Carbon  Running command · 7m4s"
+
+    @Test func aTimerAndLiveAgentsLetTheQueueDrainWhileTheirProgressChanges() {
+        let rig = Rig(kind: .agy, submitDelay: 0.15)
+        rig.io.screen = Self.dialog
+        rig.send("report")
+        #expect(rig.bus.info("worker")?.noComposer == true)
+        let timer = "  ● [07:46:48] 5m timer running"
+        let second = "  ● Agent(research: Check examples) · Gemini Carbon  Reading files... · 12s"
+        rig.io.screen = [Self.rule, ">", Self.rule, timer, Self.agent, second, Self.rule, Self.status].joined(separator: "\n")
+        rig.wait(1)
+        #expect(rig.bus.info("worker")?.noComposer == false)
+        #expect(rig.io.typed == "[from: fable] report")
+        let updated = "  ● Agent(research: Review docs) · Gemini Carbon  Checking results · 7m5s"
+        rig.io.screen = [Self.rule, "> [from: fable] report", Self.rule, updated, Self.rule, Self.status].joined(separator: "\n")
+        rig.fire()
+        #expect(rig.enters == 1)
+        #expect(rig.bus.info("worker")?.queued == 0)
+    }
+
+    @Test func anAgentDrawerDoesNotHideADraftOrDialog() {
+        let rig = Rig(kind: .agy)
+        rig.io.screen = [Self.rule, "> draft", Self.rule, Self.agent, Self.rule, Self.status].joined(separator: "\n")
+        rig.bus.noteOwnerInput("worker", .text)
+        rig.send("report")
+        rig.wait(5)
+        #expect(rig.io.written.isEmpty)
+        for row in ["  ● Agent(review)", "  ● Agent(review) · Model  Running · soon",
+                    "  ● Agent(review) · Model  Press Enter to confirm · 2s",
+                    "  ● Agent(review) · Model  Running · 2s extra", String(Self.agent.dropFirst(2)),
+                    "  1. Yes", "  enter Select · esc Skip"] {
+            let lines = [Self.rule, ">", Self.rule, Self.agent, row, Self.rule, Self.status]
+            #expect(Composer.look(kind: .agy, lines: lines, cursorLine: nil) == nil, "\(row)")
+        }
+    }
+
     @Test func aBackgroundTaskUnderTheComposerHoldsTheDraftAndTheDialogAsBefore() {
         let draft = [Self.rule, "> half a thought", Self.rule, Self.task, Self.rule, Self.status].joined(separator: "\n")
         let rig = Rig(kind: .agy)
