@@ -116,7 +116,7 @@ public enum Composer {
     ///   ("1. Yes", or "1." where a narrow pane cut it) is not a composer. Rows set in, such as the later
     ///   rows of a long message, are never taken for a mark.
     /// - Claude Code and agy draw their composer between two ruled lines; Codex draws it after an empty row.
-    ///   Under agy's, the commands it runs in the background have a row each, between ruled lines of their
+    ///   Under agy's, background commands, timers and agents have a row each, between ruled lines of their
     ///   own (`afterTaskRows`): they are neither the composer nor its footer.
     /// - Before the bus has typed anything, the composer is one row, and it does not already hold a paste.
     /// - After it has pasted (`afterPaste`), the composer must hold what it pasted: `pasted` itself, row by
@@ -376,10 +376,10 @@ public enum Composer {
                 if afterPaste, let pasted {
                     let visible = rows(to: closing)
                     if first.hasPrefix("[paste ") {
-                        // Only a bracketed paste into an empty editor can
+                        // Only a bracketed bus paste into an empty editor can
                         // produce this summary. A matching suffix alone is unsafe.
                         let bytes = Data(pasted.utf8)
-                        guard before?.composer.isEmpty == true,
+                        guard pasted.hasPrefix("[from: "), before?.composer.isEmpty == true,
                               first == "[paste \(bytes.count) \(BusRecord.hash(bytes).prefix(20))]",
                               cursorLine == nil || cursorLine == closing - 1 + dropped
                         else { return nil }
@@ -422,7 +422,7 @@ public enum Composer {
         return Look(composer: first, under: under.map(\.text), headHidden: headHidden)
     }
 
-    /// Where the footer under agy's composer starts: after the rows of the commands agy runs in the
+    /// Where the footer under agy's composer starts: after the rows of the tasks agy runs in the
     /// background, one each ("● [07:46:48] sleep 75 running", set in) with a ruled line under them, when they
     /// are there (D38: live on 2026-11-17 the bus held every message to an idle agy pane with an empty
     /// composer while a task ran; read off agy 1.5.9 in a pty). `from` when there are none.
@@ -433,11 +433,18 @@ public enum Composer {
         return at + 1
     }
 
-    /// "● [07:46:48] " and the command: agy's row for a task it runs in the background, from its start time.
+    /// Agents show a name, model and progress, then elapsed time. The progress can change between
+    /// paste and Enter. Only skip a whole agent row, and keep holding on dialog hints.
+    nonisolated(unsafe) private static let agyAgentRow = #/● Agent\(\S.*\) · \S.* · (?:[0-9]+h)?(?:[0-9]+m)?[0-9]+s/#
+
+    /// Commands and timers start with "● [07:46:48] " and the command or timer description.
     /// agy writes that time in 24 hours on a Mac whose clock shows 12 ("[07:43:22]" at 7:43 in the morning,
     /// "[01:12:07]" after midnight), and cuts a long command short in the one row ("..."). Any other row there
     /// is no task's, and the composer is not read: a miss holds the message, as before (the re-read of #114).
     static func isAgyTaskRow(_ text: String) -> Bool {
+        if text.hasPrefix("● Agent(") {
+            return text.wholeMatch(of: agyAgentRow) != nil && !hasKeyHint(text)
+        }
         guard text.hasPrefix("● ["), let close = text.firstIndex(of: "]") else { return false }
         let time = text[text.index(text.startIndex, offsetBy: 3)..<close].split(separator: ":", omittingEmptySubsequences: false)
         let rest = text[text.index(after: close)...]
