@@ -133,8 +133,8 @@ def place(path, name, said):
         return wait_for(path, visible, said)["where"][name]
     where = wait_for(path, lambda s: name in s["where"], said)["where"][name]
     for _ in range(60):
-        if name.startswith("runnerCard:"):
-            # GTK can still be allocating the card after replacing its rows.
+        if name.startswith("runnerCard:") or name == "runnerDownload":
+            # GTK can move the card or the Hub download button as it lays out new rows.
             # Check the target against a second sample of the driven window.
             time.sleep(0.15)
             latest = wait_for(path, lambda s: name in s["where"], said)["where"][name]
