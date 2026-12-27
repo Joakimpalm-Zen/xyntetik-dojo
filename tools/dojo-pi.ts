@@ -774,22 +774,13 @@ export default async function (pi: any) {
     }
     turnReported = false;
   });
-  let studioReply = "";
   pi.on("agent_start", async () => {
-    studioReply = "";
     inCompaction = false;
     turnReported = false;
     currentRunId = `run-${instanceTag}-${++runSeq}`;
     report("UserPromptSubmit");
   });
-  pi.on("agent_end", async (event: any, ctx: any) => {
-    studioReply = "";
-    const last = event?.messages?.at(-1);
-    if (process.env.DOJO_STUDIO === "1" && last?.role === "assistant" && Array.isArray(last.content)) {
-      const visible = last.content.filter((part: any) => part?.type === "text" && typeof part.text === "string")
-        .map((part: any) => part.text).join("");
-      if (Buffer.byteLength(visible) <= 32768) studioReply = visible;
-    }
+  pi.on("agent_end", async (_event: any, ctx: any) => {
     if (activeRequest) finalizeActiveRequest(ctx, { cutOff: true });
     turnReported = false;
     currentRunId = null;
@@ -798,8 +789,7 @@ export default async function (pi: any) {
     if (activeRequest) finalizeActiveRequest(ctx, { cutOff: true });
     turnReported = false;
     currentRunId = null;
-    report("Stop", studioReply && !_event?.aborted ? { last_assistant_message: studioReply } : {});
-    studioReply = "";
+    report("Stop");
   });
   pi.on("session_shutdown", async (_event: any, ctx: any) => {
     if (activeRequest) finalizeActiveRequest(ctx, { cutOff: true });
