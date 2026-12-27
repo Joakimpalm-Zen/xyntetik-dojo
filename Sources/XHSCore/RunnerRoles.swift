@@ -1565,11 +1565,16 @@ enum RunnerSocket {
         }
     }
 
+    /// Requests share one connection, one at a time, so a long deadline holds every pane's next request.
+    /// Only what the controller works on at length gets one: what it answers on a thread of its own
+    /// (`can_take_long` in dojo-runner's server.rs), the fits, and the profile options, which run Runner.
+    /// A start, a role resolve and an operation read return at once with an operation to follow; this
+    /// connection reads operations without `wait`.
     static func timeout(_ name: String) -> UInt64 {
         // A custom cache can require two version checks and two inventories.
         if name == "model.choices" { return 100 }
-        if name.hasPrefix("instance.") || name.hasPrefix("version.") ||
-            ["role.resolve", "role.switch", "operation.get", "endpoint.add", "profile.import", "profile.options",
+        if name.hasPrefix("version.") ||
+            ["instance.resume", "endpoint.add", "telemetry.get", "supervisor.shutdown", "profile.import", "profile.options",
              "inventory.list", "fit.check", "fit.preview"].contains(name) { return 65 }
         return 3
     }

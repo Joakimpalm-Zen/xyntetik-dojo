@@ -848,6 +848,37 @@ fn a_stalled_pull_times_out_and_releases_the_repository() {
     assert_eq!(done(&s, &next).phase, Phase::Done);
 }
 
+/// Runner checks a whole part's digest before it renames it and writes nothing meanwhile. With parts still to
+/// come, that quiet is not a stall, even when it lasts longer than a stall may.
+#[test]
+fn a_digest_check_before_the_next_part_is_not_a_stall() {
+    let hub = StandIn::new();
+    let sizes = [MIB, MIB];
+    let names = split_model(&hub, &sizes, true);
+    let mut how = instructions(&names, &sizes, 0);
+    how["verify_ms"] = json!(2000);
+    let (_h, s, _ends, _cache) = pulling_with(&hub, &how, |l| l.download_stall = Duration::from_millis(700));
+    let op = done(&s, &s.pull("o/m:Q4", REV, None).unwrap());
+    assert_eq!(op.phase, Phase::Done, "{:?}", op.error);
+}
+
+/// Runner removes a `.part` left by an earlier pull before it fetches that part again. The cache then holds less
+/// than it did, and the pull is still seen to go on.
+#[test]
+fn a_part_fetched_again_from_the_start_is_not_a_stall() {
+    let hub = StandIn::new();
+    let sizes = [2 * MIB];
+    let names = split_model(&hub, &sizes, true);
+    let mut how = instructions(&names, &sizes, 200);
+    how["start_ms"] = json!(300);
+    let (_h, s, _ends, cache) = pulling_with(&hub, &how, |l| l.download_stall = Duration::from_millis(700));
+    let earlier = cache.join("o--m").join(format!("{}.part", names[0]));
+    std::fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+    std::fs::write(&earlier, vec![7u8; (3 * MIB / 2) as usize]).unwrap();
+    let op = done(&s, &s.pull("o/m:Q4", REV, None).unwrap());
+    assert_eq!(op.phase, Phase::Done, "{:?}", op.error);
+}
+
 /// A cancel ends Runner and what it started, and what was fetched stays in Runner's cache.
 #[test]
 fn a_cancelled_pull_ends_runner_and_its_child_and_keeps_what_was_fetched() {

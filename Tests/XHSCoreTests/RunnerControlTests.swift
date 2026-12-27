@@ -475,11 +475,16 @@ import Testing
         #expect(received.wait(timeout: .now() + 15) == .success)
     }
 
-    @Test func operationsThatCanWaitForAStartHaveLongerDeadlines() {
-        for name in ["instance.start", "instance.stop", "instance.restart", "instance.pause", "operation.get",
-                     "role.resolve", "inventory.list", "model.choices"] {
-            #expect(RunnerSocket.timeout(name) >= 55)
+    /// What the controller works on at length has a longer deadline. What it answers at once keeps a short one:
+    /// requests share one connection, and a wedged controller must not hold every pane for a minute.
+    @Test func onlyRequestsTheControllerWorksOnAtLengthHaveLongerDeadlines() {
+        for name in ["instance.resume", "inventory.list", "model.choices", "fit.check", "fit.preview", "profile.import",
+                     "profile.options", "version.list"] {
+            #expect(RunnerSocket.timeout(name) >= 55, "\(name)")
         }
-        #expect(RunnerSocket.timeout("status") == 3)
+        for name in ["status", "instance.start", "instance.stop", "role.resolve", "role.switch", "operation.get",
+                     "profile.list", "pane.use", "turn.report"] {
+            #expect(RunnerSocket.timeout(name) == 3, "\(name)")
+        }
     }
 }
