@@ -2112,6 +2112,16 @@ impl Supervisor {
                     break;
                 }
                 if let Seen::Unknown(why) = seen {
+                    // During exit macOS may stop returning process metadata before
+                    // the pid disappears. Keep observing within the signal's existing
+                    // deadline. Never send another signal without a positive match.
+                    if let Some((signal, when)) = sent {
+                        let limit = if signal == Signal::SIGKILL { self.limits.killed_wait } else { self.limits.stop_kill_after };
+                        if let Some(left) = limit.checked_sub(when.elapsed()) {
+                            st = self.wait(st, left.min(Duration::from_millis(50)));
+                            continue;
+                        }
+                    }
                     return Err(self.cannot_be_known(&mut st, at, op, &why));
                 }
             }
