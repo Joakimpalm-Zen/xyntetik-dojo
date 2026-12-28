@@ -213,7 +213,13 @@ extension PaneRoster {
             let pane = saved(item)
             let readers = bus.all.filter { $0.reads.contains(pane.name) }.map(\.name)
             if let trouble = replace(pane) {
-                closed(pane.name)
+                // Once the old terminal is gone, retain a retry just as for a partial reopen.
+                if bus.info(pane.name) == nil {
+                    var retry = pane
+                    retry.mayRead = Set(pane.mayRead).union(pendingReads.removeValue(forKey: pane.name) ?? []).sorted()
+                    waiting.append(retry)
+                    for reader in readers { pendingReads[reader, default: []].insert(pane.name) }
+                }
                 return "\(pane.name): \(trouble)"
             }
             var errors = restoreRoles(pane)

@@ -1315,6 +1315,7 @@ final class LinuxModel {
             close(pane.name, preservingPendingReads: true)
             return restore(pane)
         }, swap: swap, show: show) { problem = trouble }
+        showSaved()
         savePanes()
     }
 

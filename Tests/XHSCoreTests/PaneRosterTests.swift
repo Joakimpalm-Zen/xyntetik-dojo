@@ -191,3 +191,28 @@ extension PaneRosterTests {
         #expect(restored.snapshot(remaining) == remaining)
     }
 }
+
+extension PaneRosterTests {
+    @Test func aFailedReconnectStillOffersTheSessionAndBothDirectionsOfPendingGrants() throws {
+        let bus = Bus(), roster = PaneRoster(bus: bus)
+        let remote = SavedPane(kind: .codex, host: "box", directory: "/work", name: "remote",
+                               unrestricted: false, session: "test123", coordinator: true, mayRead: ["later"])
+        let local = saved("local", reads: ["remote"])
+        roster.waiting = [local, remote, saved("later")]
+        _ = roster.reopen { $0.name == "later" ? "missing directory" : register($0, on: bus) }
+        bus.setState("remote", .exited)
+        let problem = roster.reconnect(remote) { pane in
+            bus.remove(pane.name)
+            return "window unavailable"
+        }
+        #expect(problem == "remote: window unavailable")
+        let panes = roster.snapshot([local])
+        #expect(panes.contains(remote))
+        #expect(panes.contains(local))
+        #expect(roster.nameProblem("remote", excluding: "local") != nil)
+        #expect(roster.reopen { register($0, on: bus) }.isEmpty)
+        #expect(bus.info("local")?.reads == ["remote"])
+        #expect(bus.info("remote")?.reads == ["later"])
+        #expect(bus.coordinatorName == "remote")
+    }
+}
