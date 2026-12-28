@@ -165,6 +165,7 @@ void dojo_app_runner_card_line(DojoApp *app, const char *text, int tone);
 void dojo_app_runner_card_bar(DojoApp *app, double runner, double other, double estimate, int estimate_fits, int drawn);
 void dojo_app_runner_card_choice(DojoApp *app, const char *key, const char *label, const char *const *ids,
                                  const char *const *titles, int count, int selected);
+void dojo_app_runner_clear_playback(DojoApp *app);
 void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title, int enabled);
 // The Studio layout's pieces. Containers: kind 0 a card, 1 a row of equal columns, 2 a column, 3 a row,
 // 4 paired controls in the setup card; pop

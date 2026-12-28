@@ -435,6 +435,7 @@ final class LinuxModel {
             if let note = view.readingsNote { dojo_app_runner_card_line(app, note.text, Self.tone(note.tone)) }
         }
         if studio.playback != drawnPlayback {
+            dojo_app_runner_clear_playback(app)
             drawnPlayback = studio.playback
             for action in drawnPlayback { dojo_app_runner_card_action(app, action.id, action.title, action.enabled ? 1 : 0) }
         }
@@ -937,7 +938,7 @@ final class LinuxModel {
     // MARK: what needs the owner
 
     /// The owner is at the window: it is the one in front. A smoke stands in for an owner who is.
-    private var ownerInFront: Bool { smoke || app.map { dojo_app_is_active($0) != 0 } ?? false }
+    private var ownerInFront: Bool { smoke || (windowVisible && screenPower.paints && app.map { dojo_app_is_active($0) != 0 } == true) }
 
     /// The pane finished a turn the owner has not viewed.
     private func finishedUnseen(_ item: Item) -> Bool {
@@ -954,7 +955,6 @@ final class LinuxModel {
             unseen.insert(id)
             refreshHeaders()
         }
-        let shown = items.first { $0.pane.isAlone }.map { ObjectIdentifier($0.pane) }
         guard !smoke, Seen.notifies(active: ownerInFront, shown: shown, pane: id), let app else { return }
         dojo_app_notify(app, name, attention == .prompt ? "needs you" : "finished")
         notified.insert(name)
@@ -988,18 +988,17 @@ final class LinuxModel {
         runnerRoles.setStatusLineVisible(windowVisible && screenPower.paints)
     }
 
+    private var shown: Shown<ObjectIdentifier> {
+        guard let app else { return .all }
+        if dojo_app_shows_plan(app) != 0 { return .bocka }
+        if dojo_app_shows_runner(app) != 0 { return .runner }
+        if let alone = items.first(where: { $0.pane.isAlone }) { return .pane(ObjectIdentifier(alone.pane)) }
+        return .all
+    }
+
     private func syncRunnerStatusScope() {
-        guard !(smoke && !driven), let app else { return }
-        let shown: Shown<ObjectIdentifier>
-        if dojo_app_shows_plan(app) != 0 {
-            shown = .bocka
-        } else if dojo_app_shows_runner(app) != 0 {
-            shown = .runner
-        } else if let alone = items.first(where: { $0.kind != .runner && $0.pane.isAlone }) {
-            shown = .pane(ObjectIdentifier(alone.pane))
-        } else {
-            shown = .all
-        }
+        guard !(smoke && !driven), app != nil else { return }
+        let shown = self.shown
         let agentItems = items.filter { $0.kind != .runner }
         let focused = agentItems.first(where: { $0.pane.isFocused }).map { ObjectIdentifier($0.pane) }
         let panes = agentItems.map { item -> (id: ObjectIdentifier, live: Bool, target: RunnerRoles.Target?) in
@@ -1281,6 +1280,8 @@ final class LinuxModel {
 
     func close(_ name: String, preservingPendingReads: Bool = false) {
         guard let item = items.first(where: { $0.name == name }) else { return }
+        let hadFocus = item.pane.hasKeys
+        let place = items.firstIndex { $0.name == name }
         if !preservingPendingReads { roster.closed(name) }
         let id = ObjectIdentifier(item.pane)
         item.pane.remove()
@@ -1289,8 +1290,7 @@ final class LinuxModel {
         withdraw(name)
         launcher.closed(item.pane)
         items.removeAll { $0.name == name }
-        // The keys go to a pane that is left, or the next key would reach no pane at all.
-        items.last { $0.kind != .runner }?.pane.focus()
+        if hadFocus, let place, let heir = TabOrder.heir(of: place, among: items.count) { items[heir].pane.focus() }
         syncRunnerStatusScope()
         savePanes()
     }
@@ -1301,7 +1301,7 @@ final class LinuxModel {
         drivenTimer?.cancel()
         drivenTimer = nil
         runnerRoles.quit()
-        // The plan remembers the last look, and what the owner changed in the last seconds still goes out.
+        // The plan remembers the last look before its recipients close.
         plan?.leave()
         plan = nil
         timer?.cancel()

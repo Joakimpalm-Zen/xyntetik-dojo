@@ -113,7 +113,7 @@ struct DojoApp {
     guint size_timer;
     double font_points;
     // The owner said to quit with sessions running: the window closes without asking again.
-    gboolean quitting;
+    gboolean quitting, confirming_quit;
     // The size the window opens at, 0 for the usual one.
     int width, height;
     gboolean maximized;
@@ -142,7 +142,7 @@ struct DojoPane {
     GtkWidget *box;
     GtkWidget *header;
     GtkWidget *dot;
-    GtkWidget *name;
+    GtkWidget *name, *name_menu;
     GtkWidget *name_entry;
     GtkWidget *name_error;
     GtkWidget *label;
@@ -1629,13 +1629,14 @@ static void runner_card_clicked(GtkButton *button, gpointer data) {
     if (id && app->cb.runner_card_action) app->cb.runner_card_action(app->cb.ctx, id);
 }
 
+void dojo_app_runner_clear_playback(DojoApp *app) {
+    GtkWidget *old;
+    while ((old = gtk_widget_get_first_child(app->runner_playback))) gtk_box_remove(GTK_BOX(app->runner_playback), old);
+}
+
 void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title, int enabled) {
     if (!app->runner_card_target) return;
     gboolean transport = g_str_equal(id, "play") || g_str_equal(id, "pause");
-    if (transport && g_str_equal(id, "play")) {
-        GtkWidget *old;
-        while ((old = gtk_widget_get_first_child(app->runner_playback))) gtk_box_remove(GTK_BOX(app->runner_playback), old);
-    }
     if (!transport && !app->runner_card_actions) {
         GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         runner_card_add(app, actions);
@@ -2167,7 +2168,7 @@ static gboolean on_name_key(GtkEventControllerKey *controller, guint keyval, gui
 // MARK: the menu on a pane's name
 
 static gboolean unparent_when_idle(gpointer popover) {
-    gtk_widget_unparent(popover);
+    if (gtk_widget_get_parent(popover)) gtk_widget_unparent(popover);
     g_object_unref(popover);
     return G_SOURCE_REMOVE;
 }
@@ -2207,6 +2208,7 @@ static GtkWidget *menu_row(const char *label) {
 static void on_name_menu(GtkGestureClick *gesture, int presses, double x, double y, gpointer data) {
     DojoPane *pane = data;
     if (!pane->live) return;
+    if (pane->name_menu) return;
     DojoPaneMenu menu = { 0 };
     if (pane->cb.menu) pane->cb.menu(pane->cb.ctx, &menu);
 
@@ -2248,6 +2250,8 @@ static void on_name_menu(GtkGestureClick *gesture, int presses, double x, double
     free(menu.others);
     free(menu.reads);
     gtk_popover_set_child(GTK_POPOVER(popover), column);
+    pane->name_menu = popover;
+    g_object_add_weak_pointer(G_OBJECT(popover), (gpointer *)&pane->name_menu);
     gtk_widget_set_parent(popover, pane->name);
     g_signal_connect(popover, "closed", G_CALLBACK(on_menu_closed), NULL);
     gtk_popover_popup(GTK_POPOVER(popover));
@@ -2255,8 +2259,11 @@ static void on_name_menu(GtkGestureClick *gesture, int presses, double x, double
 
 // MARK: swapping two panes
 
-static gpointer pane_ref_copy(gpointer pane) { return pane; }
-static void pane_ref_free(gpointer pane) {}
+static gpointer pane_ref_copy(gpointer pane) {
+    g_object_ref(((DojoPane *)pane)->box);
+    return pane;
+}
+static void pane_ref_free(gpointer pane) { g_object_unref(((DojoPane *)pane)->box); }
 
 // A pane as what a drag carries: a type of this app's own, so no terminal takes it for text.
 static GType pane_ref_type(void) {
@@ -2290,8 +2297,14 @@ static gboolean swap_when_idle(gpointer data) {
         && swap->onto->live && swap->dragged->live && swap->onto->cb.swap_with) {
         swap->onto->cb.swap_with(swap->onto->cb.ctx, swap->dragged->cb.ctx);
     }
-    g_free(swap);
     return G_SOURCE_REMOVE;
+}
+
+static void release_swap(gpointer data) {
+    PendingSwap *swap = data;
+    pane_ref_free(swap->onto);
+    pane_ref_free(swap->dragged);
+    g_free(swap);
 }
 
 static gboolean on_pane_dropped(GtkDropTarget *target, const GValue *value, double x, double y, gpointer data) {
@@ -2303,9 +2316,9 @@ static gboolean on_pane_dropped(GtkDropTarget *target, const GValue *value, doub
     if (!g_ptr_array_find(pane->app->panes, other, NULL) || !other->live) return FALSE;
     PendingSwap *swap = g_new0(PendingSwap, 1);
     swap->app = pane->app;
-    swap->onto = pane;
-    swap->dragged = other;
-    g_idle_add(swap_when_idle, swap);
+    swap->onto = pane_ref_copy(pane);
+    swap->dragged = pane_ref_copy(other);
+    g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, swap_when_idle, swap, release_swap);
     return TRUE;
 }
 
@@ -2859,6 +2872,12 @@ void dojo_app_set_font_size(DojoApp *app, double points) {
 void dojo_pane_remove(DojoPane *pane) {
     if (!pane->live) return;
     pane->live = FALSE;
+    if (pane->name_menu) {
+        GtkWidget *menu = pane->name_menu;
+        g_object_remove_weak_pointer(G_OBJECT(menu), (gpointer *)&pane->name_menu);
+        pane->name_menu = NULL;
+        if (gtk_widget_get_parent(menu)) gtk_widget_unparent(menu);
+    }
     memset(&pane->cb, 0, sizeof pane->cb);
     DojoApp *app = pane->app;
     g_ptr_array_remove(app->panes, pane);
@@ -3318,6 +3337,7 @@ static void quit_now(DojoApp *app) {
 static void on_quit_answer(GObject *source, GAsyncResult *result, gpointer data) {
     DojoApp *app = data;
     int chosen = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(source), result, NULL);
+    app->confirming_quit = FALSE;
     if (chosen != 0) return;
     quit_now(app);
     gtk_window_destroy(GTK_WINDOW(app->window));
@@ -3327,6 +3347,7 @@ static void on_quit_answer(GObject *source, GAsyncResult *result, gpointer data)
 static gboolean on_close_request(GtkWindow *window, gpointer data) {
     DojoApp *app = data;
     if (app->quitting) return FALSE;
+    if (app->confirming_quit) return TRUE;
     // First whether the window may go at all: an edit in the plan that is not saved keeps it, and the
     // sessions are not asked about, since nothing is ending.
     if (app->cb.may_close && app->cb.may_close(app->cb.ctx) == 0) return TRUE;
@@ -3345,6 +3366,7 @@ static gboolean on_close_request(GtkWindow *window, gpointer data) {
     gtk_alert_dialog_set_default_button(dialog, 0);
     gtk_alert_dialog_set_cancel_button(dialog, 1);
     gtk_alert_dialog_set_modal(dialog, TRUE);
+    app->confirming_quit = TRUE;
     gtk_alert_dialog_choose(dialog, window, NULL, on_quit_answer, app);
     g_object_unref(dialog);
     return TRUE;
