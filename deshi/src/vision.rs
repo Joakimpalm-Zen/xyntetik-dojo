@@ -30,7 +30,9 @@ struct Image {
 }
 
 impl Draft {
-    pub async fn paste(&mut self) -> Result<String> {
+    pub async fn paste(&mut self, prefix: &str, line: &str) -> Result<String> {
+        self.0
+            .retain(|image| prefix.contains(&image.marker) || line.contains(&image.marker));
         ensure!(self.0.len() < 4, "up to four images fit in a draft");
         let png = timeout(Duration::from_secs(3), clipboard())
             .await

@@ -2098,8 +2098,8 @@ Suggest a short session title.")),
                     composer.update_tasks(self.render_task_panel());
                     composer.update_status(self.render_statusline(), false);
                 }
-                ComposerEvent::PasteImage => {
-                    match images.paste().await {
+                ComposerEvent::PasteImage(line) => {
+                    match images.paste(&pending_multiline, &line).await {
                         Ok(marker) => composer.insert_image_marker(&marker),
                         Err(err) => println!("Image: {err}. Paste again to retry."),
                     }

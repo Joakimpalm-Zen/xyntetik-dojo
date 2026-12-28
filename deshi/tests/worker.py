@@ -387,6 +387,11 @@ class Worker(unittest.TestCase):
         self.server.respond = lambda body: reply('RESULT')
         master, _, until = self.open_terminal([])
         until(b'\x1b[?2004h').clear()
+        # Removing markers should also release the four-image allowance before submission.
+        for _ in range(4):
+            os.write(master, b'\x16')
+            until(b'\x1b[?2004h', timeout=3).clear()
+        os.write(master, b'\x7f' * len('[image 12345678]') * 4)
         for word in (b'before ', b' between '):
             os.write(master, word + b'\x16')
             until(b'\x1b[?2004h', timeout=3).clear()
