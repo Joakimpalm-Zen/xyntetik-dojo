@@ -245,6 +245,7 @@ public final class Bus {
         var stop: WorkerStop?
         var taskProgress: TaskProgress?
         var progressSessionId: String?
+        var boundDeshiV1 = false
         var progressSeq: Int64?
         /// The idle flag's minutes as the header last showed them, so the header redraws once a minute.
         var flaggedMinutes: Int?
@@ -363,6 +364,16 @@ public final class Bus {
     public var idleFlagAfter: TimeInterval = 600
 
     private var panes: [Pane] = []
+    private(set) var rolesEnabled = false
+
+    /// A saved coordinator can fail to reopen. Apply the worker limits first.
+    func restoreWorkerLimits() {
+        guard !rolesEnabled else { return }
+        rolesEnabled = true
+        note(["op": "role", "coordinator": "", "workersRestricted": true])
+        onChange?()
+    }
+    var transcriptRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
     /// Called after any change a pane header shows.
     public var onChange: (() -> Void)?
     /// A pane's session id changed.
@@ -436,7 +447,7 @@ public final class Bus {
 
     /// Gives a pane a new name. Its token, state and queue stay; from now on its messages carry the new name
     /// and others reach it by the new name only. Returns a reason when the name is not usable.
-    public func rename(_ name: String, to new: String) -> String? {
+    public func rename(_ name: String, to new: String, commit: () -> Void = {}) -> String? {
         guard let p = pane(named: name) else { return "no pane named '\(name)'" }
         guard PaneNames.isValid(new) else { return PaneNames.rule }
         if new == name { return nil }
@@ -447,6 +458,8 @@ public final class Bus {
         }
         guard pane(named: new) == nil else { return "\(new) is already open." }
         p.name = new
+        // Publish only after window observers can look up the pane under its new name.
+        commit()
         claimsMayHaveChanged(p)
         note(["op": "rename", "pane": name, "to": new])
         onChange?()
@@ -456,6 +469,7 @@ public final class Bus {
     public func remove(_ name: String) {
         let gone = pane(named: name)
         if let gone {
+            if gone.coordinator { note(["op": "role", "coordinator": "", "workersRestricted": true]) }
             gone.decisions?.stop()
             gone.state = .exited
             endQueue(gone, why: "pane closed")
@@ -693,7 +707,7 @@ public final class Bus {
     /// A read may come between ticks. Sample on send and on a state query as
     /// well, without waiting for a hook or a quiet screen.
     private func readUsage(_ p: Pane) {
-        guard p.state != .exited, [.claude, .codex, .agy].contains(p.kind), let io = p.io else { return }
+        guard p.state != .exited, p.kind.profile.usage != .none, let io = p.io else { return }
         let screen = io.liveScreen()
         if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home { return }
         guard let look = Composer.look(kind: p.kind, lines: screen.lines, cursorLine: nil,
@@ -705,7 +719,8 @@ public final class Bus {
         let usage = UsageBudget.read(kind: p.kind, lines: screen.lines, footer: look.under)
         guard usage != p.usage else { return }
         p.usage = usage
-        if let usage { p.usageHold.update(usage, now: now()) }
+        if let usage { p.usageHold.update(usage, now: now(), remote: !p.host.isEmpty) }
+        else { p.usageHold = UsageHold() }
         if usage?.low == false { p.warnedCoordinator = nil }
         onChange?()
     }
@@ -719,6 +734,12 @@ public final class Bus {
               coordinator !== p, coordinator !== p.warnedCoordinator, coordinator.state != .exited else { return }
         p.warnedCoordinator = coordinator
         tell(coordinator, about: p, "\(p.name) is low on usage. \(usage.summary).")
+    }
+
+    func planNotice(to pane: String, text: String) {
+        var line: [String: Any] = ["op": "send", "from": Outside.sender, "via": "bocka", "pane": pane]
+        let result = send(from: outsider, ["pane": pane, "text": text], &line)
+        _ = recorded(line, result)
     }
 
     private var claims = ClaimLabels.Snapshot()
@@ -777,7 +798,9 @@ public final class Bus {
         noteUnknownCallersLeftOut()
         refreshClaims()
         for p in panes {
-            if !p.switchingRunner && (p.state == .running || p.state == .starting) { watchQuiet(p) }
+            let dismissed = p.kind == .claude && p.state == .prompt &&
+                (p.lastOwnerInput ?? .distantPast) >= (p.promptSince ?? .distantFuture)
+            if !p.switchingRunner && (p.state == .running || p.state == .starting || dismissed) { watchQuiet(p) }
             if p.queue.isEmpty { readUsage(p) }
             flush(p)
             warnIfLow(p)
@@ -831,9 +854,6 @@ public final class Bus {
     private func watchQuiet(_ p: Pane) {
         guard let io = p.io else { return }
         let screen = io.visibleText()
-        if p.kind == .runner, p.state == .starting, p.model.isEmpty, let fetching = Bus.servingLine(screen) {
-            setModel(p.name, "fetching \(fetching)")
-        }
         let hash = screen.hashValue
         if hash != p.screenHash || p.quietSince == nil {
             p.screenHash = hash
@@ -842,13 +862,14 @@ public final class Bus {
         }
         let quiet = now().timeIntervalSince(p.quietSince!)
         switch p.state {
-        case .running where quiet >= idleAfterQuiet && p.kind != .runner:
+        case .running where quiet >= idleAfterQuiet:
             setState(p.name, .idle)
-        case .starting where quiet >= readyAfterQuiet:
-            if let fingerprint = IdleFingerprint.text(for: p.kind), screen.contains(fingerprint) {
-                // A server that listens is running for good; a harness showing its composer is idle.
-                setState(p.name, p.kind == .runner ? .running : .idle)
-            }
+        case .prompt where quiet >= idleAfterQuiet:
+            if Composer.shownEmpty(kind: p.kind, screen: io.liveScreen(), columns: io.columns),
+               composerShown(p, io, record: false) { setState(p.name, .idle) }
+        case .starting where quiet >= readyAfterQuiet && p.kind == .codex:
+            if Composer.shownEmpty(kind: .codex, screen: io.liveScreen(), columns: io.columns),
+               composerShown(p, io, record: false) { setState(p.name, .idle) }
         default:
             break
         }
@@ -862,7 +883,7 @@ public final class Bus {
     public var coordinatorName: String? { panes.first { $0.coordinator }?.name }
 
     private func role(of p: Pane) -> Role? {
-        guard p.kind.isAgent, panes.contains(where: { $0.coordinator }) else { return nil }
+        guard p.kind.isAgent, rolesEnabled else { return nil }
         return p.coordinator ? .coordinator : .worker
     }
 
@@ -878,6 +899,7 @@ public final class Bus {
         } else {
             for other in panes { other.coordinator = false }
         }
+        rolesEnabled = name != nil
         for p in panes { cancelStaleCompact(p) }
         note(["op": "role", "coordinator": name ?? ""])
         onChange?()
@@ -898,17 +920,18 @@ public final class Bus {
 
     /// Why a worker may not do this, or nil. Only `read` and `watch` are limited: every pane may list the
     /// panes, ask a state and send (workers to each other too, the owner's choice); a pane that is not an
-    /// agent, and every pane while no coordinator is marked, may do everything.
+    /// agent, and every pane while roles are disabled, may do everything.
     private func refusal(_ op: String, from sender: Pane, _ args: [String: Any]) -> String? {
-        guard role(of: sender) == .worker, let coordinator = panes.first(where: { $0.coordinator }),
-              let target = target(args) else { return nil }
+        guard role(of: sender) == .worker, let target = target(args) else { return nil }
+        let coordinator = panes.first(where: { $0.coordinator })
+        let lead = coordinator?.name ?? "no coordinator is currently open"
         switch op {
         case "read" where target !== sender && !sender.mayRead.contains(ObjectIdentifier(target)):
             return "read of '\(target.name)' is not allowed for '\(sender.name)', a worker pane; "
-                + "ask the coordinator, '\(coordinator.name)'"
+                + "ask the coordinator, '\(lead)'"
         case "watch" where target !== coordinator:
             return "watch of '\(target.name)' is not allowed for '\(sender.name)', a worker pane; "
-                + "a worker watches only the coordinator, '\(coordinator.name)'"
+                + "a worker watches only the coordinator, '\(lead)'"
         default:
             return nil
         }
@@ -993,6 +1016,8 @@ public final class Bus {
             if sender.switchingRunner { return (200, Data()) }
             // The token chooses the pane. A hook cannot attach it to a different plan item.
             let deshiV1 = sender.kind == .deshi && sender.host.isEmpty && DeshiActivity.positiveInteger(args["v"]) == 1
+            if sender.kind == .deshi, sender.host.isEmpty, !deshiV1,
+               sender.boundDeshiV1 { return (200, Data()) }
             // Deshi posts turn measurements and state on one ordered channel.
             // Legacy senders can still post hooks without a sequence.
             let seq: Int64?
@@ -1008,6 +1033,7 @@ public final class Bus {
             } else {
                 seq = Bus.jsonInt64(args["seq"]).flatMap { $0 >= 0 ? $0 : nil }
             }
+            if deshiV1 { sender.boundDeshiV1 = true }
             if args["hook_event_name"] as? String == "RunnerTurn" {
                 guard sender.host.isEmpty, sender.kind.usesRunner, sender.state != .exited else {
                     return error(403, "Turn reports require a local Runner pane")
@@ -1042,7 +1068,7 @@ public final class Bus {
             return ok(["task": task])
         case "new-task":
             guard sender.kind.isAgent, sender !== target(args),
-                  coordinatorName == nil || sender.coordinator,
+                  !rolesEnabled || sender.coordinator,
                   target(args)?.kind == .deshi else {
                 return error(403, "Use a supervising pane and a separate Deshi worker")
             }
@@ -1348,7 +1374,11 @@ public final class Bus {
         // Mac: a pane on a host has its transcript there.
         if named?.isEmpty ?? true, hookName == "SessionStart", pane.kind == .claude,
            pane.host.isEmpty, let path = event["transcript_path"] as? String {
-            named = Transcript.lastModel(at: path)
+            named = Transcript.lastModel(at: path, beneath: transcriptRoot)
+        }
+        if let value = named {
+            let clean = String(value.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0) })
+            named = String(Redact.apply(clean, tokens: secretTokens).text.prefix(160))
         }
         if let model = named, !model.isEmpty, model != pane.model {
             pane.model = model
@@ -1865,11 +1895,11 @@ public final class Bus {
         let cursor = cursorEvidence.contains(p.kind) ? screen.cursorLine : nil
         let cols = io.columns > 0 ? io.columns : nil
         var shown = true
-        if Composer.rule(for: p.kind) == nil {
-            // no rule for this harness: typed into as before
-        } else if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home {
+        if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home {
             // not the buffer the harness draws itself in: a pager or an editor is showing
             shown = false
+        } else if Composer.rule(for: p.kind) == nil {
+            shown = true
         } else if afterPaste {
             shown = Composer.shown(kind: p.kind, lines: screen.lines, cursorLine: cursor, afterPaste: true,
                                    pasted: p.pasted, before: p.look,
@@ -2162,13 +2192,6 @@ public final class Bus {
 
     private func error(_ status: Int, _ message: String) -> (status: Int, body: Data) {
         (status, (try? JSONSerialization.data(withJSONObject: ["error": message], options: [.sortedKeys])) ?? Data())
-    }
-
-    /// What an earlier Runner pane said it served ("Serving REPO[:TAG] ..."), as the file's own name.
-    static func servingLine(_ screen: String) -> String? {
-        guard let line = screen.split(separator: "\n").first(where: { $0.hasPrefix("Serving ") }),
-              let repo = line.dropFirst("Serving ".count).split(separator: " ").first else { return nil }
-        return String(repo.split(separator: "/").last ?? repo)
     }
 
     /// The last `count` lines, trailing blanks removed.

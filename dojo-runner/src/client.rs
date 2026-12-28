@@ -4,7 +4,7 @@ use crate::limits::SAID_MAX;
 use crate::server;
 use crate::setup::{Open, Paths, end_of_own, open_own};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -98,17 +98,32 @@ impl Client {
         let mut wrong: Option<Instant> = None;
         // Those started here: each one's number, and a channel that closes when it has ended.
         let mut started = vec![];
+        // Reuse a single worker across retries. A full socket queue may block connect.
+        let (probe, requests) = std::sync::mpsc::channel::<Duration>();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let its = paths.clone();
+        std::thread::spawn(move || {
+            for left in requests {
+                let found = Self::open(&its).ok().and_then(|mut c| {
+                    let stream = c.reader.get_ref();
+                    stream.set_write_timeout(Some(left)).ok()?;
+                    stream.set_read_timeout(Some(left)).ok()?;
+                    let status = c.ask("status", json!({})).ok()?.ok()?;
+                    c.reader.get_ref().set_read_timeout(None).ok()?;
+                    c.reader.get_ref().set_write_timeout(None).ok()?;
+                    Some((c, status))
+                });
+                if tx.send(found).is_err() {
+                    break;
+                }
+            }
+        });
         loop {
             // One that takes the connection and never answers would hold this up for good, and so would one that
             // answers a little at a time, or whose queue is full. So all of it has one end, on a thread that may
             // be left behind.
             let left = until.saturating_duration_since(Instant::now()).max(Duration::from_millis(100));
-            let (tx, rx) = std::sync::mpsc::channel();
-            let its = paths.clone();
-            std::thread::spawn(move || {
-                let found = Self::open(&its).ok().and_then(|mut c| c.ask("status", json!({})).ok()?.ok().map(|v| (c, v)));
-                let _ = tx.send(found);
-            });
+            probe.send(left).map_err(|_| "supervisor probe ended")?;
             let found = rx.recv_timeout(left).ok().flatten();
             // Looked at after the answer, when whoever gave it has written down who it is.
             if let Some(why) = server::mismatch(paths) {
@@ -162,11 +177,19 @@ impl Client {
         }
     }
 
+    fn read_reply(&mut self, text: &mut String) -> std::io::Result<usize> {
+        let n = self.reader.by_ref().take(crate::limits::LINE_MAX as u64).read_line(text)?;
+        if n > 0 && !text.ends_with('\n') {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "incomplete or oversized supervisor reply"));
+        }
+        Ok(n)
+    }
+
     /// Every message after the answer to the last request, until `each` says no or the supervisor ends.
     pub fn follow(&mut self, mut each: impl FnMut(Value) -> bool) -> std::io::Result<()> {
         loop {
             let mut text = String::new();
-            if self.reader.read_line(&mut text)? == 0 || !each(serde_json::from_str(&text)?) {
+            if self.read_reply(&mut text)? == 0 || !each(serde_json::from_str(&text)?) {
                 return Ok(());
             }
         }
@@ -179,7 +202,7 @@ impl Client {
         self.reader.get_mut().write_all(line.as_bytes())?;
         loop {
             let mut text = String::new();
-            if self.reader.read_line(&mut text)? == 0 {
+            if self.read_reply(&mut text)? == 0 {
                 return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "the supervisor ended"));
             }
             let mut v: Value = serde_json::from_str(&text)?;
@@ -243,4 +266,17 @@ mod tests {
         assert_eq!(gave_up("there is none".into(), &started, Instant::now()), "there is none");
         assert_eq!(gave_up("there is none".into(), &[], Instant::now()), "there is none");
     }
+}
+
+#[test]
+fn reject_oversized_reply_before_json_decoding() {
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let mut client = Client { reader: BufReader::new(a), ids: 0 };
+    let writer = std::thread::spawn(move || {
+        let _ = b.write_all(&vec![b' '; crate::limits::LINE_MAX]);
+        let _ = b.write_all(b"{}\n");
+    });
+    let err = client.follow(|_| false).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    writer.join().unwrap();
 }

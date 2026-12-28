@@ -20,6 +20,8 @@ public enum DojoAppearance: String, CaseIterable, Sendable {
 
     public func save(to paths: StatePaths) throws {
         try FileManager.default.createDirectory(at: paths.root, withIntermediateDirectories: true)
-        try (rawValue + "\n").write(to: paths.root.appendingPathComponent("appearance"), atomically: true, encoding: .utf8)
+        guard SavedPanes.writePrivate(Data((rawValue + "\n").utf8), to: paths.root.appendingPathComponent("appearance"), tempPrefix: "appearance") else {
+            throw CocoaError(.fileWriteUnknown)
+        }
     }
 }

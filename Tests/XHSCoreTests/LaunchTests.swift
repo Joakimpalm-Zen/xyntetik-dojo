@@ -41,32 +41,32 @@ import Testing
     @Test func remotePaneTunnelsTheBusOverSSH() throws {
         let plan = Launcher.plan(kind: .codex, paneName: "codex-2", host: "user@box", port: 7788, token: "tok",
                                  runnerModel: nil, loginShell: "/bin/zsh")
-        let ssh = shellArgs(plan.args[3], home: home)
-        #expect(Array(ssh.prefix(9)) == ["ssh", "-t", "-R", "7788:127.0.0.1:7788", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "user@box"])
-        #expect(ssh.count == 10)
+        let ssh = launchArgs(plan.args[3], home: home)
+        #expect(Array(ssh.prefix(10)) == ["ssh", "-t", "-R", "7788:127.0.0.1:7788", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "--", "user@box"])
+        #expect(ssh.count == 11)
         // On the remote host: the login shell, then the pane's check of its way to the bus (D35.2), then env
         // with the pane's variables, then the harness.
-        let remote = shellArgs(ssh[9], home: "/remote/home")
+        let remote = launchArgs(ssh[10], home: "/remote/home")
         #expect(Array(remote.prefix(4)) == ["/bin/remote-shell", "-l", "-i", "-c"])
-        #expect(reachArgs(remote[4], home: "/remote/home") == ["env", "DOJO_PANE=codex-2", "DOJO_PORT=7788", "DOJO_TOKEN=tok",
+        #expect(reachArgs(remote[4], home: "/remote/home") == ["env", "DOJO_PANE=codex-2", "DOJO_PORT=7788",
                                                                "PATH=/remote/home/.dojo/bin:/usr/bin:/bin", "/bin/sh", "-c", Launcher.reachCheck])
         let harness = harnessArgs(remote[4], home: "/remote/home")
-        #expect(Array(harness.prefix(6)) == ["env", "DOJO_PANE=codex-2", "DOJO_PORT=7788", "DOJO_TOKEN=tok",
+        #expect(Array(harness.prefix(5)) == ["env", "DOJO_PANE=codex-2", "DOJO_PORT=7788",
                                              "PATH=/remote/home/.dojo/bin:/usr/bin:/bin", "codex"])
-        #expect(Array(harness[6...7]) == ["--dangerously-bypass-hook-trust", "-c"])
-        #expect(harness[8] == "developer_instructions=" + Shell.toml(PeerRule.launchPrompt(paneName: "codex-2")))
+        #expect(Array(harness[5...6]) == ["--dangerously-bypass-hook-trust", "-c"])
+        #expect(harness[7] == "developer_instructions=" + Shell.toml(PeerRule.launchPrompt(paneName: "codex-2")))
         // the tick reaches a host the same way
         let ticked = Launcher.plan(kind: .codex, paneName: "codex-2", host: "user@box", port: 7788, token: "tok",
                                    runnerModel: nil, loginShell: "/bin/zsh", unrestricted: true)
-        let tickedHarness = harnessArgs(shellArgs(shellArgs(ticked.args[3], home: home)[9], home: "/remote/home")[4],
+        let tickedHarness = harnessArgs(launchArgs(launchArgs(ticked.args[3], home: home)[10], home: "/remote/home")[4],
                                         home: "/remote/home")
-        #expect(Array(tickedHarness[6...8]) == ["--yolo", "--dangerously-bypass-hook-trust", "-c"])
+        #expect(Array(tickedHarness[5...7]) == ["--yolo", "--dangerously-bypass-hook-trust", "-c"])
     }
 
     @Test func remoteUsesTheConfiguredPort() {
         let plan = Launcher.plan(kind: .pi, paneName: "pi-1", host: "box", port: 9001, token: "t",
                                  runnerModel: nil, loginShell: "/bin/bash")
-        #expect(shellArgs(plan.args[3]).prefix(4) == ["ssh", "-t", "-R", "9001:127.0.0.1:9001"])
+        #expect(launchArgs(plan.args[3]).prefix(4) == ["ssh", "-t", "-R", "9001:127.0.0.1:9001"])
     }
 
     @Test func piUsesRunnerProviderAndTheFirstModel() throws {
@@ -142,10 +142,10 @@ import Testing
                                   runnerModel: nil, loginShell: "/bin/zsh", dark: true)
         let windows = Launcher.plan(kind: .claude, paneName: "claude-3", host: "me@box", port: 7788, token: "tok",
                                     runnerModel: nil, loginShell: "/bin/zsh", remoteShell: .windows, dark: true)
-        let ssh = shellArgs(windows.args[3], home: home)
-        #expect(Array(ssh.prefix(9)) == ["ssh", "-t", "-R", "7788:127.0.0.1:7788", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "me@box"])
-        #expect(ssh.count == 10)
-        let remote = ssh[9]
+        let ssh = launchArgs(windows.args[3], home: home)
+        #expect(Array(ssh.prefix(10)) == ["ssh", "-t", "-R", "7788:127.0.0.1:7788", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "--", "me@box"])
+        #expect(ssh.count == 11)
+        let remote = ssh[10]
         let head = #"set MSYS2_PATH_TYPE=inherit&& C:\msys64\usr\bin\bash.exe -lc "eval \"$^(echo "#
         let tail = #" ^| base64 -d^)\"""#
         #expect(remote.hasPrefix(head))
@@ -156,7 +156,7 @@ import Testing
         #expect(payload.allSatisfy { $0.isLetter || $0.isNumber || "+/=".contains($0) })
         // bash.exe then runs the line a POSIX host's login shell gets: the same words, quoted the POSIX way
         // here and the way fish also reads there (D32).
-        let posixInner = shellArgs(shellArgs(posix.args[3], home: home)[9], home: "/remote/home")[4]
+        let posixInner = launchArgs(launchArgs(posix.args[3], home: home)[10], home: "/remote/home")[4]
         let windowsInner = try #require(Launcher.windowsInnerCommand(remote))
         #expect(harnessArgs(windowsInner, home: "/c/Users/me") == harnessArgs(posixInner, home: "/c/Users/me"))
         // the check is the same but for the shell that reads it: by its full path on a POSIX host
@@ -166,7 +166,7 @@ import Testing
         #expect(windowsCheck.contains("sh") && posixCheck.contains("/bin/sh"))
         #expect(windowsCheck.last == Launcher.reachCheck)
         let harness = harnessArgs(windowsInner, home: "/c/Users/me")
-        #expect(Array(harness.prefix(6)) == ["env", "DOJO_PANE=claude-3", "DOJO_PORT=7788", "DOJO_TOKEN=tok",
+        #expect(Array(harness.prefix(5)) == ["env", "DOJO_PANE=claude-3", "DOJO_PORT=7788",
                                              "PATH=/c/Users/me/.dojo/bin:/usr/bin:/bin", "claude"])
         let settings = try #require(harness.firstIndex(of: "--settings"))
         let parsed = try JSONSerialization.jsonObject(with: Data(harness[settings + 1].utf8)) as! NSDictionary
@@ -178,16 +178,16 @@ import Testing
         #expect(RemoteShell.detect(probeOutput: "%OS%\n") == .posix)
         #expect(RemoteShell.detect(probeOutput: "") == .posix)
         #expect(shellArgs(Shell.line(Launcher.probeWords(host: "me@box")))
-                == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "me@box", "echo %OS% %DOJO_MSYS2_BASH%"])
+                == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", "me@box", "echo %OS% %DOJO_MSYS2_BASH%"])
     }
 
     @Test func remoteSmokeShellGoesOverSSH() {
         let plan = Launcher.plan(kind: .shell, paneName: "shell-1", host: "box", port: 7799, token: "t",
                                  runnerModel: nil, loginShell: "/bin/zsh")
         #expect(plan.executable == "/bin/zsh")
-        let ssh = shellArgs(plan.args[3], home: home)
+        let ssh = launchArgs(plan.args[3], home: home)
         #expect(Array(ssh.prefix(2)) == ["ssh", "-t"])
-        #expect(shellArgs(shellArgs(ssh[9], home: "/remote/home")[4], home: "/remote/home").suffix(3) == ["/bin/sh", "-c", "echo ok"])
+        #expect(shellArgs(launchArgs(ssh[10], home: "/remote/home")[4], home: "/remote/home").suffix(3) == ["/bin/sh", "-c", "echo ok"])
     }
 
     @Test func panesStartInTheChosenFolder() {
@@ -199,15 +199,15 @@ import Testing
         let remote = Launcher.plan(kind: .codex, paneName: "codex-1", host: "box", port: 7788, token: "t",
                                    runnerModel: nil, loginShell: "/bin/zsh", directory: "/srv/it's here")
         #expect(remote.directory == nil)
-        let inner = shellArgs(shellArgs(remote.args[3], home: home)[9], home: "/remote/home")[4]
+        let inner = launchArgs(launchArgs(remote.args[3], home: home)[10], home: "/remote/home")[4]
         // quoted so that fish reads it as sh does (D32): the apostrophe stands in double quotes
         // then the pane's check of its way to the bus, then the harness
         #expect(inner.hasPrefix(#"cd '/srv/it'"'"'s here' && env "#))
         #expect(inner.components(separatedBy: " && exec env ").count == 2)
         let windows = Launcher.plan(kind: .codex, paneName: "codex-1", host: "me@box", port: 7788, token: "t",
                                     runnerModel: nil, loginShell: "/bin/zsh", remoteShell: .windows, directory: #"C:\Users\me\repo"#)
-        let windowsInner = Launcher.windowsInnerCommand(shellArgs(windows.args[3], home: home)[9]) ?? ""
-        #expect(windowsInner.hasPrefix(#"cd 'C:\Users\me\repo' && env "#))
+        let windowsInner = Launcher.windowsInnerCommand(launchArgs(windows.args[3], home: home)[10]) ?? ""
+        #expect(windowsInner.contains(#"cd 'C:\Users\me\repo' && env "#))
         #expect(windowsInner.components(separatedBy: " && exec env ").count == 2)
     }
 
@@ -368,7 +368,7 @@ import Testing
         let foot = ["DOJO_HARNESS=agy", "/bin/sh", "-c", Launcher.agyFootStart, "sh"]
         #expect(shellArgs(plan.args[3]) == ["env", "PATH=/home/tester/.dojo/bin:/usr/bin:/bin", rule] + foot + ["agy", "--settings", settings])
         let parsed = try JSONSerialization.jsonObject(with: Data(settings.utf8)) as! NSDictionary
-        #expect(parsed == ["statusLine": ["type": "command", "command": #"python3 "$HOME/.dojo/dojo-mcp.py" statusline agy"#]] as NSDictionary)
+        #expect(parsed == ["statusLine": ["type": "command", "command": #"exec python3 "$HOME/.dojo/dojo-mcp.py" statusline agy"#]] as NSDictionary)
         let id = "d38d38d3-8d38-4d38-8d38-d38d38d38d38"
         let start: [ShellWord] = [.literal(rule)] + foot.map { .literal($0) } + [.literal("agy")]
         let tail: [ShellWord] = [.literal("--settings"), .literal(settings)]
@@ -380,7 +380,7 @@ import Testing
         #expect(Launcher.reportsHooks.contains(.agy))
         let remote = Launcher.plan(kind: .agy, paneName: "agy-2", host: "user@box", port: 7788, token: "tok",
                                    runnerModel: nil, loginShell: "/bin/zsh")
-        let inner = shellArgs(shellArgs(remote.args[3])[9], home: "/remote/home")[4]
+        let inner = launchArgs(launchArgs(remote.args[3])[10], home: "/remote/home")[4]
         #expect(reachArgs(inner, home: "/remote/home")?.last == Launcher.reachCheck)
         #expect(Array(harnessArgs(inner, home: "/remote/home").suffix(9))
                     == ["DOJO_PEER_RULE=" + PeerRule.launchPrompt(paneName: "agy-2")] + foot + ["agy", "--settings", settings])

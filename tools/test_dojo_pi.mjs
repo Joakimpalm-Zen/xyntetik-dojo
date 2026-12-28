@@ -876,3 +876,15 @@ test('finishing a terminal turn reports Stop without copying the conversation', 
     } finally { bus.restore(); }
   });
 });
+
+test('model compaction overrides and untrusted folders agree at startup and during turns', async () => {
+  const { contextProblem, effectiveCompactionLayers, compactionPointTokens } = await import('./dojo-pi.ts');
+  const small = { modelOverrides: { 'runner/small': { enabled: false } } };
+  const broken = { getSettings() { throw new Error('not initialized'); } };
+  const fallback = [{ enabled: true }, small];
+  const layers = effectiveCompactionLayers(broken, { isProjectTrusted: () => false }, fallback);
+  assert.match(contextProblem('small', 8192, layers), /too small/);
+  assert.equal(contextProblem('small', 8192, [null, 1, ...fallback]), undefined);
+  assert.equal(compactionPointTokens('small', 8192, fallback), undefined);
+  assert.match(contextProblem('other', 8192, fallback), /too small/);
+});

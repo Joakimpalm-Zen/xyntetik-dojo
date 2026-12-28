@@ -199,6 +199,8 @@ The strip below the tabs shows five-hour and weekly balances for all live metere
 
 You can see who claimed an item, what’s blocking it and which questions need your answer. The Bocka tab and the `bocka` command use the same plan. Each item lives in a small text file in a folder you choose.
 
+**Search a pane** with **Command+F** on macOS or **Ctrl+Shift+F** on Ubuntu. Type text to search the pane’s scrollback. Use the arrows for the previous or next match and Escape to return to the terminal.
+
 **Open a plan** with **Command+B** on macOS or **Alt+B** on Ubuntu. The tab opens the folder selected with `bocka use`. You can also choose a different folder or import a Markdown plan. Return to your panes with **Command+1** or **Alt+1**. To start a new plan from a terminal, run
 
 ```sh

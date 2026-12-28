@@ -160,11 +160,11 @@ fn held(root: &Path, spec: &Spec, parts: &[Listed]) -> Option<Vec<Held>> {
                 }
             }
             let file = at.join(leaf);
-            if let Some(n) = size(&file).filter(|n| p.size.is_none_or(|s| *n == s)) {
-                return Some(Held { bytes: n, whole: true });
+            if let Some(coming) = size(&on_its_way(&file)) {
+                return Some(Held { bytes: p.size.map_or(coming, |s| coming.min(s)), whole: p.size == Some(coming) });
             }
-            let coming = size(&on_its_way(&file)).unwrap_or(0);
-            Some(Held { bytes: p.size.map_or(coming, |s| coming.min(s)), whole: p.size == Some(coming) })
+            let whole = size(&file).filter(|n| p.size.is_none_or(|s| *n == s));
+            Some(Held { bytes: whole.unwrap_or(0), whole: whole.is_some() })
         })
         .collect()
 }
@@ -587,6 +587,9 @@ mod tests {
         std::fs::write(dir.join("Q4/a.gguf"), vec![0; 100]).unwrap();
         std::fs::write(dir.join("Q4/b.gguf.part"), vec![0; 20]).unwrap();
         std::os::unix::fs::symlink(elsewhere.join("Q4/c.gguf"), dir.join("Q4/c.gguf")).unwrap();
+        assert_eq!(done_bytes(root.path(), &spec, &parts), 120);
+        // A bad complete file can still be there during a replacement download.
+        std::fs::write(dir.join("Q4/b.gguf"), vec![1; 50]).unwrap();
         assert_eq!(done_bytes(root.path(), &spec, &parts), 120);
         // The root itself is where the user keeps the cache, and may be a link.
         let linked_root = tempfile::tempdir().unwrap();

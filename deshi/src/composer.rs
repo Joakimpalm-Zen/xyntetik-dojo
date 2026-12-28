@@ -47,6 +47,7 @@ pub fn terminal_size() -> (usize, usize) {
 pub enum ComposerEvent {
     Line(String),
     CopyLast,
+    PasteImage(String),
     CycleThinking,
     EditExternal(String),
     ToggleToolOutput,
@@ -927,6 +928,13 @@ impl PinnedComposer {
         self.cwd = cwd;
     }
 
+    pub fn insert_image_marker(&mut self, text: &str) {
+        self.buffer.start_paste();
+        for ch in text.chars() { self.buffer.insert(ch); }
+        self.buffer.pasting = false;
+        self.buffer.pasted_into_empty = false;
+    }
+
     pub fn set_prefill(&mut self, text: &str) {
         self.buffer.set_text(text);
     }
@@ -1224,6 +1232,7 @@ impl PinnedComposer {
                     self.menu.accept(&mut self.buffer);
                 }
                 b'\n' => self.buffer.insert('\n'),
+                0x16 if self.keybindings.resolve_ctrl_byte(b).is_none() => break ComposerEvent::PasteImage(self.buffer.text()),
                 0x1f => self.buffer.undo(),
                 0x19 if self.keybindings.resolve_ctrl_byte(b).is_none() => self.buffer.yank(false),
                 b'\r' => {

@@ -24,6 +24,9 @@ struct XHSApp: App {
             }
             // D80: the same key in every harness; the bus writes the one each harness has for it.
             CommandGroup(after: .pasteboard) {
+                Button("Find in Pane…") { model.findInPane() }
+                    .keyboardShortcut("f", modifiers: .command)
+                    .disabled(model.picking || model.focusedPane == nil)
                 Button("Send Now") { model.sendNow() }.keyboardShortcut(.return, modifiers: .command)
             }
             // The tabs: All on Cmd-1, the first eight panes on Cmd-2 to Cmd-9, and the step keys Terminal.app uses.

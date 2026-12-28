@@ -35,17 +35,7 @@ public enum HarnessKind: String, Codable, CaseIterable, Sendable {
     /// A local-model harness backed by Xyntetik Runner.
     public var usesRunner: Bool { self == .pi || self == .deshi }
 
-    public var title: String {
-        switch self {
-        case .claude: return "Claude"
-        case .codex: return "Codex"
-        case .pi: return "pi"
-        case .agy: return "Antigravity"
-        case .deshi: return "Deshi"
-        case .runner: return "Runner"
-        case .shell: return "Shell"
-        }
-    }
+    public var title: String { profile.title }
 }
 
 /// What a pane is doing, as far as the bus knows.
@@ -95,7 +85,9 @@ public struct SavedPane: Codable, Equatable, Sendable {
     public let unattended: Bool
     public let session: String?
     /// The owner's coordinator (D21.2), and the panes this one may read as a worker.
-    public let coordinator: Bool
+    public var coordinator: Bool
+    /// Keep worker restrictions even when the coordinator was closed before saving.
+    var workersRestricted = false
     public internal(set) var mayRead: [String]
     public let issue: IssueLink?
 
@@ -117,7 +109,7 @@ public struct SavedPane: Codable, Equatable, Sendable {
     // Until D21.1 a pane recorded `askFirst`, the opposite tick, with false meaning "no prompts". A file
     // written then reopens each pane the way it ran. Both keys are written, so an earlier build can still
     // read the file.
-    private enum CodingKeys: String, CodingKey { case kind, host, directory, name, unrestricted, unattended, askFirst, session, coordinator, mayRead, issue }
+    private enum CodingKeys: String, CodingKey { case kind, host, directory, name, unrestricted, unattended, askFirst, session, coordinator, workersRestricted, mayRead, issue }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -137,6 +129,7 @@ public struct SavedPane: Codable, Equatable, Sendable {
                       coordinator: c.decodeIfPresent(Bool.self, forKey: .coordinator) ?? false,
                       mayRead: readers.filter(PaneNames.isValid),
                       issue: c.decodeIfPresent(IssueLink.self, forKey: .issue))
+        workersRestricted = try c.decodeIfPresent(Bool.self, forKey: .workersRestricted) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -152,6 +145,7 @@ public struct SavedPane: Codable, Equatable, Sendable {
         try c.encodeIfPresent(issue, forKey: .issue)
         // written only when set, so a file without roles stays as an earlier build wrote it
         if coordinator { try c.encode(true, forKey: .coordinator) }
+        if workersRestricted { try c.encode(true, forKey: .workersRestricted) }
         if !mayRead.isEmpty { try c.encode(mayRead, forKey: .mayRead) }
     }
 }
@@ -170,7 +164,7 @@ public enum SavedPanes {
     }
 
     /// Writes `data` atomically with `0600` permissions from creation, checking full write and close.
-    static func writePrivate(_ data: Data, to url: URL, tempPrefix: String) -> Bool {
+    public static func writePrivate(_ data: Data, to url: URL, tempPrefix: String) -> Bool {
         let dir = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let temp = dir.appendingPathComponent(".\(tempPrefix)-\(UUID().uuidString).tmp")
@@ -201,7 +195,8 @@ public enum SavedPanes {
     /// What can be trusted of the file: a pane with a bad name or host goes, a bad session id reopens fresh.
     public static func load(_ file: URL) -> [SavedPane] {
         guard let data = try? Data(contentsOf: file), let panes = try? JSONDecoder().decode([SavedPane].self, from: data) else { return [] }
-        return panes.filter { PaneNames.isValid($0.name) && ($0.host.isEmpty || Hosts.isValid($0.host)) }
+        var seen = Set<String>()
+        return panes.filter { PaneNames.isValid($0.name) && ($0.host.isEmpty || Hosts.isValid($0.host)) && seen.insert($0.name.lowercased()).inserted }
     }
 }
 
@@ -309,7 +304,7 @@ public enum RecentHosts {
         values.insert(value, at: 0)
         values = Array(values.prefix(limit))
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? (values.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        _ = SavedPanes.writePrivate(Data((values.joined(separator: "\n") + "\n").utf8), to: file, tempPrefix: "history")
         return values
     }
 

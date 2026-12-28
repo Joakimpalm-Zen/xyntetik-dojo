@@ -30,13 +30,16 @@ public final class BockaPlanPart {
     ///
     /// What Bocka's own program reads from its command line (`--store`, `--select`, `--shot` and the
     /// rest) is not read here: the command line is the app's, and the app says what it wants shown.
-    public init(window: UnsafeMutableRawPointer, plan: String? = nil, select: String? = nil) {
+    public init(window: UnsafeMutableRawPointer, plan: String? = nil, select: String? = nil,
+                liveFile: URL? = nil, transport: PushTransport? = nil) {
         bocka_dispatch_attach()
         LinuxTheme.apply()
         var options = LaunchOptions()
         options.storeFlag = plan
         options.selectID = select
+        options.liveFile = liveFile
         part = PlanPart(model: LinuxModel(launch: options))
+        part.model.notices.transport = transport
         part.build(in: window.assumingMemoryBound(to: GtkWidget.self))
         // In a window that is not Bocka's, the plan's two widgets carry Bocka's paper and ink themselves.
         bocka_widget_add_class(part.bar, "bocka-part")
@@ -116,5 +119,8 @@ public final class BockaPlanPart {
 
     /// When the app closes: the last look is remembered, and what the owner changed in the last
     /// seconds still goes out.
-    public func leave() { part.leave() }
+    public func leave() {
+        part.model.rememberLookOnLeaving()
+        part.model.notices.cancel()
+    }
 }

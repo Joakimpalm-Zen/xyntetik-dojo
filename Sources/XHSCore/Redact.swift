@@ -46,7 +46,11 @@ public enum Redact {
         // the characters other than row breaks, and where each one is in `chars`
         var flat: [Character] = []
         var at: [Int] = []
-        for (i, c) in chars.enumerated() where c != "\n" {
+        var continuation = false
+        for (i, c) in chars.enumerated() {
+            if c.isNewline { continuation = true; continue }
+            if continuation, c == " " || c == "\t" { continue }
+            continuation = false
             flat.append(c)
             at.append(i)
         }

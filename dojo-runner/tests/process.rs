@@ -1120,6 +1120,10 @@ fn where_and_shutdown_start_no_supervisor() {
     let dojo = b.h.dir.path().join(".dojo");
     let said = format!("runner {d}/runner-control\nrun {d}/run\nsocket {d}/run/runner.sock\n", d = dojo.display());
     assert_eq!(text(b.run(&["where"])), said);
+    let dirs = json!({"runner":dojo.join("runner-control"), "run":dojo.join("run"), "socket":dojo.join("run/runner.sock")});
+    assert_eq!(b.json(&["where"]), (0, dirs));
+    assert_eq!(b.run(&["where", "--no-wait"]).status.code(), Some(2));
+    assert_eq!(b.run(&["where", "extra"]).status.code(), Some(2));
     let mut c = b.command(&["where"]);
     assert_eq!(text(c.env_remove("DOJO_RUNNER_RUN_DIR").output().unwrap()), said, "the folder without the variable");
     assert_eq!(b.json(&["shutdown", "--stop-instances"]), (0, json!({})));

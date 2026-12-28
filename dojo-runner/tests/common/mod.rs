@@ -116,7 +116,6 @@ impl Home {
         Outside {
             runner: self.source.clone(),
             around: guard::env(self.dir.path(), &self.paths.run),
-            memory: dojo_runner::supervisor::MemoryProbe::none(),
             host: dojo_runner::telemetry::HostProbe::none(),
             // Nothing here asks the real Hub by accident either.
             hub: dojo_runner::hub::Hub { base: "http://127.0.0.1:9".into() },

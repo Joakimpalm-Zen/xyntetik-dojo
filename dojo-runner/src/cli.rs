@@ -267,7 +267,7 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
             use std::io::Read;
             a.only(&[])?;
             let mut data = Vec::new();
-            open_own(std::path::Path::new(file), Open::Look)
+            std::fs::File::open(file)
                 .and_then(|f| f.take(crate::limits::LINE_MAX as u64 + 1).read_to_end(&mut data))
                 .map_err(|e| e.to_string())?;
             if data.len() > crate::limits::LINE_MAX / 2 {
@@ -336,19 +336,6 @@ pub fn run() -> i32 {
             put(USAGE);
             return 0;
         }
-        // Where a client and a supervisor with this environment meet. It starts nothing and makes nothing.
-        Some("where") => {
-            return match Paths::from_env() {
-                Ok(p) => {
-                    put(&format!("runner {}\nrun {}\nsocket {}\n", p.runner.display(), p.run.display(), p.socket().display()));
-                    0
-                }
-                Err(e) => {
-                    eprintln!("dojo-runner: {e}");
-                    1
-                }
-            };
-        }
         Some("env-dump") => {
             let _ = std::io::stdout().write_all(&setup::dump_env());
             return 0;
@@ -369,6 +356,34 @@ pub fn run() -> i32 {
     if args.has("--if-running") && args.words != ["status"] {
         return usage(&format!("--if-running does not go with {}", args.words[0]));
     }
+    let out = |r: &Result<Value, ApiError>, text: &dyn Fn(&Value) -> String| {
+        if args.json {
+            put(&format!("{}\n", answer(None, r)));
+        } else {
+            match r {
+                Ok(v) => put(&text(v)),
+                Err(e) => eprintln!("dojo-runner: {} ({})", e.message, e.code.word()),
+            }
+        }
+        i32::from(r.is_err())
+    };
+    // A client and supervisor with this environment meet here. No directories are created.
+    if args.words == ["where"] {
+        if let Err(e) = args.only(&[]) {
+            return usage(&e);
+        }
+        let paths = Paths::from_env()
+            .map_err(|e| ApiError::new(Code::Internal, e))
+            .map(|p| json!({"runner": p.runner.to_string_lossy(), "run": p.run.to_string_lossy(), "socket": p.socket().to_string_lossy()}));
+        return out(&paths, &|v| {
+            format!(
+                "runner {}\nrun {}\nsocket {}\n",
+                v["runner"].as_str().unwrap(),
+                v["run"].as_str().unwrap(),
+                v["socket"].as_str().unwrap()
+            )
+        });
+    }
     // This computer's memory, read here and now: no supervisor is asked or started, and nothing is written. The
     // app's Runner tab asks this when no supervisor runs, so its memory bars have something to show.
     if args.words == ["machine"] {
@@ -376,13 +391,7 @@ pub fn run() -> i32 {
             return usage(&e);
         }
         let view = crate::telemetry::machine_once(&crate::telemetry::HostProbe::real(), MACHINE_DRIVER_TIMEOUT);
-        let v = json!({ "machine": view });
-        if args.json {
-            put(&format!("{}\n", answer(None, &Ok(v))));
-        } else {
-            put(&crate::telemetry::describe_machine(&v["machine"]));
-        }
-        return 0;
+        return out(&Ok(json!({ "machine": view })), &|v| crate::telemetry::describe_machine(&v["machine"]));
     }
     let paths = Paths::from_env();
     if args.words == ["supervise"] {
@@ -399,17 +408,6 @@ pub fn run() -> i32 {
     let ask = match ask.transpose() {
         Ok(a) => a,
         Err(e) => return usage(&e),
-    };
-    let out = |r: &Result<Value, ApiError>, text: &dyn Fn(&Value) -> String| {
-        if args.json {
-            put(&format!("{}\n", answer(None, r)));
-        } else {
-            match r {
-                Ok(v) => put(&text(v)),
-                Err(e) => eprintln!("dojo-runner: {} ({})", e.message, e.code.word()),
-            }
-        }
-        i32::from(r.is_err())
     };
     // None is started only to be ended, and none for whoever only looks: the app's tab asks this way, and a
     // look that started a supervisor would make folders and locks where nobody had asked for any.
@@ -431,10 +429,19 @@ pub fn run() -> i32 {
             return 3;
         }
     };
-    let Some((op, params, wait)) = ask else {
+    let Some((op, mut params, wait)) = ask else {
         let socket = paths.map(|p| p.socket().to_string_lossy().into_owned()).unwrap_or_default();
         return out(&Ok(json!({"socket": socket, "protocol": PROTOCOL})), &|v| format!("{}\n", v["socket"].as_str().unwrap_or("")));
     };
+    // A copy can carry the revision of the profile it came from. Creation still uses
+    // compare-and-set, so another writer creating the same profile wins cleanly.
+    if op == "profile.save"
+        && !params["base_revision"].is_null()
+        && let Ok(Err(e)) = client.ask("profile.get", json!({"profile_id":params["profile"]["profile_id"]}))
+        && e.code == Code::NotFound
+    {
+        params["base_revision"] = Value::Null;
+    }
     let mut asked = client.ask(op, params);
     // A look that found a supervisor says where it listens: the app's Runner tab watches its readings there, on a
     // socket that a supervisor which has ended leaves nobody to answer, so that nothing can start one.
@@ -492,6 +499,10 @@ pub fn run() -> i32 {
                 None
             };
             let ended = client.follow(|mut v| {
+                // Ring-buffer eviction is bookkeeping for watch clients, not a new event.
+                if follow_events_only && v["event"] != "event" {
+                    return true;
+                }
                 if let Some((ref want_inst, ref want_ep)) = target_filter
                     && v["event"] == "event"
                 {

@@ -1,6 +1,18 @@
 import Foundation
 
 extension Launcher {
+    /// Nil means the stream failed or exceeded its limit. Stop the producer in either case.
+    static func boundedRead(_ file: FileHandle, limit: Int) -> Data? {
+        var data = Data()
+        do {
+            while data.count <= limit {
+                guard let part = try file.read(upToCount: min(65536, limit - data.count + 1)), !part.isEmpty else { return data }
+                data.append(part)
+            }
+        } catch { return nil }
+        return nil
+    }
+
     enum Invocation: Sendable {
         case response(Data, Int32)
         case failedToStart, tooLong
@@ -22,13 +34,7 @@ extension Launcher {
             // Read on a thread of its own and timed on another, as the launcher's other questions are: a block
             // on a shared queue runs when the queue has a thread free, which can be after the limit.
             Thread.detachNewThread {
-                var data = Data()
-                while data.count <= answerMax {
-                    let more = child.output.availableData
-                    if more.isEmpty { break }
-                    data.append(more)
-                }
-                if data.count > answerMax {
+                guard let data = boundedRead(child.output, limit: answerMax) else {
                     answer.give(.tooLong)
                     child.stop()
                     return

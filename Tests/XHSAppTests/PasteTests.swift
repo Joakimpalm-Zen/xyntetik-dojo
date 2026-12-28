@@ -58,6 +58,8 @@ import XHSCore
         #expect(await sent(.agy, from: image) == empty)
         #expect(await sent(.codex, from: image) == "\u{16}")
         #expect(await sent(.pi, from: image) == "\u{16}")
+        #expect(await sent(.deshi, from: image) == "\u{16}")
+        #expect(await sent(.deshi, host: "user@box", from: image) == empty)
         // the harness on a host would look at that host's clipboard
         #expect(await sent(.codex, host: "user@box", from: image) == empty)
     }

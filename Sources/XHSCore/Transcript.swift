@@ -9,12 +9,22 @@ public enum Transcript {
 
     /// The model of the last assistant line in the tail of the transcript at `path`, or nil when there is none.
     /// Lines that do not parse are skipped, and so is `<synthetic>`, which Claude Code writes for its own notes.
-    public static func lastModel(at path: String) -> String? {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+    public static func lastModel(at path: String, beneath root: URL? = nil) -> String? {
+        guard !path.utf8.contains(0), path.hasPrefix("/") else { return nil }
+        if let root {
+            let base = root.resolvingSymlinksInPath().standardizedFileURL.path
+            let parent = URL(fileURLWithPath: path).deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+            guard parent == base || parent.hasPrefix(base + "/") else { return nil }
+        }
+        let fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == getuid(), (info.st_mode & S_IFMT) == S_IFREG else { return nil }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd() else { return nil }
         let start = size > UInt64(tailBytes) ? size - UInt64(tailBytes) : 0
-        guard (try? handle.seek(toOffset: start)) != nil, let data = try? handle.readToEnd() else { return nil }
+        guard (try? handle.seek(toOffset: start)) != nil, let data = try? handle.read(upToCount: tailBytes) else { return nil }
         var lines = data.split(separator: UInt8(ascii: "\n"))
         // Reading from the middle of the file, the first line is cut.
         if start > 0, !lines.isEmpty { lines.removeFirst() }

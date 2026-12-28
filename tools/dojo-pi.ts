@@ -73,7 +73,8 @@ export function modelLimits(m: any, served: number): { contextWindow: number; ma
 // project settings applied, which can differ on an untrusted workspace.
 function readCompaction(path: string) {
   try {
-    return JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")).compaction ?? {};
+    const value = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")).compaction;
+    return isPlainObject(value) ? value : {};
   } catch {
     return {};
   }
@@ -85,11 +86,22 @@ function paneSettings() {
   return [readCompaction(join(dir, "settings.json")), readCompaction(join(process.cwd(), ".pi", "settings.json"))];
 }
 
-function contextProblem(model: string, context: number, layers: any[]): string | undefined {
-  const settings = Object.assign(Object.create(null), ...layers);
-  const specific = Object.assign(Object.create(null), ...layers.map(layer => layer.modelOverrides?.["runner/" + model]));
-  const reserve = specific.reserveTokens ?? settings.reserveTokens ?? 16384;
-  const keep = specific.keepRecentTokens ?? settings.keepRecentTokens ?? 20000;
+function compactionSettings(model: string | undefined, layers: any[]) {
+  const valid = layers.filter(isPlainObject);
+  const settings = Object.assign(Object.create(null), ...valid);
+  const specific = Object.assign(Object.create(null), ...valid.map(layer =>
+    model && isPlainObject(layer.modelOverrides) ? layer.modelOverrides["runner/" + model] : undefined
+  ).filter(isPlainObject));
+  return {
+    enabled: specific.enabled ?? settings.enabled,
+    reserve: specific.reserveTokens ?? settings.reserveTokens ?? 16384,
+    keep: specific.keepRecentTokens ?? settings.keepRecentTokens ?? 20000,
+  };
+}
+
+export function contextProblem(model: string, context: number, layers: any[]): string | undefined {
+  const settings = compactionSettings(model, layers);
+  const { reserve, keep } = settings;
   if (![reserve, keep].every(n => Number.isSafeInteger(n) && n >= 0)) {
     return "Invalid pi compaction settings. Set reserveTokens and keepRecentTokens to non-negative integers.";
   }
@@ -215,7 +227,7 @@ function resolveSessionId(ctx: any): string | null {
   }
 }
 
-function effectiveCompactionLayers(pi: any, ctx: any, fallbackLayers: any[]): any[] {
+export function effectiveCompactionLayers(pi: any, ctx: any, fallbackLayers: any[]): any[] {
   if (typeof pi?.getSettings === "function") {
     try {
       const loaded = pi.getSettings();
@@ -232,15 +244,10 @@ function effectiveCompactionLayers(pi: any, ctx: any, fallbackLayers: any[]): an
   return fallbackLayers;
 }
 
-function compactionPointTokens(modelId: string | undefined, contextWindow: number, layers: any[]): number | undefined {
+export function compactionPointTokens(modelId: string | undefined, contextWindow: number, layers: any[]): number | undefined {
   if (!Number.isSafeInteger(contextWindow) || contextWindow <= 0) return undefined;
-  const settings = Object.assign(Object.create(null), ...layers);
-  const specific = modelId
-    ? Object.assign(Object.create(null), ...layers.map((layer) => layer?.modelOverrides?.["runner/" + modelId]))
-    : Object.create(null);
-  const enabled = specific.enabled ?? settings.enabled;
+  const { enabled, reserve } = compactionSettings(modelId, layers);
   if (enabled === false) return undefined;
-  const reserve = specific.reserveTokens ?? settings.reserveTokens ?? 16384;
   if (!Number.isSafeInteger(reserve) || reserve < 0 || contextWindow <= reserve) return undefined;
   return contextWindow - reserve;
 }
@@ -657,8 +664,8 @@ export default async function (pi: any) {
     if (event?.reason === "new" || event?.reason === "resume" || event?.reason === "fork") {
       compactedPending = false;
     }
-    if (ctx?.model?.provider === "runner" && pi.getSettings) {
-      const problem = contextProblem(ctx.model.id, ctx.model.contextWindow, [pi.getSettings().compaction ?? {}]);
+    if (ctx?.model?.provider === "runner") {
+      const problem = contextProblem(ctx.model.id, ctx.model.contextWindow, effectiveCompactionLayers(pi, ctx, layers));
       if (problem) {
         ctx.ui?.notify?.(problem, "error");
         ctx.shutdown();

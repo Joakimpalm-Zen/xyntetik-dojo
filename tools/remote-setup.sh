@@ -6,12 +6,13 @@
 # (sshd's SetEnv, or the user's environment), else C:\msys64's, as the app's probe reads it.
 set -e
 host=$1
-if [ -z "$host" ]; then
+if [ -z "$host" ] || [ "$host" != "${host#-}" ]; then
     echo "usage: remote-setup.sh user@box" >&2
     exit 2
 fi
 tools=$(cd "$(dirname "$0")" && pwd)
-probe=$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" 'echo %OS% %DOJO_MSYS2_BASH%' 2>/dev/null | tr -d '\r' | head -1)
+probe=$(ssh -o BatchMode=yes -o ConnectTimeout=5 -- "$host" 'echo %OS% %DOJO_MSYS2_BASH%' 2>/dev/null) || { echo "SSH probe failed for $host" >&2; exit 1; }
+probe=$(printf '%s' "$probe" | tr -d '\r' | head -1)
 case $probe in
     Windows_NT*)
         # cmd.exe leaves %DOJO_MSYS2_BASH% as written when the session does not set it
@@ -26,12 +27,12 @@ case $probe in
         # The first of python and python3 that runs: with MSYS2_PATH_TYPE=inherit the Windows PATH comes
         # first, and either name can be the Microsoft Store stub, which is found but does not run.
         # dojo install then writes ~/.dojo/bin/python3 for that same Python, which the panes put first.
-        inner='mkdir -p ~/.dojo && tar -C ~/.dojo -xf - && py= && for c in python python3; do if "$c" -c "import sys" >/dev/null 2>&1; then py=$c; break; fi; done && if [ -z "$py" ]; then echo "no python that runs on this host (only the Store stub?)" >&2; exit 3; fi && "$py" ~/.dojo/dojo-mcp.py install'
+        inner='umask 077; mkdir -p ~/.dojo && chmod 700 ~/.dojo && tar -C ~/.dojo -xf - && py= && for c in python python3; do if "$c" -c "import sys" >/dev/null 2>&1; then py=$c; break; fi; done && if [ -z "$py" ]; then echo "no python that runs on this host (only the Store stub?)" >&2; exit 3; fi && "$py" ~/.dojo/dojo-mcp.py install'
         encoded=$(printf '%s' "$inner" | base64 | tr -d '\n')
         remote="set MSYS2_PATH_TYPE=inherit&& $bash_cmd -lc \"eval \\\"\$^(echo $encoded ^| base64 -d^)\\\"\""
         ;;
     *)
-        remote='mkdir -p ~/.dojo && tar -C ~/.dojo -xf - && python3 ~/.dojo/dojo-mcp.py install'
+        remote='umask 077; mkdir -p ~/.dojo && chmod 700 ~/.dojo && tar -C ~/.dojo -xf - && python3 ~/.dojo/dojo-mcp.py install'
         ;;
 esac
 # --no-xattrs: macOS's tar would add its provenance attributes as extended headers, which the host's tar
@@ -40,4 +41,4 @@ esac
 # --no-mac-metadata, so it is given neither.
 if tar --version 2>/dev/null | grep -q bsdtar; then plain="--no-xattrs --no-mac-metadata"; else plain=""; fi
 # shellcheck disable=SC2086  # $plain is flags, to be split
-COPYFILE_DISABLE=1 tar $plain -C "$tools" -cf - dojo-mcp.py dojo-pi.ts | ssh "$host" "$remote"
+COPYFILE_DISABLE=1 tar $plain -C "$tools" -cf - dojo-mcp.py dojo-pi.ts | ssh -- "$host" "$remote"

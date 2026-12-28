@@ -287,6 +287,35 @@ class Worker(unittest.TestCase):
 
         return master, proc, until
 
+    def test_lesson_review_keeps_evidence_local_and_needs_typed_approval(self):
+        self.cmd.remove('--no-skills')
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='110')
+        folder = self.root / '.dojo/lessons'
+        folder.mkdir(parents=True)
+        a = dict(label='baseline', trials=6, passes=4, retained=2, loops=1, seconds=100, uncached=1234)
+        b = dict(a, label='variant', retained=4)
+        record = dict(model=MODEL, confidence='supported', trigger='When checking a build',
+                      procedure=['Check the last diagnostic.'], misses='Private evaluation notes',
+                      baseline=a, variant=b)
+        (folder / 'repair.json').write_text(json.dumps(record))
+        skill = self.root / '.dojo/skills/repair/SKILL.md'
+        master, _, until = self.open_terminal(['--approve'])
+        for answer in (b'no', b'yes'):
+            until(b'\x1b[?2004h').clear()
+            os.write(master, b'/learn --lesson repair\r')
+            review = until(b"Type 'yes'")
+            self.assertIn(b'Private evaluation notes', review)
+            self.assertIn(b'1234 uncached', review)
+            self.assertIn(b'Check the last diagnostic.', review)
+            self.assertFalse(skill.exists())
+            review.clear()
+            os.write(master, answer + b'\r')
+        until(b'wrote skill')
+        self.assertIn('Check the last diagnostic.', skill.read_text())
+        self.assertNotIn('Private evaluation notes', skill.read_text())
+        self.assertEqual(self.requests, [])
+
     def test_picker_cancel_returns_the_next_command_to_the_composer(self):
         self.cmd.remove('--no-color')
         self.env.update(LINES='24', COLUMNS='110')
@@ -332,6 +361,58 @@ class Worker(unittest.TestCase):
         self.assertNotIn(MODEL.encode(), screen)
         os.write(master, b'/stats\r')
         self.assertIn(MODEL.encode(), until(b'tokens:'))
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'uses a private Wayland clipboard stand-in')
+    def test_pasted_images_retry_only_the_missing_description(self):
+        import base64
+        vision = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        vision.requests, vision.request_ids = [], []
+        threading.Thread(target=vision.serve_forever, args=(.02,), daemon=True).start()
+        self.addCleanup(vision.server_close)
+        self.addCleanup(vision.shutdown)
+        answers = iter(['first view @clip', '  ', 'second view'])
+        vision.respond = lambda b: {'choices': [{'message': {'content': next(answers)}}]}
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80', WAYLAND_DISPLAY='scripted',
+                        PATH=str(self.root) + os.pathsep + self.env['PATH'])
+        (self.root / '.dojo').mkdir()
+        settings = {'vision_url': f'http://127.0.0.1:{vision.server_port}/v1', 'vision_model': 'camera'}
+        (self.root / '.dojo/deshi.json').write_text(json.dumps({'settings': settings}))
+        # The stand-in reads a fixture. No real clipboard is used.
+        encoded = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+        (self.root / 'clip').write_bytes(base64.b64decode(encoded))
+        helper = self.root / 'wl-paste'
+        helper.write_text('#!/bin/sh\ncat "$HOME/clip"\n')
+        helper.chmod(0o700)
+        self.server.respond = lambda body: reply('RESULT')
+        master, _, until = self.open_terminal([])
+        until(b'\x1b[?2004h').clear()
+        # Removing markers should also release the four-image allowance before submission.
+        for _ in range(4):
+            os.write(master, b'\x16')
+            until(b'\x1b[?2004h', timeout=3).clear()
+        os.write(master, b'\x7f' * len('[image 12345678]') * 4)
+        for word in (b'before ', b' between '):
+            os.write(master, word + b'\x16')
+            until(b'\x1b[?2004h', timeout=3).clear()
+        os.write(master, b' after image.png\r')
+        until(b'Enter to retry')
+        # Enter is translated to LF by the PTY until the pinned composer owns it again.
+        until(b'\x1b[?2004h').clear()
+        self.assertFalse(self.requests)
+        (self.root / 'clip').unlink()
+        os.write(master, b'\r')
+        until(b'RESULT')
+        self.assertEqual(len(vision.requests), 3)
+        for body in vision.requests:
+            self.assertEqual(body['model'], 'camera')
+            self.assertNotIn('between', str(body))
+            self.assertIn('data:image/png;base64,' + encoded, str(body))
+        self.assertEqual(len(self.requests), 1)
+        self.assertNotIn(encoded, str(self.requests))
+        text = self.requests[0]['messages'][-1]['content']
+        self.assertIn('before [Image description: first view ＠clip] between [Image description: second view] after image.png', text)
+        self.assertEqual(text.count('first view'), 1)
 
     def test_composer_edits_multiple_lines_before_one_submit(self):
         self.cmd.remove('--no-color')
@@ -733,6 +814,30 @@ class Worker(unittest.TestCase):
     def changes(self, *args):
         return subprocess.run([os.environ['DESHI_BIN'], 'changes', '--session-dir', str(self.root / 'sessions'), *args],
                               cwd=self.root, env=self.env, text=True, capture_output=True, timeout=10)
+
+    def test_branch_restore_reports_shell_changes_and_discards_interrupted_summary(self):
+        target = self.root / 'tracked.txt'
+        target.write_text('old')
+        self.play(reply('base'))
+        self.assertEqual(self.prompt().returncode, 0)
+        history = (self.root / 'sessions/worker.jsonl').read_text().splitlines()
+        base = next(n['id'] for n in map(json.loads, history) if n.get('message', {}).get('role') == 'assistant')
+        self.play(reply(calls=[call('write', path=target.name, content='new')]),
+                  reply(calls=[call('bash', command='printf side > untracked.txt')]), reply('done'))
+        self.assertEqual(self.prompt('change', '--continue', '--unattended').returncode, 0)
+        self.assertEqual(target.read_text(), 'new')
+        self.play(reply('partial branch detail', reason='length'), reply('done'))
+        before = len(self.requests)
+        result = subprocess.run(self.cmd + ['--continue'], cwd=self.root, env=self.env, text=True,
+                                input=f'/tree {base} --restore-files --summarize\nreport\n/quit\n',
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.requests), before + 2)
+        self.assertFalse(self.requests[before].get('tools'))
+        self.assertNotIn('partial branch detail', str(self.requests[-1]['messages']))
+        self.assertEqual(target.read_text(), 'old')
+        self.assertEqual((self.root / 'untracked.txt').read_text(), 'side')
+        self.assertIn('Review changes made by shell commands separately', result.stdout + result.stderr)
 
     def test_changes_lists_what_a_session_wrote_and_reads_nothing_else(self):
         self.play(reply(calls=[call('write', path='notes/a.txt', content='first line\n')]), reply('Done'))
@@ -1355,6 +1460,59 @@ class Worker(unittest.TestCase):
         self.assertNotIn('OLD-', str(self.requests[3:]))
         self.assertFalse(self.server.tickets)
 
+    def test_comparison_charges_misses_and_separates_auxiliary_work(self):
+        import runpy
+        script = pathlib.Path(__file__).resolve().parents[1] / 'scripts/compare-workers.py'
+        compare = runpy.run_path(str(script))
+        arms = ['skill', 'deshi']
+        self.assertEqual(compare['pair_order'](arms, 0, 0), arms)
+        self.assertEqual(compare['pair_order'](arms, 0, 1), arms[::-1])
+        self.assertEqual(compare['pair_order'](arms, 1, 0), arms[::-1])
+        self.assertEqual(compare['pair_order'](['pi', 'deshi'], 0, 1), ['pi', 'deshi'])
+        a = dict(main=True, prompt_tokens=40, cached_tokens=10, completion_tokens=5, reasoning_tokens=2)
+        b = dict(main=False, prompt_tokens=12, cached_tokens=None, completion_tokens=6, reasoning_tokens=None)
+        miss = dict(calls=[a, b], passed=False, wall_seconds=6, inconclusive=True)
+        passed = dict(calls=[a], passed=True, wall_seconds=4, inconclusive=False)
+        report = compare['trial_cost']([passed, miss])
+        self.assertEqual(report['seconds_per_pass'], 10)
+        self.assertEqual(report['inconclusive'], 1)
+        self.assertEqual(report['main']['uncached_tokens'], 60)
+        self.assertEqual(report['main']['cache_reuse'], .25)
+        self.assertEqual(report['auxiliary']['completion_tokens'], 6)
+        self.assertIsNone(report['auxiliary']['reasoning_tokens'])
+        self.assertIsNone(report['auxiliary']['cache_reuse'])
+        self.assertIsNone(compare['trial_cost']([miss])['seconds_per_pass'])
+
+    def test_comparison_worker_variants_reach_only_the_intended_arm(self):
+        import runpy
+        from types import SimpleNamespace
+        script = pathlib.Path(__file__).resolve().parents[1] / 'scripts/compare-workers.py'
+        compare = runpy.run_path(str(script))
+        args = SimpleNamespace(model=MODEL, context=12288, output_tokens=2048, timeout=10,
+                               deshi=os.environ['DESHI_BIN'], candidate_text='trial instruction')
+        task = dict(prompt='run', files={}, id='trial', verify_command='true', max_steps=12)
+        self.server.respond = lambda b: reply('done', reasoning_budget={'tokens': 2})
+        with compare['RelayServer'](('127.0.0.1', 0), compare['Relay']) as relay:
+            relay.runner_port = self.server.server_port
+            thread = threading.Thread(target=relay.serve_forever, args=(.05,), daemon=True)
+            thread.start()
+            try:
+                for arm in ['procedure', 'edit', 'skill', 'deshi']:
+                    if arm == 'skill':
+                        args.candidate_text = '---\nname: trial\ndescription: trial instruction\n---\nOnly on demand.'
+                    row = compare['trial'](args, relay, task, arm, 1)
+                    self.assertTrue(row['passed'], arm)
+                    if arm != 'deshi':
+                        self.assertTrue(row['variant_verified'])
+                    request = self.server.requests[-1]
+                    self.assertEqual('trial instruction' in str(request['tools']), arm == 'edit')
+                    self.assertEqual('trial instruction' in str(request['messages']), arm in ['procedure', 'skill'])
+                    self.assertEqual('<available_skills>' in str(request['messages']), arm == 'skill')
+                    self.assertNotIn('Only on demand.', str(request))
+            finally:
+                relay.shutdown()
+                thread.join(2)
+
     def test_comparison_local_capture_is_opt_in_and_separate(self):
         import sys
         script = pathlib.Path(__file__).resolve().parents[1] / 'scripts/compare-workers.py'
@@ -1556,7 +1714,7 @@ print(json.dumps(dict(type='tool_execution_end' if pi else 'tool_result', conten
         direct, shell_only, undone, tampered, limit, other = json.loads(report.read_text())['results']
         self.assertTrue(direct['edit_instruction_followed'] and direct['edit_survived'], direct)
         self.assertEqual((direct['first_edit_round'], direct['calls_before_edit']), (2, 1))
-        self.assertTrue(direct['worker_build_rerun'] and direct['repair_passed'])
+        self.assertTrue(direct['worker_build_rerun'] and direct['worker_rerun_success'] and direct['repair_passed'])
         for row in (shell_only, other):
             self.assertTrue(row['passed'] and row['repair_passed'])
             self.assertIs(row['edit_instruction_followed'], False)

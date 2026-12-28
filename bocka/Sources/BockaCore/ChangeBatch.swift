@@ -32,14 +32,16 @@ public final class ChangeBatch {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    /// On quit, wait for the command to receive the last batch.
-    public func flush(waiting: Bool = false) {
+    /// The host closes all panes on termination. There is no recipient left for a delayed batch.
+    public func cancel() {
         due?.cancel()
         due = nil
-        defer {
-            pending = []
-            plan = nil
-        }
+        pending = []
+        plan = nil
+    }
+
+    public func flush(waiting: Bool = false) {
+        defer { cancel() }
         guard let plan, !pending.isEmpty, let transport, let machine = machine() else { return }
         let store = openStore(plan) ?? (try? Store.load(plan)) ?? Store()
         transport.send(Push.messages(pending, plan: plan, store: store, machine: machine, coordinator: coordinator(plan)))

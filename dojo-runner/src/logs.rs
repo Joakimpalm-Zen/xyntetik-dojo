@@ -1,17 +1,17 @@
 //! Runner's output and the supervisor's own record of events.
 use crate::contract::now;
 use crate::limits::{LOG_TEXT_MAX, TAIL_LINES};
+use crate::setup::{Open, open_own};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 fn create(path: &Path) -> io::Result<File> {
-    File::options().append(true).create(true).mode(0o600).open(path)
+    open_own(path, Open::Log)
 }
 
 /// One process's output: every line into its log file, the last ones kept for a failure.
@@ -193,11 +193,16 @@ impl Cursor {
         let mut me = Self { folder: folder.into(), file: Some(newest.clone()), at: 0 };
         let (mut found, mut size, mut more) = (VecDeque::new(), 0, false);
         'all: for f in all.iter().rev().take_while(|f| run_of(f) == run) {
-            let raw = std::fs::read(f)?;
+            let mut log = open_own(f, Open::Look)?;
+            let offset = log.metadata()?.len().saturating_sub((LOG_TEXT_MAX + 1) as u64);
+            log.seek(SeekFrom::Start(offset))?;
+            let mut raw = vec![];
+            log.take((LOG_TEXT_MAX + 1) as u64).read_to_end(&mut raw)?;
+            more |= offset > 0;
             // The last line may be half written. The cursor stays before it.
             let whole = raw.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
             if *f == newest {
-                me.at = whole as u64;
+                me.at = offset + whole as u64;
             }
             for line in raw[..whole].split_inclusive(|b| *b == b'\n').rev() {
                 if found.len() >= lines || size + line.len() > LOG_TEXT_MAX {
@@ -217,7 +222,7 @@ impl Cursor {
             let later = files(&self.folder).into_iter().find(|f| self.file.as_ref().is_none_or(|had| f > had));
             let mut raw = Vec::new();
             if let Some(file) = &self.file {
-                match File::open(file) {
+                match open_own(file, Open::Look) {
                     Ok(mut f) => {
                         f.seek(SeekFrom::Start(self.at))?;
                         f.take(LOG_TEXT_MAX as u64).read_to_end(&mut raw)?;
@@ -369,4 +374,14 @@ mod tests {
         assert!(std::fs::read_to_string(&files[2]).unwrap().ends_with("line number 00099\n"));
         assert_eq!(out.tail().len(), TAIL_LINES);
     }
+}
+
+#[test]
+fn log_file_refuses_a_link() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("log");
+    let other = d.path().join("other");
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    assert!(create(&path).is_err());
+    assert!(!other.exists());
 }

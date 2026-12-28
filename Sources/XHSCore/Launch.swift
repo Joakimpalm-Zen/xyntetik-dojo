@@ -195,6 +195,7 @@ public enum Launcher {
             "UserPromptSubmit": group,
             "PermissionRequest": group,
             "PostToolUse": group,
+            "PostToolUseFailure": group,
             "Stop": group,
             "Notification": [["matcher": "permission_prompt|idle_prompt|agent_needs_input|elicitation_dialog", "hooks": [hook]]],
         ]]
@@ -227,7 +228,7 @@ public enum Launcher {
     /// while a confirmation dialog shows, and `dojo statusline agy` reports that to the bus. It prints one
     /// plain line like the other panes.
     public static func agySettings() -> [String: Any] {
-        ["statusLine": ["type": "command", "command": #"python3 "$HOME/.dojo/dojo-mcp.py" statusline agy"#]]
+        ["statusLine": ["type": "command", "command": #"exec python3 "$HOME/.dojo/dojo-mcp.py" statusline agy"#]]
     }
 
     /// Claude Code MCP config passed with --mcp-config.
@@ -359,12 +360,11 @@ public enum Launcher {
         let harness = harnessWords(kind: kind, paneName: paneName, port: busPort, runnerModel: runnerModel, unrestricted: unrestricted, unattended: unattended, session: session, issue: link, dark: dark)
         let path: ShellWord = .raw(#"PATH="$HOME/.dojo/bin:$PATH""#)
         guard let host, !local else {
-            let line = "exec " + Shell.line([.literal("env"), path] + harness)
+            let line = "exec " + Shell.line([.literal("env"), path] + harness, anyShell: true)
             return LaunchPlan(executable: loginShell, args: ["-l", "-i", "-c", line], environment: env, directory: directory,
                               offersDecisions: kind == .deshi && !unattended && !unrestricted)
         }
-        let assignments: [ShellWord] = ["DOJO_PANE", "DOJO_PORT", "DOJO_TOKEN", "DOJO_RUNNER_URL",
-                                        "DOJO_RUNNER_PORT", "DOJO_RUNNER_TRAY"].compactMap { key in
+        let assignments: [ShellWord] = ["DOJO_PANE", "DOJO_PORT", "DOJO_RUNNER_URL"].compactMap { key in
             env[key].map { .literal("\(key)=\($0)") }
         }
         // A Windows host's command is built as before: cmd.exe and MSYS2 bash read it, never fish.
@@ -379,17 +379,32 @@ public enum Launcher {
                           .literal(reachCheck)], anyShell: anyShell) + " && "
             : ""
         let inner = cd + reach + "exec " + Shell.line([.literal("env")] + assignments + [path] + harness, anyShell: anyShell)
+        // A separate non-tty channel keeps the credential out of both command lines and terminal output.
+        // Never reuse a previous pane's file, even if its port has been reassigned.
+        let file = #""$HOME/.dojo/pane-\#(busPort)-\#(UUID().uuidString)""#
+        let stage = #"umask 077; set -C; /bin/mkdir -p "$HOME/.dojo" && /bin/chmod 700 "$HOME/.dojo" && /bin/cat > "# + file
+        let consume = #"IFS= read -r DOJO_TOKEN < "# + file + #" && /bin/rm -f "# + file
+            + #" && [ -n "$DOJO_TOKEN" ] && export DOJO_TOKEN || exit 1; "#
         let remote: String
+        let setup: String
         switch remoteShell {
-        case .posix: remote = #"exec "$SHELL" -l -i -c "# + Shell.quoteAnyShell(inner)
-        case .windows: remote = windowsRemoteCommand(inner: inner, bash: msysBash)
+        case .posix:
+            setup = "exec /bin/sh -c " + Shell.quoteAnyShell(stage)
+            remote = "exec /bin/sh -c " + Shell.quoteAnyShell(consume + #"exec "$@""#)
+                + #" dojo-consume "$SHELL" -l -i -c "# + Shell.quoteAnyShell(inner)
+        case .windows:
+            setup = windowsRemoteCommand(inner: stage, bash: msysBash)
+            remote = windowsRemoteCommand(inner: consume + inner, bash: msysBash)
         }
         let ssh = sshWords(host: host, port: port, remotePort: busPort, remoteCommand: remote)
-        return LaunchPlan(executable: loginShell, args: ["-l", "-i", "-c", "exec " + Shell.line(ssh, anyShell: anyShell)], environment: env)
+        let upload = #"printf '%s\n' "$DOJO_TOKEN" | "$1" -T -o ClearAllForwardings=yes -- "$2" "$3" || exit 1; unset DOJO_TOKEN; shift 3; exec "$@""#
+        let wrapper = ["/bin/sh", "-c", upload, "dojo-stage", "ssh", host, setup].map(ShellWord.literal)
+        let command = "exec " + Shell.line(wrapper + ssh, anyShell: true)
+        return LaunchPlan(executable: loginShell, args: ["-l", "-i", "-c", command], environment: env)
     }
 
     /// The harnesses that report their state to the bus by hooks, and so need the way to it.
-    public static let reportsHooks: Set<HarnessKind> = [.claude, .codex, .pi, .agy]
+    public static let reportsHooks: Set<HarnessKind> = [.claude, .codex, .pi, .agy, .deshi]
 
     /// D35.2: what a remote pane runs on its host before its harness, with the pane's own DOJO_PORT and
     /// DOJO_TOKEN. Without its way to the bus a harness starts with no hooks, so the bus never learns of a
@@ -484,7 +499,7 @@ public enum Launcher {
     /// and on Windows which MSYS2 bash its ssh session names.
     public static func probeWords(host: String) -> [ShellWord] {
         [.literal("ssh"), .literal("-o"), .literal("BatchMode=yes"), .literal("-o"), .literal("ConnectTimeout=5"),
-         .literal(host), .literal(RemoteShell.probe)]
+         .literal("--"), .literal(host), .literal(RemoteShell.probe)]
     }
 
     /// Runs the probe. When the host does not answer it (an unknown host key under BatchMode, a password
@@ -505,8 +520,24 @@ public enum Launcher {
             // own: with the queue's threads all taken, the limit came before anyone had begun to read,
             // and answered "no answer" for a host that had answered at once.
             Thread.detachNewThread {
-                let data = child.output.readDataToEndOfFile()
-                let errData = child.errorOutput?.readDataToEndOfFile() ?? Data()
+                // Drain both streams concurrently so a full diagnostic pipe cannot block stdout.
+                let stderr = DispatchGroup()
+                final class Collector: @unchecked Sendable { var bytes: Data? }
+                let errors = Collector()
+                stderr.enter()
+                Thread.detachNewThread {
+                    defer { stderr.leave() }
+                    if let file = child.errorOutput { errors.bytes = boundedRead(file, limit: 65536) }
+                    else { errors.bytes = Data() }
+                    if errors.bytes == nil { child.stop() }
+                }
+                let stdout = boundedRead(child.output, limit: 65536)
+                if stdout == nil { child.stop() }
+                stderr.wait()
+                guard let data = stdout, let errData = errors.bytes else {
+                    answer.give(("", "invalid or oversized probe output", -1))
+                    return
+                }
                 child.outputEnded()
                 let status = child.exitCode()
                 answer.give((String(decoding: data, as: UTF8.self), String(decoding: errData, as: UTF8.self), status))
@@ -543,7 +574,11 @@ public enum Launcher {
             // Read on a thread of its own, as the host's answer above and for the same reason: the limit
             // answered no for a program that had listed the flag at once.
             Thread.detachNewThread {
-                let data = child.output.readDataToEndOfFile()
+                guard let data = boundedRead(child.output, limit: 1024 * 1024) else {
+                    answer.give(false)
+                    child.stop()
+                    return
+                }
                 child.outputEnded()
                 answer.give(String(decoding: data, as: UTF8.self).contains(flag))
             }
@@ -854,7 +889,8 @@ public enum Launcher {
 
     /// The line a pane shows when its host did not answer the shell probe.
     public static func probeNote(error: String) -> String {
-        let first = error.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? "no answer"
+        let line = error.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? "no answer"
+        let first = String(line.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(240))
         return "The host did not answer the shell probe (\(first)); assuming a POSIX shell. " +
             "For a Windows host, connect once from a terminal (ssh host) to accept its key, then add the pane again."
     }
@@ -868,7 +904,7 @@ public enum Launcher {
         // The keepalive: a dropped connection ends the pane within 90 seconds instead of hanging it.
         let words: [ShellWord] = [.literal("ssh"), .literal("-t"), .literal("-R"), .literal("\(remotePort):127.0.0.1:\(port)")]
         return words + [.literal("-o"), .literal("ServerAliveInterval=30"), .literal("-o"), .literal("ServerAliveCountMax=3"),
-                        .literal(host), .literal(remoteCommand)]
+                        .literal("--"), .literal(host), .literal(remoteCommand)]
     }
 
     /// Where a remote pane's forward can listen on its host: the dynamic ports, which nothing claims for good.
@@ -884,11 +920,8 @@ public enum Launcher {
     /// With those inherited, the pane's Claude thinks it is a child session and stops saving its transcript.
     /// The login shell the pane runs re-sets what the owner's profile exports.
     public static func paneEnvironment(from base: [String: String], adding extra: [String: String]) -> [String: String] {
-        var env = base.filter { !$0.key.hasPrefix("CLAUDE") && $0.key != "DOJO_RUNNER_ROLE" }
-        // An app launched inside a worker must not give siblings that worker's identity.
-        env.removeValue(forKey: "DOJO_DECIDE_SOCKET")
-        let toolChild = env.removeValue(forKey: "DOJO_DESHI_CHILD") == "1"
-        if env.removeValue(forKey: "DOJO_ASSIGNMENT") != nil || toolChild {
+        var env = base.filter { !$0.key.hasPrefix("CLAUDE") && !$0.key.hasPrefix("DOJO_") }
+        if base["DOJO_ASSIGNMENT"] != nil || base["DOJO_DESHI_CHILD"] == "1" {
             env.removeValue(forKey: "BOCKA_ITEM")
             env.removeValue(forKey: "BOCKA_ACTOR")
         }

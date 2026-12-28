@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// One sample of GPU and host memory before or after a stop.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MemoryReading {
+struct MemoryReading {
     pub gpu_used_bytes: Option<u64>,
     pub process_gpu_bytes: Option<u64>,
     pub other_gpu_processes: Vec<String>,
@@ -35,130 +35,49 @@ pub struct MemoryReading {
 }
 
 impl MemoryReading {
-    /// Parse recorded `nvidia-smi` CSV outputs (`--query-gpu=memory.used` and
-    /// `--query-compute-apps=pid,process_name,used_gpu_memory`, in MiB without units).
-    pub fn from_nvidia_smi(gpu_csv: &str, apps_csv: Option<&str>, pid: Option<u32>) -> Self {
-        let mut gpu_total = 0u64;
-        let mut saw_gpu = false;
-        for line in gpu_csv.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let Ok(mib) = line.parse::<u64>() else {
-                saw_gpu = false;
-                break;
-            };
-            gpu_total = gpu_total.saturating_add(mib.saturating_mul(1024 * 1024));
-            saw_gpu = true;
-        }
-        let mut proc_gpu = None;
-        let mut others = Vec::new();
-        if saw_gpu && let Some(apps) = apps_csv {
-            let mut my_bytes = 0u64;
-            let mut saw_apps_ok = true;
-            for line in apps.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                let mut parts = line.split(',').map(str::trim);
-                let (Some(p_s), Some(name), Some(m_s)) = (parts.next(), parts.next(), parts.next()) else {
-                    saw_apps_ok = false;
-                    break;
-                };
-                let (Ok(app_pid), Ok(mib)) = (p_s.parse::<u32>(), m_s.parse::<u64>()) else {
-                    saw_apps_ok = false;
-                    break;
-                };
-                if Some(app_pid) == pid {
-                    my_bytes = my_bytes.saturating_add(mib.saturating_mul(1024 * 1024));
-                } else if mib > 0 {
-                    let base = std::path::Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or(name);
-                    others.push(format!("{base} (pid {app_pid})"));
-                }
-            }
-            if saw_apps_ok && pid.is_some() {
-                proc_gpu = Some(my_bytes);
-            }
-        }
-        Self { gpu_used_bytes: saw_gpu.then_some(gpu_total), process_gpu_bytes: proc_gpu, other_gpu_processes: others, ..Self::default() }
-    }
-}
-
-/// How GPU and system memory are read before and after a stop.
-#[derive(Clone)]
-pub struct MemoryProbe(Arc<dyn Fn(Option<u32>) -> MemoryReading + Send + Sync>);
-
-impl std::fmt::Debug for MemoryProbe {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("MemoryProbe(..)")
-    }
-}
-
-impl Default for MemoryProbe {
-    fn default() -> Self {
-        Self::none()
-    }
-}
-
-impl MemoryProbe {
-    pub fn none() -> Self {
-        Self(Arc::new(|_| MemoryReading::default()))
-    }
-    pub fn from_fn(f: impl Fn(Option<u32>) -> MemoryReading + Send + Sync + 'static) -> Self {
-        Self(Arc::new(f))
-    }
-    pub fn real() -> Self {
-        Self::from_fn(read_real_memory)
-    }
-    pub fn read(&self, pid: Option<u32>) -> MemoryReading {
-        (self.0)(pid)
-    }
-}
-
-fn read_real_memory(pid: Option<u32>) -> MemoryReading {
-    let mut r = MemoryReading::default();
-    #[cfg(target_os = "macos")]
-    if let crate::telemetry::FieldReading::Estimated(bytes) = crate::telemetry::mac_memory(Duration::from_secs(2)).1 {
-        r.ram_available_bytes = Some(bytes);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
-            for line in meminfo.lines() {
-                if let Some(rest) = line.strip_prefix("MemAvailable:")
-                    && let Some(kb) = rest.split_whitespace().next().and_then(|w| w.parse::<u64>().ok())
-                {
-                    r.ram_available_bytes = Some(kb.saturating_mul(1024));
-                    break;
-                }
-            }
-        }
-        if let Some(p) = pid
-            && let Ok(status) = std::fs::read_to_string(format!("/proc/{p}/status"))
-        {
-            for line in status.lines() {
-                if let Some(rest) = line.strip_prefix("VmRSS:")
-                    && let Some(kb) = rest.split_whitespace().next().and_then(|w| w.parse::<u64>().ok())
-                {
-                    r.process_rss_bytes = Some(kb.saturating_mul(1024));
-                    break;
-                }
-            }
-        }
-    }
-    let smi = std::path::Path::new("/usr/bin/nvidia-smi");
-    if smi.is_file() {
-        let query = |flag: &str| {
-            let mut c = Command::new(smi);
-            c.args([flag, "--format=csv,noheader,nounits"]).env_clear().env("PATH", "/usr/bin:/bin");
-            process::output_within(c, Duration::from_secs(2))
-                .ok()
-                .filter(|(e, _)| e.code == Some(0))
-                .and_then(|(_, b)| String::from_utf8(b).ok())
+    fn read(host: &crate::telemetry::HostProbe, pid: Option<u32>) -> Self {
+        let query = crate::telemetry::HostQuery {
+            full_gpu: false,
+            poll_gpu: true,
+            pids: pid.into_iter().collect(),
+            driver_timeout: Duration::from_secs(2),
         };
-        if let Some(gpu_csv) = query("--query-gpu=memory.used") {
-            let apps_csv = query("--query-compute-apps=pid,process_name,used_gpu_memory");
-            let gpu = MemoryReading::from_nvidia_smi(&gpu_csv, apps_csv.as_deref(), pid);
-            r.gpu_used_bytes = gpu.gpu_used_bytes;
-            r.process_gpu_bytes = gpu.process_gpu_bytes;
-            r.other_gpu_processes = gpu.other_gpu_processes;
-        }
+        Self::from_host(host.read(&query), pid)
     }
-    r
+
+    fn from_host(sample: crate::telemetry::HostSample, pid: Option<u32>) -> Self {
+        use crate::telemetry::{FieldReading, GpuDriverSample};
+        let ram_available_bytes = match sample.ram_available_bytes {
+            FieldReading::Measured(n) | FieldReading::Estimated(n) => Some(n),
+            FieldReading::Unavailable(_) => None,
+        };
+        let process_rss_bytes =
+            pid.and_then(|id| sample.processes.get(&id)).map(|p| p.rss_anon_plus_shmem_bytes.saturating_add(p.rss_file_bytes));
+        let mut r = Self { ram_available_bytes, process_rss_bytes, ..Self::default() };
+        if let GpuDriverSample::Cards(cards) = sample.gpu
+            && !cards.is_empty()
+        {
+            r.gpu_used_bytes = cards.iter().try_fold(0u64, |sum, c| match c.vram_used_bytes {
+                FieldReading::Measured(n) => sum.checked_add(n),
+                _ => None,
+            });
+            r.process_gpu_bytes = pid.and_then(|id| {
+                cards.iter().try_fold(0u64, |sum, c| sum.checked_add(c.per_process_bytes.as_ref()?.get(&id).copied().unwrap_or(0)))
+            });
+            for card in cards {
+                for (id, bytes) in card.per_process_bytes.unwrap_or_default() {
+                    if Some(id) != pid && bytes > 0 {
+                        let name = std::fs::read_to_string(format!("/proc/{id}/comm")).unwrap_or_default();
+                        let name = name.trim().replace(char::is_control, "");
+                        r.other_gpu_processes.push(if name.is_empty() { format!("pid {id}") } else { format!("{name} (pid {id})") });
+                    }
+                }
+            }
+            r.other_gpu_processes.sort();
+            r.other_gpu_processes.dedup();
+        }
+        r
+    }
 }
 
 /// What a supervisor uses that is not its own. Tests put stand-ins here.
@@ -168,9 +87,7 @@ pub struct Outside {
     pub runner: Source,
     /// The environment it was started in. The login shell begins with this, and with nothing else.
     pub around: Env,
-    /// How GPU and system memory are read before and after a stop.
-    pub memory: MemoryProbe,
-    /// How live computer and GPU telemetry are read while watched or asked for.
+    /// The same readings drive live telemetry and before/after release checks.
     pub host: crate::telemetry::HostProbe,
     /// Where models come from.
     pub hub: crate::hub::Hub,
@@ -181,13 +98,22 @@ impl Outside {
         // The socket tests run this binary in a guarded test home. They must use
         // the same stand-in as the in-process tests, even on a machine with a GPU.
         let in_test = std::env::var_os("DOJO_RUNNER_TEST").is_some();
-        let memory = if in_test { MemoryProbe::none() } else { MemoryProbe::real() };
         let host = if in_test { crate::telemetry::HostProbe::none() } else { crate::telemetry::HostProbe::real() };
-        Self { runner: Source::shipped(), around: std::env::vars_os().collect(), memory, host, hub: crate::hub::Hub::real() }
+        Self { runner: Source::shipped(), around: std::env::vars_os().collect(), host, hub: crate::hub::Hub::real() }
     }
 }
 
+mod endpoints;
+mod persistence;
+mod switch;
+mod watch;
+use endpoints::blank_endpoint;
+#[cfg(test)]
+use endpoints::{look_with_telemetry, parse_url};
+mod restart;
+
 pub struct Supervisor {
+    restart_cache: Mutex<restart::Cache>,
     state: Mutex<St>,
     changed: Condvar,
     pub limits: Limits,
@@ -262,8 +188,6 @@ struct HostFlight {
 #[derive(Default)]
 struct St {
     roles: crate::roles::Stored,
-    // Window connection -> stable instance id -> pane names in running turns.
-    activity: BTreeMap<u64, BTreeMap<String, Vec<String>>>,
     instances: Instances,
     endpoints: Vec<Endpoint>,
     endpoint_telemetry: BTreeMap<String, EndpointTelemetry>,
@@ -276,6 +200,7 @@ struct St {
     record_seq: u64,
     ids: u64,
     clients: usize,
+    detached: usize,
     /// The app, while it is here or may come back.
     desktop: Option<Desktop>,
     idle_since: Option<Instant>,
@@ -322,6 +247,7 @@ impl Fetched {
 /// What a role switch holds while it runs: its instances, against every request but its own, and the old one's
 /// port, for a restore.
 struct Switching {
+    profile_id: String,
     op: String,
     role: crate::roles::Role,
     by: StartedBy,
@@ -749,6 +675,16 @@ impl Inst {
         self.p.started_by == StartedBy::Desktop
     }
 
+    fn can_resume(&self) -> Result<(), ApiError> {
+        if self.orphan.is_some() {
+            return Err(ApiError::new(Code::Orphan, format!("Stop the orphan of {} before resuming", self.p.name)));
+        }
+        if self.p.pause.is_some() && self.running() {
+            return Err(ApiError::new(Code::Busy, format!("Stop {} before it starts again", self.p.name)));
+        }
+        Ok(())
+    }
+
     fn running(&self) -> bool {
         self.child.is_some() || self.collecting || self.orphan.is_some()
     }
@@ -1041,6 +977,7 @@ impl Supervisor {
             program,
             outside,
             env: OnceLock::new(),
+            restart_cache: Default::default(),
             local_seen: Default::default(),
             adopting: Mutex::new(()),
             earlier_seen: Mutex::new(None),
@@ -1090,119 +1027,6 @@ impl Supervisor {
                        "failure": i.p.failure.as_ref().map(|f| json!({"code": f.code, "message": f.message}))}),
             );
         }
-    }
-
-    // ------------------------------------------------------------------ records
-
-    fn save(&self, st: &St) -> std::io::Result<()> {
-        #[cfg(test)]
-        {
-            let mut left = self.saves_left.lock().unwrap();
-            *left = left.checked_sub(1).ok_or_else(|| std::io::Error::other("the disk of this test is full"))?;
-        }
-        let records = Records {
-            schema: RECORDS_SCHEMA.into(),
-            instances: st
-                .instances
-                .iter()
-                .map(|i| Record {
-                    instance_id: i.p.instance_id.clone(),
-                    name: i.p.name.clone(),
-                    profile: i.p.profile.clone(),
-                    started_by: i.p.started_by,
-                    owner_change: i.p.owner_change.clone(),
-                    state: i.p.state,
-                    fixed_port: i.fixed_port,
-                    port: i.p.port,
-                    pid: i.p.pid,
-                    process_start: i.process_start.clone(),
-                    binary: i.p.binary.clone(),
-                    binary_checks: i.p.binary_checks.clone(),
-                    runner_version: i.p.runner_version.clone(),
-                    arguments: i.arguments.clone(),
-                    environment_names: i.environment_names.clone(),
-                    failure: i.p.failure.clone(),
-                    pause: i.p.pause.clone(),
-                    serves_local: i.serves_local,
-                    local_digest: i.local_digest.clone(),
-                    local_override: i.p.local_override.clone(),
-                })
-                .collect(),
-            endpoints: st.endpoints.iter().map(|e| (e.endpoint_id.clone(), e.name.clone(), e.url.clone())).collect(),
-        };
-        setup::write_private(&self.paths.managed(), &serde_json::to_string_pretty(&records)?)
-    }
-
-    /// Save after a change that must not fail for it: a full disk stops no server.
-    fn save_or_say(&self, st: &St) {
-        if let Err(e) = self.save(st) {
-            self.events.write("record_not_written", json!({"error": e.to_string()}));
-        }
-    }
-
-    fn take_over(&self) {
-        let path = self.paths.managed();
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
-        let records = match serde_json::from_str::<Records>(&text) {
-            Ok(r) if r.schema == RECORDS_SCHEMA => r,
-            _ => {
-                // It may be the only trace of something. It is put aside and not written over.
-                let _ = std::fs::rename(&path, path.with_extension("unreadable"));
-                self.events.write("record_unreadable", json!({}));
-                return;
-            }
-        };
-        let mut st = self.lock();
-        let until = Instant::now() + self.limits.orphan_wait;
-        for r in records.instances {
-            let mut i = Inst::new(r.instance_id, &r.name, r.started_by);
-            i.p.profile = r.profile;
-            i.p.runner_version = r.runner_version;
-            i.p.binary = r.binary.clone();
-            i.p.binary_checks = r.binary_checks;
-            i.p.owner_change = r.owner_change;
-            i.fixed_port = r.fixed_port;
-            i.arguments = r.arguments;
-            i.environment_names = r.environment_names;
-            i.p.failure = r.failure;
-            i.p.pause = r.pause;
-            (i.serves_local, i.local_digest, i.p.local_override) = (r.serves_local, r.local_digest, r.local_override);
-            i.p.state = State::Stopped;
-            if let Some(pid) = r.pid {
-                let was = Held::new(pid, r.process_start.clone(), r.binary.unwrap_or_default().into());
-                while was.seen() != Seen::Gone && Instant::now() < until {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                let (code, message) = match was.seen() {
-                    Seen::Gone => (Code::SupervisorEnded, "its supervisor ended, and it ended with it".into()),
-                    Seen::It => (Code::Orphan, ORPHAN.into()),
-                    // It may be there. This is the only trace of it, so it stays.
-                    Seen::Unknown(why) => (Code::Orphan, format!("{ORPHAN}. Or it may have ended, which cannot be found out: {why}")),
-                };
-                i.p.failure = Some(Failure { code, message, exit_code: None, signal: None, log_tail: vec![] });
-                if code == Code::Orphan {
-                    (i.p.pid, i.p.port, i.process_start) = (Some(pid), r.port, r.process_start);
-                    i.orphan = Some(was);
-                    i.p.state = State::Failed;
-                    // Its app is not here yet. If it does not come, what it started ends, as after any loss.
-                    if i.is_the_apps() {
-                        st.desktop = Some(Desktop { connections: 0, gone: Some(Instant::now()) });
-                    }
-                }
-            } else if r.state == State::Failed {
-                i.p.state = State::Failed;
-            }
-            st.instances.add(i);
-        }
-        for (endpoint_id, name, url) in records.endpoints {
-            st.endpoint_telemetry.insert(
-                endpoint_id.clone(),
-                EndpointTelemetry { condition_code: "not_answering".into(), condition_since: now(), ..EndpointTelemetry::default() },
-            );
-            st.endpoints.push(blank_endpoint(endpoint_id, name, url));
-        }
-        self.sync_conditions(&mut st);
-        self.save_or_say(&st);
     }
 
     // --------------------------------------------------------------- operations
@@ -1628,6 +1452,7 @@ impl Supervisor {
             st.open()?;
             let at = st.find(who)?;
             st.not_held(Some(at), "")?;
+            st.instances[at].can_resume()?;
             if st.instances[at].serves_local {
                 drop(st);
                 return self.resume_local(who, by);
@@ -1666,13 +1491,7 @@ impl Supervisor {
                     format!("{} is not paused. Use start to start it", st.instances[at].p.name),
                 ));
             }
-            if st.instances[at].stuck && st.instances[at].running() {
-                let m = format!(
-                    "the last process of {} could not be ended, and is there still. Stop {} before it starts again",
-                    st.instances[at].p.name, st.instances[at].p.name
-                );
-                return Err(ApiError::new(Code::Busy, m));
-            }
+            st.instances[at].can_resume()?;
             if st.instances[at].p.started_by == StartedBy::Desktop && by == StartedBy::Desktop {
                 st.may_own(StartedBy::Desktop)?;
             }
@@ -1758,13 +1577,7 @@ impl Supervisor {
             }
             return Err(ApiError::new(Code::InvalidRequest, format!("{} is not paused. Use start to start it", st.instances[at].p.name)));
         }
-        if st.instances[at].stuck && st.instances[at].running() {
-            let m = format!(
-                "the last process of {} could not be ended, and is there still. Stop {} before it starts again",
-                st.instances[at].p.name, st.instances[at].p.name
-            );
-            return Err(ApiError::new(Code::Busy, m));
-        }
+        st.instances[at].can_resume()?;
         if st.instances[at].p.started_by == StartedBy::Desktop {
             if by == StartedBy::Desktop {
                 st.may_own(StartedBy::Desktop)?;
@@ -1797,29 +1610,6 @@ impl Supervisor {
             o.bound_profile = Some(bound_for_op);
         }
         Ok(op)
-    }
-
-    /// One complete snapshot for this connection. An empty snapshot also releases
-    /// its holds on disconnect, without clearing activity in another window.
-    pub(crate) fn window_activity(&self, window: u64, mut busy: BTreeMap<String, Vec<String>>) {
-        let mut st = self.lock();
-        busy.retain(|id, names| !names.is_empty() && st.instances.iter().any(|i| i.p.instance_id == *id));
-        if busy.is_empty() {
-            if st.activity.remove(&window).is_none() {
-                return;
-            }
-        } else {
-            st.activity.insert(window, busy);
-        }
-        let St { instances, activity, .. } = &mut *st;
-        for i in instances.all.values_mut() {
-            i.busy_panes = activity.values().filter_map(|panes| panes.get(&i.p.instance_id)).flatten().cloned().collect();
-            i.busy_panes.sort();
-            if !i.busy_panes.is_empty() {
-                i.quiet_since = None;
-            }
-        }
-        self.changed.notify_all();
     }
 
     /// Record the names of panes that are currently busy on `who`, so a pause waits for them between requests.
@@ -1983,7 +1773,7 @@ impl Supervisor {
         self.changed.notify_all();
         drop(st);
 
-        let mut before = if still_running { self.outside.memory.read(pid) } else { MemoryReading::default() };
+        let mut before = if still_running { MemoryReading::read(&self.outside.host, pid) } else { MemoryReading::default() };
         before.process_rss_bytes = health_rss.or(before.process_rss_bytes);
         before.process_footprint_bytes = health_fp.or(before.process_footprint_bytes);
 
@@ -2002,7 +1792,7 @@ impl Supervisor {
         let measure_began = Instant::now();
         let mut prev_after: Option<MemoryReading> = None;
         let release = loop {
-            let after = self.outside.memory.read(None);
+            let after = MemoryReading::read(&self.outside.host, None);
             let rel = judge_release(&before, &after);
             let no_gpu_signal = before.gpu_used_bytes.is_none() && before.process_footprint_bytes.is_none();
             let steady = prev_after
@@ -2243,6 +2033,16 @@ impl Supervisor {
                     break;
                 }
                 if let Seen::Unknown(why) = seen {
+                    // During exit macOS may stop returning process metadata before
+                    // the pid disappears. Keep observing within the signal's existing
+                    // deadline. Never send another signal without a positive match.
+                    if let Some((signal, when)) = sent {
+                        let limit = if signal == Signal::SIGKILL { self.limits.killed_wait } else { self.limits.stop_kill_after };
+                        if let Some(left) = limit.checked_sub(when.elapsed()) {
+                            st = self.wait(st, left.min(Duration::from_millis(50)));
+                            continue;
+                        }
+                    }
                     return Err(self.cannot_be_known(&mut st, at, op, &why));
                 }
             }
@@ -2945,7 +2745,16 @@ impl Supervisor {
     // ------------------------------------------------------ lifetimes and reads
 
     pub fn client_came(&self) {
-        self.lock().clients += 1;
+        let mut st = self.lock();
+        st.idle_since = None;
+        st.clients += 1;
+    }
+
+    pub(crate) fn request_started(self: &Arc<Self>) -> PendingRequest {
+        let mut st = self.lock();
+        st.idle_since = None;
+        st.detached += 1;
+        PendingRequest(self.clone())
     }
 
     /// A connection ended. `desktop` says that the app was on it without saying `desktop.quit`: that is a crash, or a
@@ -2956,6 +2765,7 @@ impl Supervisor {
 
     pub fn client_left_conn(&self, desktop: bool, conn_id: u64) {
         let mut st = self.lock();
+        st.idle_since = None;
         st.clients -= 1;
         if let Some(d) = st.desktop.as_mut().filter(|_| desktop) {
             d.connections -= 1;
@@ -3069,7 +2879,7 @@ impl Supervisor {
             }
             self.notice_desktop_loss(&mut st);
             self.retire_displaced(&mut st);
-            if st.clients > 0 || st.at_work() || st.closing {
+            if st.clients > 0 || st.detached > 0 || st.at_work() || st.closing {
                 st.idle_since = None;
             } else if st.idle_since.get_or_insert_with(Instant::now).elapsed() >= self.limits.supervisor_idle_exit {
                 (st.closing, st.over) = (true, true);
@@ -3123,18 +2933,13 @@ impl Supervisor {
     }
 
     pub fn instances(&self) -> Result<Vec<Instance>, ApiError> {
+        let files = self.restart_files(true);
         let st = self.lock();
         st.open()?;
-        Ok(self.list(&st))
+        Ok(self.list(&st, &files))
     }
 
-    fn list(&self, st: &St) -> Vec<Instance> {
-        // The override as it is now, read once, and only when an instance serves one.
-        let local_now = st.instances.iter().any(|i| i.serves_local && i.child.is_some()).then(|| self.local_seen.get(&self.paths).0);
-        let selected = self
-            .env
-            .get()
-            .and_then(|env| setup::select_binary(&self.paths, env.get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str())).ok());
+    fn list(&self, st: &St, files: &restart::Snapshot) -> Vec<Instance> {
         st.instances
             .iter()
             .map(|i| {
@@ -3158,21 +2963,21 @@ impl Supervisor {
                     p.warnings.push("context_may_page".into());
                 }
                 if i.child.is_some() {
-                    if let Some(now) = &selected
+                    if let Some(now) = &files.selected
                         && p.binary.as_deref() != Some(&*now.to_string_lossy())
                     {
                         p.restart_needed.push("version".into());
                     }
                     if let (Some(id), Some(was)) = (&p.profile, &i.profile)
-                        && Profile::load(&self.paths.profiles(), id)
-                            .is_ok_and(|now| now.arguments(0, 0) != was.arguments(0, 0) || now.environment() != was.environment())
+                        && files
+                            .profiles
+                            .get(id)
+                            .is_some_and(|now| now.arguments(0, 0) != was.arguments(0, 0) || now.environment() != was.environment())
                     {
                         p.restart_needed.push("profile".into());
                     }
                     // The file changed since this one was started from it, or it is gone or set aside.
-                    if i.serves_local
-                        && !matches!(&local_now, Some(crate::local::Found::Active(o)) if Some(&o.digest) == i.local_digest.as_ref())
-                    {
+                    if i.serves_local && (files.digest.is_none() || files.digest != i.local_digest) {
                         p.restart_needed.push("local_override".into());
                     }
                 }
@@ -3523,10 +3328,7 @@ impl Supervisor {
             }
             return Err(ApiError::new(Code::InvalidRequest, format!("{name} is not paused. Use start to start it")));
         }
-        if st.instances[at].stuck && st.instances[at].running() {
-            let m = format!("the last process of {name} could not be ended, and is there still. Stop {name} before it starts again");
-            return Err(ApiError::new(Code::Busy, m));
-        }
+        st.instances[at].can_resume()?;
         if st.instances[at].p.started_by == StartedBy::Desktop {
             if by == StartedBy::Desktop {
                 st.may_own(StartedBy::Desktop)?;
@@ -3609,437 +3411,6 @@ impl Supervisor {
     }
 
     // ------------------------------------------------------------------- switch
-
-    /// Switch `role` to `profile_id` when both servers do not fit at once (`role.switch`): wait for the old server's
-    /// panes and its turns, stop it, start the new one, and change the role only when that serves. When the new one
-    /// cannot start, the old one is started again on its port and the role stays. `instance_id` and
-    /// `profile_revision`, when given, are what the asker saw: a switch is not made of anything else.
-    pub fn role_switch(self: &Arc<Self>, ask: SwitchAsk, by: StartedBy) -> Result<Operation, ApiError> {
-        use crate::roles::Role;
-        let mut st = self.lock();
-        st.open()?;
-        let roles = st.roles.get()?.clone();
-        if ask.base_revision.is_some_and(|r| r != roles.revision) {
-            return Err(ApiError::new(Code::RoleConflict, "the roles changed. Refresh before switching"));
-        }
-        if let Some(sw) = &st.switching {
-            return Err(ApiError::new(Code::Busy, "another role switch runs").retryable().with("operation_id", sw.op.clone()));
-        }
-        let new = Profile::load(&self.paths.profiles(), &ask.profile_id)?;
-        if ask.profile_revision.is_some_and(|r| r != new.revision) {
-            return Err(ApiError::new(Code::ProfileConflict, format!("profile {} changed since it was shown. Look again", ask.profile_id))
-                .with("profile", ask.profile_id.as_str()));
-        }
-        let (target, other) = match ask.role {
-            Role::Primary => (roles.roles.primary.clone(), roles.roles.helper.clone()),
-            Role::Helper => (roles.roles.helper.clone(), roles.roles.primary.clone()),
-        };
-        if ask.role == Role::Primary && !matches!(crate::local::read(&self.paths), crate::local::Found::Absent) {
-            return Err(ApiError::new(
-                Code::InvalidRequest,
-                "Primary serves the local override, not its profile. Turn the override off first",
-            ));
-        }
-        let old_profile = target.as_ref().and_then(|t| t.profile_id.clone());
-        if old_profile.as_deref() == Some(ask.profile_id.as_str()) {
-            return Err(ApiError::new(Code::InvalidRequest, format!("{} is the role's profile already", ask.profile_id)));
-        }
-        let uses = |p: &str, i: &Inst| {
-            i.p.profile.as_deref() == Some(p) && !i.serves_local && (i.running() || i.p.operation_id.is_some() || i.p.pause.is_some())
-        };
-        if let Some(i) = st.instances.iter().find(|i| uses(&ask.profile_id, i)) {
-            return Err(ApiError::new(Code::Busy, format!("{} runs already as {}. Use role set", ask.profile_id, i.p.name)));
-        }
-        // The other role's server, or the new one, would be shared: it is not stopped, and it does not fit twice.
-        let others = other.as_ref().and_then(|t| t.profile_id.clone());
-        if others.is_some() && (others == old_profile || others.as_deref() == Some(ask.profile_id.as_str())) {
-            return Err(ApiError::new(Code::Busy, "the other role uses that profile too. Change it first"));
-        }
-        let old = match &old_profile {
-            None => None,
-            Some(p) => {
-                let all: Vec<usize> = st.instances.all.iter().filter(|(_, i)| uses(p, i)).map(|(at, _)| *at).collect();
-                match all.as_slice() {
-                    [] => None,
-                    [at] => Some(*at),
-                    _ => {
-                        return Err(ApiError::new(
-                            Code::Busy,
-                            format!("more than one server runs {p}: which is the role's is not certain"),
-                        ));
-                    }
-                }
-            }
-        };
-        if let Some(asked) = &ask.instance_id {
-            let now = old.map(|at| st.instances[at].p.instance_id.clone());
-            if now.as_deref() != Some(asked.as_str()) {
-                return Err(ApiError::new(Code::RoleConflict, "the role's server is another one now. Look again").with("instance_id", now));
-            }
-        }
-        let old = match old {
-            None => None,
-            Some(at) => {
-                self.may_stop_for_switch(&st, at)?;
-                let i = &st.instances[at];
-                let running = i.profile.clone().ok_or_else(|| ApiError::new(Code::Busy, format!("{} is not serving yet", i.p.name)))?;
-                if ask.previous_started_at.as_ref().is_some_and(|t| i.p.started_at.as_ref() != Some(t)) {
-                    return Err(ApiError::new(Code::RoleConflict, "the role's server was started again since it was shown. Look again")
-                        .with("started_at", i.p.started_at.clone()));
-                }
-                Some(OldServer {
-                    instance_id: i.p.instance_id.clone(),
-                    profile: running,
-                    port: i.p.port,
-                    started_at: i.p.started_at.clone(),
-                    pid: i.p.pid,
-                    started_by: i.p.started_by,
-                })
-            }
-        };
-        let mut new_name = ask.profile_id.clone();
-        let mut suffix = 2u64;
-        while check_name(&new_name).is_err() || st.instances.named(&new_name).is_some() || st.endpoints.iter().any(|e| e.name == new_name) {
-            new_name = alternate_name(&ask.profile_id, suffix);
-            suffix += 1;
-        }
-        st.may_own(by)?;
-        let p = self.enlist(&mut st, Kind::Switch, json!(ask.role).as_str().unwrap_or("primary").into(), false);
-        st.switching = Some(Switching {
-            op: p.operation_id.clone(),
-            role: ask.role,
-            by,
-            old: old.as_ref().map(|o| o.instance_id.clone()),
-            new_name: new_name.clone(),
-            new_instance: None,
-            past_stop: false,
-            port: None,
-            children: vec![],
-        });
-        drop(st);
-        self.changed.notify_all();
-        let plan = SwitchPlan { role: ask.role, by, new, new_name, old, roles_revision: roles.revision };
-        let (me, id) = (self.clone(), p.operation_id.clone());
-        std::thread::spawn(move || {
-            let result = me.switching(&id, &plan);
-            let mut st = me.lock();
-            // What it held goes, the old port with it, whatever the end.
-            st.switching = None;
-            let ended = result.map(|r| {
-                if let Some(o) = st.op(&id) {
-                    o.p.result = Some(r);
-                }
-                None
-            });
-            me.close(&mut st, &id, ended);
-        });
-        Ok(p)
-    }
-
-    /// Whether the switch may stop this server: one the app started and nobody took over, with one process that is
-    /// known, not paused, and with nothing else to do.
-    fn may_stop_for_switch(&self, st: &St, at: usize) -> Result<(), ApiError> {
-        let i = &st.instances[at];
-        if i.p.started_by != StartedBy::Desktop || i.p.owner_change.is_some() {
-            let m = format!(
-                "{} was started from a terminal, or a person kept it: the switch does not stop it. Stop it yourself, or use role set",
-                i.p.name
-            );
-            return Err(ApiError::new(Code::InvalidRequest, m));
-        }
-        if i.orphan.is_some() || i.stuck {
-            return Err(ApiError::new(Code::Orphan, format!("the process of {} is not known for certain", i.p.name)));
-        }
-        if i.p.pause.is_some() {
-            return Err(ApiError::new(Code::Busy, format!("{} is paused. Resume or stop it first", i.p.name)));
-        }
-        if let Some(op) = st.operations.iter().find(|o| Some(&o.p.operation_id) == i.p.operation_id.as_ref() && !o.settled) {
-            return Err(ApiError::new(Code::Busy, format!("another operation runs on {}", i.p.name))
-                .with("operation_id", op.p.operation_id.clone()));
-        }
-        Ok(())
-    }
-
-    /// What must still hold before the old server is stopped, and up to the change of the role: the roles as they
-    /// were, both profiles as they were, and the old one as it runs.
-    fn switch_holds(&self, st: &St, plan: &SwitchPlan) -> Result<(), ApiError> {
-        let roles = st.roles.get()?;
-        if roles.revision != plan.roles_revision {
-            return Err(ApiError::new(Code::RoleConflict, "the roles changed while the switch waited. Nothing was switched"));
-        }
-        if Profile::load(&self.paths.profiles(), &plan.new.profile_id).ok().as_ref() != Some(&plan.new) {
-            return Err(ApiError::new(Code::ProfileConflict, format!("profile {} changed while the switch waited", plan.new.profile_id)));
-        }
-        if plan.role == crate::roles::Role::Primary && !matches!(crate::local::read(&self.paths), crate::local::Found::Absent) {
-            return Err(ApiError::new(Code::InvalidRequest, "the local override appeared while the switch waited. Nothing was switched"));
-        }
-        if let Some(old) = &plan.old
-            && Profile::load(&self.paths.profiles(), &old.profile.profile_id).ok().as_ref() != Some(&old.profile)
-        {
-            return Err(ApiError::new(
-                Code::ProfileConflict,
-                format!("profile {} changed, and is not what its server runs", old.profile.profile_id),
-            ));
-        }
-        Ok(())
-    }
-
-    fn switch_phase(&self, st: &mut St, id: &str, phase: Phase, waiting_for: Vec<String>) {
-        if let Some(o) = st.op(id)
-            && (o.p.phase != phase || o.p.waiting_for != waiting_for)
-        {
-            (o.p.phase, o.p.waiting_for) = (phase, waiting_for);
-            self.changed.notify_all();
-        }
-    }
-
-    /// Wait for an operation of the switch's own to end.
-    fn switch_await<'a>(&'a self, mut st: MutexGuard<'a, St>, op: &str) -> (MutexGuard<'a, St>, Option<Operation>) {
-        loop {
-            match st.op(op).map(|o| o.p.clone()) {
-                Some(p) if p.phase.over() => return (st, Some(p)),
-                None => return (st, None),
-                Some(_) => st = self.wait(st, Duration::from_millis(50)),
-            }
-        }
-    }
-
-    fn switching(self: &Arc<Self>, id: &str, plan: &SwitchPlan) -> Result<Value, ApiError> {
-        let mut result = json!({
-            "role": plan.role,
-            "from": plan.old.as_ref().map(|o| json!({"profile_id": o.profile.profile_id, "instance_id": o.instance_id, "port": o.port})),
-            "to": {"profile_id": plan.new.profile_id, "profile_revision": plan.new.revision, "instance_id": null},
-            "stop_operation": null, "start_operation": null, "restore_operation": null, "rollback": null,
-        });
-        // 1. The old server's panes and turns, then its stop, in the same hold as the last look.
-        if let Some(old) = &plan.old {
-            // The panes are waited for as long as they are busy; the turns as long as a stop waits for them.
-            let mut draining: Option<Instant> = None;
-            let mut st = self.lock();
-            let stop = loop {
-                if st.cancelled(id) || st.closing {
-                    return Err(cancelled());
-                }
-                let at = st
-                    .find(&old.instance_id)
-                    .map_err(|_| ApiError::new(Code::RoleConflict, "the old server is gone. Nothing was switched"))?;
-                self.switch_holds(&st, plan)?;
-                self.may_stop_for_switch(&st, at)?;
-                let i = &st.instances[at];
-                if !i.running() || i.profile.as_ref() != Some(&old.profile) || i.p.started_at != old.started_at || i.p.pid != old.pid {
-                    return Err(ApiError::new(Code::RoleConflict, "the old server is not what it was. Nothing was switched"));
-                }
-                let panes = Self::effective_busy_panes(&st, at);
-                if !panes.is_empty() {
-                    draining = None;
-                    self.switch_phase(&mut st, id, Phase::Waiting, panes);
-                    st = self.wait(st, Duration::from_millis(50));
-                    continue;
-                }
-                let since = *draining.get_or_insert_with(Instant::now);
-                let i = &st.instances[at];
-                // An answer that came is no turn; one that did not come is not taken for idle.
-                if i.missed >= self.limits.missed_polls {
-                    return Err(ApiError::new(
-                        Code::Unreachable,
-                        format!("{} does not answer its health check. It is not taken for idle, and nothing was switched", i.p.name),
-                    )
-                    .retryable());
-                }
-                let idle = i.p.active_requests == Some(0) && i.fresh.is_some_and(|t| t >= since);
-                if !idle {
-                    if since.elapsed() >= self.limits.drain_timeout_default {
-                        return Err(
-                            ApiError::new(Code::DrainTimeout, format!("{} still had work. Nothing was switched", i.p.name)).retryable()
-                        );
-                    }
-                    self.switch_phase(&mut st, id, Phase::Draining, vec!["active_requests".into()]);
-                    st = self.wait(st, Duration::from_millis(50));
-                    continue;
-                }
-                // Idle now, with nothing busy: the stop begins under this same hold, and its port is kept for a restore.
-                let port = st.instances[at].port.take();
-                let sw = st.switching.as_mut().expect("held");
-                (sw.past_stop, sw.port) = (true, port);
-                self.switch_phase(&mut st, id, Phase::Stopping, vec![]);
-                match self.stop_at(&mut st, at, Kind::Stop, true, None, false) {
-                    Ok(stop) => {
-                        if let Some(sw) = st.switching.as_mut() {
-                            sw.children.push(stop.operation_id.clone());
-                        }
-                        break stop;
-                    }
-                    Err(e) => {
-                        // Nothing was stopped: the old one keeps its port, and the switch is as before its stop.
-                        let sw = st.switching.as_mut().expect("held");
-                        let port = sw.port.take();
-                        sw.past_stop = false;
-                        st.instances[at].port = port;
-                        return Err(e);
-                    }
-                }
-            };
-            result["stop_operation"] = json!(stop.operation_id);
-            let (back, ended) = self.switch_await(st, &stop.operation_id);
-            st = back;
-            match ended {
-                Some(p) if p.phase == Phase::Done => {}
-                other => {
-                    // It may serve on. What was taken for it is given back.
-                    if let (Ok(at), Some(port)) = (st.find(&old.instance_id), st.switching.as_mut().and_then(|sw| sw.port.take())) {
-                        st.instances[at].port.get_or_insert(port);
-                    }
-                    let e = other.and_then(|p| p.error).unwrap_or_else(|| ApiError::new(Code::Internal, "the old server's stop was lost"));
-                    return Err(e.with("stop_operation", stop.operation_id));
-                }
-            }
-        } else {
-            // Nothing to stop: one taken back, or a supervisor that ends, starts nothing late.
-            let mut st = self.lock();
-            if st.cancelled(id) || st.closing {
-                return Err(cancelled());
-            }
-            if let Some(sw) = st.switching.as_mut() {
-                sw.past_stop = true;
-            }
-        }
-        // 2. The new one, under the profile that was shown.
-        let mut st = self.lock();
-        self.switch_phase(&mut st, id, Phase::Loading, vec![]);
-        let started = match self.switch_holds(&st, plan) {
-            Ok(()) => self.start_locked(&mut st, &plan.new_name, StartSource::Bound(&plan.new), None, plan.by),
-            Err(e) => Err(e),
-        };
-        let failed = match started {
-            Err(e) => Some((e, None)),
-            Ok(op) => {
-                if let Some(sw) = st.switching.as_mut() {
-                    sw.new_instance = Some(op.target.clone());
-                    sw.children.push(op.operation_id.clone());
-                }
-                result["start_operation"] = json!(op.operation_id);
-                result["to"]["instance_id"] = json!(op.target);
-                let (back, ended) = self.switch_await(st, &op.operation_id);
-                st = back;
-                match ended {
-                    Some(p) if p.phase == Phase::Done => None,
-                    other => Some((
-                        other.and_then(|p| p.error).unwrap_or_else(|| ApiError::new(Code::Internal, "the new server's start was lost")),
-                        Some(op.target),
-                    )),
-                }
-            }
-        };
-        // 3. Only now the role, after one more look at all that must hold, and with what the new one runs.
-        let committed = match &failed {
-            Some(_) => None,
-            None => {
-                let new_id = result["to"]["instance_id"].as_str().unwrap_or_default().to_string();
-                let runs = st
-                    .find(&new_id)
-                    .ok()
-                    .is_some_and(|at| st.instances[at].profile.as_ref() == Some(&plan.new) && st.instances[at].p.state.answers());
-                let set = crate::roles::Request::Set {
-                    role: plan.role,
-                    profile_id: Some(plan.new.profile_id.clone()),
-                    endpoint_id: None,
-                    base_revision: Some(plan.roles_revision),
-                };
-                let saved = match self.switch_holds(&st, plan) {
-                    Err(e) => Err(e),
-                    Ok(()) if !runs => Err(ApiError::new(Code::Exited, "the new server is not what was asked, or does not serve")),
-                    Ok(()) => st.roles.get().and_then(|r| r.edit(&self.paths, &st.endpoints, set)),
-                };
-                match saved {
-                    Ok(next) => {
-                        st.roles = crate::roles::Stored(Ok(next));
-                        self.changed.notify_all();
-                        Some(())
-                    }
-                    Err(e) => {
-                        // A role that was not saved leaves no new model serving in its place.
-                        result["role_error"] = json!(e);
-                        if let Ok(at) = st.find(&new_id) {
-                            let stop = self.stop_at(&mut st, at, Kind::Stop, true, None, false)?;
-                            if let Some(sw) = st.switching.as_mut() {
-                                sw.children.push(stop.operation_id.clone());
-                            }
-                            let (back, ended) = self.switch_await(st, &stop.operation_id);
-                            st = back;
-                            if !ended.as_ref().is_some_and(|p| p.phase == Phase::Done) {
-                                // The new one may serve on: the old one is not started beside it.
-                                let why = ended
-                                    .and_then(|p| p.error)
-                                    .unwrap_or_else(|| ApiError::new(Code::Internal, "the new server's stop was lost"));
-                                (result["rollback"], result["cleanup_error"]) = (json!("failed"), json!(why));
-                                return Err(e.with("switch", result));
-                            }
-                        }
-                        drop(st);
-                        return self.switch_back(id, plan, e, result);
-                    }
-                }
-            }
-        };
-        if committed.is_some() {
-            return Ok(result);
-        }
-        let (e, _) = failed.expect("failed");
-        drop(st);
-        self.switch_back(id, plan, e, result)
-    }
-
-    /// The new one did not serve, or the role could not be saved: the old one is started again with its profile, on
-    /// its port, and the switch ends failed with why, and with how the restore went.
-    fn switch_back(self: &Arc<Self>, id: &str, plan: &SwitchPlan, why: ApiError, mut result: Value) -> Result<Value, ApiError> {
-        let Some(old) = &plan.old else {
-            result["rollback"] = json!("nothing_to_restore");
-            return Err(why.with("switch", result));
-        };
-        let mut st = self.lock();
-        self.switch_phase(&mut st, id, Phase::Loading, vec![]);
-        let restored = (|| {
-            let at = st.find(&old.instance_id)?;
-            if Profile::load(&self.paths.profiles(), &old.profile.profile_id).ok().as_ref() != Some(&old.profile) {
-                return Err(ApiError::new(
-                    Code::ProfileConflict,
-                    format!("profile {} changed, and is not restored as something else", old.profile.profile_id),
-                ));
-            }
-            // Its port was kept: the restore has it, or says why not.
-            if let Some(port) = st.switching.as_mut().and_then(|sw| sw.port.take()) {
-                st.instances[at].port = Some(port);
-            }
-            let name = st.instances[at].p.name.clone();
-            // It is started again as it was: its profile, its port, and its owner, whoever asked for the switch.
-            let op = self.start_locked(&mut st, &name, StartSource::Bound(&old.profile), old.port, old.started_by)?;
-            if let Some(sw) = st.switching.as_mut() {
-                sw.children.push(op.operation_id.clone());
-            }
-            Ok(op)
-        })();
-        let restore = match restored {
-            Err(e) => Err(e),
-            Ok(op) => {
-                result["restore_operation"] = json!(op.operation_id);
-                let (back, ended) = self.switch_await(st, &op.operation_id);
-                st = back;
-                match ended {
-                    Some(p) if p.phase == Phase::Done => Ok(()),
-                    other => Err(other.and_then(|p| p.error).unwrap_or_else(|| ApiError::new(Code::Internal, "the restore was lost"))),
-                }
-            }
-        };
-        drop(st);
-        match restore {
-            Ok(()) => result["rollback"] = json!("restored"),
-            Err(e) => {
-                result["rollback"] = json!("failed");
-                result["restore_error"] = json!(e);
-            }
-        }
-        Err(why.with("switch", result))
-    }
 
     /// `local` becomes `local.saved`, or the other way round, at the owner's request. A running instance is not
     /// touched: its `restart_needed` says that the file changed.
@@ -4194,6 +3565,7 @@ impl Supervisor {
     }
 
     pub fn role_request(&self, request: crate::roles::Request) -> Result<Value, ApiError> {
+        let local = self.local_seen.status(&self.paths);
         let mut st = self.lock();
         st.open()?;
         // No role becomes a new user of either server while a switch runs, and the switching role is not set by hand.
@@ -4232,7 +3604,7 @@ impl Supervisor {
             self.changed.notify_all();
         }
         // The same object as status and the watch give for the roles.
-        Ok(self.roles_view(&st))
+        Ok(self.roles_view(&st, &local))
     }
 
     pub fn import_previous(&self) -> Result<Value, ApiError> {
@@ -4264,11 +3636,17 @@ impl Supervisor {
     }
 
     pub fn profile_request(&self, request: crate::profiles::Request) -> Result<Value, ApiError> {
+        if matches!(request, crate::profiles::Request::Resolve { .. }) {
+            self.lock().open()?;
+            return crate::profiles::apply_with_cache(&self.paths.profiles(), request, |_| false, self.env());
+        }
         let st = self.lock();
         st.open()?;
         let roles = st.roles.get()?;
         crate::profiles::apply(&self.paths.profiles(), request, |id| {
-            roles.uses_profile(id) || st.instances.iter().any(|i| i.p.profile.as_deref() == Some(id))
+            roles.uses_profile(id)
+                || st.switching.as_ref().is_some_and(|s| s.profile_id == id)
+                || st.instances.iter().any(|i| i.p.profile.as_deref() == Some(id))
         })
     }
 
@@ -4373,7 +3751,7 @@ impl Supervisor {
     fn local_pids(st: &St) -> Vec<u32> {
         let mut pids: Vec<u32> = st.instances.iter().filter(|i| i.running()).filter_map(|i| i.p.pid).collect();
         for et in st.endpoint_telemetry.values() {
-            if let Some(p) = et.pid.filter(|p| process::alive(*p)) {
+            if let Some(p) = et.pid {
                 pids.push(p);
             }
         }
@@ -4496,7 +3874,7 @@ impl Supervisor {
         open_requests_count: usize,
     ) -> (String, String) {
         let (ram_total, ram_avail) = st.machine_tracker.ram_numbers();
-        let local_pid = et.and_then(|t| t.pid).filter(|p| process::alive(*p));
+        let local_pid = et.and_then(|t| t.pid);
         let free_vram = st.machine_tracker.min_free_vram_for(local_pid);
         let live: &[probe::LiveSlot] = et.map_or(&[], |t| &t.live_slots);
         let turns: Vec<_> = et.map_or_else(Vec::new, |t| t.recent_turn_summaries.iter().cloned().collect());
@@ -4688,7 +4066,7 @@ impl Supervisor {
         };
         let activity = build_activity(act_total, act_busy, &live, &open_requests);
 
-        let local_pid = if is_runner && e.reachable { et.and_then(|t| t.pid).filter(|p| process::alive(*p)) } else { None };
+        let local_pid = if is_runner && e.reachable { et.and_then(|t| t.pid) } else { None };
         let no_pid_reason = if !e.reachable {
             "Attached server does not answer"
         } else if !is_runner {
@@ -4966,9 +4344,7 @@ impl Supervisor {
                 if st.instances[at].turns.iter().any(|(_, t)| t.request_id == report.request_id) {
                     if report.harness.as_ref().and_then(|h| h.held_by_harness) == Some(true) {
                         for (_, ev) in &mut st.instances[at].events {
-                            if ev.request_id.as_deref() == Some(report.request_id.as_str()) {
-                                ev.held_by_harness = Some(true);
-                            }
+                            ev.mark_held(&report.request_id);
                         }
                     }
                     self.sync_conditions(&mut st);
@@ -5056,9 +4432,7 @@ impl Supervisor {
                         && let Some(et) = st.endpoint_telemetry.get_mut(&ep_id)
                     {
                         for (_, ev) in &mut et.events {
-                            if ev.request_id.as_deref() == Some(report.request_id.as_str()) {
-                                ev.held_by_harness = Some(true);
-                            }
+                            ev.mark_held(&report.request_id);
                         }
                     }
                     self.sync_conditions(&mut st);
@@ -5193,166 +4567,6 @@ impl Supervisor {
             (Some(_), Some(_)) => unreachable!(),
         };
         Ok(json!(crate::telemetry::EventListResponse { events }))
-    }
-
-    pub fn status(&self) -> Result<Value, ApiError> {
-        let st = self.lock();
-        st.open()?;
-        Ok(self.status_of(&st))
-    }
-
-    /// The roles, and beside them the state of the local override, which decides what Primary serves: a shell sees
-    /// a toggle or a change of the file on the role, also without profiles or with an attached Primary.
-    fn roles_view(&self, st: &St) -> Value {
-        let mut v = st.roles.status();
-        v["local_override"] = json!({"state": self.local_seen.state(&self.paths)});
-        v
-    }
-
-    fn status_of(&self, st: &St) -> Value {
-        json!({
-            "supervisor": self.info,
-            "roles":self.roles_view(st),
-            "instances": self.list(st),
-            "endpoints": st.endpoints,
-            "operations": st.operations.iter().map(|o| &o.p).collect::<Vec<_>>(),
-            "local_override": self.local_seen.status(&self.paths),
-        })
-    }
-
-    /// Give the whole status to `tell`, then every object that has changed since it was last told, until `tell`
-    /// or `go_on` says no.
-    ///
-    /// What is compared is the state, so there is no queue to run full: a client that reads slowly misses what
-    /// came in between, and never what holds now.
-    pub fn watch(&self, topics: &[Topic], go_on: &dyn Fn() -> bool, tell: &mut dyn FnMut(Told) -> bool) -> Result<(), ApiError> {
-        struct WatchGuard<'a> {
-            sup: &'a Supervisor,
-            telemetry: bool,
-            machine: bool,
-        }
-        impl Drop for WatchGuard<'_> {
-            fn drop(&mut self) {
-                if self.telemetry || self.machine {
-                    let mut st = self.sup.lock();
-                    if self.telemetry {
-                        st.telemetry_watchers = st.telemetry_watchers.saturating_sub(1);
-                    }
-                    if self.machine {
-                        st.machine_watchers = st.machine_watchers.saturating_sub(1);
-                    }
-                    self.sup.changed.notify_all();
-                }
-            }
-        }
-
-        let watch_telemetry = topics.contains(&Topic::Telemetry);
-        let watch_machine = topics.contains(&Topic::Machine);
-        let _guard = {
-            let mut st = self.lock();
-            st.open()?;
-            if watch_telemetry {
-                st.telemetry_watchers += 1;
-            }
-            if watch_machine {
-                st.machine_watchers += 1;
-            }
-            self.changed.notify_all();
-            WatchGuard { sup: self, telemetry: watch_telemetry, machine: watch_machine }
-        };
-        if watch_machine {
-            self.refresh_host_if_needed(true, self.limits.machine_poll_watching);
-        } else if watch_telemetry {
-            self.refresh_host_if_needed(false, self.limits.telemetry_memory_poll);
-        }
-
-        let mut st = self.lock();
-        st.open()?;
-        // Only the topics included in `status` start in `had`. Explicit `telemetry` and `machine` objects
-        // are not part of `status`, so any that exist are sent right after the initial `First(status)`.
-        let status_topics: Vec<Topic> =
-            topics.iter().copied().filter(|t| matches!(t, Topic::Role | Topic::Instance | Topic::Operation | Topic::Endpoint)).collect();
-        let (mut had, first) = (self.objects(&st, &status_topics), self.status_of(&st));
-        drop(st);
-        if !tell(Told::First(first)) {
-            return Ok(());
-        }
-        loop {
-            st = self.lock();
-            let now = loop {
-                if !go_on() || st.over {
-                    return Ok(());
-                }
-                let now = self.objects(&st, topics);
-                if now.len() != had.len() || now.iter().any(|(k, v)| !had.get(k).is_some_and(|h| same(h, v))) {
-                    break now;
-                }
-                st = self.wait(st, Duration::from_secs(1));
-            };
-            drop(st);
-            for (key, v) in &now {
-                if !had.get(key).is_some_and(|h| same(h, v)) && !tell(Told::Changed(key.0, v.clone())) {
-                    return Ok(());
-                }
-            }
-            for (topic, id) in had.keys().filter(|k| !now.contains_key(*k)) {
-                if !tell(Told::Removed(*topic, id.clone())) {
-                    return Ok(());
-                }
-            }
-            had = now;
-        }
-    }
-
-    fn objects(&self, st: &St, topics: &[Topic]) -> BTreeMap<(Topic, String), Value> {
-        let mut all = BTreeMap::new();
-        for topic in topics {
-            match topic {
-                Topic::Role => {
-                    all.insert((*topic, "roles".to_string()), self.roles_view(st));
-                }
-                Topic::Instance => all.extend(self.list(st).into_iter().map(|i| ((*topic, i.instance_id.clone()), json!(i)))),
-                Topic::Operation => all.extend(st.operations.iter().map(|o| ((*topic, o.p.operation_id.clone()), json!(o.p)))),
-                Topic::Endpoint => all.extend(st.endpoints.iter().map(|e| ((*topic, e.endpoint_id.clone()), json!(e)))),
-                Topic::Telemetry => {
-                    for i in st.instances.iter() {
-                        all.insert((*topic, i.p.instance_id.clone()), json!(self.telemetry_view_for_instance(st, i)));
-                    }
-                    for e in &st.endpoints {
-                        all.insert((*topic, e.endpoint_id.clone()), json!(self.telemetry_view_for_endpoint(st, e)));
-                    }
-                }
-                Topic::Turn => {
-                    for i in st.instances.iter() {
-                        for (_, t) in &i.turns {
-                            all.insert((*topic, t.request_id.clone()), json!(t));
-                        }
-                    }
-                    for et in st.endpoint_telemetry.values() {
-                        for (_, t) in &et.turns {
-                            all.insert((*topic, t.request_id.clone()), json!(t));
-                        }
-                    }
-                }
-                Topic::Event => {
-                    for i in st.instances.iter() {
-                        for (_, ev) in &i.events {
-                            all.insert((*topic, ev.event_id.clone()), json!(ev));
-                        }
-                    }
-                    for et in st.endpoint_telemetry.values() {
-                        for (_, ev) in &et.events {
-                            all.insert((*topic, ev.event_id.clone()), json!(ev));
-                        }
-                    }
-                }
-                Topic::Machine => {
-                    let active_pids = Self::local_pids(st);
-                    all.insert((*topic, "machine".to_string()), json!(st.machine_tracker.machine_view(&active_pids)));
-                }
-            }
-        }
-        all
     }
 
     /// The last lines of an instance's newest run, and a cursor for what comes after them.
@@ -5603,7 +4817,7 @@ impl Supervisor {
     fn take_earlier(&self, env: &Env) -> Option<String> {
         let path = env.get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str());
         let open = || {
-            std::fs::read_to_string(self.paths.selected()).unwrap_or_default().trim().is_empty()
+            setup::selected(&self.paths).trim().is_empty()
                 && releases::installed(&self.paths).is_empty()
                 && setup::select_binary(&self.paths, path).is_err()
         };
@@ -5643,7 +4857,7 @@ impl Supervisor {
 
     /// Only the private copy can run. A passive look can identify the release but cannot make that copy.
     fn earlier_notice(&self) -> Option<(String, String)> {
-        let selected = std::fs::read_to_string(self.paths.selected()).unwrap_or_default();
+        let selected = setup::selected(&self.paths);
         if !selected.trim().is_empty() || self.next_start().is_ok() {
             return None;
         }
@@ -5655,7 +4869,7 @@ impl Supervisor {
     }
 
     pub fn versions(&self) -> Value {
-        let selected = std::fs::read_to_string(self.paths.selected()).unwrap_or_default().trim().to_string();
+        let selected = setup::selected(&self.paths).trim().to_string();
         let versions: Vec<_> = releases::installed(&self.paths)
             .into_iter()
             .map(|(version, binary)| json!({"version": version, "binary": binary.to_string_lossy(), "binary_checks": releases::checks_of(&self.paths, &binary)}))
@@ -5684,10 +4898,10 @@ impl Supervisor {
     /// The newest release, asked for again when the last answer is older than `max_age`.
     pub fn version_check(&self, max_age: Duration) -> Result<Value, ApiError> {
         let file = self.paths.latest();
-        let fresh = std::fs::metadata(&file)
+        let fresh = std::fs::symlink_metadata(&file)
             .and_then(|m| m.modified())
             .is_ok_and(|t| SystemTime::now().duration_since(t).is_ok_and(|age| age < max_age));
-        let known = std::fs::read_to_string(&file).ok().filter(|_| fresh).and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let known = setup::read_own(&file).ok().filter(|_| fresh).and_then(|t| serde_json::from_slice::<Value>(&t).ok());
         let mut v = match known.filter(|v| v["version"].is_string()) {
             Some(v) => v,
             None => {
@@ -5730,104 +4944,6 @@ impl Supervisor {
         self.events.write("version_selected", json!({"version": which}));
         self.changed.notify_all();
         Ok(self.versions())
-    }
-
-    // ---------------------------------------------------------------- endpoints
-
-    /// Add a server somebody else runs. It is looked at and never touched.
-    pub fn endpoint_add(&self, url: &str, name: Option<&str>) -> Result<Endpoint, ApiError> {
-        let addr = parse_url(url)?;
-        name.map_or(Ok(()), check_name)?;
-        let seen = probe::identify(addr, self.limits.health_timeout);
-        let ep_health = if seen.as_ref().and_then(|s| s.server.as_deref()) == Some("runner") {
-            probe::health(addr, self.limits.health_timeout).ok()
-        } else {
-            None
-        };
-        let mut st = self.lock();
-        st.open()?;
-        let url = format!("http://{addr}");
-        if let Some(e) = st.endpoints.iter().find(|e| e.url == url) {
-            return Ok(e.clone());
-        }
-        let pid = seen.as_ref().and_then(|s| s.pid);
-        if let Some(i) = st.instances.iter().find(|i| i.p.url_here.as_ref() == Some(&url) || (pid.is_some() && i.p.pid == pid)) {
-            return Err(ApiError::new(Code::InvalidRequest, format!("that is {}, which Dojo started itself", i.p.name)));
-        }
-        let name = name.map_or_else(|| addr.to_string(), str::to_string);
-        if st.find(&name).is_ok() || st.endpoints.iter().any(|e| e.name == name) {
-            return Err(ApiError::new(Code::InvalidRequest, format!("the name {name} is taken")));
-        }
-        let id = self.id(&mut st, "e");
-        let mut e = blank_endpoint(id.clone(), name, url);
-        let mut et = EndpointTelemetry::default();
-        look_with_telemetry(&mut e, &mut et, seen, ep_health);
-        st.endpoints.push(e.clone());
-        st.endpoint_telemetry.insert(id, et);
-        self.sync_conditions(&mut st);
-        self.save_or_say(&st);
-        self.changed.notify_all();
-        Ok(e)
-    }
-
-    pub fn endpoint_remove(&self, who: &str) -> Result<(), ApiError> {
-        let mut st = self.lock();
-        st.open()?;
-        let roles = st.roles.get()?;
-        if st.endpoints.iter().any(|e| (e.endpoint_id == who || e.name == who) && roles.uses_endpoint(&e.endpoint_id)) {
-            return Err(ApiError::new(Code::Busy, "an active role refers to this endpoint"));
-        }
-        let removed_ids: Vec<String> =
-            st.endpoints.iter().filter(|e| e.endpoint_id == who || e.name == who).map(|e| e.endpoint_id.clone()).collect();
-        if removed_ids.is_empty() {
-            return Err(ApiError::new(Code::NotFound, format!("no attached server {who}")));
-        }
-        st.endpoints.retain(|e| e.endpoint_id != who && e.name != who);
-        for id in removed_ids {
-            st.endpoint_telemetry.remove(&id);
-        }
-        self.save_or_say(&st);
-        self.changed.notify_all();
-        Ok(())
-    }
-
-    fn watch_endpoints(self: Arc<Self>) {
-        loop {
-            let all: Vec<(String, String)> = {
-                let st = self.lock();
-                if st.over {
-                    return;
-                }
-                st.endpoints.iter().map(|e| (e.endpoint_id.clone(), e.url.clone())).collect()
-            };
-            for (id, url) in all {
-                let addr = parse_url(&url).ok();
-                let seen = addr.and_then(|a| probe::identify(a, self.limits.health_timeout));
-                let ep_health = match (&addr, seen.as_ref().and_then(|s| s.server.as_deref())) {
-                    (Some(a), Some("runner")) => probe::health(*a, self.limits.health_timeout).ok(),
-                    _ => None,
-                };
-                {
-                    let mut st = self.lock();
-                    let st_ref = &mut *st;
-                    if let Some(e) = st_ref.endpoints.iter_mut().find(|e| e.endpoint_id == id) {
-                        let mut et = st_ref.endpoint_telemetry.remove(&id).unwrap_or_default();
-                        look_with_telemetry(e, &mut et, seen, ep_health);
-                        st_ref.endpoint_telemetry.insert(id, et);
-                    }
-                    self.sync_conditions(&mut st);
-                }
-                self.changed.notify_all();
-            }
-            let until = Instant::now() + self.limits.endpoint_poll;
-            while let Some(left) = until.checked_duration_since(Instant::now()) {
-                let st = self.lock();
-                if st.over {
-                    return;
-                }
-                drop(self.wait(st, left));
-            }
-        }
     }
 
     // ---------------------------------------------------------------------- end
@@ -5919,73 +5035,16 @@ fn why_ended(ended: Ended, starting: bool, refused: Option<ApiError>, tail: &[St
     (Code::Exited, format!("Runner ended by itself, with {ended}"))
 }
 
-fn blank_endpoint(endpoint_id: String, name: String, url: String) -> Endpoint {
-    Endpoint {
-        endpoint_id,
-        name,
-        url,
-        origin: "attached".into(),
-        reachable: false,
-        server: None,
-        runner_version: None,
-        resident_model: None,
-        context: None,
-        slots: None,
-        checked_at: None,
-    }
-}
+/// Acquired before spawning, released even when the caller disconnects during the request.
+pub(crate) struct PendingRequest(Arc<Supervisor>);
 
-fn look_with_telemetry(e: &mut Endpoint, et: &mut EndpointTelemetry, seen: Option<probe::Identity>, health: Option<Health>) {
-    let ts = now();
-    e.checked_at = Some(ts.clone());
-    e.reachable = seen.is_some();
-    // What was known of a server that is gone for the moment stays.
-    if let Some(s) = seen {
-        let is_runner = s.server.as_deref() == Some("runner");
-        (e.server, e.runner_version, e.resident_model, e.context, e.slots) = (s.server, s.version, s.model, s.context, s.slots);
-        let generation = health.as_ref().and_then(|h| h.load_generation);
-        let replaced = et.pid != s.pid || !is_runner;
-        if replaced || (generation.is_some() && et.load_generation != generation) {
-            et.recent_turn_summaries.clear();
-            et.footprint_bytes = None;
-            et.live_slots.clear();
-            et.busy_slots = None;
-            et.active_requests = None;
-        }
-        if replaced || generation.is_some() {
-            et.load_generation = generation;
-        }
-        et.pid = s.pid;
-        et.tool_protocol = if is_runner && e.resident_model.is_some() { s.tool_protocol } else { None };
-        if is_runner {
-            et.caps_at = Some(ts.clone());
-        }
-        if let Some(h) = health {
-            et.missed = 0;
-            et.health_at = Some(ts);
-            et.active_requests = h.active_requests;
-            let raw_busy = h.active_requests.unwrap_or(h.requests.len() as u64).max(h.requests.len() as u64);
-            et.busy_slots = Some(e.slots.map_or(raw_busy, |tot| raw_busy.min(tot)));
-            et.live_slots = h.requests;
-            et.footprint_bytes = h.phys_footprint_bytes.or(et.footprint_bytes);
-        } else if is_runner {
-            et.missed = et.missed.saturating_add(1);
-        }
-    } else {
-        et.missed = et.missed.saturating_add(1);
-        et.live_slots.clear();
-        et.active_requests = None;
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        let mut st = self.0.lock();
+        st.detached -= 1;
+        st.idle_since = None;
+        self.0.changed.notify_all();
     }
-}
-
-fn parse_url(url: &str) -> Result<SocketAddr, ApiError> {
-    let bad = |why: &str| ApiError::new(Code::InvalidRequest, format!("{url}: {why}"));
-    let rest = url.strip_prefix("http://").ok_or_else(|| bad("an address begins with http://"))?;
-    let rest = rest.strip_suffix('/').unwrap_or(rest);
-    let (host, port) = rest.rsplit_once(':').ok_or_else(|| bad("it has no port"))?;
-    let port = port.parse().ok().filter(|p| *p > 0).ok_or_else(|| bad("it has no port"))?;
-    let ip = crate::http::loopback(host).ok_or_else(|| bad("only a server on this machine can be added, or one behind a forward to it"))?;
-    Ok(SocketAddr::from((ip, port)))
 }
 
 #[cfg(test)]
@@ -6048,27 +5107,26 @@ mod tests {
         };
         let (mut one, t1) = connect(1);
         let (mut two, t2) = connect(2);
-        let snapshot = |name| json!({"busy":{"i-1":[name]}});
-        let premature = ask(&mut one, "pane.use", snapshot("first"));
+        let retired = json!({"busy":{"i-1":["old"]}});
+        assert!(!ask(&mut one, "pane.use", retired.clone()));
         let hello = ask(&mut one, "desktop.hello", json!({})) && ask(&mut two, "desktop.hello", json!({}));
-        let sent = ask(&mut one, "pane.use", snapshot("first")) && ask(&mut two, "pane.use", snapshot("second"));
-        let detail = json!({"pane_id":"pane-owned","pane_name":"busy","harness":"deshi","role":"primary","instance_id":"i-1","busy":true});
-        let registered = ask(&mut one, "pane.use", detail.clone());
-        let stolen = ask(&mut two, "pane.use", detail);
-        let holds = Supervisor::effective_busy_panes(&b.me.lock(), b.at);
-        let first = b.me.lock().instances[b.at].busy_panes.clone();
-        let cleared = ask(&mut two, "pane.use", json!({"busy":{}}));
-        let next = b.me.lock().instances[b.at].busy_panes.clone();
+        assert!(!ask(&mut one, "pane.use", retired));
+        let binding = |name| json!({"pane_id":name,"pane_name":name,"harness":"deshi","role":"primary","instance_id":"i-1","busy":true});
+        let registered = ask(&mut one, "pane.use", binding("first")) && ask(&mut two, "pane.use", binding("second"));
+        let stolen = ask(&mut two, "pane.use", binding("first"));
+        let mut first = Supervisor::effective_busy_panes(&b.me.lock(), b.at);
+        first.sort();
+        let cleared = ask(&mut two, "pane.release", json!({"pane_id":"second"}));
+        let next = Supervisor::effective_busy_panes(&b.me.lock(), b.at);
         drop(one);
         t1.join().unwrap();
         let last = Supervisor::effective_busy_panes(&b.me.lock(), b.at);
         let quit = ask(&mut two, "desktop.quit", json!({}));
         drop(two);
         t2.join().unwrap();
-        assert!(!premature && hello && sent && cleared && quit);
+        assert!(hello && cleared && quit);
         assert!(registered);
         assert!(!stolen);
-        assert!(holds.iter().any(|name| name == "busy"));
         assert_eq!(first, ["first", "second"]);
         assert_eq!(next, ["first"]);
         assert!(last.is_empty());
@@ -6110,6 +5168,41 @@ mod tests {
         _dir: tempfile::TempDir,
     }
 
+    #[test]
+    fn activity_restarts_the_idle_clock() {
+        let b = Bench::new();
+        b.me.lock().idle_since = Some(Instant::now());
+        b.me.client_came();
+        assert!(b.me.lock().idle_since.is_none());
+        b.me.client_left(false);
+        assert!(b.me.lock().idle_since.is_none());
+    }
+
+    #[test]
+    fn disconnected_request_keeps_the_supervisor_alive() {
+        let b = Bench::new();
+        b.me.client_came();
+        let request = b.me.request_started();
+        b.me.client_left(false);
+        assert_eq!(b.me.lock().detached, 1);
+        drop(request);
+        assert_eq!(b.me.lock().detached, 0);
+    }
+
+    #[test]
+    fn paused_live_process_must_be_accounted_for_before_resume() {
+        let b = Bench::new();
+        let pause = Pause { since: now(), method: PauseMethod::Stop, port: None, release: None };
+        b.me.lock().instances[b.at].p.pause = Some(pause);
+        for local in [false, true] {
+            b.me.lock().instances[b.at].serves_local = local;
+            assert_eq!(b.me.resume("a", StartedBy::Cli).unwrap_err().code, Code::Busy);
+            b.me.lock().instances[b.at].orphan = Some(Held::refused());
+            assert_eq!(b.me.resume("a", StartedBy::Cli).unwrap_err().code, Code::Orphan);
+            b.me.lock().instances[b.at].orphan = None;
+        }
+    }
+
     impl Bench {
         fn new() -> Self {
             Self::with(Limits::default())
@@ -6119,13 +5212,7 @@ mod tests {
             let paths = Paths { runner: dir.path().join("runner"), run: dir.path().join("run") };
             paths.prepare().unwrap();
             let none = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
-            let outside = Outside {
-                runner: none,
-                around: Env::new(),
-                memory: MemoryProbe::none(),
-                host: crate::telemetry::HostProbe::none(),
-                hub: nobody(),
-            };
+            let outside = Outside { runner: none, around: Env::new(), host: crate::telemetry::HostProbe::none(), hub: nobody() };
             let me = Supervisor::new(paths, "/no/program".into(), limits, outside);
             let child = process::spawn(process::bare("sleep").arg("60")).unwrap();
             let pid = child.id();
@@ -6671,7 +5758,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn pause_can_measure_available_unified_memory() {
-        assert!(read_real_memory(None).ram_available_bytes.is_some());
+        assert!(MemoryReading::read(&crate::telemetry::HostProbe::real(), None).ram_available_bytes.is_some());
     }
 
     #[test]
@@ -6803,7 +5890,7 @@ mod tests {
             ..Limits::default()
         };
         let none_src = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
-        let outside = Outside { runner: none_src, around: Env::new(), memory: MemoryProbe::none(), host, hub: nobody() };
+        let outside = Outside { runner: none_src, around: Env::new(), host, hub: nobody() };
         let sup = Supervisor::new(paths, "/no/program".into(), limits, outside);
 
         let child = process::spawn(process::bare("sleep").arg("60")).unwrap();
@@ -7280,7 +6367,7 @@ mod tests {
             ..Limits::default()
         };
         let none_src = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
-        let outside = Outside { runner: none_src, around: Env::new(), memory: MemoryProbe::none(), host, hub: nobody() };
+        let outside = Outside { runner: none_src, around: Env::new(), host, hub: nobody() };
         let sup = Supervisor::new(paths.clone(), "/no/program".into(), limits, outside);
 
         let child = process::spawn(process::bare("sleep").arg("60")).unwrap();

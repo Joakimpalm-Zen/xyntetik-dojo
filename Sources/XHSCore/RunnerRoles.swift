@@ -71,6 +71,16 @@ public final class RunnerRoles {
     private let previousFile: URL?
     private var checkedPrevious = false
     private var connection: RunnerConnection?
+    private var passive: RunnerConnection?
+
+    private func existing(_ path: String) -> RunnerConnection {
+        if let connection, !connection.ended, connection.socketPath == path { return connection }
+        if let passive, !passive.ended, passive.socketPath == path { return passive }
+        let new = RunnerConnection(path: path)
+        passive?.quit()
+        passive = new
+        return new
+    }
     private var ensuring: Task<Launcher.Invocation, Never>?
     private var generation = 0
     /// Called only on the main actor after a second, matching resolution.
@@ -110,17 +120,17 @@ public final class RunnerRoles {
             return
         }
         guard deliveryWatch == nil else { return }
-        let observer = channel.separate()
         deliveryWatch = Task { [weak self] in
             while !Task.isCancelled, self != nil {
                 do {
-                    for try await update in observer.watch(RunnerAvailability.self) {
+                    for try await update in channel.watch(RunnerAvailability.self) {
                         guard !Task.isCancelled, let self else { return }
                         self.servers = update
                     }
                 } catch {}
                 guard !Task.isCancelled else { return }
                 self?.servers = nil
+                guard !channel.ended else { return }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
@@ -184,7 +194,7 @@ public final class RunnerRoles {
     }
 
     private func channel(using helper: URL) async throws -> RunnerConnection {
-        if let connection { return connection }
+        if let connection, !connection.ended { return connection }
         let epoch = generation
         // The controller waits up to 20 seconds for its predecessor. Pane restores share that wait.
         let pending = ensuring ?? Task {
@@ -194,13 +204,20 @@ public final class RunnerRoles {
         let reply = await pending.value
         if ensuring == pending { ensuring = nil }
         guard generation == epoch, !Task.isCancelled else { throw Failure.invalid }
-        if let connection { return connection }
+        if let connection, !connection.ended { return connection }
         guard case .response(let data, 0) = reply,
               let path = try JSONDecoder().decode(Reply.self, from: data).checked().socket else { throw Failure.invalid }
-        let new = RunnerConnection(path: path, initial: Array(registrations.values))
+        let new = existing(path)
+        passive = nil
+        new.activity(Array(registrations.values), released: [])
         stopObserving()
+        statusWatch?.cancel()
+        statusWatch = nil
+        statusWatchEndedPath = nil
+        statusSnapshot = nil
         connection = new
         observeDelivery(new)
+        syncStatusWatch()
         return new
     }
 
@@ -260,7 +277,6 @@ public final class RunnerRoles {
         statusWatchEndedPath = nil
         defer { syncStatusWatch() }
         do {
-            let wasConnected = connection != nil
             let client = try await channel(using: helper)
             wire = client
             // No files are imported by a passive tab look. The controller checks
@@ -270,13 +286,7 @@ public final class RunnerRoles {
                FileManager.default.fileExists(atPath: previousFile.path) {
                 checkedPrevious = true
                 do {
-                    if wasConnected {
-                        let probe = client.separate()
-                        defer { probe.quit() }
-                        receipt = try await probe.ask("profile.import", [:]).previousRows()
-                    } else {
-                        receipt = try await client.ask("profile.import", [:]).previousRows()
-                    }
+                    receipt = try await client.ask("profile.import", [:]).previousRows()
                 } catch Failure.refused(let why) {
                     receipt = [Group("Previous model unavailable · " + RunnerControl.shown(why))]
                 }
@@ -311,12 +321,9 @@ public final class RunnerRoles {
                         params["limit"] = limit
                         return try JSONSerialization.data(withJSONObject: params)
                     }
-                    if !wasConnected { _ = try await client.ask("status", [:]) }
                     wire = nil
-                    let probe = client.separate()
-                    defer { probe.quit() }
-                    let turns = try await probe.ask("turn.list", [:], payload: request(60)).turns
-                    let events = try await probe.ask("event.list", [:], payload: request(200)).events
+                    let turns = try await client.ask("turn.list", [:], payload: request(60)).turns
+                    let events = try await client.ask("event.list", [:], payload: request(200)).events
                     guard let turns, let events, let page = RunnerHistory(source: action.params, turns: turns, events: events) else {
                         throw Failure.invalid
                     }
@@ -341,16 +348,10 @@ public final class RunnerRoles {
                     guard let form else { throw Failure.invalid }
                     r = try await client.ask(action.op, [:], payload: form.request())
                 } else if ["profile.options", "fit.check", "inventory.list", "instance.resume", "version.list", "version.check", "version.select"].contains(action.op) {
-                    // A probe may run while the owner starts or finishes a turn.
-                    // Never queue a pane activity update behind it.
-                    // A control may outlive its original connection. Register
-                    // this window first so the probe can never be its only owner.
-                    if !wasConnected { _ = try await client.ask("status", [:]) }
+                    // A fit refusal or cancellation does not invalidate pane registrations.
                     wire = nil
-                    let probe = client.separate()
-                    defer { probe.quit() }
                     if action.op == "profile.options", var form {
-                        let check = try await probe.ask(action.op, [:], payload: form.optionsRequest())
+                        let check = try await client.ask(action.op, [:], payload: form.optionsRequest())
                         guard let fields = check.fields, let problems = check.problems else { throw Failure.invalid }
                         form.checked(fields)
                         var messages = problems.map { Group(RunnerControl.shown($0.field + " · " + $0.reason)) }
@@ -365,9 +366,9 @@ public final class RunnerRoles {
                         let fit = RunnerControl.shown(check.fit_answer ?? "unknown")
                         return editor(form, problem: "Last check · fit " + fit + " · nothing saved") + messages
                     } else if action.op == "fit.check", let form, form.isHub {
-                        r = try await probe.checkHeaders(form.request())
+                        r = try await client.checkHeaders(form.request())
                     } else {
-                        r = try await probe.ask(action.op, action.params)
+                        r = try await client.ask(action.op, action.params)
                     }
                 } else {
                     r = try await client.ask(action.op, action.params, revision: action.revision)
@@ -399,14 +400,17 @@ public final class RunnerRoles {
             return receipt + Self.controls(status, profiles: list.profiles ?? []) + reconnectRows()
         } catch {
             if let invalid = error as? RunnerProfileForm.Invalid {
-                if let form { return editor(form, problem: invalid.message) }
+                if var form {
+                    form.reveal(invalid.field)
+                    return editor(form, problem: invalid.message)
+                }
                 return [Group(invalid.message)]
             }
             if case Failure.refused(let why) = error {
                 if let form { return editor(form, problem: RunnerControl.shown(why)) }
                 return receipt + [Group(RunnerControl.shown(why))]
             }
-            if wire === connection { connection = nil }
+            if wire === connection, wire?.ended == true { connection = nil }
             return [Group("Cannot confirm controller status. Refresh before trying again.")]
         }
     }
@@ -684,7 +688,7 @@ public final class RunnerRoles {
         } catch Failure.refused(let message) {
             return .blocked(message == Self.setupSteps ? Self.paneSetupSteps : RunnerControl.shown(message))
         } catch {
-            if wire === connection { connection = nil }
+            if wire === connection, wire?.ended == true { connection = nil }
             return .blocked("Cannot reach the configured Runner role. Check the Runner tab.")
         }
     }
@@ -735,7 +739,7 @@ public final class RunnerRoles {
         } catch Failure.refused(let why) {
             return receipt + [Group(RunnerControl.shown(why))]
         } catch {
-            if wire === connection { connection = nil }
+            if wire === connection, wire?.ended == true { connection = nil }
             return [Group("Cannot confirm controller status. Refresh before trying again.")]
         }
     }
@@ -903,8 +907,8 @@ public final class RunnerRoles {
             if current.isEmpty { stopObserving() }
             return
         }
-        observeDelivery(channel)
         channel.activity(changed, released: released)
+        observeDelivery(channel)
         publishStatusLine()
     }
 
@@ -923,7 +927,7 @@ public final class RunnerRoles {
     }
 
     func readings() -> AsyncThrowingStream<RunnerReadings, Error>? {
-        connection?.separate().watch(RunnerMonitor.self)
+        connection?.watch(RunnerMonitor.self)
     }
 
     // MARK: the Runner tab's card
@@ -931,7 +935,7 @@ public final class RunnerRoles {
     /// The readings of the supervisor that the passive look found, on the socket it named. A connection there
     /// watches and nothing more: with no supervisor there, nobody answers, and nothing is started.
     func passiveReadings(socket: String) -> AsyncThrowingStream<RunnerReadings, Error> {
-        RunnerConnection(path: socket).watch(RunnerMonitor.self)
+        existing(socket).watch(RunnerMonitor.self)
     }
 
     /// On opening the tab we know the running supervisor's socket. Only the explicit
@@ -940,7 +944,7 @@ public final class RunnerRoles {
         do {
             let client: RunnerConnection
             if let runningSocket {
-                client = RunnerConnection(path: runningSocket)
+                client = existing(runningSocket)
             } else {
                 guard let program, case .success(let helper) = RunnerControl.helper(beside: program) else {
                     return .failure("The local controller is unavailable.")
@@ -951,15 +955,15 @@ public final class RunnerRoles {
                 if let current = connection {
                     let epoch = generation
                     do {
-                        _ = try await current.ask("status", [:])
+                        _ = try await current.ask("status", [:], desktop: false)
                     } catch Failure.refused(let why) {
                         throw Failure.refused(why)
                     } catch {
-                        if connection === current { connection = nil }
+                        if connection === current, current.ended { connection = nil }
                     }
                     guard epoch == generation, !Task.isCancelled else { throw Failure.invalid }
                 }
-                client = try await channel(using: helper).separate()
+                client = try await channel(using: helper)
             }
             let (status, raw) = try await client.catalogue(useEarlier: runningSocket == nil && useEarlier)
             return .success(.init(choices: raw, primary: Self.primary(status)))
@@ -989,6 +993,8 @@ public final class RunnerRoles {
             let reply = try await connection.ask("model.pull", [:], payload: JSONEncoder().encode(selection))
             guard let id = reply.operation_id, !id.isEmpty else { throw Failure.invalid }
             return .success(id)
+        } catch let invalid as RunnerProfileForm.Invalid {
+            return .failure(invalid.message)
         } catch Failure.refused(let why) {
             return .failure(RunnerControl.shown(why))
         } catch {
@@ -1010,11 +1016,9 @@ public final class RunnerRoles {
               let connection = try? await channel(using: helper) else {
             return .init(detail: "Reconnect the controller to check this model.")
         }
-        let probe = connection.separate()
-        defer { probe.quit() }
         do {
             let body = try JSONSerialization.data(withJSONObject: ["model": item.spec, "preview": browser.settings(cuda: cuda)])
-            let answer = try await probe.checkHeaders(body)
+            let answer = try await connection.checkHeaders(body)
             return browser.checked(item, cuda: cuda, question: answer.question, preview: answer.raw.flatMap(RunnerLocal.decodePreview),
                                    downloadBytes: answer.download_bytes, diskShort: answer.disk_short == true)
         } catch Failure.refused(let why) {
@@ -1030,14 +1034,9 @@ public final class RunnerRoles {
               let connection = try? await channel(using: helper) else {
             return .failure("The connection to the local controller ended. Refresh the local model list.")
         }
-        let probe = connection.separate()
-        defer { probe.quit() }
-        let cancelled = DispatchSemaphore(value: 0)
         do {
             let payload = try JSONSerialization.data(withJSONObject: question)
-            let answer = try await withTaskCancellationHandler {
-                try await probe.ask("fit.preview", [:], payload: payload, cancelled: cancelled)
-            } onCancel: { cancelled.signal() }
+            let answer = try await connection.ask("fit.preview", [:], payload: payload, desktop: false)
             guard let raw = answer.raw else { throw Failure.invalid }
             return .success(raw)
         } catch Failure.refused(let why) {
@@ -1083,6 +1082,8 @@ public final class RunnerRoles {
             case .link: break
             }
             return .success(id)
+        } catch let invalid as RunnerProfileForm.Invalid {
+            return .failure(invalid.message)
         } catch Failure.refused(let why) {
             return .failure(RunnerControl.shown(why))
         } catch {
@@ -1174,19 +1175,12 @@ public final class RunnerRoles {
         }
         do {
             let params = ["instance_id": action.instanceID]
-            switch action.kind {
-            case .yieldGPU:
-                _ = try await client.ask(action.kind.rawValue, params)
-            case .resume:
-                let probe = client.separate()
-                defer { probe.quit() }
-                _ = try await probe.ask(action.kind.rawValue, params)
-            }
+            _ = try await client.ask(action.kind.rawValue, params)
             return nil
         } catch Failure.refused(let why) {
             return RunnerControl.shown(why)
         } catch {
-            if action.kind == .yieldGPU, client === connection {
+            if client === connection, client.ended {
                 connection = nil
                 syncStatusWatch()
             }
@@ -1223,7 +1217,7 @@ public final class RunnerRoles {
         if statusWatch != nil, statusWatchPath == path { return }
         statusWatch?.cancel()
         statusWatchPath = path
-        guard let stream = connection?.separate().watch(RunnerStatusState.self) else { return }
+        guard let stream = connection?.watch(RunnerStatusState.self) else { return }
         statusWatch = Task { [weak self] in
             do {
                 for try await snapshot in stream {
@@ -1257,6 +1251,8 @@ public final class RunnerRoles {
         generation += 1
         ensuring?.cancel()
         ensuring = nil
+        passive?.quit()
+        passive = nil
         connection?.quit()
         connection = nil
     }
@@ -1451,17 +1447,7 @@ private struct Reply: Decodable {
 
         func fitReport(_ name: String) throws -> [RunnerRoles.Group] {
             guard let answer else { throw Failure.invalid }
-            let verdict: String
-            switch answer {
-            case "fits": verdict = "Fits on this computer"
-            case "fits_with_kv": verdict = "Fits with a compressed KV cache"
-            case "partial_gpu": verdict = "Fits with some layers on the GPU"
-            case "pages": verdict = "Would page from disk"
-            case "does_not_fit": verdict = "Does not fit"
-            case "will_not_load": verdict = "Will not load"
-            case "incomplete": verdict = "Incomplete estimate"
-            default: verdict = "Fit unknown"
-            }
+            let verdict = RunnerLocal.verdict(answer)
             var parts = [name, verdict]
             if let context { parts.append("\(context) tokens") }
             if let kv_format { parts.append("KV " + kv_format) }
@@ -1580,117 +1566,198 @@ enum RunnerSocket {
     }
 }
 
-/// Serialize short RPCs on one socket. A model load is polled between RPCs, so another pane
-/// can join a pending start. This connection never subscribes to unsolicited events.
+/// One serial owner for the window's nonblocking socket. Only the frame writer and
+/// decoder run here. A slow fit or download never waits on the reader's queue.
 private final class RunnerConnection: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "dojo.runner.roles")
+    private let queue = DispatchQueue(label: "dojo.runner.window")
     private let path: String
+    fileprivate var socketPath: String { path }
     private var fd: Int32 = -1
-    private var ended = false
+    private var reader: DispatchSourceRead?
+    private var buffer = Data()
+    /// Read by the desktop and by the socket queue without waiting for any socket I/O.
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var raised: Bool { lock.withLock { value } }
+        func raise() { lock.withLock { value = true } }
+    }
+    private let closed = Flag()
+    var ended: Bool { closed.raised }
+    private var registered = false
+    private var joining = false
+    private var roster: [String: RunnerRoles.Binding]
+    private typealias Answer = Result<Reply.Result, Error>
+    private var pending: [String: (Answer) -> Void] = [:]
+    private var names: [String: String] = [:]
+    private var waiting: [String: () -> Void] = [:]
+    private var subscription: String?
+    private var snapshots = RunnerWatchStore()
 
-    private var initial: [RunnerRoles.Binding]
     init(path: String, initial: [RunnerRoles.Binding] = []) {
         self.path = path
-        self.initial = initial
-    }
-    fileprivate var socketPath: String { path }
-    func separate() -> RunnerConnection { RunnerConnection(path: path) }
-    deinit { if fd >= 0 { close(fd) } }
-
-    /// Only the dedicated header probe may interrupt a socket. Closing it
-    /// cancels the supervisor's temporary download without losing pane holds.
-    func checkHeaders(_ payload: Data) async throws -> Reply.Result {
-        let cancelled = DispatchSemaphore(value: 0)
-        return try await withTaskCancellationHandler {
-            try await ask("fit.check", [:], payload: payload, cancelled: cancelled)
-        } onCancel: { cancelled.signal() }
+        roster = Dictionary(uniqueKeysWithValues: initial.map { ($0.id, $0) })
     }
 
-    /// A one-shot reader never registers a desktop or sends desktop.quit.
+    deinit { reader?.cancel() }
+
     func catalogue(useEarlier: Bool) async throws -> (Reply.Result, Data) {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                defer { self.end() }
-                do {
-                    try self.open()
-                    let status = try self.call("status", [:])
-                    // Only an explicit request may adopt a verified earlier Runner.
-                    if useEarlier { _ = try self.call("inventory.list", [:]) }
-                    guard let raw = try self.call("model.choices", [:]).raw else { throw Failure.invalid }
-                    continuation.resume(returning: (status, raw))
-                } catch { continuation.resume(throwing: error) }
+        let status = try await ask("status", [:], desktop: false)
+        if useEarlier { _ = try await ask("inventory.list", [:], desktop: false) }
+        guard let raw = try await ask("model.choices", [:], desktop: false).raw else { throw Failure.invalid }
+        return (status, raw)
+    }
+
+    func checkHeaders(_ payload: Data) async throws -> Reply.Result {
+        try await ask("fit.check", [:], payload: payload, desktop: false)
+    }
+
+    func ask(_ name: String, _ params: [String: String], revision: UInt64? = nil, payload: Data? = nil,
+             desktop: Bool = true) async throws -> Reply.Result {
+        let id = UUID().uuidString
+        let cancellable = ["fit.check", "fit.preview", "profile.options"].contains(name)
+        let cancelled = Flag()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let alreadyCancelled = Task.isCancelled
+                queue.async {
+                    guard !alreadyCancelled, !cancelled.raised else { continuation.resume(throwing: CancellationError()); return }
+                    var body: [String: Any] = params
+                    if let payload {
+                        guard let dict = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else {
+                            continuation.resume(throwing: Failure.invalid)
+                            return
+                        }
+                        body = dict
+                    }
+                    if let revision { body["base_revision"] = revision }
+                    self.enqueue(id, name, body, desktop: desktop, timeout: name == "fit.check" && payload != nil ? 600 : RunnerSocket.timeout(name)) {
+                        continuation.resume(with: $0)
+                    }
+                }
+            }
+        } onCancel: {
+            if cancellable {
+                cancelled.raise()
+                self.queue.async { self.cancel(id, error: CancellationError()) }
             }
         }
     }
 
-    func ask(_ name: String, _ params: [String: String], revision: UInt64? = nil, payload: Data? = nil,
-             cancelled: DispatchSemaphore? = nil) async throws -> Reply.Result {
-        try await withCheckedThrowingContinuation { continuation in
+    private func enqueue(_ id: String, _ name: String, _ body: [String: Any], desktop: Bool = false,
+                         timeout: UInt64 = 3, reply: @escaping (Answer) -> Void) {
+        guard !ended else { reply(.failure(Failure.invalid)); return }
+        pending[id] = reply
+        names[id] = name
+        queue.asyncAfter(deadline: .now() + .seconds(Int(timeout))) { [weak self] in
+            self?.cancel(id, error: Failure.invalid)
+        }
+        let start = { [weak self] in
+            guard let self, self.pending[id] != nil else { return }
+            do { try self.write(name, body, id: id) }
+            catch { self.end() }
+        }
+        if !desktop || registered { start(); return }
+        waiting[id] = start
+        guard !joining else { return }
+        joining = true
+        enqueue(UUID().uuidString, "desktop.hello", [:]) { [weak self] answer in
+            guard let self else { return }
+            guard case .success = answer else { self.end(); return }
+            self.registered = true
+            self.joining = false
+            self.register(Array(self.roster.values))
+            let requests = self.waiting
+            self.waiting.removeAll()
+            for send in requests.values { send() }
+        }
+    }
+
+    private func cancel(_ id: String, error: Error) {
+        guard let reply = pending.removeValue(forKey: id) else { return }
+        let name = names.removeValue(forKey: id) ?? ""
+        if waiting.removeValue(forKey: id) == nil, ["fit.check", "fit.preview", "profile.options"].contains(name) {
+            do { try write("stream.end", ["stream": id]) } catch { end() }
+        }
+        reply(.failure(error))
+    }
+
+    private struct Frame: Decodable {
+        let schema, id: String
+        let event: String?
+    }
+
+    private func readReady() {
+        var bytes = [UInt8](repeating: 0, count: 16384)
+        do {
+            // Yield between batches to admit cancellation and pane activity during a telemetry burst.
+            for _ in 0..<8 {
+                guard fd >= 0 else { return }
+                let count = recv(fd, &bytes, bytes.count, 0)
+                if count < 0 && RunnerSocket.retry(errno) { return }
+                guard count > 0 else { throw Failure.invalid }
+                buffer.append(contentsOf: bytes.prefix(count))
+                while let newline = buffer.firstIndex(of: 10) {
+                    guard newline - buffer.startIndex <= RunnerControl.answerMax else { throw Failure.invalid }
+                    let data = Data(buffer[..<newline])
+                    buffer.removeSubrange(...newline)
+                    let frame = try JSONDecoder().decode(Frame.self, from: data)
+                    guard frame.schema == RunnerControl.schema else { throw Failure.invalid }
+                    if frame.id == subscription {
+                        do { try snapshots.receive(data, event: frame.event) }
+                        catch { stopWatch(error) }
+                    } else if let reply = pending.removeValue(forKey: frame.id) {
+                        let name = names.removeValue(forKey: frame.id) ?? ""
+                        reply(Result { try self.decode(data, name: name) })
+                    }
+                    // A late answer may follow stream.end. IDs are never reused.
+                }
+                guard buffer.count <= RunnerControl.answerMax else { throw Failure.invalid }
+            }
+        } catch { end() }
+    }
+
+    func watch<M: RunnerWatch>(_ type: M.Type) -> AsyncThrowingStream<M.Snapshot, Error> {
+        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { output in
+            let key = UUID()
             queue.async {
-                do {
-                    guard !self.ended else { throw Failure.invalid }
-                    if self.fd < 0 {
-                        try self.open()
-                        _ = try self.call("desktop.hello", [:])
-                        try self.register(self.initial)
-                        self.initial = []
-                    }
-                    var body: [String: Any] = params
-                    if let payload {
-                        guard let dict = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else { throw Failure.invalid }
-                        body = dict
-                    }
-                    if let revision { body["base_revision"] = revision }
-                    continuation.resume(returning: try self.call(name, body, cancelled: cancelled))
-                } catch Failure.refused(let why) {
-                    continuation.resume(throwing: Failure.refused(why))
-                } catch {
-                    self.end()
-                    continuation.resume(throwing: error)
+                guard !self.ended else { output.finish(throwing: Failure.invalid); return }
+                let previous = self.snapshots.topics
+                self.snapshots.add(type, key: key, output: output)
+                self.resubscribe(previous)
+            }
+            output.onTermination = { [weak self] _ in
+                self?.queue.async { [weak self] in
+                    guard let self else { return }
+                    let previous = self.snapshots.topics
+                    self.snapshots.remove(key)
+                    self.resubscribe(previous)
                 }
             }
         }
     }
 
-    // Watching never takes ownership. Closing this one connection stops the
-    // stream without affecting the window's separate pane activity channel.
-    func watch<M: RunnerWatch>(_ type: M.Type) -> AsyncThrowingStream<M.Snapshot, Error> {
-        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { output in
-            let stop = DispatchSemaphore(value: 0)
-            output.onTermination = { _ in stop.signal() }
-            queue.async {
-                defer { self.end() }
-                do {
-                    try self.open()
-                    let id = try self.write("watch", ["topics": M.topics])
-                    var monitor = M(id: id)
-                    var pending = Data()
-                    var bytes = [UInt8](repeating: 0, count: 8192)
-                    let deadline = DispatchTime.now() + .seconds(10)
-                    while stop.wait(timeout: .now()) == .timedOut {
-                        if monitor.snapshot == nil && DispatchTime.now() > deadline { throw Failure.invalid }
-                        var poller = pollfd(fd: self.fd, events: Int16(POLLIN), revents: 0)
-                        let ready = poll(&poller, 1, 200)
-                        if ready == 0 || (ready < 0 && errno == EINTR) { continue }
-                        guard ready > 0 else { throw Failure.invalid }
-                        let n = recv(self.fd, &bytes, bytes.count, 0)
-                        if n < 0 && RunnerSocket.retry(errno) { continue }
-                        guard n > 0 else { throw Failure.invalid }
-                        pending.append(contentsOf: bytes.prefix(n))
-                        var changed = false
-                        while let newline = pending.firstIndex(of: 10) {
-                            guard newline - pending.startIndex <= RunnerControl.answerMax else { throw Failure.invalid }
-                            try monitor.receive(Data(pending[..<newline]))
-                            pending.removeSubrange(...newline)
-                            changed = true
-                        }
-                        guard pending.count <= RunnerControl.answerMax else { throw Failure.invalid }
-                        if changed, let snapshot = monitor.snapshot { output.yield(snapshot) }
-                    }
-                    output.finish()
-                } catch { output.finish(throwing: error) }
+    private func resubscribe(_ previous: [String]) {
+        let topics = snapshots.topics
+        guard topics != previous else { return }
+        do {
+            if let old = subscription { try write("stream.end", ["stream": old]); subscription = nil }
+            guard !topics.isEmpty else { return }
+            let id = UUID().uuidString
+            subscription = id
+            snapshots.reset(id)
+            try write("watch", ["topics": topics], id: id)
+            queue.asyncAfter(deadline: .now() + .seconds(10)) { [weak self] in
+                guard let self, self.subscription == id, !self.snapshots.ready else { return }
+                self.stopWatch(Failure.invalid)
             }
-        }
+        } catch { end() }
+    }
+
+    private func stopWatch(_ error: Error) {
+        if let id = subscription, fd >= 0 { try? write("stream.end", ["stream": id]) }
+        subscription = nil
+        snapshots.finish(error)
     }
 
     private let capacity = DispatchSemaphore(value: 64)
@@ -1698,52 +1765,63 @@ private final class RunnerConnection: @unchecked Sendable {
     func report(_ data: Data, pane: String) {
         guard capacity.wait(timeout: .now()) == .success else { return }
         queue.async {
-            defer { self.capacity.signal() }
-            guard self.fd >= 0, var fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+            guard self.registered, var fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                self.capacity.signal()
+                return
+            }
             fields["pane_id"] = pane
-            do { _ = try self.call("turn.report", fields) }
-            catch Failure.refused { return }
-            catch { self.end() }
+            self.enqueue(UUID().uuidString, "turn.report", fields) { [capacity = self.capacity] _ in capacity.signal() }
         }
     }
 
-    private func register(_ changes: [RunnerRoles.Binding]) throws {
+    private func hold(_ op: String, _ fields: [String: Any]) {
+        enqueue(UUID().uuidString, op, fields) { [weak self] answer in
+            if case .failure(let error) = answer {
+                if case Failure.refused = error, op == "pane.use" { return }
+                self?.end()
+            }
+        }
+    }
+
+    private func register(_ changes: [RunnerRoles.Binding]) {
         for item in changes {
             var fields: [String: Any] = ["pane_id": item.id, "pane_name": item.name, "harness": item.kind.rawValue,
                                           "role": item.target.role, "busy": item.busy]
             fields["instance_id"] = item.target.instance
             fields["endpoint_id"] = item.target.endpoint
-            do { _ = try call("pane.use", fields) }
-            catch Failure.refused { continue } // A removed target cannot drop another pane's hold.
+            hold("pane.use", fields)
         }
     }
 
     func activity(_ changes: [RunnerRoles.Binding], released: [String]) {
         queue.async {
-            guard self.fd >= 0 else { return }
-            do {
-                try self.register(changes)
-                for id in released { _ = try self.call("pane.release", ["pane_id": id]) }
-            } catch {
-                // A stale hold is worse than a disconnect. The supervisor
-                // removes all holds for this socket on EOF.
-                self.end()
-            }
+            for item in changes { self.roster[item.id] = item }
+            for id in released { self.roster[id] = nil }
+            guard self.registered else { return }
+            self.register(changes)
+            for id in released { self.hold("pane.release", ["pane_id": id]) }
         }
     }
 
     private func end() {
-        ended = true
-        if fd >= 0 { close(fd); fd = -1 }
+        guard !ended else { return }
+        closed.raise()
+        if let reader { reader.cancel(); self.reader = nil } else if fd >= 0 { close(fd) }
+        fd = -1
+        registered = false
+        stopWatch(Failure.invalid)
+        let replies = pending
+        pending.removeAll()
+        waiting.removeAll()
+        for reply in replies.values { reply(.failure(Failure.invalid)) }
     }
 
     func quit() {
-        // Queue the quit before the application exits. If a call is stuck, the
-        // supervisor sees a lost desktop and uses its normal drain policy.
         let sent = DispatchSemaphore(value: 0)
         queue.async {
-            defer { self.end(); sent.signal() }
-            if self.fd >= 0 { _ = try? self.write("desktop.quit", [:]) }
+            if self.registered { try? self.write("desktop.quit", [:]) }
+            self.end()
+            sent.signal()
         }
         _ = sent.wait(timeout: .now() + .milliseconds(150))
     }
@@ -1777,53 +1855,47 @@ private final class RunnerConnection: @unchecked Sendable {
             var size = socklen_t(MemoryLayout.size(ofValue: error))
             guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0, error == 0 else { throw Failure.invalid }
         }
+        let socket = fd
+        let source = DispatchSource.makeReadSource(fileDescriptor: socket, queue: queue)
+        reader = source
+        source.setEventHandler { [weak self] in self?.readReady() }
+        source.setCancelHandler { close(socket) }
+        source.resume()
     }
 
-    private func write(_ name: String, _ params: [String: Any], cancelled: DispatchSemaphore? = nil) throws -> String {
-        let id = UUID().uuidString
+    private func write(_ name: String, _ params: [String: Any], id: String = UUID().uuidString) throws {
+        guard !ended else { throw Failure.invalid }
+        if fd < 0 { try open() }
         var line = try JSONSerialization.data(withJSONObject: [
             "schema": RunnerControl.schema, "id": id, "op": name, "params": params
         ])
         line.append(10)
-        try RunnerSocket.sendAll(line, to: fd, until: DispatchTime.now().uptimeNanoseconds + 3_000_000_000, cancelled: cancelled)
-        return id
+        try RunnerSocket.sendAll(line, to: fd, until: DispatchTime.now().uptimeNanoseconds + 3_000_000_000)
     }
 
-    private func call(_ name: String, _ params: [String: Any], cancelled: DispatchSemaphore? = nil) throws -> Reply.Result {
-        if cancelled?.wait(timeout: .now()) == .success { throw CancellationError() }
-        let id = try write(name, params, cancelled: cancelled)
-        var line = Data()
-        var bytes = [UInt8](repeating: 0, count: 8192)
-        let seconds = cancelled != nil ? 600 : RunnerSocket.timeout(name)
-        let until = DispatchTime.now().uptimeNanoseconds + seconds * 1_000_000_000
-        while line.count < RunnerControl.answerMax {
-            try RunnerSocket.wait(fd, for: POLLIN, until: until, cancelled: cancelled)
-            let count = recv(fd, &bytes, bytes.count, 0)
-            if count < 0 && RunnerSocket.retry(errno) { continue }
-            guard count > 0, line.count + count <= RunnerControl.answerMax else { throw Failure.invalid }
-            line.append(contentsOf: bytes.prefix(count))
-            if line.last == 10 {
-                let reply = try JSONDecoder().decode(Reply.self, from: line)
-                guard reply.id == id else { throw Failure.invalid }
-                var result = try reply.checked()
-                // Preserve fields the form does not edit, including version constraints.
-                if name == "profile.get", let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
-                   let profile = object["result"] as? [String: Any] {
-                    result.document = try JSONSerialization.data(withJSONObject: profile)
-                }
-                if ["model.choices", "fit.preview", "fit.check"].contains(name), let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
-                   var answer = object["result"] as? [String: Any] {
-                    // The pinned repository revision belongs to Selection. Preview
-                    // uses this same key for the numeric local profile revision.
-                    if name == "fit.check", var question = answer["question"] as? [String: Any] {
-                        question.removeValue(forKey: "revision")
-                        answer["question"] = question
-                    }
-                    result.raw = try JSONSerialization.data(withJSONObject: answer)
-                }
-                return result
-            }
+    private func decode(_ line: Data, name: String) throws -> Reply.Result {
+        let reply = try JSONDecoder().decode(Reply.self, from: line)
+        if reply.schema == RunnerControl.schema, !reply.ok,
+           name == "profile.options" || name == "profile.save",
+           let problem = reply.error, let field = problem.details?.field {
+            throw RunnerProfileForm.Invalid(message: RunnerControl.shown(problem.message), field: field)
         }
-        throw Failure.invalid
+        var result = try reply.checked()
+        // Preserve fields the form does not edit, including version constraints.
+        if name == "profile.get", let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
+           let profile = object["result"] as? [String: Any] {
+            result.document = try JSONSerialization.data(withJSONObject: profile)
+        }
+        if ["model.choices", "fit.preview", "fit.check"].contains(name), let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
+           var answer = object["result"] as? [String: Any] {
+            // The pinned repository revision belongs to Selection. Preview
+            // uses this same key for the numeric local profile revision.
+            if name == "fit.check", var question = answer["question"] as? [String: Any] {
+                question.removeValue(forKey: "revision")
+                answer["question"] = question
+            }
+            result.raw = try JSONSerialization.data(withJSONObject: answer)
+        }
+        return result
     }
 }

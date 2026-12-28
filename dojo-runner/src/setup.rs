@@ -108,6 +108,7 @@ pub enum Open {
     Look,
     Write,
     Append,
+    Log,
 }
 
 /// Open a file that Dojo keeps under a fixed name, and that it writes in place. Under that name there may be
@@ -125,7 +126,7 @@ pub fn open_own(p: &Path, how: Open) -> io::Result<std::fs::File> {
     match how {
         Open::Look => o.read(true),
         Open::Write => o.read(true).write(true).create(true).truncate(false).mode(0o600),
-        Open::Append => o.read(true).append(true).create(true).mode(0o600),
+        Open::Log | Open::Append => o.read(true).append(true).create(true).mode(0o600),
     };
     let mut f = o.open(p).map_err(|e| {
         // What the system says of a link differs from one to the next. What lies there says it.
@@ -155,6 +156,21 @@ pub fn open_own(p: &Path, how: Open) -> io::Result<std::fs::File> {
     Ok(f)
 }
 
+/// Bound local control records as well as messages received over the socket.
+pub fn read_own(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = vec![];
+    open_own(path, Open::Look)?.take(crate::limits::BODY_MAX as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > crate::limits::BODY_MAX {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "control record is too large"));
+    }
+    Ok(bytes)
+}
+
+pub fn selected(paths: &Paths) -> String {
+    read_own(&paths.selected()).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()
+}
+
 /// The end of a file of Dojo's own as text, `most` bytes of it. Empty when there is no such file.
 pub fn end_of_own(p: &Path, most: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
@@ -171,15 +187,30 @@ pub fn end_of_own(p: &Path, most: u64) -> String {
 /// A `.part` that an earlier one left is cleared away. A link there is somebody's: it stays, what it leads to is
 /// not touched, and nothing is written.
 pub fn write_private(path: &Path, text: &str) -> io::Result<()> {
-    let part = path.with_extension("part");
-    if is_own_file(&part)? {
-        std::fs::remove_file(&part)?;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // Retire only old-format staging files. Concurrent writers each own a different file.
+    let old = path.with_extension("part");
+    if is_own_file(&old)?
+        && let Err(e) = std::fs::remove_file(old)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(e);
     }
-    // Not even one that comes in this moment is followed, or written over.
-    let mut f = std::fs::File::options().write(true).create_new(true).mode(0o600).open(&part)?;
-    f.write_all(text.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(part, path)
+    let (part, mut f) = loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let part = path.with_extension(format!("{}-{n}.part", std::process::id()));
+        match std::fs::File::options().write(true).create_new(true).mode(0o600).open(&part) {
+            Ok(f) => break (part, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).and_then(|_| std::fs::rename(&part, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(part);
+    }
+    written
 }
 
 /// Whether there is a file of this name. An error for a link and for anything else that Dojo does not make there.
@@ -286,7 +317,7 @@ pub fn select_binary(paths: &Paths, path: Option<&OsStr>) -> Result<PathBuf, Api
     };
     let installed = crate::releases::installed(paths);
     let none = |why: String| ApiError::new(Code::NoBinary, why);
-    let selected = std::fs::read_to_string(paths.selected()).unwrap_or_default();
+    let selected = selected(paths);
     let found = match selected.trim() {
         "" => {
             let newest = installed.last().map(|(_, p)| p.clone());
@@ -469,6 +500,21 @@ mod tests {
         f.write_all(b"new failure").unwrap();
         assert_eq!(f.metadata().unwrap().len(), crate::limits::SAID_MAX / 2 + 11);
         assert_eq!(end_of_own(&log, crate::limits::SAID_MAX), format!("{recent}new failure"));
+    }
+
+    #[test]
+    fn concurrent_private_writes_do_not_share_staging_files() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("latest.json");
+        std::thread::scope(|scope| {
+            for i in 0..12 {
+                let f = &f;
+                scope.spawn(move || write_private(f, &i.to_string().repeat(4096)).unwrap());
+            }
+        });
+        let value = std::fs::read_to_string(&f).unwrap();
+        assert!((0..12).any(|i| value == i.to_string().repeat(4096)));
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
     }
 
     #[test]

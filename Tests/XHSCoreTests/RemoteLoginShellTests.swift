@@ -101,7 +101,7 @@ import Testing
             try script(sshStandIn, [
                 "for a in \"$@\"; do last=$a; done",
                 "HOME=$DOJO_TEST_REMOTE_HOME; SHELL=$DOJO_TEST_REMOTE_SHELL; PATH=$DOJO_TEST_REMOTE_PATH",
-                "export HOME SHELL PATH",
+                "export HOME SHELL PATH; unset DOJO_TOKEN",
                 "cd \"$HOME\" || exit 1",
                 "exec \"$SHELL\" -c \"$last\"",
             ].joined(separator: "\n"))
@@ -141,17 +141,18 @@ import Testing
         func run(_ command: String, local: String, remote: String, remotePath: String? = nil,
                  extra: [String: String] = [:]) throws -> Seen? {
             for part in ["folder", "argv", "env"] { try? fm.removeItem(atPath: seen.path + "." + part) }
-            guard command.hasPrefix("exec ssh ") else { return nil }
+            guard command.hasPrefix("exec ") else { return nil }
             var environment = ["HOME": localHome.path, "PATH": "/usr/bin:/bin", "SHELL": local, "LANG": "en_US.UTF-8",
                                "DOJO_TEST_REMOTE_HOME": remoteHome.path, "DOJO_TEST_REMOTE_SHELL": remote,
                                "DOJO_TEST_REMOTE_PATH": remotePath ?? systemBin.path, "DOJO_TEST_SEEN": seen.path]
+            environment["DOJO_TOKEN"] = "tok"
             for (key, value) in extra { environment[key] = value }
             let errors = root.appendingPathComponent("errors-\(UUID().uuidString)")
             fm.createFile(atPath: errors.path, contents: nil)
             // In a session of its own, as helpLists starts its shell: with Process, an interactive login shell
             // is in a background group of the terminal `swift test` was run from, and stops there (the second
             // read of #114: 30 seconds a case, from an agy pane's shell tool).
-            let shell = ["-l", "-i", "-c", "exec " + sshStandIn.path + " " + String(command.dropFirst("exec ssh ".count))]
+            let shell = ["-l", "-i", "-c", command.replacingOccurrences(of: " ssh ", with: " " + Shell.quoteAnyShell(sshStandIn.path) + " ")]
             guard let child = Launcher.Detached(local, shell, environment: environment, errors: errors.path, qos: QOS_CLASS_UTILITY) else {
                 throw CocoaError(.executableLoad)
             }
@@ -194,20 +195,20 @@ import Testing
         return "exec " + Shell.line(ssh)
     }
 
-    /// A Windows host's command is read by cmd.exe and MSYS2 bash, never by fish. D32 did not touch it, and
-    /// D35.2 changes one thing in it and nothing else: character for character it is main's with, for a
-    /// pane that reports hooks, the check of its way to the bus.
-    @Test func aWindowsHostsCommandIsMainsToTheLetterButForTheCheck() {
+    @Test func windowsKeepsTheHarnessAndTransfersTheTokenSeparately() throws {
         for kind in [HarnessKind.claude, .codex, .pi, .shell] {
             for folder in [nil, #"C:\Users\me\it's here"#] as [String?] {
                 let now = Launcher.plan(kind: kind, paneName: "\(kind)-1", host: "user@box", port: 7788, token: "tok",
                                         runnerModel: nil, loginShell: "/bin/zsh", remoteShell: .windows, directory: folder,
                                         remotePort: 50001).args[3]
-                #expect(now == Self.mainsCommand(kind: kind, directory: folder, windows: true, since352: true), "\(kind), folder \(folder ?? "none")")
-                // a pane without hooks is main's to the letter
-                if !Launcher.reportsHooks.contains(kind) {
-                    #expect(now == Self.mainsCommand(kind: kind, directory: folder, windows: true), "\(kind), folder \(folder ?? "none")")
-                }
+                let before = Self.mainsCommand(kind: kind, directory: folder, windows: true, since352: true)
+                let old = try #require(Launcher.windowsInnerCommand(shellArgs(before).last ?? ""))
+                let words = shellArgs(now)
+                let stage = try #require(Launcher.windowsInnerCommand(words[6]))
+                let inner = try #require(Launcher.windowsInnerCommand(words.last ?? ""))
+                #expect(stage.contains("umask 077"))
+                #expect(inner.contains("read -r DOJO_TOKEN") && inner.contains("/bin/rm"))
+                #expect(inner.hasSuffix(old.replacingOccurrences(of: " DOJO_TOKEN=tok", with: "")))
             }
         }
     }

@@ -11,7 +11,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     /// showed in the Dock though `dockTile.badgeLabel` was set.
     static let options: UNAuthorizationOptions = [.alert, .badge]
 
-    /// Called with the pane's name when the owner clicks a notification.
+    /// Called with the pane's stable ID when the owner clicks a notification.
     var onOpen: ((String) -> Void)?
     /// Where the app records what macOS allows it (~/.dojo/notifications), so a missing badge or banner
     /// can be told apart from a bug: overwritten at launch and after each request.
@@ -25,16 +25,29 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         recordSettings()
     }
 
-    func post(pane: String, _ attention: Attention) {
+    @MainActor private var generation: [String: UUID] = [:]
+
+    @MainActor func withdraw(_ id: String) {
+        generation[id] = nil
         let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+
+    @MainActor func post(id: String, pane: String, _ attention: Attention) {
+        let center = UNUserNotificationCenter.current()
+        let request = UUID()
+        generation[id] = request
         center.requestAuthorization(options: Notifier.options) { [weak self] granted, _ in
             self?.recordSettings()
-            guard granted else { return }
-            let content = UNMutableNotificationContent()
-            content.title = pane
-            content.body = attention == .prompt ? "needs you" : "finished"
-            content.userInfo = ["pane": pane]
-            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            DispatchQueue.main.async {
+                guard granted, self?.generation[id] == request else { return }
+                let content = UNMutableNotificationContent()
+                content.title = pane
+                content.body = attention == .prompt ? "needs you" : "finished"
+                content.userInfo = ["pane": id]
+                center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+            }
         }
     }
 

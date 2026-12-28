@@ -36,8 +36,10 @@ static void check_terminal(DojoPane *pane) {
     const char *states[] = {"starting", "idle", "running", "prompt", "idle", "exited"};
     for (size_t i = 0; i < G_N_ELEMENTS(states); ++i) {
         dojo_pane_set_header(pane, "test", "", "", states[i], states[i], 0, 0);
-        g_assert_true(gtk_widget_get_next_sibling(pane->header) == terminal);
-        g_assert_true(gtk_widget_get_last_child(pane->box) == terminal);
+        GtkWidget *overlay = gtk_widget_get_next_sibling(pane->header);
+        g_assert_true(gtk_widget_get_last_child(pane->box) == overlay);
+        g_assert_true(gtk_overlay_get_child(GTK_OVERLAY(overlay)) == terminal);
+        g_assert_false(gtk_widget_get_visible(pane->find_bar));
         g_assert_true(gtk_widget_get_visible(terminal));
     }
 }
@@ -97,6 +99,25 @@ int main(int argc, char **argv) {
     GtkWidget *window = gtk_window_new();
     gtk_window_set_child(GTK_WINDOW(window), terminal_new(&pane));
     gtk_window_present(GTK_WINDOW(window));
+    // Find is local to this pane. Ctrl-F remains available to terminal applications.
+    g_assert_false(on_pane_key(NULL, GDK_KEY_f, 0, GDK_CONTROL_MASK, &pane));
+    g_assert_true(on_pane_key(NULL, GDK_KEY_F, 0, GDK_CONTROL_MASK | GDK_SHIFT_MASK, &pane));
+    g_assert_true(gtk_widget_get_visible(pane.find_bar));
+    vte_terminal_feed(VTE_TERMINAL(pane.term), "abc\r\nONE.a\r\none.a\r\n", -1);
+    gint64 until = g_get_monotonic_time() + 200000;
+    while (g_get_monotonic_time() < until) {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+    gtk_editable_set_text(GTK_EDITABLE(pane.find_entry), "a.c");
+    g_assert_false(find_step(&pane, FALSE));
+    gtk_editable_set_text(GTK_EDITABLE(pane.find_entry), "one.a");
+    g_assert_true(find_step(&pane, FALSE));
+    g_assert_true(find_step(&pane, TRUE));
+    g_assert_true(find_key(NULL, GDK_KEY_Escape, 0, 0, &pane));
+    g_assert_false(gtk_widget_get_visible(pane.find_bar));
+    g_assert_null(vte_terminal_search_get_regex(VTE_TERMINAL(pane.term)));
+    g_assert_cmpuint(seen->len, ==, 0);
     int drops = 0;
     pane.cb.ctx = &drops;
     pane.cb.dropped = dropped;
@@ -118,12 +139,12 @@ int main(int argc, char **argv) {
     GdkContentProvider *text = gdk_content_provider_new_typed(G_TYPE_STRING, "typed");
     GdkContentProvider *both = gdk_content_provider_new_union(
         (GdkContentProvider *[]){ g_object_ref(image), g_object_ref(text) }, 2);
-    const char *kinds[] = {"codex", "pi", "claude", "agy", "deshi", "shell"};
+    const char *kinds[] = {"codex", "pi", "deshi", "claude", "agy", "shell"};
     for (size_t i = 0; i < G_N_ELEMENTS(kinds); i++) {
         g_test_message("local %s", kinds[i]);
         pane.image_key = uses_image_key(kinds[i], TRUE);
-        paste(&pane, image, i < 2 ? "\026" : "");
-        if (i < 2) {
+        paste(&pane, image, i < 3 ? "\026" : "");
+        if (i < 3) {
             paste(&pane, encoded, "\026");
             paste(&pane, text, "typed");
             paste(&pane, both, "typed");

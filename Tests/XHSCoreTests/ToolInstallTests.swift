@@ -51,7 +51,7 @@ import Testing
         let outcome: String? = await withCheckedContinuation { continuation in
             ToolInstall.install(script: script) { continuation.resume(returning: $0) }
         }
-        #expect(outcome == "dojo install failed; run python3 ~/.dojo/dojo-mcp.py install")
+        #expect(outcome == "Dojo install failed. Run python3 ~/.dojo/dojo-mcp.py install")
     }
 
     /// D58: the copy removed each file and then put the new one in its place, so a copy that failed left no

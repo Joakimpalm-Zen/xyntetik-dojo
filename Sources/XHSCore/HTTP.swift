@@ -312,7 +312,8 @@ public final class BusServer {
 
     private func accept() {
         guard source != nil, !acceptPaused else { return }
-        while true {
+        for _ in 0..<32 {
+            guard connections.count < 64 else { pauseAccept(); return }
             let client = Glibc.accept(fd, nil, nil)
             if client < 0 {
                 let err = errno
@@ -358,8 +359,11 @@ public final class BusServer {
     private func receive(_ connection: Connection) {
         var chunk = [UInt8](repeating: 0, count: 65536)
         var ended = false
-        while true {
-            let n = read(connection.fd, &chunk, chunk.count)
+        let limit = HTTPRequest.maxHeaderBytes + HTTPRequest.maxBodyBytes
+        for _ in 0..<4 {
+            let remaining = limit - connection.buffer.count
+            if remaining <= 0 { break }
+            let n = read(connection.fd, &chunk, min(chunk.count, remaining))
             if n > 0 { connection.buffer.append(contentsOf: chunk[0..<n]); continue }
             if n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { ended = true }
             if n < 0 && errno == EINTR { continue }
@@ -384,7 +388,11 @@ public final class BusServer {
             connection.answering = true
             reply(connection, 400, Data(#"{"error":"bad request"}"#.utf8))
         case .incomplete:
-            if ended { drop(connection) }
+            if connection.buffer.count >= limit {
+                connection.source?.suspend()
+                connection.answering = true
+                reply(connection, 413, Data())
+            } else if ended { drop(connection) }
         }
     }
 
@@ -400,12 +408,16 @@ public final class BusServer {
         Thread.detachNewThread {
             var sent = 0
             var readable = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-            while sent < bytes.count {
+            let deadline = DispatchTime.now() + .seconds(5)
+            while sent < bytes.count, DispatchTime.now() < deadline {
                 let n = bytes[sent...].withUnsafeBytes { send(fd, $0.baseAddress, $0.count, Int32(MSG_NOSIGNAL)) }
                 if n > 0 { sent += n; continue }
                 guard n < 0, errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR else { break }
                 // a client that takes nothing for five seconds is given up
-                if poll(&readable, 1, 5000) <= 0 { break }
+                let now = DispatchTime.now()
+                guard now < deadline else { break }
+                let ms = (deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000
+                if poll(&readable, 1, Int32(ms)) <= 0 { break }
             }
             DispatchQueue.main.async { MainActor.assumeIsolated { self.drop(connection) } }
         }

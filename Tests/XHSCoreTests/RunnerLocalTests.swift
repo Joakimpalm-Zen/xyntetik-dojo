@@ -4,6 +4,28 @@ import Testing
 
 /// The Runner tab's card: what it says and draws for readings, models, contexts, Runner's fit and its buttons.
 @Suite struct RunnerLocalTests {
+    @Test func hubProfilesWithoutPathsAndCacheNames() throws {
+        let doc = #"{"schema":"dojo.runner.profile.v1","profile_id":"small","revision":2,"model":{"source":"hub","repo":"Owner/Repo","tag":"Q4"}}"#
+        let form = try RunnerProfileForm(document: Data(doc.utf8))
+        #expect(form.title.contains("Owner/Repo"))
+        let entry = RunnerCatalogModel(spec: "Owner/Repo:Q4", files: ["Q4/M.gguf"], bytes: 42, architecture: "m", sparse: false)
+        #expect(entry.matches(.init(path: "/x/m.GGUF", name: nil, repo: "owner--repo", bytes: 42, parts: 1,
+                                    complete: true, in_cache: true, profiles: [])))
+    }
+
+    @Test @MainActor func snapshotSymlinksRequireARegularTarget() throws {
+        let dir = fixtureDirectory.appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let link = dir.appendingPathComponent("m.gguf"), blob = dir.appendingPathComponent("blob")
+        try fm.createSymbolicLink(at: link, withDestinationURL: blob)
+        #expect(!RunnerTab.validModelFile(link.path))
+        try Data([1]).write(to: blob)
+        #expect(RunnerTab.validModelFile(link.path))
+        #expect(RunnerTab.sameFile(link.path, blob.path))
+    }
+
     static let gib = 1_073_741_824.0
 
     static func measure(_ value: Double?, _ state: String = "measured", reason: String? = nil, unit: String = "bytes") -> [String: Any] {
@@ -390,6 +412,20 @@ import Testing
     }
 
     // MARK: the Studio grouping
+
+    @Test func studioMetersKeepIdenticallyNamedDevicesAndStaleFreeReadingsDistinct() throws {
+        func gpu(_ used: Double) -> [String: Any] {
+            ["name": "Same", "utilization_pct": Self.measure(0, unit: "percent"),
+             "power_w": Self.measure(0, unit: "watts"), "temperature_c": Self.measure(0, unit: "celsius"),
+             "vram_total_bytes": Self.measure(32 * Self.gib), "vram_used_bytes": Self.measure(used * Self.gib)]
+        }
+        var card = RunnerLocal(unified: false)
+        card.readings = .once(try Self.machine(freeState: "stale", gpus: [gpu(2), gpu(17)]))
+        let meters = card.view().studio.meters
+        #expect(meters[0].notes.contains { $0.text.hasPrefix("Reading stale") })
+        #expect(meters[1].figure == "30.0")
+        #expect(meters[2].figure == "15.0")
+    }
 
     @Test func studioMetersShowFreeFiguresTotalsAndLegendsAndTheDiskOnceListed() throws {
         var card = RunnerLocal(unified: false)

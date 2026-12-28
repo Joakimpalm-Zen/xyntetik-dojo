@@ -57,7 +57,7 @@ import Testing
              pasted: "[from: claude-1] Probe 2 of 3: four lines.\n> a quoted second line\n\n1. a numbered fourth line after an empty one."),
         Pair(testDescription: "Codex idle, 2,000 characters: a stand-in", kind: .codex,
              before: codex("› Ask Codex to do anything", hints: codexHints),
-             after: codex("› [Pasted Content 2011 chars]", hints: codexHintsWithText),
+             after: codex("› [Pasted Content 2017 chars]", hints: codexHintsWithText),
              pasted: "[from: claude-1] " + String(repeating: "long ", count: 400)),
         Pair(testDescription: "Codex at work, one line: the hint row is a new one", kind: .codex,
              before: codex("› Ask Codex to do anything", hints: codexHints, working: true),
@@ -148,7 +148,7 @@ import Testing
         // and a stand-in that has not changed since the look is not this paste
         let before = Composer.Look(composer: "[Pasted text #7]", under: [])
         #expect(!Composer.arrived("new", rows: ["[Pasted text #7]"], standIn: "[Pasted text #", before: before))
-        #expect(Composer.arrived("new", rows: ["[Pasted text #8]"], standIn: "[Pasted text #", before: before))
+        #expect(Composer.arrived(String(repeating: "a", count: 2000), rows: ["[Pasted text #8]"], standIn: "[Pasted text #", before: before))
     }
 
     /// A key hint is whole words, wherever in a row they stand; a part of the row that is a path is never
@@ -165,9 +165,8 @@ import Testing
         #expect(Composer.hasKeyHint("Use ↑/↓ and Enter to select"))
         #expect(Composer.hasKeyHint("Press Enter to confirm, Esc/Ctrl+C to cancel"))
         #expect(Composer.hasKeyHint("(y/n) press enter to confirm"))
-        // the owner's status: a path begins at a word that starts with a tilde or a slash, and runs to the
-        // end of its part; what stands before it is read as any other text
-        #expect(!Composer.hasKeyHint("cwd: ~/please press enter"))
+        // A path token cannot hide instructions later on the same row.
+        #expect(Composer.hasKeyHint("cwd: ~/please press enter"))
         #expect(!Composer.hasKeyHint("in /Users/me/press enter · main"))
         #expect(Composer.hasKeyHint("press enter to open ~/notes"))
         #expect(!Composer.hasKeyHint("GPT-6.1-Sol high · ~/press enter · GPT-6.1-Sol"))

@@ -6,8 +6,8 @@ import Testing
     @Test func onlyTheBoundInstanceAndAddressCanReleaseDelivery() throws {
         let local = RunnerRoles.Target(url: "http://127.0.0.1:9001/v1", model: "small", role: "primary", instance: "i")
         let attached = RunnerRoles.Target(url: local.url, model: local.model, role: local.role, instance: nil, endpoint: "e")
-        var monitor = RunnerAvailability(id: "watch")
-        func hold() -> String? { RunnerAvailability.hold(local, in: monitor.snapshot) }
+        var monitor = RunnerStatusState(id: "watch")
+        func hold() -> String? { RunnerAvailability.hold(local, in: monitor.servers) }
         #expect(hold() != nil)
         #expect(RunnerAvailability.hold(attached, in: nil) == nil)
         func apply(_ fields: [String: Any]) throws {
@@ -125,6 +125,13 @@ import Testing
         """)
         let home = program.deletingLastPathComponent()
         defer { try? FileManager.default.removeItem(at: home) }
+        let roles = RunnerRoles(program: program, home: home.path)
+        defer { roles.quit() }
+        let socket = dir.appendingPathComponent("test").path
+        guard case .failure = await roles.listLocal(runningSocket: socket) else {
+            Issue.record("The missing passive socket unexpectedly opened")
+            return
+        }
         let arguments = ["python3", "-I", "-c", #"""
         import socket, sys, json, signal
         signal.alarm(12)
@@ -142,20 +149,41 @@ import Testing
                                   result=None if error else value, error=error)
                     s.sendall((json.dumps(answer)+'\n').encode())
         catalogue = [('status', {}), ('model.choices', dict(models=[], profiles=[], errors=[]))]
-        exchange(*catalogue)
-        exchange(*catalogue)
-        exchange(('desktop.hello', {}), ('status', 'controller refused the request'))
+        # Both asynchronous readers and their out-of-order replies use one passive connection.
+        with server.accept()[0] as s, s.makefile('rb') as f:
+            def read(op):
+                m = json.loads(f.readline())
+                assert m['op'] == op, m
+                return m['id']
+            def frame(id, result=None, error=None):
+                return (json.dumps(dict(schema='dojo.runner.v1',id=id,ok=not error,result=result,error=error))+'\n').encode()
+            a, b = read('status'), read('status')
+            s.sendall(frame(b,{}) + frame(a,{}))
+            a, b = read('model.choices'), read('model.choices')
+            s.sendall(frame(b,catalogue[-1][1]) + frame(a,catalogue[-1][1]))
+            probe = read('fit.preview')
+            with open(sys.argv[1] + '.started','w') as ready: ready.write('started')
+            stop = json.loads(f.readline())
+            assert stop['op'] == 'stream.end' and stop['params']['stream'] == probe, stop
+            # A late reply for the cancelled request cannot satisfy the next request.
+            s.sendall(frame(stop['id'],{}) + frame(probe,{}))
+            s.sendall(frame(read('status'),error=dict(message='controller refused the request')))
         exchange(('status', {}), ('inventory.list', {}), catalogue[-1])
         """#, dir.appendingPathComponent("test").path]
         let mock = try TestProgram.start("/usr/bin/env", arguments, environment: ["PATH": "/usr/bin:/bin"])
         defer { mock.stop() }
         try #require(mock.output.availableData == Data("ready\n".utf8))
-        let roles = RunnerRoles(program: program, home: home.path)
-        defer { roles.quit() }
         func ensures() throws -> String { try String(contentsOf: dir.appendingPathComponent("calls"), encoding: .utf8) }
         async let first = roles.listLocal()
         async let second = roles.listLocal()
         guard case .success = await first, case .success = await second else { Issue.record("Initial lists failed"); return }
+        let preview = Task { await roles.previewLocal(["path": "/test/example.gguf"]) }
+        for _ in 0..<200 {
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent("test.started").path) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        preview.cancel()
+        #expect(await preview.value == .failure("The question was given up."))
         let refusal = await roles.listLocal()
         #expect(refusal == .failure("controller refused the request"))
         #expect(try ensures() == "ensure\n")
@@ -227,8 +255,8 @@ import Testing
         ask('role.resolve', dict(instance_id='i-1',url='http://127.0.0.1:9001',target=dict(model='small'),effective_role='primary'),dict(harness='pi'))
         pane = dict(pane_id='stable', pane_name='active', harness='pi', role='primary', instance_id='i-1', busy=True)
         ask('pane.use',{},pane)
-        w, _ = server.accept()
-        watch = json.loads(w.makefile('rb').readline())
+        w = s
+        watch = json.loads(f.readline())
         assert watch['op']=='watch' and watch['params']=={'topics':['instance']}
         def send_watch(**kw):
             w.sendall((json.dumps(dict(schema=watch['schema'],id=watch['id'],**kw))+'\n').encode())
@@ -256,6 +284,7 @@ import Testing
         ask('pane.use',{},dict(pane,pane_name='renamed',busy=False,role='helper',instance_id='i-2'))
         ask('pane.release',{},dict(pane_id='second'))
         ask('pane.release',{},dict(pane_id='stable'))
+        ask('stream.end',{},dict(stream=watch['id']))
         ask('role.resolve',params=dict(harness='deshi'),error=dict(message='Helper is paused'))
         def switch_menu(ops, who='desktop'):
             choices = dict(roles=dict(primary=dict(profile_id='saved')), revision=5)
@@ -316,29 +345,12 @@ import Testing
             ask('status', dict(roles=roles, local_override=override, instances=[local], endpoints=[endpoint], operations=[]))
             ask('profile.list', dict(profiles=[dict(profile_id='saved',revision=1)]))
         menu(False)
-        main = s, f
-        s, _ = server.accept()
-        f = s.makefile('rb')
-        ask('desktop.hello', {})
         ask('turn.list', dict(turns=[]),dict(instance_id='i-1',limit=60))
         ask('event.list', dict(events=[]),dict(instance_id='i-1',limit=200))
-        ask('desktop.quit')
-        f.close()
-        s.close()
-        s, f = main
         ask('instance.pause', dict(operation_id='op-1',target='i-1',phase='queued'),dict(instance_id='i-1'))
         menu(True)
         def probe(op, params, value):
-            global s, f
-            main = s, f
-            s, _ = server.accept()
-            f = s.makefile('rb')
-            ask('desktop.hello', {})
             ask(op, value, params)
-            ask('desktop.quit')
-            f.close()
-            s.close()
-            s, f = main
             menu(True)
         probe('inventory.list',{},dict(models=[dict(path='/test/example.gguf',size_bytes=1073741824,
                                                     complete=False,used_by=['saved'])]))
@@ -364,9 +376,8 @@ import Testing
         ask('version.install',dict(operation_id='install-1',kind='install',target='1.26.0',phase='queued'),dict(version='1.26.0'))
         menu(True)
         probe('version.select',dict(version='1.25.0'),dict(versions=[installed],offers=[offer],selected='1.25.0'))
-        # Losing a probe must not also disconnect the pane activity stream.
-        lost, _ = server.accept()
-        lost.close()
+        # A failed probe must not also disconnect the pane activity stream.
+        ask('fit.check', params=dict(profile_id='saved'), error=dict(message='Cannot confirm fit'))
         ask('role.set',params=dict(role='helper',endpoint_id='e-1',base_revision=5),error=dict(message='roles changed'))
         ask('desktop.quit')
         """#, socket]
@@ -631,6 +642,18 @@ import Testing
         #expect(changed.visibleFields.allSatisfy { $0.disabledReason == nil })
     }
 
+    @Test func controllerFieldSelectsThePageEvenForNestedProfileErrors() {
+        var form = RunnerProfileForm()
+        form.reveal("server.draft.path")
+        #expect(form.page == 3)
+        form.reveal("server.adapters")
+        #expect(form.page == 2)
+        form.reveal("server.gpu.layers")
+        #expect(form.page == 1)
+        form.reveal("server.idle_unload_s")
+        #expect(form.page == 0)
+    }
+
     @Test func advancedProfileSettingsSurviveEditingAndCanBeCleared() throws {
         let form = RunnerProfileForm(path: "/tmp/example.gguf")
         var input = ["id": "test", "context": "auto", "server.cpu_moe": "auto",
@@ -657,11 +680,17 @@ import Testing
         #expect(String(decoding: roundTrip, as: UTF8.self) == String(decoding: expected, as: UTF8.self))
         let changed = try profile(edit.request(["server.lora.path": "", "server.lora.scale": ""]))
         #expect((changed["server"] as? [String: Any])?["lora"] == nil)
-        for (key, bad) in [("slots", "17"), ("gpu", "0"), ("limits.reserve_vram_pct", "101"),
-                           ("context", "2147483648"), ("idle", "2147483648"), ("server.cpu_moe", "2147483648"),
-                           ("gpu", "off"), ("server.reasoning.budget_tokens", "2147483648"), ("server.lora.scale", "1e50"),
-                           ("server.reasoning.temperature", "nan"), ("server.draft.k", "16"),
-                           ("trust.public_key", ""), ("server.lora.path", "relative")] {
+        // Preserve the draft for the controller's field-specific validation, including
+        // new options a later controller understands. Only conversion errors stop here.
+        for (key, value) in [("slots", "17"), ("limits.reserve_vram_pct", "101"), ("server.draft.k", "16"),
+                             ("kv", "future"), ("server.draft.source", "future"), ("server.lora.scale", "1e50"),
+                             ("gpu", "off"), ("trust.public_key", "")] {
+            var draft = input
+            draft[key] = value
+            _ = try form.filled(draft).optionsRequest()
+        }
+        for (key, bad) in [("slots", "many"), ("server.reasoning.temperature", "nan"),
+                           ("server.draft.k", "1.5"), ("server.lora.path", "relative")] {
             var invalid = input
             invalid[key] = bad
             #expect(throws: RunnerProfileForm.Invalid.self) { try form.request(invalid) }
@@ -670,9 +699,7 @@ import Testing
         var alt = try profile(form.request(input))
         alt["revision"] = 1
         let more = try RunnerProfileForm(document: JSONSerialization.data(withJSONObject: alt))
-        #expect(throws: RunnerProfileForm.Invalid.self) {
-            try more.request(["adapter1": "style=/tmp/second.gguf"])
-        }
+        _ = try more.request(["adapter1": "style=/tmp/second.gguf"])
         let values = try #require(alt["server"] as? [String: Any])
         #expect(values["adapters"] as? [[String: String]] == [["name": "style", "path": "/tmp/with space.gguf"]])
     }
@@ -692,7 +719,7 @@ import Testing
         #expect(server["context"] == nil)
         #expect(server["kv"] as? String == "q8")
         #expect((server["gpu"] as? [String: Any])?["layers"] as? Int == 12)
-        #expect(throws: Error.self) { try form.request(["slots": "2", "idle": "30"]) }
+        _ = try form.request(["slots": "2", "idle": "30"])
         #expect(throws: Error.self) { try form.request(["context": "-1"]) }
         let fresh = RunnerProfileForm(path: "/tmp/example.gguf")
         #expect(throws: Error.self) { try fresh.request(["id": "../outside"]) }

@@ -10,7 +10,7 @@ import XHSCore
 /// its rules for a composer were written against (D35.1), so they hold here as they do on the Mac. VTE
 /// answers the program's queries; SwiftTerm's answers are dropped, or the program would hear each twice.
 @MainActor
-final class LinuxPane: PaneIO {
+final class LinuxPane: DesktopTerminal {
     /// The pane's name on the bus; a rename changes it.
     var paneName: String
     let kind: HarnessKind
@@ -204,16 +204,6 @@ final class LinuxPane: PaneIO {
         if let ui { dojo_pane_set_label(ui, label, tab, idle, tip) }
     }
 
-    /// A Runner strip's line.
-    func setStrip(phase: String, state: PaneState, status: String) {
-        if let ui { dojo_pane_set_strip(ui, phase, state.rawValue, status) }
-    }
-
-    /// A Runner strip's log, open above its line or closed.
-    func setLogOpen(_ open: Bool) {
-        if let ui { dojo_pane_set_log_open(ui, open ? 1 : 0) }
-    }
-
     /// The two panes swap places in the grid.
     static func swap(_ a: LinuxPane, _ b: LinuxPane) {
         if let first = a.ui, let second = b.ui { dojo_pane_swap(first, second) }
@@ -285,6 +275,8 @@ final class LinuxPane: PaneIO {
     }
 
     fileprivate func ended(_ code: Int32?) {
+        escalation?.cancel()
+        output.finish(present)
         onExit?(code)
     }
 
@@ -314,11 +306,13 @@ final class LinuxPane: PaneIO {
 
     // MARK: bytes from the harness
 
-    /// Bytes from the harness that might be the start of a `[from: <name>]` tag, held for the next chunk.
-    private var carry: [UInt8] = []
-    /// A control sequence cut off at the end of a chunk, held for the next.
-    private var sequenceCarry: [UInt8] = []
-    private var flush: DispatchWorkItem?
+    private let output = OutputStreamFilter()
+    private var escalation: Task<Void, Never>?
+
+    func stopForMove() {
+        escalation?.cancel()
+        escalation = process.stopForMove()
+    }
 
     /// To both terminals.
     private func present(_ bytes: [UInt8]) {
@@ -340,22 +334,7 @@ final class LinuxPane: PaneIO {
     /// `[from: <name>]` tag is wrapped in the Xyntetik green, as on the Mac. The shade is a slot of the
     /// terminal's palette (Repaint.bandSlot), which the window sets for a lit pane and a dimmed one.
     fileprivate func show(_ bytes: [UInt8]) {
-        flush?.cancel()
-        let repainted = Repaint.apply(bytes, carry: &sequenceCarry)
-        present(Highlight.tagged(repainted, carry: &carry, color: Highlight.tagColor))
-        guard !carry.isEmpty || !sequenceCarry.isEmpty else { return }
-        // A chunk ended inside a possible tag or sequence; if nothing follows at once, show the bytes as they are.
-        let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            // Stream order: the tag carry holds the end of the repainted output, the sequence carry the
-            // raw tail after it.
-            let held = self.carry + self.sequenceCarry
-            self.sequenceCarry = []
-            self.carry = []
-            self.present(held)
-        }
-        flush = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: item)
+        output.receive(bytes) { [weak self] in self?.present($0) }
     }
 }
 
@@ -393,9 +372,7 @@ private final class Screen: TerminalDelegate, LocalProcessDelegate, @unchecked S
 
     /// As the Mac's pane counts them: up to each row's last character that is not a blank.
     func usedCells(last: Int) -> [Int]? {
-        terminal.contentSnapshot(region: .history(maximumScrollbackRows: max(last, 0))).rows.map { row in
-            row.cells.lastIndex { !$0.text.isEmpty && $0.text != "\u{0}" && $0.text != " " }.map { $0 + max(row.cells[$0].width, 1) } ?? 0
-        }
+        terminal.contentSnapshot(region: .history(maximumScrollbackRows: max(last, 0))).usedCells
     }
 
     /// The live screen in one step, as the Mac's pane gives it: a row the terminal wrapped is joined to the
@@ -420,6 +397,13 @@ private final class Screen: TerminalDelegate, LocalProcessDelegate, @unchecked S
     }
 
     // MARK: LocalProcessDelegate
+
+    func processFailedToStart(_ source: LocalProcess, error: LocalProcessError) {
+        MainActor.assumeIsolated {
+            pane?.feed(text: "Could not start the process (\(error)).\r\n")
+            pane?.ended(nil)
+        }
+    }
 
     func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
         MainActor.assumeIsolated { pane?.ended(exitCode) }

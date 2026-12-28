@@ -3,7 +3,8 @@ mod common;
 use common::*;
 use dojo_runner::client::Client;
 use dojo_runner::contract::*;
-use dojo_runner::supervisor::{MemoryProbe, MemoryReading, Outside, Supervisor};
+use dojo_runner::supervisor::{Outside, Supervisor};
+use dojo_runner::telemetry::{FieldReading, GpuDriverSample, HostProbe, HostSample, parse_nvidia_smi_output};
 use serde_json::{Value, json};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -22,9 +23,15 @@ fn fast_yield_home() -> Home {
     h
 }
 
-fn sup_with_memory(h: &Home, memory: MemoryProbe) -> Arc<Supervisor> {
+fn gpu_reading(used: &str, processes: &str) -> HostSample {
+    let csv = format!("0, GPU-A, Test, 16384, {used}");
+    let cards = parse_nvidia_smi_output(&csv, Some(processes), false).unwrap();
+    HostSample { gpu: GpuDriverSample::Cards(cards), ..HostSample::unavailable("fixture") }
+}
+
+fn sup_with_memory(h: &Home, host: HostProbe) -> Arc<Supervisor> {
     guard::clear(h.dir.path());
-    let outside = Outside { memory, ..h.outside() };
+    let outside = Outside { host, ..h.outside() };
     Supervisor::new(h.paths.clone(), DOJO_RUNNER.into(), h.limits.clone(), outside)
 }
 
@@ -202,18 +209,18 @@ fn release_measurement_covers_confirmed_not_confirmed_unreadable_unified_and_not
     {
         let calls = Arc::new(AtomicUsize::new(0));
         let c = calls.clone();
-        let probe = MemoryProbe::from_fn(move |pid| {
+        let probe = HostProbe::from_fn(move |query| {
             let step = c.fetch_add(1, SeqCst);
             if step == 0 {
-                let p = pid.unwrap_or(0);
-                let mut r = MemoryReading::from_nvidia_smi("8192\n", Some(&format!("{p}, /opt/runner, 5325\n")), pid);
-                r.ram_available_bytes = Some(32 * GIB);
+                let p = query.pids[0];
+                let mut r = gpu_reading("8192", &format!("GPU-A, {p}, 5325"));
+                r.ram_available_bytes = FieldReading::Measured(32 * GIB);
                 r
             } else {
                 // First post-stop sample still settling at 4096 MiB, then steady at 2970 MiB (5222 MiB = 5.1 GiB released).
                 let gpu = if step == 1 { "4096\n" } else { "2970\n" };
-                let mut r = MemoryReading::from_nvidia_smi(gpu, Some(""), None);
-                r.ram_available_bytes = Some(33 * GIB);
+                let mut r = gpu_reading(gpu, "");
+                r.ram_available_bytes = FieldReading::Measured(33 * GIB);
                 r
             }
         });
@@ -232,12 +239,12 @@ fn release_measurement_covers_confirmed_not_confirmed_unreadable_unified_and_not
     {
         let calls = Arc::new(AtomicUsize::new(0));
         let c = calls.clone();
-        let probe = MemoryProbe::from_fn(move |pid| {
+        let probe = HostProbe::from_fn(move |query| {
             if c.fetch_add(1, SeqCst) == 0 {
-                let p = pid.unwrap_or(0);
-                MemoryReading::from_nvidia_smi("8192\n", Some(&format!("{p}, /opt/runner, 5120\n777, /usr/bin/python3, 3072\n")), pid)
+                let p = query.pids[0];
+                gpu_reading("8192", &format!("GPU-A, {p}, 5120\nGPU-A, {}, 3072", std::process::id()))
             } else {
-                MemoryReading::from_nvidia_smi("6144\n", Some("777, /usr/bin/python3, 6144\n"), None)
+                gpu_reading("6144", &format!("GPU-A, {}, 6144", std::process::id()))
             }
         });
         let s = sup_with_memory(&h, probe);
@@ -246,14 +253,16 @@ fn release_measurement_covers_confirmed_not_confirmed_unreadable_unified_and_not
         let rel = instance(&s, "a").pause.unwrap().release.unwrap();
         assert_eq!(rel.result, ReleaseResult::NotConfirmed);
         assert!(rel.message.contains("Runner has stopped, but the card still shows 6.0 GiB in use"), "{}", rel.message);
-        assert!(rel.message.contains("python3"), "{}", rel.message);
+        assert!(rel.message.contains(&format!("pid {}", std::process::id())), "{}", rel.message);
+        #[cfg(target_os = "linux")]
+        assert!(rel.message.contains(std::fs::read_to_string("/proc/self/comm").unwrap().trim()));
         s.shutdown(true).unwrap();
         s.end();
     }
 
     // 3. Unreadable card ("Not Supported" / "[N/A]") -> process_gone, not a failure.
     {
-        let probe = MemoryProbe::from_fn(|pid| MemoryReading::from_nvidia_smi("[N/A]\n", None, pid));
+        let probe = HostProbe::from_fn(|_| gpu_reading("[N/A]", ""));
         let s = sup_with_memory(&h, probe);
         done(&s, &s.resume("a", StartedBy::Cli).unwrap());
         done(&s, &s.pause("a", true).unwrap());
@@ -269,9 +278,9 @@ fn release_measurement_covers_confirmed_not_confirmed_unreadable_unified_and_not
     {
         let calls = Arc::new(AtomicUsize::new(0));
         let c = calls.clone();
-        let probe = MemoryProbe::from_fn(move |_| MemoryReading {
-            ram_available_bytes: Some(if c.fetch_add(1, SeqCst) == 0 { 10 * GIB } else { 14 * GIB }),
-            ..MemoryReading::default()
+        let probe = HostProbe::from_fn(move |_| HostSample {
+            ram_available_bytes: FieldReading::Measured(if c.fetch_add(1, SeqCst) == 0 { 10 * GIB } else { 14 * GIB }),
+            ..HostSample::unavailable("fixture")
         });
         let s = sup_with_memory(&h, probe);
         serving(&s, "u");

@@ -41,7 +41,10 @@ public enum ToolInstall {
     /// and then copied before, so a failure left no shim, and with it no hooks and no dojo command.
     static func place(from source: URL, to target: URL, controller: URL? = nil) throws {
         let fm = FileManager.default
-        try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        try fm.createDirectory(at: target, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var info = stat()
+        guard lstat(target.path, &info) == 0, info.st_uid == getuid(), (info.st_mode & S_IFMT) == S_IFDIR,
+              chmod(target.path, 0o700) == 0 else { throw CocoaError(.fileWriteNoPermission) }
         let staged = files.map { target.appendingPathComponent(".\($0).installing") }
         defer { for stage in staged { try? fm.removeItem(at: stage) } }
         for (file, stage) in zip(files, staged) {
@@ -75,19 +78,14 @@ public enum ToolInstall {
     /// terminal Dojo may have been started from (D38 found a shell stopped on one).
     public static func install(script: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".dojo/dojo-mcp.py"),
                         done: @escaping @Sendable (String?) -> Void) {
-        Thread.detachNewThread {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = ["python3", script.path, "install"]
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = FileHandle.nullDevice
-            let failed = "dojo install failed; run python3 ~/.dojo/dojo-mcp.py install"
-            var problem: String? = failed
-            if (try? process.run()) != nil {
-                process.waitUntilExit()
-                problem = process.terminationStatus == 0 ? nil : failed
-            }
-            DispatchQueue.main.async { done(problem) }
+        Task.detached {
+            let result = await Launcher.invoke(helper: URL(fileURLWithPath: "/usr/bin/env"),
+                                               words: ["python3", script.path, "install"],
+                                               timeout: 75, answerMax: 1024 * 1024)
+            let problem: String?
+            if case .response(_, 0) = result { problem = nil }
+            else { problem = "Dojo install failed. Run python3 ~/.dojo/dojo-mcp.py install" }
+            await MainActor.run { done(problem) }
         }
     }
 

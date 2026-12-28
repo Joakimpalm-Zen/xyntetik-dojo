@@ -688,7 +688,7 @@ public struct RunnerLocal: Sendable {
         let servers: [RunnerReadings.Server]?
         if case .live(let live) = readings { servers = live.telemetry } else { servers = nil }
         let preview = browser.discover ? onlineEstimate : answer
-        func bar(_ title: String, total: RunnerReadings.Measure, used: Double?, free: Double?, usedText: String,
+        func bar(_ title: String, total: RunnerReadings.Measure, used: Double?, free: Double?, sample: RunnerReadings.Measure?,
                  memory: String, device: String?, single: Bool) -> RunnerLocalView.Bar {
             guard let size = Self.reading(total), size > 0, let used, let free else {
                 let why = total.text(at: now)
@@ -696,7 +696,8 @@ public struct RunnerLocal: Sendable {
                              lines: [.init(why.hasPrefix("Not available") ? why : "Not available", tone: .muted)])
             }
             var lines: [RunnerLocalView.Line] = []
-            let stale = total.state == "stale" ? " · " + total.text(at: now) : ""
+            let staleReading = [total, sample].compactMap { $0 }.first { $0.state == "stale" }
+            let stale = staleReading.map { " · stale" + $0.age(at: now) } ?? ""
             let available = " · available " + Self.size(free) + (availabilityIsEstimated ? " (estimated)" : "")
                 + " of " + Self.size(size) + stale
             var runner: Double?
@@ -714,6 +715,8 @@ public struct RunnerLocal: Sendable {
                 lines.append(.init("In use " + Self.size(used) + available))
                 lines.append(.init("Runner's share not known: no supervisor runs to say what its servers hold", tone: .muted))
             }
+            var notes = Array(lines.dropFirst())
+            if let staleReading { notes.append(.init("Reading stale" + staleReading.age(at: now), tone: .warn)) }
             var estimate: Double?
             let pool = needs(memory, device: device, single: single)
             let fits = preview.map { p in
@@ -725,20 +728,22 @@ public struct RunnerLocal: Sendable {
                 estimate = needed / size
                 lines.append(.init("Selected model ≈ " + Self.size(needed) + " (Runner's estimate against memory free when it was asked)",
                                    tone: fits ? .plain : .warn))
+                if let estimate = lines.last { notes.append(estimate) }
             }
             let usedPart = used / size
             return .init(title: title, runner: runner.map { $0 / size }, other: usedPart - (runner ?? 0) / size,
-                         estimate: estimate, estimateFits: fits, drawn: true, lines: lines)
+                         estimate: estimate, estimateFits: fits, drawn: true, lines: lines,
+                         reading: .init(total: size, free: free, notes: notes))
         }
         let ramTotal = machine.ram_total_bytes
         let ramFree = availableRAM(machine)
         let ramUsed = Self.reading(ramTotal).flatMap { t in ramFree.map { max(0, t - min($0, t)) } }
         if unified {
             return [bar("Unified memory", total: ramTotal, used: ramUsed, free: ramFree.map { min($0, Self.reading(ramTotal) ?? $0) },
-                        usedText: "", memory: "unified", device: nil, single: true)]
+                        sample: machine.ram_available_bytes, memory: "unified", device: nil, single: true)]
         }
         var out = [bar("RAM", total: ramTotal, used: ramUsed, free: ramFree.map { min($0, Self.reading(ramTotal) ?? $0) },
-                       usedText: "", memory: "host_ram", device: nil, single: true)]
+                       sample: machine.ram_available_bytes, memory: "host_ram", device: nil, single: true)]
         let single = machine.gpus.count <= 1
         for gpu in machine.gpus {
             let name = gpu.name.map(RunnerControl.shown)
@@ -747,7 +752,7 @@ public struct RunnerLocal: Sendable {
             let usedNow = gpu.vram_used_bytes.flatMap(Self.reading)
             let size = Self.reading(total)
             let free = size.flatMap { t in usedNow.map { max(0, t - min($0, t)) } }
-            out.append(bar(title, total: total, used: usedNow.map { min($0, size ?? $0) }, free: free, usedText: "",
+            out.append(bar(title, total: total, used: usedNow.map { min($0, size ?? $0) }, free: free, sample: gpu.vram_used_bytes,
                            memory: "vram", device: gpu.name, single: single))
         }
         return out
@@ -1086,22 +1091,18 @@ public struct RunnerLocal: Sendable {
     }
 
     func studioMeters(at now: Date) -> [Studio.Meter] {
-        var meters = bars(at: now).map { bar -> Studio.Meter in
-            // The figures come from the lines' own reading: recomputed here from the same machine values.
-            studioMeter(bar, at: now)
-        }
+        var meters = bars(at: now).map(studioMeter)
         meters.append(diskMeter())
         return meters
     }
 
-    private func studioMeter(_ bar: RunnerLocalView.Bar, at now: Date) -> Studio.Meter {
-        guard bar.drawn, let numbers = poolNumbers(bar.title, at: now) else {
+    private func studioMeter(_ bar: RunnerLocalView.Bar) -> Studio.Meter {
+        guard bar.drawn, let numbers = bar.reading else {
             return .init(title: bar.title, total: nil, figure: nil, unit: "GiB free", segments: [], estimate: nil, estimateFits: true,
                          legend: [], notes: bar.lines)
         }
         var segments: [Studio.Meter.Segment] = []
         var legend: [Studio.Meter.Legend] = []
-        var notes: [RunnerLocalView.Line] = []
         if let runner = bar.runner {
             segments.append(.init(part: .runner, fraction: runner))
             segments.append(.init(part: .other, fraction: bar.other))
@@ -1110,32 +1111,10 @@ public struct RunnerLocal: Sendable {
         } else {
             segments.append(.init(part: .used, fraction: bar.other))
             legend.append(.init(part: .used, text: "In use " + Self.gib(bar.other * numbers.total)))
-            if let why = bar.lines.first(where: { $0.text.hasPrefix("Runner's share") }) { notes.append(why) }
         }
-        if numbers.stale { notes.append(.init("Reading stale" + numbers.age, tone: .warn)) }
-        if let estimate = bar.lines.first(where: { $0.text.hasPrefix("Selected model") }) { notes.append(estimate) }
         let unit = availabilityIsEstimated ? "GiB available (estimated)" : "GiB free"
         return .init(title: bar.title, total: Self.whole(numbers.total), figure: Self.gib(numbers.free), unit: unit,
-                     segments: segments, estimate: bar.estimate, estimateFits: bar.estimateFits, legend: legend, notes: notes)
-    }
-
-    /// The total and free bytes behind one drawn bar, read again from the machine reading it came from.
-    private func poolNumbers(_ title: String, at now: Date) -> (total: Double, free: Double, stale: Bool, age: String)? {
-        guard let machine = readings.machine else { return nil }
-        func age(_ m: RunnerReadings.Measure) -> String {
-            let text = m.text(at: now)
-            guard let open = text.range(of: "(stale") else { return "" }
-            return String(text[open.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " )"))
-        }
-        if title == "RAM" || title == "Unified memory" {
-            guard let total = Self.reading(machine.ram_total_bytes), let free = availableRAM(machine) else { return nil }
-            return (total, min(free, total), machine.ram_total_bytes.state == "stale", age(machine.ram_total_bytes))
-        }
-        for gpu in machine.gpus where "VRAM" + (gpu.name.map { " · " + RunnerControl.shown($0) } ?? "") == title {
-            guard let t = gpu.vram_total_bytes, let total = Self.reading(t), let u = gpu.vram_used_bytes, let used = Self.reading(u) else { return nil }
-            return (total, max(0, total - min(used, total)), t.state == "stale", age(t))
-        }
-        return nil
+                     segments: segments, estimate: bar.estimate, estimateFits: bar.estimateFits, legend: legend, notes: numbers.notes)
     }
 
     func diskMeter() -> Studio.Meter {
@@ -1476,6 +1455,10 @@ public struct RunnerLocalView: Equatable, Sendable {
     }
 
     public struct Bar: Equatable, Sendable {
+        struct Reading: Equatable, Sendable {
+            let total, free: Double
+            let notes: [Line]
+        }
         public let title: String
         /// Runner's servers' share, measured; nil when not known (then `other` is all that is in use).
         public let runner: Double?
@@ -1487,6 +1470,7 @@ public struct RunnerLocalView: Equatable, Sendable {
         public let estimateFits: Bool
         public let drawn: Bool
         public let lines: [Line]
+        var reading: Reading?
     }
 
     public struct Option: Equatable, Sendable {

@@ -78,7 +78,25 @@ fn change(doc: &mut Value, edit: &str) -> Result<(), ApiError> {
         }
         let map = at.as_object_mut().ok_or_else(|| invalid(format!("not an object in {key}")))?;
         if path.peek().is_none() {
-            let val = if key == "name" || key == "min_runner" || key.ends_with("path") {
+            let val = if raw == "null" {
+                Value::Null
+            } else if key.ends_with("path")
+                || matches!(
+                    key,
+                    "name"
+                        | "min_runner"
+                        | "model.tag"
+                        | "model.revision"
+                        | "model.sha256"
+                        | "model.repo"
+                        | "model.source"
+                        | "server.kv"
+                        | "server.draft.source"
+                        | "request_defaults.reasoning_effort"
+                        | "trust.public_key"
+                        | "trust.bundle"
+                )
+            {
                 json!(raw)
             } else {
                 serde_json::from_str(raw).unwrap_or_else(|_| json!(raw))
@@ -92,6 +110,15 @@ fn change(doc: &mut Value, edit: &str) -> Result<(), ApiError> {
 }
 
 pub fn apply(folder: &Path, request: Request, in_use: impl Fn(&str) -> bool) -> Result<Value, ApiError> {
+    apply_with_cache(folder, request, in_use, &crate::setup::Env::new())
+}
+
+pub(crate) fn apply_with_cache(
+    folder: &Path,
+    request: Request,
+    in_use: impl Fn(&str) -> bool,
+    env: &crate::setup::Env,
+) -> Result<Value, ApiError> {
     match request {
         Request::List {} => {
             let mut profiles = vec![];
@@ -111,7 +138,7 @@ pub fn apply(folder: &Path, request: Request, in_use: impl Fn(&str) -> bool) -> 
         }
         Request::Get { profile_id } => Profile::document(folder, &profile_id).map(|(_, doc)| doc),
         Request::Resolve { profile_id } => {
-            let p = Profile::load(folder, &profile_id)?;
+            let p = crate::fit::cached_profile(&Profile::load(folder, &profile_id)?, env);
             let args: Vec<_> = p.model_arguments().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
             let env_names: Vec<_> = p.environment().into_iter().map(|(name, _)| name).collect();
             Ok(json!({"profile_id":profile_id,"revision":p.revision,"args":args,"env_names":env_names,
@@ -137,4 +164,13 @@ pub fn apply(folder: &Path, request: Request, in_use: impl Fn(&str) -> bool) -> 
             Ok(json!({"deleted":profile_id}))
         }
     }
+}
+
+#[test]
+fn edits_keep_numeric_tags_and_clear_optional_strings() {
+    let mut doc = json!({"model": {"path": "/m.gguf"}});
+    change(&mut doc, "model.tag=4").unwrap();
+    change(&mut doc, "model.path=null").unwrap();
+    assert_eq!(doc["model"]["tag"], "4");
+    assert!(doc["model"]["path"].is_null());
 }

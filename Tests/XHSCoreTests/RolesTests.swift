@@ -91,7 +91,10 @@ import Testing
         bus.remove("old")
         #expect(bus.info("w2")?.reads == [])
         bus.remove("lead")
-        // no coordinator left: as before roles
+        #expect(call("read", ["pane": "sh"], as: w2).0 == 403)
+        #expect(call("watch", ["pane": "sh"], as: w2).0 == 403)
+        #expect(roles()["w2"] == "worker")
+        bus.setCoordinator(nil)
         #expect(bus.coordinatorName == nil)
         #expect(call("read", ["pane": "sh"], as: w2).0 == 200)
         #expect(roles()["w2"] == "")

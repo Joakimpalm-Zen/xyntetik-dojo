@@ -1,4 +1,5 @@
 import Foundation
+import BockaCore
 import Testing
 @testable import XHSCore
 
@@ -25,14 +26,11 @@ import Testing
     }
 
     @Test func aClaimComesOnlyFromTheCurrentOpenListAndFollowsTheName() throws {
-        let response = """
-        {"command":"active","schema_version":1,"items":[
-         {"id":"T2.1","status":"open","claimed_by":"worker","body":"irrelevant"},
-         {"id":"T3","status":"done","claimed_by":"worker"},
-         {"id":"T4","status":"open","claimed_by":"other"},
-         {"id":"T5","status":"open","claimed_by":"worker"}]}
-        """
-        let claims = try #require(ClaimLabels.parse(Data(response.utf8)))
+        let items = [("T2.1", "worker"), ("T3", "worker"), ("T4", "other"), ("T5", "worker")].map { id, worker in
+            Item(id: id, title: id, kind: .assignment, project: "T", rank: 0,
+                 status: id == "T3" ? .done : .open, claimedBy: worker)
+        }
+        let claims = ClaimLabels.snapshot(items)
         bus.setClaims(claims)
         #expect(label("review") == "T2.1, T5 · review")
         #expect(label("T2.1, T3 +2") == "T2.1, T5 · review")
@@ -57,30 +55,21 @@ import Testing
         bus.setClaims(nil)
         #expect(bus.info("worker")?.label == "waiting")
         #expect(label("T3, T4") == "waiting")
-        #expect(ClaimLabels.parse(Data("{}".utf8)) == nil)
-        #expect(ClaimLabels.parse(Data(#"{"command":"active","schema_version":2,"items":[]}"#.utf8)) == nil)
     }
 
-    @Test func aFailedSlowOrMissingCommandCannotKeepOldClaims() throws {
+    @Test func aMissingPlanClearsClaimsWithoutRunningACommand() throws {
         let dir = fixtureDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let env = ["BOCKA_STORE": dir.path, "PATH": ""]
+        #expect(ClaimLabels.read(environment: env) == nil)
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("items"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let command = dir.appendingPathComponent("bocka")
-        let env = ["DOJO_TOKEN":"test"]
-        #expect(ClaimLabels.read(command.path, environment: env) == nil)
-        for mode in ["exit 0", "exit 1", "exec /bin/sleep 30"] {
-            let script = """
-            #!/bin/sh
-            [ "$*" = "active --json" ] && [ -z "$DOJO_TOKEN" ] || exit 1
-            echo '{"command":"active","schema_version":1,"items":[{"id":"T2","status":"open","claimed_by":"worker"}]}'
-            \(mode)
-            """
-            try TestProgram.writeScript(script, to: command)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: command.path)
-            let result = ClaimLabels.read(command.path, environment: env, timeout: mode.hasPrefix("exec") ? 0.1 : 5)
-            bus.setClaims(result)
-            #expect(bus.info("worker")?.label == (mode == "exit 0" ? "T2" : ""))
-        }
+        #expect(ClaimLabels.read(environment: env) == [:])
+    }
+
+    @Test func hostedPushWorksWithoutOutsideAccess() {
+        bus.planNotice(to: "worker", text: "T2 changed")
+        #expect(bus.info("worker")?.queued == 1)
+        #expect(bus.handle(path: "/outside/send", token: nil, body: body([:])).status != 200)
     }
 
     @Test func aQuietWindowStartsNoPlanReadsBetweenBackstops() {

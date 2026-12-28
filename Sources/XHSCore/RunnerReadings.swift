@@ -33,6 +33,17 @@ struct RunnerReadings: Decodable, Sendable {
             return String(format: "%.0f B", bytes)
         }
 
+        func age(at now: Date) -> String {
+            let parser = ISO8601DateFormatter()
+            let source = at ?? ""
+            var date = parser.date(from: source)
+            if date == nil {
+                parser.formatOptions.insert(.withFractionalSeconds)
+                date = parser.date(from: source)
+            }
+            return date.map { ", " + String(max(0, Int(now.timeIntervalSince($0)))) + " s ago" } ?? ""
+        }
+
         func text(at now: Date) -> String {
             guard let value, value.isFinite, value >= 0, ["stale", "estimated", "measured"].contains(state) else {
                 return "Not available" + (reason.map { " (" + RunnerControl.shown($0) + ")" } ?? "")
@@ -54,14 +65,7 @@ struct RunnerReadings: Decodable, Sendable {
             default: break
             }
             if state == "stale" {
-                let parser = ISO8601DateFormatter()
-                let source = at ?? ""
-                var date = parser.date(from: source)
-                if date == nil {
-                    parser.formatOptions.insert(.withFractionalSeconds)
-                    date = parser.date(from: source)
-                }
-                let age = date.map { ", " + String(max(0, Int(now.timeIntervalSince($0)))) + " s ago" } ?? ""
+                let age = age(at: now)
                 return number + " (stale" + age + ")"
             }
             return state == "estimated" ? number + " (estimated)" : number
@@ -117,6 +121,9 @@ struct RunnerReadings: Decodable, Sendable {
 
     struct Server: Decodable, Sendable {
         struct Condition: Decodable { let message: String; var code: String? = nil }
+        struct OpenRequest: Decodable { let request_id: String }
+        var open_requests: [OpenRequest]?
+        var key: String? { instance_id ?? endpoint_id }
         struct Slots: Decodable { let busy, total: Measure }
         struct File: Decodable { let in_memory: Measure; let size_bytes: Double; let storage: String? }
         struct Release: Decodable { let cause, message, measured_at: String }
@@ -200,84 +207,5 @@ struct RunnerReadings: Decodable, Sendable {
             }
         }
         return rows
-    }
-}
-
-/// Replace each complete server record by its stable identity. A watch can
-/// send several records in one socket read, including the initial answer.
-struct RunnerMonitor {
-    private struct Frame: Decodable {
-        let schema, id: String
-        let event: String?
-        let ok: Bool?
-        struct Initial: Decodable {
-            struct Supervisor: Decodable { let `protocol`: Int? }
-            let supervisor: Supervisor?
-            let telemetry: [RunnerReadings.Server]?
-            let machine: RunnerReadings.Machine?
-            let operations: [RunnerOperation]?
-        }
-        let result: Initial?
-    }
-    private struct Change<T: Decodable>: Decodable { let data: T }
-    private struct Removal: Decodable { let object, id: String }
-    enum Problem: Error { case invalid }
-    let id: String
-    private(set) var snapshot: RunnerReadings?
-
-    init(id: String) { self.id = id }
-
-    mutating func receive(_ line: Data) throws {
-        let decoder = JSONDecoder()
-        let frame = try decoder.decode(Frame.self, from: line)
-        guard frame.id == id, frame.schema == RunnerControl.schema else { throw Problem.invalid }
-        guard var current = snapshot else {
-            guard frame.ok == true, frame.event == nil, let first = frame.result else { throw Problem.invalid }
-            // Some supervisors send status, then replay each existing object.
-            guard first.telemetry != nil || first.supervisor?.protocol != nil else { throw Problem.invalid }
-            snapshot = RunnerReadings(telemetry: first.telemetry ?? [], machine: first.machine,
-                                      pulls: (first.operations ?? []).filter { $0.kind == "pull" })
-            return
-        }
-        var pulls = current.pulls
-        var servers = current.telemetry
-        var machine = current.machine
-        switch frame.event {
-        case "machine":
-            machine = try decoder.decode(Change<RunnerReadings.Machine>.self, from: line).data
-        case "telemetry":
-            let next = try decoder.decode(Change<RunnerReadings.Server>.self, from: line).data
-            guard let key = next.instance_id ?? next.endpoint_id, !key.isEmpty else { throw Problem.invalid }
-            if let index = servers.firstIndex(where: { ($0.instance_id ?? $0.endpoint_id) == key }) {
-                servers[index] = next
-            } else {
-                servers.append(next)
-            }
-        case "operation":
-            let next = try decoder.decode(Change<RunnerOperation>.self, from: line).data
-            if next.kind == "pull" {
-                guard !next.operation_id.isEmpty, let target = next.target, !target.isEmpty else { throw Problem.invalid }
-                pulls.removeAll { $0.operation_id == next.operation_id }
-                pulls.append(next)
-            }
-        case "turn":
-            // A history field unknown to this desktop must not interrupt
-            // live server readings or the progress of a download.
-            guard let t = try? decoder.decode(Change<RunnerHistory.Turn>.self, from: line) else { return }
-            current.record(.turn(t.data))
-        case "event":
-            guard let e = try? decoder.decode(Change<RunnerHistory.Event>.self, from: line) else { return }
-            current.record(.event(e.data))
-        case "removed":
-            let removed = try decoder.decode(Change<Removal>.self, from: line).data
-            current.recent.removeAll { $0.kind == removed.object && $0.id == removed.id }
-            if removed.object == "operation" { pulls.removeAll { $0.operation_id == removed.id } }
-            if removed.object == "machine" { machine = nil }
-            if removed.object == "telemetry" {
-                servers.removeAll { ($0.instance_id ?? $0.endpoint_id) == removed.id }
-            }
-        default: throw Problem.invalid
-        }
-        snapshot = RunnerReadings(telemetry: servers, machine: machine, pulls: pulls, recent: current.recent)
     }
 }

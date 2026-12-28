@@ -160,11 +160,9 @@ void dojo_app_runner_card_begin(DojoApp *app, int part);
 void dojo_app_runner_search(DojoApp *app, const char *query);
 void dojo_app_runner_selection(DojoApp *app, const char *text);
 void dojo_app_runner_card_line(DojoApp *app, const char *text, int tone);
-// One memory pool: fractions of its total. runner < 0 is a share not known; estimate < 0 is none; drawn 0 is a
-// pool with no numbers, an empty track.
-void dojo_app_runner_card_bar(DojoApp *app, double runner, double other, double estimate, int estimate_fits, int drawn);
 void dojo_app_runner_card_choice(DojoApp *app, const char *key, const char *label, const char *const *ids,
                                  const char *const *titles, int count, int selected);
+void dojo_app_runner_clear_playback(DojoApp *app);
 void dojo_app_runner_card_action(DojoApp *app, const char *id, const char *title, int enabled);
 // The Studio layout's pieces. Containers: kind 0 a card, 1 a row of equal columns, 2 a column, 3 a row,
 // 4 paired controls in the setup card; pop
@@ -271,8 +269,7 @@ void dojo_app_set_clipboard(DojoApp *app, const char *text);
 // Writes a picture of the window. Returns 1 when it was written.
 int dojo_app_screenshot(DojoApp *app, const char *png_path);
 
-// A pane: a header and a terminal, in the grid. `kind` is the harness's raw name; "runner" is not in the
-// grid and has no tab: it is a strip along the bottom of the window, one line with its log above it.
+// A pane: a header and a terminal, in the grid. `kind` is the harness's raw name.
 DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallbacks callbacks);
 // Bytes from the program, to the screen.
 void dojo_pane_feed(DojoPane *pane, const char *bytes, size_t length);
@@ -288,10 +285,6 @@ void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_ma
 // for none. `idle` is how long a labelled pane has been idle, said in coral, or empty; `tip` is what the
 // pointer shows.
 void dojo_pane_set_label(DojoPane *pane, const char *label, const char *tab_label, const char *idle, const char *tip);
-// A Runner strip's line: the phase word, state and status.
-void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status);
-// A Runner strip's log, open above its line or closed.
-void dojo_pane_set_log_open(DojoPane *pane, int open);
 // The two panes swap places in the grid, and their tabs with them.
 void dojo_pane_swap(DojoPane *a, DojoPane *b);
 // The pane's tab: it fills the window, alone.

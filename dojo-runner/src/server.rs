@@ -215,16 +215,13 @@ impl Drop for Gone {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PaneUse {
-    busy: std::collections::BTreeMap<String, Vec<String>>,
-}
-
 /// Serve one connection. Returns whether the app was on it and did not say that it quits.
 pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) -> bool {
     let mut desktop = false;
     if !same_user(&stream) {
+        return false;
+    }
+    if stream.set_write_timeout(Some(Duration::from_secs(5))).is_err() {
         return false;
     }
     let Ok(writer) = stream.try_clone() else { return false };
@@ -238,9 +235,6 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
             Ok(n) if n > 0 && line.ends_with(b"\n") => {}
             // The end, or a line nobody sends. What follows could not be told from its rest.
             _ => {
-                if desktop {
-                    sup.window_activity(conn_id, Default::default());
-                }
                 return desktop;
             }
         }
@@ -268,17 +262,9 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
                 });
                 send(&writer, id.as_deref(), &r);
             }
-            "pane.use" if desktop && request.params.get("busy").is_some_and(Value::is_object) => {
-                let r = params::<PaneUse>(request.params).map(|p| {
-                    sup.window_activity(conn_id, p.busy);
-                    json!({})
-                });
-                send(&writer, id.as_deref(), &r);
-            }
             "desktop.quit" if desktop => {
                 let r = params::<Nothing>(request.params).map(|_| {
                     desktop = false;
-                    sup.window_activity(conn_id, Default::default());
                     json!({"operations": sup.desktop_quit()})
                 });
                 send(&writer, id.as_deref(), &r);
@@ -293,7 +279,9 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
             // These can take long. An answer carries its request's id, so the others need not wait for it.
             "watch" | "instance.logs" => {
                 let (sup, writer, gone) = (sup.clone(), writer.clone(), streams.begin(id.as_deref()));
+                let request_guard = sup.request_started();
                 std::thread::spawn(move || {
+                    let _pending = request_guard;
                     let mut out = Stream { writer, gone, id, seq: 0 };
                     let r =
                         if request.op == "watch" { watch(&sup, request.params, &mut out) } else { logs(&sup, request.params, &mut out) };
@@ -305,7 +293,9 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
             // It can take minutes, and is ended when its client goes away.
             "fit.check" | "profile.options" | "fit.preview" => {
                 let (sup, writer, gone) = (sup.clone(), writer.clone(), streams.begin(id.as_deref()));
+                let request_guard = sup.request_started();
                 std::thread::spawn(move || {
+                    let _pending = request_guard;
                     let cancelled = || gone.load(SeqCst);
                     let r = if request.op == "profile.options" {
                         params(request.params).and_then(|ask| sup.profile_options_until(ask, &cancelled))
@@ -319,7 +309,9 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
             }
             op if can_take_long(op) => {
                 let (sup, writer) = (sup.clone(), writer.clone());
+                let request_guard = sup.request_started();
                 std::thread::spawn(move || {
+                    let _pending = request_guard;
                     let result = answer_to(&sup, &request.op, request.params, by(desktop), conn_id);
                     let over = request.op == "supervisor.shutdown" && result.is_ok();
                     if !over {
@@ -382,6 +374,7 @@ impl Streams {
     fn begin(&mut self, id: Option<&str>) -> Arc<AtomicBool> {
         let gone = Arc::<AtomicBool>::default();
         // Those that ended by themselves are let go of here.
+        self.unnamed.retain(|g| Arc::strong_count(&g.0) > 1);
         self.all.retain(|_, g| Arc::strong_count(&g.0) > 1);
         match id {
             Some(id) => drop(self.all.insert(id.into(), Gone(gone.clone()))),
@@ -399,7 +392,11 @@ fn send(writer: &Mutex<UnixStream>, id: Option<&str>, result: &Result<Value, Api
 }
 
 fn write(writer: &Mutex<UnixStream>, v: &Value) -> io::Result<()> {
-    writer.lock().unwrap_or_else(|e| e.into_inner()).write_all(format!("{v}\n").as_bytes())
+    let mut stream = writer.lock().unwrap_or_else(|e| e.into_inner());
+    stream.write_all(format!("{v}\n").as_bytes()).inspect_err(|_| {
+        // A partial frame can never be followed by another reply.
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    })
 }
 
 /// One answer, and then events until the connection ends.
@@ -705,4 +702,15 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy, conn_id: 
         "desktop.quit" => Err(ApiError::new(Code::InvalidRequest, "desktop.quit comes after desktop.hello on the same connection")),
         _ => Err(ApiError::new(Code::InvalidRequest, format!("no operation {op:?} in this version"))),
     }
+}
+
+#[test]
+fn past_anonymous_streams_do_not_accumulate() {
+    let mut streams = Streams::default();
+    let live = streams.begin(None);
+    for _ in 0..50 {
+        drop(streams.begin(None));
+    }
+    assert_eq!(streams.unnamed.len(), 2);
+    assert!(!live.load(std::sync::atomic::Ordering::Relaxed));
 }

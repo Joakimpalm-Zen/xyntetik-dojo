@@ -17,6 +17,18 @@ import Foundation
         self.willChange = willChange
     }
 
+    @discardableResult
+    public func markCoordinator(_ name: String?) -> String? {
+        if let trouble = bus.setCoordinator(name) { return trouble }
+        waiting = waiting.map { saved in
+            var pane = saved
+            pane.coordinator = false
+            pane.workersRestricted = false
+            return pane
+        }
+        return nil
+    }
+
     public struct Refusal: Error { public let reason: String }
 
     public struct Opening {
@@ -108,7 +120,11 @@ extension PaneRoster {
             pane.mayRead = Set(pane.mayRead).union(pendingReads[item.name] ?? []).sorted()
             return pane
         }
-        return opened + waiting
+        var panes = opened + waiting
+        if bus.rolesEnabled && !panes.contains(where: \.coordinator) {
+            for index in panes.indices { panes[index].workersRestricted = true }
+        }
+        return panes
     }
 
     public func dismiss() {
@@ -116,9 +132,14 @@ extension PaneRoster {
         pendingReads.removeAll()
     }
 
-    public func renamed(_ name: String, to new: String) {
-        pendingReads[new] = pendingReads.removeValue(forKey: name)
-        updateReaders(of: name, replacement: new)
+    public func rename(_ name: String, to raw: String, update: (String) -> Void) -> String? {
+        let new = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if let problem = nameProblem(new, excluding: name) { return problem }
+        return bus.rename(name, to: new) {
+            pendingReads[new] = pendingReads.removeValue(forKey: name)
+            updateReaders(of: name, replacement: new)
+            update(new)
+        }
     }
 
     public func closed(_ name: String) {
@@ -158,6 +179,9 @@ extension PaneRoster {
         preservingList {
             var errors = waiting.filter { $0.kind == .runner }.map { LocalRunner.notReopened($0.name) }
             waiting.removeAll { $0.kind == .runner }
+            if waiting.contains(where: { $0.coordinator || $0.workersRestricted }) {
+                bus.restoreWorkerLimits()
+            }
             // Take the final grants after all opens, including any revocations.
             var opened = Set<String>()
             for pane in waiting {
@@ -194,7 +218,13 @@ extension PaneRoster {
             let pane = saved(item)
             let readers = bus.all.filter { $0.reads.contains(pane.name) }.map(\.name)
             if let trouble = replace(pane) {
-                closed(pane.name)
+                // Once the old terminal is gone, retain a retry just as for a partial reopen.
+                if bus.info(pane.name) == nil {
+                    var retry = pane
+                    retry.mayRead = Set(pane.mayRead).union(pendingReads.removeValue(forKey: pane.name) ?? []).sorted()
+                    waiting.append(retry)
+                    for reader in readers { pendingReads[reader, default: []].insert(pane.name) }
+                }
                 return "\(pane.name): \(trouble)"
             }
             var errors = restoreRoles(pane)

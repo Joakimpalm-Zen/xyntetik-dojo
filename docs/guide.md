@@ -90,7 +90,7 @@ tar -C tools -cf - dojo-mcp.py dojo-pi.ts | ssh user@box 'mkdir -p ~/.dojo && ta
 
 (`make remote-setup HOST=user@box` runs the same.) It puts the shim and the pi extension in `~/.dojo` on that host, links `dojo`, and adds the Codex entries and the agy plugin there if Codex or agy is installed. Nothing else runs on the remote host. On this Mac the app puts its own shim in `~/.dojo` at every start, before the bus starts, and runs the rest of `dojo install` once the bus is up; a remote host keeps the one from its last setup, so run it again there after an update: with an older shim, an agy run as a tool in a pane on that host can still report into the pane.
 
-Then choose **New pane** and enter `user@box` as the host (or pick it from the clock at the field's edge once you have used it). The app first asks the host which shell it runs commands in (`ssh host 'echo %OS%'`), then runs:
+Then choose **New pane** and enter `user@box` as the host (or pick it from the clock at the field's edge once you have used it). The app probes the remote shell, then stages the pane token over standard input on a separate SSH connection without a terminal. The remote launcher reads the private file and removes it. The interactive command looks like this.
 
 ```
 ssh -t -R <the pane's port>:127.0.0.1:7788 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 user@box '<harness in the remote login shell>'
@@ -157,7 +157,7 @@ The pi extension also registers Runner as pi's `runner` provider. It observes th
 
 `dojo panes` and `dojo state` show the five-hour and weekly balances and reset times available in a recognized Claude Code, Codex or agy footer. A custom status line may show no usage. Context remaining is separate. Reset times use the harness's clock.
 
-When the pane shows zero usage or a recognized limit refusal, `dojo send` tells the sender what the pane shows. A depleted window with a printed reset holds delivery until that time or an earlier recovery. The hold expires even if the screen stays unchanged. Without a reset the normal delivery rules apply immediately. Clock times without a zone use Dojo’s local time. A positive remainder below one percent still allows delivery. The coordinator gets one warning when a worker falls below 10%, rearmed after recovery.
+When the pane shows zero usage or a recognized limit refusal, `dojo send` tells the sender what the pane shows. A depleted window with a printed reset holds delivery until that time or an earlier recovery. The hold expires even if the screen stays unchanged. Without a reset the normal delivery rules apply immediately. Local panes interpret clock times without a zone using Dojo’s local time. A remote clock time without a zone cannot hold delivery. A positive remainder below one percent still allows delivery. The coordinator gets one warning when a worker falls below 10%, rearmed after recovery.
 
 The designated coordinator can send exactly `dojo send worker /compact` to an idle pi, Deshi, Claude Code, Codex or agy pane named `worker`. This asks the harness to summarize its context. The bus passes the command alone, records the action and refuses a busy pane or an unsent draft. Wait for the harness to finish before sending the next job. Other text, including slash commands with arguments, keeps the sender label.
 
@@ -175,7 +175,7 @@ The designated coordinator can send exactly `dojo send worker /compact` to an id
 - **Terminal controls and invisible tags.** The bus removes terminal controls and bidirectional overrides from messages. It also removes Unicode tag characters (U+E0000 through U+E007F) from messages and screen reads because they can carry invisible text. A flag emoji that uses these tags can appear as a plain black flag. The original terminal screen stays unchanged. Where the harness supports bracketed paste, a message arrives as one paste. Otherwise line breaks become spaces.
 - **The owner comes first.** The bus holds messages for a pane you typed into in the last 3 seconds.
 - **Peer messages are not approval.** Each harness is told at launch that `[from: ...]` lines are messages from other sessions, to weigh as information and never as the owner's approval.
-- **Roles, once you mark a coordinator.** Right-click a pane's name and choose Make This the Coordinator. The other agent panes are then workers: they still list the panes, ask a state and send to any pane, but they read only the panes you let them (right-click the worker's name, May Read) and watch only the coordinator. A refused call says why, for example `read of 'codex-2' is not allowed for 'codex-1', a worker pane; ask the coordinator, 'claude-1'`, and goes into the record. The coordinator's header says so, and a worker's says what it may read. With no coordinator marked, every pane may do everything, as before. Shell panes are yours and never limited. The mark and the grants come back with the panes after a restart.
+- **Roles, once you mark a coordinator.** Right-click a pane's name and choose Make This the Coordinator. The other agent panes are then workers: they still list the panes, ask a state and send to any pane, but they read only the panes you let them (right-click the worker's name, May Read) and watch only the coordinator. A refused call says why, for example `read of 'codex-2' is not allowed for 'codex-1', a worker pane; ask the coordinator, 'claude-1'`, and goes into the record. The coordinator's header says so, and a worker's says what it may read. Until you enable roles, every pane has full access. Closing the coordinator or failing to reopen it keeps worker limits in place. To turn roles off, choose Stop Being the Coordinator on the current coordinator. If it is gone, first appoint a replacement. Shell panes are yours and never limited. The mark and the grants come back with the panes after a restart.
 - **`read` takes secrets out.** What another pane reads of a screen has every live bus token, the outside route's while it is on, replaced by `[dojo token]` (matched exactly, also when the terminal wrapped it across two rows) and known secret shapes replaced by `[redacted: <kind>]`: private key blocks, AWS access keys, GitHub, GitLab, Anthropic, OpenAI, Stripe, Google, npm, SendGrid and Hugging Face keys, Slack tokens and webhooks, JSON web tokens, `Authorization: Bearer` values, passwords inside URLs and after `curl -u`, and `NAME=value`, a YAML `name: value` row or a JSON `"name": "value"` where the name holds TOKEN, SECRET, PASSWORD or API_KEY. A quoted value is taken to its closing quote. A secret of any of these shapes that the terminal wrapped onto the next row is taken out whole, where the row reached the pane's width: by the terminal's own count of the cells it uses, or by its characters where they are more, as for a row the terminal kept past the right edge when the pane narrowed. The terminal counts cells only up to the width, so that part past the edge counts by its characters, a wide character as one. A type on a row of its own (`token: String,`, `password: string;`, `secret: Data`) is code and stays, and so does a value that is exactly such a word. Rows keep their place, and the reply says how many were taken out (`dojo read` on stderr). It is always on. Your own view of a pane is never changed. A pattern list misses things, so this is a backstop, not a reason to leave secrets on screen.
 - **A record of the traffic.** Every bus operation is a line in `~/.dojo/audit`, chained by hash and kept 30 days; see [the record](#the-record-of-bus-traffic), and there what the chain shows and what it does not.
 - **Local and token-checked.** The bus listens on the loopback interface only. Each pane gets a random token for this run of the app; every bus request needs one. A pane on this Mac gets its token in its environment. A remote pane's token travels in the ssh command, so while the pane runs it can be read from the process list, on this Mac and for a moment on the host, by anyone who can list your processes there.
@@ -239,6 +239,17 @@ Each line carries the SHA-256 of the line before it. Files older than 30 days ar
 Writers sharing the folder take turns under a file lock and read the last line before appending. A busy writer makes the next one wait; a crashed writer releases its lock. Leave `.writer.lock` in place, even when the app is closed. This requires a shared filesystem that supports advisory locks; separate cloud-synced copies do not share a lock. Keep the record on a local filesystem when that guarantee is needed. Lock or write errors go to the app's standard error, not a dialog, and the bus keeps running.
 
 <a id="build-and-run"></a>
+### After an unexpected exit
+
+Reopen your saved panes. A harness can resume a conversation only if it reported a session and still has the transcript. The terminal, unfinished input, permission dialogs and in-memory queues are lost. Check your working tree and Bocka claims before resuming the job.
+
+Run `dojo recover` on the desktop that stopped, optionally with `--pane NAME`. Each row shows the last known state, message ID, time, sender and original destination. Look up that ID in `dojo audit`. Use the assignment and the resumed conversation to decide what remains. Write a fresh assignment for missing work and make any permission decisions again.
+
+- **queued** means the record has a receipt and no recorded paste.
+- **uncertain** means Dojo may already have written to the terminal. Check the recipient's transcript and work before sending anything.
+
+The command never submits anything. It excludes recorded deliveries, drops, clean exits and processes that still appear to be running. Reused process IDs can hide an older queue. Only retained records with desktop identifiers are eligible. Missing writes or a truncated log can leave an incomplete picture. A broken chain stops the report.
+
 ## Build and run
 
 ```
@@ -291,6 +302,7 @@ The keys are a Linux terminal's, where the Mac's are Cmd keys:
 |---|---|---|
 | Add a pane | Ctrl-Shift-T | Cmd-T |
 | Copy, paste | Ctrl-Shift-C, Ctrl-Shift-V | Cmd-C, Cmd-V |
+| Find in pane | Ctrl-Shift-F | Cmd-F |
 | Send now: what is typed goes to the harness right away | Ctrl-Enter | Cmd-Return |
 | The All tab, then the first eight panes | Alt-1, Alt-2 to Alt-9 | Cmd-1, Cmd-2 to Cmd-9 |
 | The next tab, the one before | Ctrl-PageDown, Ctrl-PageUp | Cmd-Shift-], Cmd-Shift-[ |
@@ -298,9 +310,13 @@ The keys are a Linux terminal's, where the Mac's are Cmd keys:
 
 Send now writes the key each harness has for it: Ctrl-X Ctrl-S for Claude, Enter for Codex, pi and Deshi, which take a message within the turn. Antigravity takes it after its current step, on Enter or Alt-M, whichever its Queued Messages setting makes the one that sends; Dojo reads that setting from `~/.gemini/antigravity-cli/settings.json` as the key is pressed. Where the setting is absent, or Antigravity runs on a host, Dojo goes by its documented default, Queue: if yours sends immediately without saying so there, this key queues the message. Nothing is written at a permission prompt.
 
-On the Mac, Cmd-V pastes text in every pane. With only an image copied, Claude and Antigravity look for the image when the paste comes in empty; for Codex and pi on this Mac, which do not, Dojo presses their own Ctrl-V. Ctrl-V is never Dojo's on the Mac: it goes to the harness, which may read the clipboard itself (Claude and pi paste text with it too).
+Find searches the focused terminal’s scrollback. In the Linux search box, Enter moves forward, Shift-Enter moves back and Escape returns to the pane.
 
-On Linux, Ctrl-Shift-V in a local Codex or pi pane lets the harness read an image-only clipboard with its own Ctrl-V command. Text takes priority when the clipboard offers both. SSH panes keep normal terminal paste.
+In Deshi, [configure a separate local vision service](../deshi/README.md) to turn pasted images into descriptions for a text model.
+
+On the Mac, Cmd-V pastes text in every pane. With only an image copied, Claude and Antigravity look for the image when the paste comes in empty; for local Codex, pi and Deshi panes, Dojo presses their own Ctrl-V. Ctrl-V is never Dojo's on the Mac: it goes to the harness, which may read the clipboard itself (Claude and pi paste text with it too).
+
+On Linux, Ctrl-Shift-V in a local Codex, pi or Deshi pane lets the harness read an image-only clipboard with its own Ctrl-V command. Text takes priority when the clipboard offers both. SSH panes keep normal terminal paste.
 
 What differs, because the two systems do:
 

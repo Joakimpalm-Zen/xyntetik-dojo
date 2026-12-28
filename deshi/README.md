@@ -74,7 +74,7 @@ deshi --eval evals/smoke-suite.json --eval-out eval-report.json
 
 * `/session` shows the active session. `/session pick` and `/resume` open the picker. Press `Esc` or `Ctrl+C` to leave a picker without selecting anything. Use `/resume <id|number|name>` to switch directly.
 * `/new [name]` starts a session. `/name <name>` renames it, and `/name --suggest` proposes a title. `/clone` copies the active branch and `/fork [number|node-prefix]` branches into a new session from a user message. `/import <path>` opens an existing JSONL session. `--no-session` keeps session data in memory.
-* `/tree [node-prefix]` browses or switches branches. Use `--restore-files` to restore recorded files and `--summarize [instructions]` to ask for a branch summary. `/clear` resets the active conversation to its root.
+* `/tree [node-prefix]` browses or switches branches. Use `--restore-files` to restore checkpoints recorded by `edit` and `write`. Review changes made by shell commands separately. Use `--summarize [instructions]` to ask for a branch summary. `/clear` resets the active conversation to its root.
 * `/diff worktree`, `/diff staged`, and `/diff turns` inspect working, staged, and per-turn changes. `/diff review [worktree|branch REF|turn N|staged] [-- focus]` starts a read-only review. `/diff review staged --commit` adds commit drafting after review. `/review [base] [focus]` and `/commit [instructions]` remain direct shortcuts.
 * `/undo` reverts the latest recorded turn's file changes. `/checkpoints` lists recorded changes.
 * `deshi changes --session-id ID` lists the file changes that session recorded, from its checkpoints only. Run it in the session's workspace, or name it with `-C`; `--session-dir` names a session folder of your own. It reads nothing but that session's file and writes nothing. `--json` prints one object, `deshi.changes.v1`: `session_id`, `changes` (each with its checkpoint, node and tool call ids, the path relative to the workspace, `kind`, the snapshot sizes and whether `/undo` undid it) and `omitted`, the counts of what was left out. With `--json --diff` each text change carries its unified diff, at most 16 KiB each and 256 KiB in all. A session that is not there, or belongs to another workspace, is an error, never an empty list.
@@ -96,7 +96,7 @@ deshi --eval evals/smoke-suite.json --eval-out eval-report.json
 * `/permissions` lists effective rules. `/permissions [project] allow RULE` and `/permissions [project] deny RULE` persist them. Use `remove-allow` or `remove-deny` to remove a rule. Selectors include `tool:<name|prefix*>`, `bash:<literal words>`, `path:<prefix>`, and `mcp:<server>`. Denies take precedence across global and trusted-project settings.
 * `/settings` inspects or edits `~/.dojo/deshi.json` and project settings. `/trust [on|off|reset]` manages project trust, `/reload` refreshes resources, and `/hotkeys` lists active keybindings.
 * `/add-dir [path]` manages extra workspace directories. `/init [--yes]` prepares `AGENTS.md` from a read-only review. `/doctor` or `deshi doctor` checks the backend and integrations.
-* `/skills` lists skills and templates. `/learn <file|folder|url>` previews a new project skill before saving it in a trusted project. `/memory` manages persistent project memory.
+* `/skills` lists skills and templates. `/learn <file|folder|url>` previews a new project skill before saving it in a trusted project. `/memory` manages persistent project memory. [Review an offline comparison](docs/lesson-review.md) with `/learn --lesson <name>`.
 * `/mcp` manages MCP servers, `/import-config <claude|codex>` previews and imports supported MCP servers and hooks, and `/lsp` shows the availability of language-server tools enabled with `--lsp` in trusted projects.
 
 ### Input and automation
@@ -156,3 +156,17 @@ For `single-edit` and `fail-then-fix`, `edit_instruction_followed` requires a ch
 ## License
 
 Apache 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+
+### Comparing one reviewed change
+
+The default `scripts/compare-workers.py` pairing remains Pi and Deshi. For a same-model comparison, add `--candidate edit`, `--candidate procedure` or `--candidate skill` and `--candidate-file FILE`. Supply only the replacement edit description, the additional procedure or one reviewed SKILL.md, respectively. Leave the baseline unchanged. Use `--suite FILE` only with trusted fixtures because the verifier runs local commands. Use an isolated environment for the workers and verifiers.
+
+Record the budget, stop rule, model, Runner revision and task set first. Each pair starts in separate fresh workspaces. Order reverses each round. The report hashes the candidate and checks the actual requests. Skill availability does not prove that the worker read it. Missing variant evidence makes a result inconclusive. Keep private captures separate. Compare completion, file checks, retained edits, worker build results, independent verification, loop interventions, token usage and total wall time including misses. Divide cost by successes only when at least one task passed.
+
+### Paste an image into a text conversation
+
+Start a separate local vision service that accepts image data URLs at its OpenAI-compatible chat endpoint. Use a different port from the text model. In Deshi, set the vision base URL with `/settings set vision_url http://127.0.0.1:8081/v1` and select the served model with `/settings set vision_model MODEL`. Only global settings can select this service. Use `/settings unset vision_url` to turn it off.
+
+In an idle local Deshi pane, paste an image with Cmd-V on Mac or Ctrl-Shift-V on Linux. An image-only clipboard sends Ctrl-V to the composer. Text wins when both are available. Mac uses AppKit through osascript. Linux requires wl-paste on Wayland or xclip on X11 and a PNG clipboard format. File paths remain text.
+
+The draft holds up to four images, each up to 8 MiB. On Enter, the vision service receives each image separately with a description request. The text model gets your words and labelled descriptions in place of the markers. If a request fails, press Enter to retry, delete its marker to remove the image, or use Ctrl-C to clear the draft. Successful descriptions are reused on retry. Closing a pane discards any pending images.

@@ -79,6 +79,7 @@ struct RunnerOperation: Decodable, Sendable {
                 let rollback: String?
                 let restore_error, cleanup_error: Reason?
             }
+            let field: String?
             let `switch`: Recovery?
         }
         let details: Details?

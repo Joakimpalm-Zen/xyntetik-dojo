@@ -157,6 +157,7 @@ import XHSCore
         let io = RecordingPaneIO(name: "worker", cols: entry.cols, rows: entry.rows)
         let bytes = try! Data(contentsOf: sweepDir.appendingPathComponent("\(entry.id).bin"))
         let bus = Bus()
+        bus.cursorEvidence = [.claude, .codex]
         var clock = Date(timeIntervalSince1970: 10_000)
         var pending: (() -> Void)?
         bus.now = { clock }
@@ -175,6 +176,17 @@ import XHSCore
     @Test(arguments: D43SweepScreensTests.cases)
     func sweepRecordingThroughRealBus(_ entry: SweepCase) throws {
         let pasted = String(decoding: try Data(contentsOf: Self.sweepDir.appendingPathComponent("\(entry.id).txt")), as: UTF8.self)
+        // The raw 1500-character recording ends in a space. The bus trims it,
+        // so the original echo must hold. Also exercise a count-preserving send.
+        if entry.id == "codex-105x24-s1500" {
+            try checkSend(entry, pasted: pasted, expectCountMismatch: true)
+            try checkSend(entry, pasted: String(pasted.dropLast()) + ".")
+        } else {
+            try checkSend(entry, pasted: pasted)
+        }
+    }
+
+    private func checkSend(_ entry: SweepCase, pasted: String, expectCountMismatch: Bool = false) throws {
         let rig = Self.makeBusRig(entry: entry)
         let body = try JSONSerialization.data(withJSONObject: ["pane": "worker", "text": Self.sendPayload(from: pasted)])
 
@@ -189,6 +201,13 @@ import XHSCore
 
             rig.io.show(rig.bytes[entry.beforeOffset..<entry.afterOffset])
             rig.fire()
+            if expectCountMismatch {
+                let sent = Delivery.sanitize(pasted)
+                #expect(sent.count == 1499)
+                #expect(rig.io.writes == [Delivery.bytes(sent, bracketedPaste: rig.io.bracketedPasteEnabled)])
+                #expect(rig.bus.info("worker")?.noComposer == true)
+                return
+            }
             #expect(rig.io.enterCount == 1, "\(entry.id): Enter not pressed after settled paste screen")
             #expect(rig.bus.info("worker")?.noComposer == false, "\(entry.id): noComposer stayed true")
         } else {
@@ -258,6 +277,8 @@ import XHSCore
         let footUnder = (Composer.look(kind: .claude, lines: rig.io.liveScreen().lines, cursorLine: nil)?.under ?? []).map { "  " + $0 }.joined(separator: "\r\n")
         let afterVisible = "\u{1b}[2J\u{1b}[H\(rule)\r\n❯\u{a0}[from: probe] short\r\n\(rule)\r\n\(footUnder)\r\n"
         rig.io.show(Data(afterVisible.utf8)[...])
+        // The synthetic redraw, like the recordings, puts the cursor back on the input row.
+        rig.io.show(Data("\u{1b}[2;21H".utf8)[...])
         rig.fire()
         #expect(rig.io.enterCount == 1)
     }

@@ -63,6 +63,23 @@
         ]
       }
     ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "allowedEnvVars": [
+              "DOJO_TOKEN"
+            ],
+            "headers": {
+              "X-Dojo-Token": "$DOJO_TOKEN"
+            },
+            "timeout": 5,
+            "type": "http",
+            "url": "http://127.0.0.1:7788/hook"
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [

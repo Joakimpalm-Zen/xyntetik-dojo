@@ -42,7 +42,7 @@ import Testing
     }
 
     @Test func watchStartsWithStatusAndReplacesOrRemovesTheWholeRecord() throws {
-        var monitor = RunnerMonitor(id: "test")
+        var monitor = RunnerStatusState(id: "test")
         func frame(_ fields: [String: Any]) throws -> Data {
             var object = fields
             object["id"] = "test"
@@ -56,20 +56,20 @@ import Testing
         let id = try #require(server["instance_id"] as? String)
         let status = try frame(["ok": true, "result": ["supervisor": ["protocol": 1]]])
         try monitor.receive(status)
-        #expect(monitor.snapshot?.telemetry.count == 0)
+        #expect(monitor.readings?.telemetry.count == 0)
         try monitor.receive(frame(["event": "telemetry", "data": server]))
         server["name"] = "renamed"
         try monitor.receive(frame(["event": "telemetry", "data": server]))
-        #expect(monitor.snapshot?.telemetry.map(\.name) == ["renamed"])
+        #expect(monitor.readings?.telemetry.map(\.name) == ["renamed"])
         #expect(throws: (any Error).self) { try monitor.receive(status) }
         #expect(throws: (any Error).self) { try monitor.receive(frame(["event": "telemetry", "data": ["name": "partial"]])) }
-        #expect(monitor.snapshot?.telemetry.count == 1)
+        #expect(monitor.readings?.telemetry.count == 1)
         try monitor.receive(frame(["event": "removed", "data": ["object": "telemetry", "id": id]]))
-        #expect(monitor.snapshot?.telemetry.count == 0)
-        var inline = RunnerMonitor(id: "test")
+        #expect(monitor.readings?.telemetry.count == 0)
+        var inline = RunnerStatusState(id: "test")
         try inline.receive(frame(["ok": true, "result": fixture]))
-        #expect(inline.snapshot?.machine != nil)
-        #expect(inline.snapshot?.telemetry.first?.instance_id == id)
+        #expect(inline.readings?.machine != nil)
+        #expect(inline.readings?.telemetry.first?.instance_id == id)
     }
 
     @Test func diagnosticsFollowTurnsAndEventsWithoutFreeTextOrSessionData() throws {
@@ -79,7 +79,7 @@ import Testing
             let fixture = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             return try #require((fixture[key] as? [[String: Any]])?.first)
         }
-        var monitor = RunnerMonitor(id: "test")
+        var monitor = RunnerStatusState(id: "test")
         func feed(_ fields: [String: Any]) throws {
             var object = fields
             object["id"] = "test"
@@ -94,7 +94,7 @@ import Testing
         try feed(["event": "turn", "data": ["new": "shape"]])
         event["code"] = "low_confidence"
         try feed(["event": "event", "data": event])
-        let snapshot = try #require(monitor.snapshot)
+        let snapshot = try #require(monitor.readings)
         #expect(snapshot.recent.map(\.kind) == ["event", "turn"])
         var card = RunnerLocal()
         card.readings = .live(snapshot)
@@ -105,21 +105,21 @@ import Testing
         }
         let id = try #require(event["event_id"] as? String)
         try feed(["event": "removed", "data": ["object": "event", "id": id]])
-        #expect(monitor.snapshot?.recent.map(\.kind) == ["turn"])
+        #expect(monitor.readings?.recent.map(\.kind) == ["turn"])
         for n in (0..<30).reversed() {
             event["event_id"] = "e\(n)"
             event["at"] = String(format: "2026-12-19T13:00:%02d.000Z", n)
             try feed(["event": "event", "data": event])
         }
-        #expect(monitor.snapshot?.recent.count == 24)
-        #expect(monitor.snapshot?.recent.first?.id == "e29")
-        #expect(monitor.snapshot?.recent.last?.id == "e6")
+        #expect(monitor.readings?.recent.count == 24)
+        #expect(monitor.readings?.recent.first?.id == "e29")
+        #expect(monitor.readings?.recent.last?.id == "e6")
         card.readings = .failed("connection closed")
         #expect(!card.diagnostics(at: Date()).contains("low_confidence"))
     }
 
     @Test func aDownloadSurvivesWatchReconnectionAndOnlyFinishesAfterVerification() throws {
-        var monitor = RunnerMonitor(id: "test")
+        var monitor = RunnerStatusState(id: "test")
         func feed(_ fields: [String: Any]) throws {
             var object = fields
             object["id"] = "test"
@@ -129,12 +129,12 @@ import Testing
         let spec = "org/tiny:tiny"
         var pull: [String: Any] = ["operation_id":"pull1", "target":spec, "kind":"pull", "phase":"fetching"]
         try feed(["ok":true, "result":["supervisor":["protocol":1], "operations":[pull]] as [String: Any]])
-        #expect(monitor.snapshot?.pulls.first?.target == spec)
+        #expect(monitor.readings?.pulls.first?.target == spec)
         var card = RunnerLocal()
         card.choices = try RunnerLocalTests.decode(RunnerLocal.Choices.self, RunnerLocalTests.choicesJSON)
         card.choices?.catalog = [.init(spec: spec, files: ["tiny.gguf"], bytes: 100, architecture: "a", sparse: false)]
         func sync() {
-            card.pulls = monitor.snapshot?.pulls ?? []
+            card.pulls = monitor.readings?.pulls ?? []
         }
         sync()
         #expect(card.candidates.isEmpty)
@@ -152,7 +152,7 @@ import Testing
         sync()
         #expect(card.candidates.first?.spec == spec)
         try feed(["event":"removed", "data":["object":"operation", "id":"pull1"]])
-        #expect(monitor.snapshot?.pulls.isEmpty == true)
+        #expect(monitor.readings?.pulls.isEmpty == true)
     }
 
     @Test func staleCountsKeepTheirAgeButCannotAttributeLiveWork() throws {

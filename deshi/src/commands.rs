@@ -235,7 +235,7 @@ pub const COMMANDS: &[Command] = &[
         aliases: &[],
         forms: &[form(
             "[node-prefix] [--restore-files] [--summarize]",
-            "Inspect or switch branches, optionally restoring files",
+            "Inspect or switch branches, optionally restoring file checkpoints",
         )],
     },
     Command {
@@ -322,10 +322,10 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "/learn",
         aliases: &[],
-        forms: &[form(
-            "<file|folder|url>",
-            "Learn a skill from a local source or URL (trusted project)",
-        )],
+        forms: &[
+            form("<file|folder|url>", "Learn a skill from a local source or URL (trusted project)"),
+            form("--lesson <name>", "Review a project comparison and preview its proposed skill"),
+        ],
     },
     Command {
         name: "/agents",

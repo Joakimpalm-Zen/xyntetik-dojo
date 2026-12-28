@@ -1683,6 +1683,15 @@ final class SelfTest {
             model.undo()
             awaited = { [self] in item("K1")?.hold == nil }
         }
+        step("a jump draws a card inside a distant group", { [self] in
+            model.rows.count >= count && model.lastJumpDrawn == model.rows[count / 2 + 1].id ? nil : "the middle card never drew"
+        }) { [self] in
+            guard model.rows.count >= count else { throw SelfTestProblem("the project is incomplete") }
+            let target = model.rows[count / 2 + 1].id
+            model.lastJumpDrawn = nil
+            model.jump(to: target)
+            awaited = { [self] in model.lastJumpDrawn == target }
+        }
         step("a jump draws a distant card", { [self] in
             model.lastJumpDrawn == model.rows.last?.id ? nil : "the last card never drew"
         }) { [self] in

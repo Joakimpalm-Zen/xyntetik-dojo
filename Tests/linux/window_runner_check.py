@@ -293,6 +293,39 @@ def with_a_stand_in(dojo, env, display, folder, hands, port):
         end(shown)
 
 
+class Controller:
+    """One desktop connection. The status subscription can arrive between RPCs."""
+    status = {"role", "instance", "endpoint", "operation", "telemetry", "turn"}
+
+    def __init__(self, client, stream):
+        self.client, self.stream = client, stream
+        self.watch = None
+
+    def send(self, msg, **fields):
+        frame = dict(schema=msg["schema"], id=msg["id"], **fields)
+        self.client.sendall((json.dumps(frame) + "\n").encode())
+
+    def __call__(self, op, params, value):
+        msg = json.loads(self.stream.readline())
+        if msg["op"] == "watch":
+            self.subscribe(self.status, msg)
+            self.send(self.watch, ok=True, result=dict(instances=[]))
+            msg = json.loads(self.stream.readline())
+        if (msg["schema"], msg["op"], msg["params"]) != ("dojo.runner.v1", op, params):
+            failed("expected %s, got %s" % (op, msg))
+        self.send(msg, ok=True, result=value)
+
+    def subscribe(self, topics, msg=None):
+        if self.watch:
+            if msg:
+                failed("another watch started before ending the current one")
+            self("stream.end", dict(stream=self.watch["id"]), {})
+        self.watch = msg or json.loads(self.stream.readline())
+        if self.watch["op"] != "watch" or set(self.watch["params"]["topics"]) != topics:
+            failed("unexpected subscription %s" % self.watch)
+        return self.watch
+
+
 def starting(dojo, env, display, folder, hands, port):
     """Runner starts from the Runner tab: Start Primary through the local controller."""
     copy, helper = a_copy(dojo, folder, "starting")
@@ -318,12 +351,7 @@ def starting(dojo, env, display, folder, hands, port):
             client, _ = server.accept()
             client.settimeout(8)
             with client, client.makefile("rb") as stream:
-                def reply(op, params, value):
-                    msg = json.loads(stream.readline())
-                    if (msg["schema"], msg["op"], msg["params"]) != ("dojo.runner.v1", op, params):
-                        failed("unexpected request %s" % msg)
-                    out = dict(schema=msg["schema"], id=msg["id"], ok=True, result=value)
-                    client.sendall((json.dumps(out) + "\n").encode())
+                reply = Controller(client, stream)
 
                 def status(revision, primary, operations=()):
                     roles = dict(revision=revision, roles=dict(primary=primary, helper=None))
@@ -384,12 +412,7 @@ def managing(dojo, env, display, folder, hands, port):
             client, _ = server.accept()
             client.settimeout(8)
             with client, client.makefile("rb") as stream:
-                def reply(op, params, value):
-                    msg = json.loads(stream.readline())
-                    if (msg["schema"], msg["op"], msg["params"]) != ("dojo.runner.v1", op, params):
-                        failed("unexpected request %s" % msg)
-                    out = dict(schema=msg["schema"], id=msg["id"], ok=True, result=value)
-                    client.sendall((json.dumps(out) + "\n").encode())
+                reply = Controller(client, stream)
 
                 with open(os.path.join(CONTRACT, "turns.json")) as fixture:
                     turns = json.load(fixture)
@@ -435,19 +458,8 @@ def managing(dojo, env, display, folder, hands, port):
                 reply("role.set", dict(role="primary", profile_id="example", base_revision=5), {})
                 menu(6, dict(profile_id="example"))
                 wait_for(ours, lambda s: "Primary · example" in s["runnerGroups"], "the role did not change")
-                # The compact status row has its own read-only watch while the
-                # window is visible. It should not need a hardware sample.
-                strip, _ = server.accept()
-                strip.settimeout(4)
-                with strip.makefile("rb") as incoming:
-                    watch = json.loads(incoming.readline())
-                if watch["op"] != "watch" or set(watch["params"]["topics"]) != {
-                        "role", "instance", "endpoint", "operation", "telemetry", "turn"}:
-                    failed("unexpected status row subscription")
-
                 def send_strip(**fields):
-                    frame = dict(schema=watch["schema"], id=watch["id"], **fields)
-                    strip.sendall((json.dumps(frame) + "\n").encode())
+                    reply.send(reply.watch, **fields)
 
                 def expect_strip(**fields):
                     wait_for(ours, lambda s: all((s.get("runnerStatusLine") or {}).get(k) == v
@@ -460,37 +472,32 @@ def managing(dojo, env, display, folder, hands, port):
                 managed = dict(instance_id=instance_id, name="example", state="serving", profile="example",
                                resident_model="Small", origin="managed")
                 roles = dict(revision=6, roles=dict(primary=dict(profile_id="example")))
-                send_strip(ok=True, result=dict(roles=roles, instances=[managed]))
+                if not reply.watch:
+                    reply.subscribe(reply.status)
+                    send_strip(ok=True, result=dict(instances=[]))
+                send_strip(event="role", seq=1, data=roles)
+                send_strip(event="instance", seq=2, data=managed)
                 with open(os.path.join(CONTRACT, "telemetry.json")) as fixture:
                     server_view = json.load(fixture)["telemetry"][0]
-                send_strip(event="telemetry", seq=1, data=server_view)
-                send_strip(event="turn", seq=2, data=turns["turns"][0])
+                send_strip(event="telemetry", seq=3, data=server_view)
+                send_strip(event="turn", seq=4, data=turns["turns"][0])
                 expect_strip(scope="Primary · Small", slots="1 of 2 busy", hasMeter=True,
                              sparklineCount=1, reuse="92.2% reused", action="")
                 server_view["condition"].update(code="idle", message="Ready")
                 server_view["slots"]["busy"]["value"] = 0
                 server_view["live"] = []
-                send_strip(event="telemetry", seq=3, data=server_view)
+                send_strip(event="telemetry", seq=5, data=server_view)
                 expect_strip(action="Yield GPU")
                 expect_badge("Running")
                 hands.click(place(ours, "runnerStatusAction", "no yield action"))
                 reply("instance.pause", dict(instance_id=instance_id), dict(operation_id="pause-1"))
                 paused = dict(managed, state="stopped", pause=dict(method="stop"))
-                send_strip(event="instance", seq=4, data=paused)
+                send_strip(event="instance", seq=6, data=paused)
                 expect_strip(action="Resume")
                 expect_badge("Paused")
                 hands.click(place(ours, "runnerStatusAction", "no resume action"))
-                probe, _ = server.accept()
-                probe.settimeout(4)
-                main = client, stream
-                with probe, probe.makefile("rb") as reader:
-                    client, stream = probe, reader
-                    reply("desktop.hello", {}, {})
-                    reply("instance.resume", dict(instance_id=instance_id), dict(operation_id="resume-1"))
-                    if json.loads(stream.readline())["op"] != "desktop.quit":
-                        failed("resume probe left the desktop open")
-                client, stream = main
-                send_strip(event="instance", seq=5, data=managed)
+                reply("instance.resume", dict(instance_id=instance_id), dict(operation_id="resume-1"))
+                send_strip(event="instance", seq=7, data=managed)
                 expect_strip(action="Yield GPU")
                 expect_badge("Running")
                 hands.click(place(ours, "allTab", "All missing"))
@@ -498,7 +505,7 @@ def managing(dojo, env, display, folder, hands, port):
                 expect_strip(scope="Primary · Small", action="Yield GPU")
                 hands.click(place(ours, "runnerStatus", "status row missing"))
                 wait_for(ours, lambda s: s["shown"] == "runner", "status row did not open the Runner tab")
-                send_strip(event="role", seq=6, data=dict(revision=7, roles=dict(primary=None)))
+                send_strip(event="role", seq=8, data=dict(revision=7, roles=dict(primary=None)))
                 wait_for(ours, lambda s: s.get("runnerStatusLine") is None, "removed role stayed visible")
                 expect_badge("Running")
                 hands.click(place(ours, "runnerManage", "update controls missing"))
@@ -545,18 +552,9 @@ def managing(dojo, env, display, folder, hands, port):
                 hands.type("auto")
                 hands.click(place(ours, "runnerOptions", "no draft check"))
                 profile["server"].update(context=dict(mode="fixed", tokens=8192), gpu=dict(mode="auto"), cpu_moe="auto")
-                probe, _ = server.accept()
-                probe.settimeout(4)
-                main = client, stream
-                with probe, probe.makefile("rb") as reader:
-                    client, stream = probe, reader
-                    reply("desktop.hello", {}, {})
-                    reply("profile.options", dict(profile=profile),
-                          dict(fields=[dict(field="server.inkling2_cuda", available="no", reason="Different model")],
-                               problems=[], fit_answer="fits"))
-                    if json.loads(stream.readline())["op"] != "desktop.quit":
-                        failed("draft check kept the probe open")
-                client, stream = main
+                reply("profile.options", dict(profile=profile),
+                      dict(fields=[dict(field="server.inkling2_cuda", available="no", reason="Different model")],
+                           problems=[], fit_answer="fits"))
                 wait_for(ours, lambda s: "Last check · fit fits · nothing saved" in s["runnerGroups"],
                          "no answer for the unsaved draft")
                 hands.click(place(ours, "runnerBack", "no way back to context"))
@@ -577,17 +575,8 @@ def managing(dojo, env, display, folder, hands, port):
                 hands.type("example")
                 hands.click(place(ours, "runnerHeaders", "no header check"))
                 accepted = dict(model="org/example", revision="a" * 40, files=["model.gguf"])
-                probe, _ = server.accept()
-                probe.settimeout(4)
-                main = client, stream
-                with probe, probe.makefile("rb") as reader:
-                    client, stream = probe, reader
-                    reply("desktop.hello", {}, {})
-                    reply("fit.check", dict(model="org/example", slots=1, gpu="auto", kv="auto"),
-                          dict(question=accepted, source="header", answer="fits", download_bytes=200, free_disk_bytes=999))
-                    if json.loads(stream.readline())["op"] != "desktop.quit":
-                        failed("fit probe left the desktop open")
-                client, stream = main
+                reply("fit.check", dict(model="org/example", slots=1, gpu="auto", kv="auto"),
+                      dict(question=accepted, source="header", answer="fits", download_bytes=200, free_disk_bytes=999))
                 menu(6, dict(profile_id="example"))
                 wait_for(ours, lambda s: any(accepted["revision"] in row for row in s["runnerGroups"]),
                          "the revision was not displayed")
@@ -601,16 +590,7 @@ def managing(dojo, env, display, folder, hands, port):
                          "a size-only download was not marked unverified")
                 print("%s: Hub fit and download were separate and the size-only result remained unverified" % NAME)
                 hands.click(place(ours, "runnerVersions", "versions control missing"))
-                probe, _ = server.accept()
-                probe.settimeout(4)
-                main = client, stream
-                with probe, probe.makefile("rb") as reader:
-                    client, stream = probe, reader
-                    reply("desktop.hello", {}, {})
-                    reply("version.list", {}, dict(versions=[], offers=[dict(version="1.26.0", size_bytes=37128760)]))
-                    if json.loads(stream.readline())["op"] != "desktop.quit":
-                        failed("version probe left the desktop open")
-                client, stream = main
+                reply("version.list", {}, dict(versions=[], offers=[dict(version="1.26.0", size_bytes=37128760)]))
                 menu(6, dict(profile_id="example"))
                 wait_for(ours, lambda s: any("35.4 MiB" in row and "built-in digest" in row for row in s["runnerGroups"]),
                          "the download size or checks were missing")
@@ -641,17 +621,8 @@ def managing(dojo, env, display, folder, hands, port):
                 hands.click(place(ours, "runnerManage", "update controls missing"))
                 menu(6, dict(profile_id="example"))
                 hands.click(place(ours, "runnerHistory", "recent turns control missing"))
-                probe, _ = server.accept()
-                probe.settimeout(4)
-                main = client, stream
-                with probe, probe.makefile("rb") as reader:
-                    client, stream = probe, reader
-                    reply("desktop.hello", {}, {})
-                    reply("turn.list", dict(instance_id=instance_id, limit=60), turns)
-                    reply("event.list", dict(instance_id=instance_id, limit=200), events)
-                    if json.loads(stream.readline())["op"] != "desktop.quit":
-                        failed("turn probe left the desktop open")
-                client, stream = main
+                reply("turn.list", dict(instance_id=instance_id, limit=60), turns)
+                reply("event.list", dict(instance_id=instance_id, limit=200), events)
                 wait_for(ours, lambda s: any("92.2%" in row for row in s["runnerGroups"]), "reuse missing")
                 hands.click(place(ours, "runnerDetails", "no turn details"))
                 wait_for(ours, lambda s: any("63.14 s for the user" in row for row in s["runnerGroups"])
@@ -660,34 +631,28 @@ def managing(dojo, env, display, folder, hands, port):
                 hands.click(place(ours, "runnerManage", "update controls missing"))
                 menu(6, dict(profile_id="example"))
                 hands.click(place(ours, "runnerLive", "live readings control missing"))
-                observer, _ = server.accept()
-                with observer, observer.makefile("rb") as watch_file:
-                    observer.settimeout(5)
-                    query = json.loads(watch_file.readline())
-                    if query["op"] != "watch" or query["params"] != dict(topics=["telemetry", "machine", "operation", "turn", "event"]):
-                        failed("expected one read-only watch on a separate socket")
-                    envelope = dict(schema=query["schema"], id=query["id"])
-                    with open(os.path.join(CONTRACT, "telemetry.json")) as fixture:
-                        sample = json.load(fixture)
-                    first = dict(envelope, ok=True, result=dict(supervisor=dict(protocol=1), instances=[]))
-                    event = dict(envelope, event="telemetry", seq=1, data=sample["telemetry"][0])
-                    machine = dict(envelope, event="machine", seq=2, data=sample["machine"])
-                    frames = b"".join((json.dumps(obj) + "\n").encode() for obj in [first, event, machine])
-                    observer.sendall(frames[:101])
-                    observer.sendall(frames[101:])
-                    wait_for(ours, lambda s: any("VRAM" in line for line in s["runnerGroups"])
-                             and any("84%" in line for line in s["runnerGroups"]), "live readings missing")
-                    removed = dict(envelope, event="removed", seq=3,
-                                   data=dict(object="telemetry", id=event["data"]["instance_id"]))
-                    observer.sendall((json.dumps(removed) + "\n").encode())
-                    wait_for(ours, lambda s: "No local servers to monitor." in s["runnerGroups"],
-                             "a missing server stayed on screen")
-                    hands.click(place(ours, "allTab", "All missing"))
-                    if watch_file.read(1) != b"":
-                        failed("leaving the tab did not end the live watch")
-                send_strip(event="role", seq=7, data=roles)
+                query = reply.subscribe(reply.status | {"machine", "event"})
+                envelope = dict(schema=query["schema"], id=query["id"])
+                with open(os.path.join(CONTRACT, "telemetry.json")) as fixture:
+                    sample = json.load(fixture)
+                first = dict(envelope, ok=True, result=dict(supervisor=dict(protocol=1), instances=[]))
+                event = dict(envelope, event="telemetry", seq=1, data=sample["telemetry"][0])
+                machine = dict(envelope, event="machine", seq=2, data=sample["machine"])
+                frames = b"".join((json.dumps(obj) + "\n").encode() for obj in [first, event, machine])
+                client.sendall(frames[:101])
+                client.sendall(frames[101:])
+                wait_for(ours, lambda s: any("VRAM" in line for line in s["runnerGroups"])
+                         and any("84%" in line for line in s["runnerGroups"]), "live readings missing")
+                removed = dict(envelope, event="removed", seq=3,
+                               data=dict(object="telemetry", id=event["data"]["instance_id"]))
+                client.sendall((json.dumps(removed) + "\n").encode())
+                wait_for(ours, lambda s: "No local servers to monitor." in s["runnerGroups"],
+                         "a missing server stayed on screen")
+                hands.click(place(ours, "allTab", "All missing"))
+                reply.subscribe(reply.status)
+                send_strip(ok=True, result=dict(roles=roles, instances=[managed]))
                 expect_strip(scope="Primary · Small")
-                strip.close()
+                client.shutdown(socket.SHUT_RDWR)
                 wait_for(ours, lambda s: s.get("runnerStatusLine") is None, "lost status stayed visible")
                 expect_badge("")
                 print("%s: Live readings consumed split messages, removed a server and ended on hide" % NAME)
@@ -827,6 +792,11 @@ class Supervisor:
                     with self.lock:
                         self.desktops.append(conn)
                 if op == "desktop.quit":
+                    continue
+                if op == "stream.end":
+                    with self.lock:
+                        self.watches = [(c, m) for c, m in self.watches if c != conn or m["id"] != params["stream"]]
+                    self.send(conn, msg, ok=True, result={})
                     continue
                 if op == "watch":
                     with self.lock:
@@ -971,7 +941,7 @@ def card(dojo, env, display, folder, hands, port):
             failed("the memory with Primary running: %s" % now["runnerCard"]["bars"])
         now = wait_for(ours, lambda s: len(s["runnerCard"]["models"]) == 3,
                        "a running supervisor did not supply the local catalogue on open", seconds=4)
-        if calls(helper) != [ASKED] or sorted(sup.connections().values()) != [["status", "model.choices"], ["watch"]]:
+        if calls(helper) != [ASKED] or len(sup.connections()) != 1 or sorted(sup.ops()) != ["model.choices", "status", "watch"]:
             failed("opening the tab must read only, without desktop registration: %s %s" % (calls(helper), sup.connections()))
         if now["runnerCard"]["model"] != "/m/coder.gguf" or now["runnerAdvancedOpen"]:
             failed("opening the tab did not select Primary with Advanced closed")
@@ -1007,10 +977,10 @@ def card(dojo, env, display, folder, hands, port):
 
         # Refresh looks and watches again, and asks nothing else.
         hands.click(place(ours, "runnerRefresh", "no Refresh"))
-        wait_for(ours, lambda s: len(calls(helper)) == 2 and sum(1 for ops in sup.connections().values() if ops == ["watch"]) >= 2,
+        wait_for(ours, lambda s: len(calls(helper)) == 2 and len(sup.asked("watch")) >= 2,
                  "Refresh did not look and watch again")
         time.sleep(0.5)
-        if calls(helper) != [ASKED, ASKED] or set(sup.ops()) != {"watch", "status", "model.choices"}:
+        if calls(helper) != [ASKED, ASKED] or set(sup.ops()) != {"watch", "stream.end", "status", "model.choices"}:
             failed("Refresh asked more than a look and a watch: calls %s, requests %s" % (calls(helper), sup.ops()))
         print("%s: Refresh looked and watched again, and asked nothing else" % NAME)
 
@@ -1392,7 +1362,9 @@ def card(dojo, env, display, folder, hands, port):
                      and not s["runnerCard"]["models"], "Load local models did not recover after controller shutdown")
             wait_for(ours, lambda s: s["runnerCard"]["studio"]["header"][1] == "Paused"
                      and "watch" in replacement.ops(), "reconnecting kept the previous server's live status")
-            if set(replacement.ops()) != {"status", "model.choices", "watch"}:
+            if (len(replacement.connections()) != 1
+                    or set(replacement.ops()) - {"stream.end"} != {"status", "model.choices", "watch"}
+                    or len(replacement.asked("watch")) != len(replacement.asked("stream.end")) + 1):
                 failed("reconnecting started something other than a catalogue and watch: %s" % replacement.ops())
             print("%s: old controller explained, Load local models reconnected and showed an empty cache without a start" % NAME)
             replacement.answers["version.check"] = dict(version="1.27.0", size_bytes=12 * 1024 * 1024,

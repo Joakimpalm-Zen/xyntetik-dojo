@@ -31,12 +31,13 @@ enum CodexResume {
         for fd in fds {
             // Read only kernel metadata, never the contents of a conversation.
             guard let path = try? fm.destinationOfSymbolicLink(atPath: process + "/fd/" + fd),
-                  path.hasPrefix(sessions), path.hasSuffix(".jsonl") else { continue }
+                  path.hasPrefix(sessions), path.hasSuffix(".jsonl"),
+                  URL(fileURLWithPath: path).lastPathComponent.hasPrefix("rollout-") else { continue }
             guard let info = try? String(contentsOfFile: process + "/fdinfo/" + fd, encoding: .utf8),
                   let field = info.split(separator: "\n").first(where: { $0.hasPrefix("flags:") }),
-                  let flags = Int32(field.dropFirst(6).trimmingCharacters(in: .whitespaces), radix: 8)
+                  let flags = UInt32(field.dropFirst(6).trimmingCharacters(in: .whitespaces), radix: 8)
             else { return nil }
-            guard flags & O_APPEND != 0, flags & O_ACCMODE != O_RDONLY else { continue }
+            guard flags & UInt32(O_APPEND) != 0, flags & UInt32(O_ACCMODE) != UInt32(O_RDONLY) else { continue }
             let parts = path.dropFirst(sessions.count).split(separator: "/")
             guard parts.count == 4, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
                   parts[0...2].allSatisfy({ Int($0) != nil }),

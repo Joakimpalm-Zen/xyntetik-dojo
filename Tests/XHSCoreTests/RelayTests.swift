@@ -98,7 +98,7 @@ private final class Rig {
                 Issue.record("accepted a replaceable \(what)")
                 continue
             }
-            #expect(why.contains("/shared"))
+            #expect(why.contains("/shared"), "\(what): \(why)")
         }
     }
 

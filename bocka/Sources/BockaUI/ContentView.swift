@@ -58,8 +58,6 @@ struct ContentView: View {
                         NoProjectsView()
                     } else if let note = model.selectedNote, !model.isSearching {
                         NoteView(note: note)
-                    } else if model.sidebar == .ready, !model.isSearching {
-                        ReadyView()
                     } else if model.sidebar == .inProgress, !model.isSearching {
                         InProgressView()
                     } else if model.sidebar == .needsYou, !model.isSearching {
@@ -779,21 +777,15 @@ struct ReadyView: View {
 
     var body: some View {
         let list = model.ready
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: FlatRow.spacing) {
-                if !list.priority.isEmpty {
-                    Text("Priority (\(list.priority.count))").font(Theme.heading).padding(.top, 8)
-                    ForEach(list.priority) { entry in ListCard(item: entry.item, note: mentions(entry)) }
-                }
-                group("Reviewed (\(list.reviewed.count))", model.reviewedGroups)
-                group("\(ReadyList.notReviewedWarning) (\(list.notReviewed.count))", model.unreviewedGroups)
+        LazyVStack(alignment: .leading, spacing: FlatRow.spacing) {
+            if !list.priority.isEmpty {
+                Text("Priority (\(list.priority.count))").font(Theme.heading).padding(.top, 8)
+                ForEach(list.priority) { entry in ListCard(item: entry.item, note: mentions(entry)) }
             }
-            .padding(12)
+            group("Reviewed (\(list.reviewed.count))", model.reviewedGroups)
+            group("\(ReadyList.notReviewedWarning) (\(list.notReviewed.count))", model.unreviewedGroups)
         }
-        .backToOverview(model)
-        .overlay {
-            if list.count == 0 { EmptyPane(text: "Nothing is ready") }
-        }
+        .padding(12)
     }
 
     @ViewBuilder private func group(_ title: String, _ entries: [AppModel.ReadyGroup]) -> some View {
@@ -1221,14 +1213,63 @@ struct HoldMenu: View {
 struct OutlineView: View {
     @EnvironmentObject private var model: AppModel
 
+    /// Give the lazy stack fewer entries to index, without laying out a whole
+    /// project or assuming fixed card heights. A short group fits in the window
+    /// so a jump can target its first ID even before any card in it exists.
+    private struct GroupOfCards: Identifiable {
+        let id: String
+        let cards: ArraySlice<OutlineRow>
+    }
+
     var body: some View {
-        let rows = model.rows
+        let ready = model.sidebar == .ready && !model.isSearching
+        let rows = ready ? [] : model.rows
+        let size = 4
+        let groups = stride(from: 0, to: rows.count, by: size).map { start in
+            GroupOfCards(id: rows[start].id, cards: rows[start..<min(start + size, rows.count)])
+        }
+        // Ready and a project can reuse the same scroll view. Keep their
+        // origins separate, and let an explicit jump take precedence.
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: FlatRow.spacing) {
-                    // ForEach supplies the identity used by scrollTo. A second ID makes SwiftUI
-                    // resolve individual card views even outside the viewport.
-                    ForEach(rows) { row in
+                Group {
+                    if ready {
+                        ReadyView()
+                    } else {
+                        outline(groups)
+                    }
+                }
+                .id(ready)
+            }
+            .backToOverview(model)
+            .overlay {
+                if ready {
+                    if model.ready.count == 0 { EmptyPane(text: "Nothing is ready") }
+                } else if rows.isEmpty {
+                    EmptyPane(text: model.isSearching ? "No matches" : "No items")
+                }
+            }
+            .onChange(of: ready) { _, isReady in
+                if model.scrollTarget == nil { proxy.scrollTo(isReady, anchor: .top) }
+            }
+            .onChange(of: model.scrollTarget, initial: true) { _, target in
+                guard let target else { return }
+                DispatchQueue.main.async {
+                    guard model.scrollTarget == target else { return }
+                    if let index = rows.firstIndex(where: { $0.id == target }) {
+                        proxy.scrollTo(groups[index / size].id, anchor: .center)
+                    }
+                    model.scrollTarget = nil
+                }
+            }
+        }
+    }
+
+    private func outline(_ groups: [GroupOfCards]) -> some View {
+        LazyVStack(alignment: .leading, spacing: FlatRow.spacing) {
+            ForEach(groups) { group in
+                VStack(alignment: .leading, spacing: FlatRow.spacing) {
+                    ForEach(group.cards) { row in
                         CardRow(row: row)
                             .onAppear {
                                 if model.selfTestUsesThreads, model.selectedItem == row.id {
@@ -1237,23 +1278,9 @@ struct OutlineView: View {
                             }
                     }
                 }
-                .padding(12)
-            }
-            .backToOverview(model)
-            .overlay {
-                if rows.isEmpty {
-                    EmptyPane(text: model.isSearching ? "No matches" : "No items")
-                }
-            }
-            .onChange(of: model.scrollTarget, initial: true) { _, target in
-                guard let target else { return }
-                DispatchQueue.main.async {
-                    guard model.scrollTarget == target else { return }
-                    proxy.scrollTo(target, anchor: .center)
-                    model.scrollTarget = nil
-                }
             }
         }
+        .padding(12)
     }
 }
 
@@ -1271,15 +1298,17 @@ struct CardRow: View {
     private func card(_ item: Item) -> some View {
         let selected = model.selectedItem == item.id
         return HStack(spacing: 6) {
-            Button { model.toggle(item.id) } label: {
-                Image(systemName: model.expanded.contains(item.id) ? "chevron.down" : "chevron.right")
-                    .frame(width: 14, height: 14)
-                    .contentShape(Rectangle())
+            if row.hasChildren {
+                Button { model.toggle(item.id) } label: {
+                    Image(systemName: model.expanded.contains(item.id) ? "chevron.down" : "chevron.right")
+                        .frame(width: 14, height: 14)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color(Theme.muted))
+            } else {
+                Color.clear.frame(width: 14, height: 14)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color(Theme.muted))
-            .opacity(row.hasChildren ? 1 : 0)
-            .disabled(!row.hasChildren)
 
             StatusControl(item: item)
             Text(item.displayID(inLane: !model.isSearching)).font(Theme.mono).foregroundStyle(Color(Theme.muted))
@@ -1293,7 +1322,7 @@ struct CardRow: View {
                     .help(model.counterHelp(item.id) ?? "")
             }
             Spacer(minLength: 8)
-            Badges(item: item)
+            if let badges = Badges(item: item, model: model) { badges }
         }
         .modifier(FlatRow(selected: selected))
         .overlay { DropMark(zone: model.dropTarget?.id == item.id ? model.dropTarget?.zone : nil) }
@@ -1454,19 +1483,34 @@ struct StatusGlyph: View {
 struct Badges: View {
     @EnvironmentObject private var model: AppModel
     let item: Item
+    let conflict: Bool
+    let cause: Readiness?
+    let draft: Bool
     /// In an outline a project's own IDs drop the letter, as the cards do.
-    var inLane = true
+    let inLane: Bool
+
+    /// A card with no tags needs no badge stack. Ask the store about
+    /// inherited holds and blocks even on a card with no markers of its own.
+    init?(item: Item, model: AppModel, inLane: Bool = true) {
+        self.item = item
+        self.inLane = inLane
+        conflict = !model.store.conflicts(of: item.id).isEmpty
+        cause = model.store.waitingCause(of: item)
+        draft = model.hasDraft(item.id)
+        if !conflict && cause == nil && !draft && item.claimedBy == nil && item.markers.isEmpty && item.size == nil {
+            return nil
+        }
+    }
 
     var body: some View {
         HStack(spacing: 4) {
-            if !model.store.conflicts(of: item.id).isEmpty {
+            if conflict {
                 Tag(text: "conflict", tone: .blocked).help("Two items claim this plan ID")
             }
-            let cause = model.store.waitingCause(of: item)
             if let cause, let badge = cause.badge(on: item.id, name: lane) {
                 Tag(text: badge, tone: tone(for: cause.state)).help(cause.reason)
             }
-            if model.hasDraft(item.id) {
+            if draft {
                 Tag(text: "unsaved", tone: .held).help("An open edit, kept until you save or cancel it")
             }
             if let name = item.claimedBy {

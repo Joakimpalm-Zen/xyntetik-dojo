@@ -76,8 +76,7 @@ extension PaneRosterTests {
         }
         #expect(message == "waiting: missing folder")
         #expect(!roster.keepingList && bus.info("ready")?.reads == [])
-        #expect(bus.rename("ready", to: "other") == nil)
-        roster.renamed("ready", to: "other")
+        #expect(roster.rename("ready", to: "other") { _ in } == nil)
         let next = Bus(), relaunched = PaneRoster(bus: next)
         relaunched.waiting = roster.snapshot([saved("other")])
         #expect(relaunched.waiting.map(\.mayRead) == [["waiting"], ["other"]])
@@ -165,5 +164,69 @@ extension PaneRosterTests {
         #expect(roster.reopen { register($0, on: bus) }.isEmpty)
         #expect(bus.info("remote")?.reads == ["local", "waiting"])
         #expect(bus.coordinatorName == "remote")
+    }
+}
+
+extension PaneRosterTests {
+    @Test func workerLimitsSurviveAnUnavailableCoordinatorAndASecondRestart() throws {
+        let bus = Bus(), roster = PaneRoster(bus: bus)
+        roster.waiting = [saved("one"), saved("two"), saved("lead", coordinator: true)]
+        _ = roster.reopen { pane in
+            pane.name == "lead" ? "missing directory" : register(pane, on: bus)
+        }
+        #expect(bus.info("one")?.role == "worker")
+        _ = roster.reopen { register($0, on: bus) }
+        #expect(bus.coordinatorName == "lead")
+        bus.remove("lead")
+        let remaining = [saved("one"), saved("two")]
+        let data = try JSONEncoder().encode(roster.snapshot(remaining))
+        let next = Bus(), restored = PaneRoster(bus: next)
+        restored.waiting = try JSONDecoder().decode([SavedPane].self, from: data)
+        _ = restored.reopen { register($0, on: next) }
+        #expect(next.info("one")?.role == "worker")
+        #expect(next.info("two")?.role == "worker")
+        restored.markCoordinator(nil)
+        #expect(next.info("two")?.role == "")
+        #expect(restored.snapshot(remaining) == remaining)
+    }
+}
+
+extension PaneRosterTests {
+    @Test func aFailedReconnectStillOffersTheSessionAndBothDirectionsOfPendingGrants() throws {
+        let bus = Bus(), roster = PaneRoster(bus: bus)
+        let remote = SavedPane(kind: .codex, host: "box", directory: "/work", name: "remote",
+                               unrestricted: false, session: "test123", coordinator: true, mayRead: ["later"])
+        let local = saved("local", reads: ["remote"])
+        roster.waiting = [local, remote, saved("later")]
+        _ = roster.reopen { $0.name == "later" ? "missing directory" : register($0, on: bus) }
+        bus.setState("remote", .exited)
+        let problem = roster.reconnect(remote) { pane in
+            bus.remove(pane.name)
+            return "window unavailable"
+        }
+        #expect(problem == "remote: window unavailable")
+        let panes = roster.snapshot([local])
+        #expect(panes.contains(remote))
+        #expect(panes.contains(local))
+        #expect(roster.nameProblem("remote", excluding: "local") != nil)
+        #expect(roster.reopen { register($0, on: bus) }.isEmpty)
+        #expect(bus.info("local")?.reads == ["remote"])
+        #expect(bus.info("remote")?.reads == ["later"])
+        #expect(bus.coordinatorName == "remote")
+    }
+}
+
+extension PaneRosterTests {
+    @Test func observersSeeTheSameNameOnTheBusAndInTheWindowThroughoutARename() {
+        let bus = Bus(), roster = PaneRoster(bus: bus)
+        _ = bus.add(name: "worker", kind: .deshi)
+        var window = "worker"
+        var observed: [String] = []
+        bus.onChange = { if bus.info(window) != nil { observed.append(window) } }
+        defer { bus.onChange = nil }
+        let result = roster.rename(window, to: " OTHER ") { window = $0 }
+        #expect(result == nil)
+        #expect(roster.rename(window, to: "other") { _ in Issue.record("Renamed to itself") } == nil)
+        #expect(observed == ["other"])
     }
 }

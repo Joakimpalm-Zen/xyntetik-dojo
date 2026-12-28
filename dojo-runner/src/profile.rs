@@ -333,6 +333,9 @@ impl Profile {
         if self.schema != PROFILE_SCHEMA {
             return Err(invalid("schema", format!("is not {PROFILE_SCHEMA}")));
         }
+        if self.min_runner.as_deref().is_some_and(|s| crate::setup::parse_version(s).is_none()) {
+            return Err(invalid("min_runner", "expected a version such as 1.25.0"));
+        }
         match self.model.source.as_deref() {
             None | Some("" | "hub" | "local") => {}
             Some(_) => return Err(invalid("model.source", "must be hub or local")),
@@ -836,6 +839,11 @@ mod tests {
     }
 
     #[test]
+    fn profile_minimum_must_be_a_version() {
+        assert!(load(with("min_runner", json!("1.twenty.3"))).is_err());
+    }
+
+    #[test]
     fn the_arguments_follow_the_profile() {
         let p = load(with(
             "server",
@@ -1006,6 +1014,11 @@ mod tests {
             ("server.draft", json!({"path": "/x"}), "server.draft.source"),
             ("server.inkling2_cuda", json!(1), "server.inkling2_cuda"),
             ("server.slots", json!(17), "server.slots"),
+            ("server.idle_unload_s", json!(2147483648u32), "server.idle_unload_s"),
+            ("server.context", json!({"mode":"fixed", "tokens":2147483648u32}), "server.context"),
+            ("server.cpu_moe", json!(2147483648u32), "server.cpu_moe"),
+            ("server.lora", json!({"path":"/a", "scale":1e50}), "server.lora.scale"),
+            ("server.reasoning.budget_tokens", json!(2147483648u32), "server.reasoning.budget_tokens"),
             ("server.gpu", json!({"mode": "layers", "layers": 0}), "server.gpu"),
             ("model.sha256", json!("ab"), "model.sha256"),
             ("model.source", json!("ftp"), "model.source"),
@@ -1022,7 +1035,9 @@ mod tests {
             let e = load(v).unwrap_err();
             assert_eq!((e.code, &e.details["field"]), (Code::ProfileInvalid, &json!(field)), "{key} {value}: {}", e.message);
         }
-        // Two that are each fine, and not together.
+        let mut v = with("server.slots", json!(2));
+        set(&mut v, "server.idle_unload_s", json!(30));
+        assert_eq!(load(v).unwrap_err().details["field"], "server.idle_unload_s");
         let mut v = with("server.lora", json!({"path": "/l/a.gguf"}));
         set(&mut v, "server.adapters", json!([{"name": "a", "path": "/l/b.gguf"}]));
         set(&mut v, "server.gpu", json!({"mode": "off"}));

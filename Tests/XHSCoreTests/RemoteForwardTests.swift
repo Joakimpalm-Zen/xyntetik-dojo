@@ -19,7 +19,7 @@ import Testing
 
     /// What the host runs: on Windows the line travels as base64, past cmd.exe.
     private func onTheHost(_ shell: RemoteShell, remotePort: Int) throws -> String {
-        let line = plan(shell: shell, remotePort: remotePort)
+        let line = try #require(shellArgs(plan(shell: shell, remotePort: remotePort)).last)
         guard shell == .windows else { return line }
         let head = "$^(echo ", tail = " ^| base64 -d^)"
         let start = try #require(line.range(of: head)).upperBound
@@ -71,11 +71,11 @@ import Testing
                 let inner = try hostsLine(kind, shell)
                 let check = try #require(reachArgs(inner, home: "/remote/home"), "\(kind) \(shell)")
                 // sh by its full path on a POSIX host: a profile there can leave /bin off the PATH
-                #expect(check == ["env", "DOJO_PANE=\(kind)-1", "DOJO_PORT=50001", "DOJO_TOKEN=tok",
+                #expect(check == ["env", "DOJO_PANE=\(kind)-1", "DOJO_PORT=50001",
                                   "PATH=/remote/home/.dojo/bin:/usr/bin:/bin", shell == .posix ? "/bin/sh" : "sh", "-c", Launcher.reachCheck],
                         "\(kind) \(shell)")
-                // the harness after it is given the same three and the same PATH
-                #expect(Array(harnessArgs(inner, home: "/remote/home").prefix(5)) == Array(check.prefix(5)), "\(kind) \(shell)")
+                // the harness after it is given the same two and the same PATH
+                #expect(Array(harnessArgs(inner, home: "/remote/home").prefix(4)) == Array(check.prefix(4)), "\(kind) \(shell)")
             }
             let inner = try hostsLine(.shell, shell)
             #expect(!inner.contains("command -v dojo"))

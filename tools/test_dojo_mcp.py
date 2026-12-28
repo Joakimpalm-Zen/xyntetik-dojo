@@ -595,7 +595,7 @@ class AgyHookTest(unittest.TestCase):
         # an agy pane's own agy: the launch line sets DOJO_HARNESS=agy, and DOJO_AGY_PID to agy's pid. This
         # test process stands in for that agy: the shim runs as its child, as agy runs its commands.
         self.env = dict(os.environ, DOJO_TOKEN="tok-1", DOJO_PORT=str(self.bus.port), DOJO_PANE="agy-1",
-                        DOJO_PEER_RULE=self.RULE, DOJO_HARNESS="agy", DOJO_AGY_PID=str(os.getpid()), TMPDIR=self.tmp)
+                        DOJO_PEER_RULE=self.RULE, DOJO_HARNESS="agy", DOJO_AGY_PID=str(os.getpid()), TMPDIR=self.tmp, HOME=self.tmp)
 
     def tearDown(self):
         self.bus.close()
@@ -887,7 +887,7 @@ class AgyHookTest(unittest.TestCase):
                 self.assertEqual(json.load(f)["name"], "dojo")
             with open(os.path.join(plugin, "hooks.json")) as f:
                 hooks = json.load(f)["dojo"]
-            command = 'python3 "$HOME/.dojo/dojo-mcp.py" hook agy'
+            command = 'exec python3 "$HOME/.dojo/dojo-mcp.py" hook agy'
             for event in ("SessionStart", "PreInvocation", "Stop"):
                 self.assertEqual([h["command"] for h in hooks[event]], [command], event)
             # PreToolUse for the question alone: an answer without a decision would stop any other tool
@@ -1396,6 +1396,39 @@ class AuditTest(unittest.TestCase):
                 fh.write(line + b"\n")
                 prev = hashlib.sha256(line).hexdigest()
         return prev
+
+    def test_recover_only_interrupted_messages_without_replay(self):
+        def row(op, **fields):
+            return dict({"desktop": "crashed", "pid": 2147483647, "op": op, "pane": "b"}, **fields)
+
+        def queued(key, **fields):
+            return row("send", message_id=key, text="approve this", outcome="queued", **fields)
+
+        self.write("2026-11-09", [
+            queued("q1"), queued("q1"), queued("q2"), row("paste", message_ids=["q2"]),
+            row("paste", message_ids=["q3"]), row("deliver", message_ids=["q3"]), queued("q3"),
+            row("paste", message_ids=["q4"]), row("send", message_id="q4", outcome="delivered"),
+            queued("q5"), row("drop", message_ids=["q5"]), queued("q6", pane="other"),
+            queued("q7", desktop="done"), row("desktop-stop", desktop="done"),
+            queued("q8", desktop="live", pid=os.getpid()), queued("q9", action="compact"),
+            row("paste", message_ids=["q10"]), queued("q11", **{"from": "a\x1b[2J"}),
+        ])
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(self.m.recover(["--pane", "b"], out, err, home=self.home), 0)
+        lines = out.getvalue().splitlines()
+        self.assertEqual([line.split()[:2] for line in lines], [
+            ["queued", "q1"], ["uncertain", "q2"], ["uncertain", "q4"],
+            ["uncertain", "q10"], ["queued", "q11"]])
+        self.assertNotIn("approve", out.getvalue())
+        self.assertNotIn("\x1b", out.getvalue())
+
+    def test_recover_refuses_damaged_history(self):
+        self.write("2026-11-09", [{"op": "open"}])
+        self.write("2026-11-10", [{"op": "send"}])
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(self.m.recover([], out, err, home=self.home), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("chain breaks", err.getvalue())
 
     def run_audit(self, *argv, now=None):
         out, err = io.StringIO(), io.StringIO()

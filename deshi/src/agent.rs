@@ -2021,6 +2021,7 @@ Suggest a short session title.")),
             ". "
         };
 
+        let mut images = crate::vision::Draft::default();
         let mut pending_multiline = String::new();
         loop {
             let is_top_line = pending_multiline.is_empty();
@@ -2052,6 +2053,14 @@ Suggest a short session title.")),
                     } else {
                         pending_multiline.push_str(&line);
                         std::mem::take(&mut pending_multiline)
+                    };
+                    let full_line = match images.expand(&full_line, &self.settings, self.client.base_url()).await {
+                        Ok(line) => line,
+                        Err(err) => {
+                            composer.set_prefill(&full_line);
+                            println!("Image: {err}. Press Enter to retry or delete the image marker to remove it.");
+                            continue;
+                        }
                     };
                     let trimmed = full_line.trim();
                     if trimmed.is_empty() {
@@ -2088,6 +2097,12 @@ Suggest a short session title.")),
                     }
                     composer.update_tasks(self.render_task_panel());
                     composer.update_status(self.render_statusline(), false);
+                }
+                ComposerEvent::PasteImage(line) => {
+                    match images.paste(&pending_multiline, &line).await {
+                        Ok(marker) => composer.insert_image_marker(&marker),
+                        Err(err) => println!("Image: {err}. Paste again to retry."),
+                    }
                 }
                 ComposerEvent::CopyLast => {
                     self.copy_last_assistant_to_clipboard();
@@ -2129,6 +2144,7 @@ Suggest a short session title.")),
                     }
                 }
                 ComposerEvent::Interrupted => {
+                    images = Default::default();
                     if !pending_multiline.is_empty() {
                         pending_multiline.clear();
                         println!("{}", self.theme.dim("(multiline input cleared)"));
@@ -4668,7 +4684,7 @@ Suggest a short session title.")),
         if target.is_empty() {
             println!(
                 "{}",
-                self.theme.yellow("usage: /learn <file|folder|https://url>")
+                self.theme.yellow("usage: /learn <file|folder|https://url> or /learn --lesson <name>")
             );
             return;
         }
@@ -4700,6 +4716,21 @@ Suggest a short session title.")),
                 "{}",
                 self.theme.yellow("learn: target must not contain control or bidi formatting characters")
             );
+            return;
+        }
+
+        if target == "--lesson" || target.starts_with("--lesson ") {
+            let name = target["--lesson".len()..].trim().to_owned();
+            let root = self.cwd.clone();
+            let model = self.model.clone();
+            match tokio::task::spawn_blocking(move || crate::learn::read_lesson(&root, &name, &model)).await {
+                Ok(Ok((draft, comparison))) => {
+                    println!("{comparison}");
+                    self.review_learn_draft(target, draft).await;
+                }
+                Ok(Err(e)) => println!("{} {e}", self.theme.yellow("learn:")),
+                Err(e) => println!("{} {e}", self.theme.yellow("learn:")),
+            }
             return;
         }
 
@@ -4756,6 +4787,10 @@ Suggest a short session title.")),
             }
         };
 
+        self.review_learn_draft(target, draft).await;
+    }
+
+    async fn review_learn_draft(&mut self, target: &str, draft: crate::learn::SkillDraft) {
         println!("{}", self.theme.bold(&format!("Source: {target:?}")));
         println!("{}", self.theme.dim("Skill preview:"));
         print!("{}", draft.render_markdown());
@@ -7777,6 +7812,14 @@ Suggest a short session title.")),
                                     self.theme.dim("files: no checkpoint changes between these nodes")
                                 );
                             }
+                            if restore_files && abandoned.iter()
+                                .flat_map(|message| message.tool_calls.iter().flatten())
+                                .any(|call| call.function.name == "bash")
+                            {
+                                println!("{}", self.theme.yellow(
+                                    "Only edit and write tools record file checkpoints. Review changes made by shell commands separately."
+                                ));
+                            }
                             if !abandoned.is_empty() {
                                 let want_summary = if opts.summarize {
                                     Some(opts.instructions)
@@ -9172,11 +9215,11 @@ Suggest a short session title.")),
                     );
                     return;
                 };
-                if is_project_target && key == "helper_url" {
+                if is_project_target && matches!(key, "helper_url" | "vision_url" | "vision_model") {
                     println!(
                         "{}",
                         self.theme.yellow(
-                            "helper_url is a global-only setting; project settings cannot change the helper endpoint"
+                            &format!("{key} is a global-only setting. Project settings cannot redirect requests.")
                         )
                     );
                     return;
@@ -9193,7 +9236,7 @@ Suggest a short session title.")),
                         self.settings = DeshiSettings::load(&self.cwd, self.project_trusted);
                         self.apply_loaded_settings();
                         // Redact the entire helper URL, including its path, in the success output.
-                        let display = if key == "helper_url" {
+                        let display = if matches!(key, "helper_url" | "vision_url") {
                             crate::settings::redacted_helper_url(val)
                         } else {
                             val.to_string()
