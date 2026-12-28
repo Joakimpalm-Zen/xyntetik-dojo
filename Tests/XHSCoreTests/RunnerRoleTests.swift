@@ -6,8 +6,8 @@ import Testing
     @Test func onlyTheBoundInstanceAndAddressCanReleaseDelivery() throws {
         let local = RunnerRoles.Target(url: "http://127.0.0.1:9001/v1", model: "small", role: "primary", instance: "i")
         let attached = RunnerRoles.Target(url: local.url, model: local.model, role: local.role, instance: nil, endpoint: "e")
-        var monitor = RunnerAvailability(id: "watch")
-        func hold() -> String? { RunnerAvailability.hold(local, in: monitor.snapshot) }
+        var monitor = RunnerStatusState(id: "watch")
+        func hold() -> String? { RunnerAvailability.hold(local, in: monitor.servers) }
         #expect(hold() != nil)
         #expect(RunnerAvailability.hold(attached, in: nil) == nil)
         func apply(_ fields: [String: Any]) throws {
@@ -142,9 +142,25 @@ import Testing
                                   result=None if error else value, error=error)
                     s.sendall((json.dumps(answer)+'\n').encode())
         catalogue = [('status', {}), ('model.choices', dict(models=[], profiles=[], errors=[]))]
-        exchange(*catalogue)
-        exchange(*catalogue)
-        exchange(('desktop.hello', {}), ('status', 'controller refused the request'))
+        # Both asynchronous readers and their out-of-order replies use one passive connection.
+        with server.accept()[0] as s, s.makefile('rb') as f:
+            def read(op):
+                m = json.loads(f.readline())
+                assert m['op'] == op, m
+                return m['id']
+            def frame(id, result=None, error=None):
+                return (json.dumps(dict(schema='dojo.runner.v1',id=id,ok=not error,result=result,error=error))+'\n').encode()
+            a, b = read('status'), read('status')
+            s.sendall(frame(b,{}) + frame(a,{}))
+            a, b = read('model.choices'), read('model.choices')
+            s.sendall(frame(b,catalogue[-1][1]) + frame(a,catalogue[-1][1]))
+            probe = read('fit.preview')
+            with open(sys.argv[1] + '.started','w') as ready: ready.write('started')
+            stop = json.loads(f.readline())
+            assert stop['op'] == 'stream.end' and stop['params']['stream'] == probe, stop
+            # A late reply for the cancelled request cannot satisfy the next request.
+            s.sendall(frame(stop['id'],{}) + frame(probe,{}))
+            s.sendall(frame(read('status'),error=dict(message='controller refused the request')))
         exchange(('status', {}), ('inventory.list', {}), catalogue[-1])
         """#, dir.appendingPathComponent("test").path]
         let mock = try TestProgram.start("/usr/bin/env", arguments, environment: ["PATH": "/usr/bin:/bin"])
@@ -156,6 +172,13 @@ import Testing
         async let first = roles.listLocal()
         async let second = roles.listLocal()
         guard case .success = await first, case .success = await second else { Issue.record("Initial lists failed"); return }
+        let preview = Task { await roles.previewLocal(["path": "/test/example.gguf"]) }
+        for _ in 0..<200 {
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent("test.started").path) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        preview.cancel()
+        #expect(await preview.value == .failure("The question was given up."))
         let refusal = await roles.listLocal()
         #expect(refusal == .failure("controller refused the request"))
         #expect(try ensures() == "ensure\n")
@@ -227,8 +250,8 @@ import Testing
         ask('role.resolve', dict(instance_id='i-1',url='http://127.0.0.1:9001',target=dict(model='small'),effective_role='primary'),dict(harness='pi'))
         pane = dict(pane_id='stable', pane_name='active', harness='pi', role='primary', instance_id='i-1', busy=True)
         ask('pane.use',{},pane)
-        w, _ = server.accept()
-        watch = json.loads(w.makefile('rb').readline())
+        w = s
+        watch = json.loads(f.readline())
         assert watch['op']=='watch' and watch['params']=={'topics':['instance']}
         def send_watch(**kw):
             w.sendall((json.dumps(dict(schema=watch['schema'],id=watch['id'],**kw))+'\n').encode())
@@ -256,6 +279,7 @@ import Testing
         ask('pane.use',{},dict(pane,pane_name='renamed',busy=False,role='helper',instance_id='i-2'))
         ask('pane.release',{},dict(pane_id='second'))
         ask('pane.release',{},dict(pane_id='stable'))
+        ask('stream.end',{},dict(stream=watch['id']))
         ask('role.resolve',params=dict(harness='deshi'),error=dict(message='Helper is paused'))
         def switch_menu(ops, who='desktop'):
             choices = dict(roles=dict(primary=dict(profile_id='saved')), revision=5)
@@ -316,29 +340,12 @@ import Testing
             ask('status', dict(roles=roles, local_override=override, instances=[local], endpoints=[endpoint], operations=[]))
             ask('profile.list', dict(profiles=[dict(profile_id='saved',revision=1)]))
         menu(False)
-        main = s, f
-        s, _ = server.accept()
-        f = s.makefile('rb')
-        ask('desktop.hello', {})
         ask('turn.list', dict(turns=[]),dict(instance_id='i-1',limit=60))
         ask('event.list', dict(events=[]),dict(instance_id='i-1',limit=200))
-        ask('desktop.quit')
-        f.close()
-        s.close()
-        s, f = main
         ask('instance.pause', dict(operation_id='op-1',target='i-1',phase='queued'),dict(instance_id='i-1'))
         menu(True)
         def probe(op, params, value):
-            global s, f
-            main = s, f
-            s, _ = server.accept()
-            f = s.makefile('rb')
-            ask('desktop.hello', {})
             ask(op, value, params)
-            ask('desktop.quit')
-            f.close()
-            s.close()
-            s, f = main
             menu(True)
         probe('inventory.list',{},dict(models=[dict(path='/test/example.gguf',size_bytes=1073741824,
                                                     complete=False,used_by=['saved'])]))
@@ -364,9 +371,8 @@ import Testing
         ask('version.install',dict(operation_id='install-1',kind='install',target='1.26.0',phase='queued'),dict(version='1.26.0'))
         menu(True)
         probe('version.select',dict(version='1.25.0'),dict(versions=[installed],offers=[offer],selected='1.25.0'))
-        # Losing a probe must not also disconnect the pane activity stream.
-        lost, _ = server.accept()
-        lost.close()
+        # A failed probe must not also disconnect the pane activity stream.
+        ask('fit.check', params=dict(profile_id='saved'), error=dict(message='Cannot confirm fit'))
         ask('role.set',params=dict(role='helper',endpoint_id='e-1',base_revision=5),error=dict(message='roles changed'))
         ask('desktop.quit')
         """#, socket]

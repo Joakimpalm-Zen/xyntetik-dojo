@@ -425,8 +425,7 @@ import Testing
         server.settimeout(8.0)
 
         # Now the window becomes visible and opens one read-only watch without machine topic.
-        watch, _ = server.accept()
-        wf = watch.makefile('rb')
+        watch, wf = main, mf
         q = json.loads(wf.readline())
         assert q['op'] == 'watch', q
         assert q['params'] == {'topics': ['role', 'instance', 'endpoint', 'operation', 'telemetry', 'turn']}, q
@@ -455,19 +454,9 @@ import Testing
             instance_id='i-1', name='coder', condition=dict(code='paused', message='Paused'), slots=slots))
         watch.sendall((json.dumps(paused_inst) + '\n' + json.dumps(paused_telem) + '\n').encode())
 
-        # Resume runs on a separate probe socket so pane activity never queues behind fit.
-        probe, _ = server.accept()
-        pf = probe.makefile('rb')
-        ask(probe, pf, 'desktop.hello', {})
-        ask(probe, pf, 'instance.resume', dict(operation_id='op-2', target='i-1', phase='loading'), dict(instance_id='i-1'))
-        ask(probe, pf, 'desktop.quit')
-        pf.close()
-        probe.close()
-
-        # Hiding the window closes the watch stream cleanly.
-        assert wf.read(1) == b''
-        wf.close()
-        watch.close()
+        # Resume and the shared stream coexist until the window is hidden.
+        ask(main, mf, 'instance.resume', dict(operation_id='op-2', target='i-1', phase='loading'), dict(instance_id='i-1'))
+        ask(main, mf, 'stream.end', {}, dict(stream=wid))
         ask(main, mf, 'desktop.quit')
         """#, socket]
 

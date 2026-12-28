@@ -164,8 +164,18 @@ public struct RunnerStatusLine: Equatable, Sendable {
     }
 }
 
-/// Incremental state accumulated from one read-only `watch` stream without the `machine` topic.
+/// Incremental state accumulated from the window’s shared watch stream.
 struct RunnerStatusState: RunnerWatch, Sendable {
+    static func select(_ state: Self) -> Self? { state.snapshot }
+    var servers: [String: Instance]? {
+        initialized ? Dictionary(uniqueKeysWithValues: instances.map { ($0.instance_id, $0) }) : nil
+    }
+    var readings: RunnerReadings? {
+        guard initialized else { return nil }
+        return RunnerReadings(telemetry: telemetry, machine: machine, pulls: operations.filter { $0.kind == "pull" }, recent: history.recent)
+    }
+    private var history = RunnerReadings(telemetry: [], machine: nil)
+    private var machine: RunnerReadings.Machine?
     var snapshot: Self? { initialized ? self : nil }
     static let topics = ["role", "instance", "endpoint", "operation", "telemetry", "turn"]
     static let maxTurnsPerTarget = 60
@@ -198,7 +208,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
 
     struct Instance: Decodable, Sendable {
         let instance_id: String
-        let name: String
+        let name, url_here: String?
         let origin: String?
         let started_by: String?
         let state: String
@@ -218,39 +228,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
         let resident_model: String?
     }
 
-    struct Operation: Decodable, Sendable {
-        let operation_id: String
-        let kind: String?
-        let target: String?
-        let phase: String
-        let waiting_for: [String]?
-    }
-
-    struct WatchedServer: Decodable, Sendable {
-        struct ConditionMeta: Decodable, Sendable {
-            let code: String?
-            let since: String?
-        }
-        struct OpenRequest: Decodable, Sendable {
-            let request_id: String
-        }
-        let server: RunnerReadings.Server
-        let condition: ConditionMeta
-        let open_requests: [OpenRequest]?
-
-        var key: String? { server.instance_id ?? server.endpoint_id }
-
-        private enum CodingKeys: String, CodingKey {
-            case condition, open_requests
-        }
-
-        init(from decoder: Decoder) throws {
-            server = try RunnerReadings.Server(from: decoder)
-            let keys = try decoder.container(keyedBy: CodingKeys.self)
-            condition = try keys.decode(ConditionMeta.self, forKey: .condition)
-            open_requests = try keys.decodeIfPresent([OpenRequest].self, forKey: .open_requests)
-        }
-    }
+    typealias Operation = RunnerOperation
 
     private struct StoredTurn: Sendable {
         let sequence: UInt64
@@ -268,7 +246,8 @@ struct RunnerStatusState: RunnerWatch, Sendable {
             let instances: [Instance]?
             let endpoints: [Endpoint]?
             let operations: [Operation]?
-            let telemetry: [WatchedServer]?
+            let machine: RunnerReadings.Machine?
+            let telemetry: [RunnerReadings.Server]?
             let turns: [RunnerHistory.Turn]?
         }
         let schema: String
@@ -289,7 +268,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
     private var instances: [Instance] = []
     private var endpoints: [Endpoint] = []
     private var operations: [Operation] = []
-    private var telemetry: [WatchedServer] = []
+    private var telemetry: [RunnerReadings.Server] = []
     private var turns: [StoredTurn] = []
     private var nextTurnSequence: UInt64 = 0
 
@@ -306,7 +285,11 @@ struct RunnerStatusState: RunnerWatch, Sendable {
             }
             local = first.local_override
             roles = first.roles
-            instances = first.instances ?? []
+            let initial = first.instances ?? []
+            guard Set(initial.map(\.instance_id)).count == initial.count,
+                  !initial.contains(where: { $0.instance_id.isEmpty }) else { throw Problem.invalid }
+            instances = initial
+            machine = first.machine
             endpoints = first.endpoints ?? []
             operations = first.operations ?? []
             telemetry = (first.telemetry ?? []).filter { ($0.key ?? "").isEmpty == false }
@@ -317,6 +300,10 @@ struct RunnerStatusState: RunnerWatch, Sendable {
         }
         guard frame.ok == nil, let event = frame.event else { throw Problem.invalid }
         switch event {
+        case "machine":
+            machine = try decoder.decode(Change<RunnerReadings.Machine>.self, from: line).data
+        case "event":
+            if let e = try? decoder.decode(Change<RunnerHistory.Event>.self, from: line) { history.record(.event(e.data)) }
         case "role":
             roles = try decoder.decode(Change<Roles>.self, from: line).data
             local = roles?.local_override ?? local
@@ -338,14 +325,14 @@ struct RunnerStatusState: RunnerWatch, Sendable {
             }
         case "operation":
             let next = try decoder.decode(Change<Operation>.self, from: line).data
-            guard !next.operation_id.isEmpty else { throw Problem.invalid }
+            guard !next.operation_id.isEmpty, next.kind != "pull" || next.target?.isEmpty == false else { throw Problem.invalid }
             if let index = operations.firstIndex(where: { $0.operation_id == next.operation_id }) {
                 operations[index] = next
             } else {
                 operations.append(next)
             }
         case "telemetry":
-            let next = try decoder.decode(Change<WatchedServer>.self, from: line).data
+            let next = try decoder.decode(Change<RunnerReadings.Server>.self, from: line).data
             guard let key = next.key, !key.isEmpty else { throw Problem.invalid }
             if let index = telemetry.firstIndex(where: { $0.key == key }) {
                 telemetry[index] = next
@@ -353,20 +340,23 @@ struct RunnerStatusState: RunnerWatch, Sendable {
                 telemetry.append(next)
             }
         case "turn":
-            let next = try decoder.decode(Change<RunnerHistory.Turn>.self, from: line).data
+            guard let next = try? decoder.decode(Change<RunnerHistory.Turn>.self, from: line).data else { return }
             try insertTurn(next)
+            history.record(.turn(next))
         case "removed":
             let removed = try decoder.decode(Change<Removal>.self, from: line).data
+            history.recent.removeAll { $0.kind == removed.object && $0.id == removed.id }
             switch removed.object {
+            case "machine": machine = nil
             case "role":
                 roles = nil
             case "instance":
                 instances.removeAll { $0.instance_id == removed.id }
-                telemetry.removeAll { $0.server.instance_id == removed.id }
+                telemetry.removeAll { $0.instance_id == removed.id }
                 turns.removeAll { $0.turn.instance_id == removed.id }
             case "endpoint":
                 endpoints.removeAll { $0.endpoint_id == removed.id }
-                telemetry.removeAll { $0.server.endpoint_id == removed.id }
+                telemetry.removeAll { $0.endpoint_id == removed.id }
                 turns.removeAll { $0.turn.endpoint_id == removed.id }
             case "operation":
                 operations.removeAll { $0.operation_id == removed.id }
@@ -440,7 +430,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
         let roleTitle: String
         let matchedInstance: Instance?
         let matchedEndpoint: Endpoint?
-        let matchedServer: WatchedServer?
+        let matchedServer: RunnerReadings.Server?
         let targetInstanceID: String?
         let targetEndpointID: String?
         let rawModel: String
@@ -450,14 +440,14 @@ struct RunnerStatusState: RunnerWatch, Sendable {
             if let iid = focus.instance, !iid.isEmpty {
                 matchedInstance = instances.first { $0.instance_id == iid }
                 matchedEndpoint = nil
-                matchedServer = telemetry.first { $0.server.instance_id == iid }
+                matchedServer = telemetry.first { $0.instance_id == iid }
                 targetInstanceID = iid
                 targetEndpointID = nil
                 rawModel = matchedInstance?.resident_model ?? focus.model
             } else if let eid = focus.endpoint, !eid.isEmpty {
                 matchedInstance = nil
                 matchedEndpoint = endpoints.first { $0.endpoint_id == eid }
-                matchedServer = telemetry.first { $0.server.endpoint_id == eid }
+                matchedServer = telemetry.first { $0.endpoint_id == eid }
                 targetInstanceID = nil
                 targetEndpointID = eid
                 rawModel = matchedEndpoint?.resident_model ?? focus.model
@@ -474,12 +464,12 @@ struct RunnerStatusState: RunnerWatch, Sendable {
                 matchedEndpoint = nil
                 targetInstanceID = best.instance_id
                 targetEndpointID = nil
-                matchedServer = telemetry.first { $0.server.instance_id == best.instance_id }
-                rawModel = best.resident_model ?? best.override?.file ?? best.name
+                matchedServer = telemetry.first { $0.instance_id == best.instance_id }
+                rawModel = best.resident_model ?? best.override?.file ?? best.name ?? best.instance_id
             } else if let eid = primary?.endpoint_id, !eid.isEmpty {
                 matchedInstance = nil
                 matchedEndpoint = endpoints.first { $0.endpoint_id == eid }
-                matchedServer = telemetry.first { $0.server.endpoint_id == eid }
+                matchedServer = telemetry.first { $0.endpoint_id == eid }
                 targetInstanceID = nil
                 targetEndpointID = eid
                 rawModel = matchedEndpoint?.resident_model ?? matchedEndpoint?.name ?? eid
@@ -491,7 +481,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
                 matchedEndpoint = nil
                 targetInstanceID = best?.instance_id
                 targetEndpointID = nil
-                matchedServer = targetInstanceID.flatMap { id in telemetry.first { $0.server.instance_id == id } }
+                matchedServer = targetInstanceID.flatMap { id in telemetry.first { $0.instance_id == id } }
                 rawModel = best?.resident_model ?? best?.profile ?? best?.name ?? pid
             } else {
                 return nil
@@ -527,14 +517,14 @@ struct RunnerStatusState: RunnerWatch, Sendable {
         }
         let conditionDetail = conditionExtra.joined(separator: " · ")
 
-        let memory = Self.buildMemory(server: matchedServer?.server, at: now)
+        let memory = Self.buildMemory(server: matchedServer, at: now)
         let (decode, reuse) = Self.buildTurns(
             turns: turns,
             instanceID: targetInstanceID,
             endpointID: targetEndpointID,
             at: now
         )
-        let slots = Self.buildSlots(server: matchedServer?.server, at: now)
+        let slots = Self.buildSlots(server: matchedServer, at: now)
         let action = Self.buildAction(
             instance: matchedInstance,
             endpointID: targetEndpointID,
@@ -579,7 +569,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
     }
 
     private static func resolveCondition(
-        server: WatchedServer?,
+        server: RunnerReadings.Server?,
         instance: Instance?,
         endpoint: Endpoint?,
         activeOp: Operation?
@@ -603,8 +593,8 @@ struct RunnerStatusState: RunnerWatch, Sendable {
         // A watch sends the instance, its operation and telemetry separately. The last sample
         // can still say Ready during a drain or Paused after a resume.
         if let server {
-            let msg = server.server.condition.message
-            let code = server.condition.code ?? inferCode(from: msg)
+            let msg = server.condition.message
+            let code = server.condition.code ?? "unknown"
             if instance == nil || !["paused", "stopped", "failed", "draining", "unloaded", "loading"].contains(code) {
                 return (code, msg)
             }
@@ -614,23 +604,6 @@ struct RunnerStatusState: RunnerWatch, Sendable {
             return endpoint.reachable ? ("idle", "Ready") : ("not_answering", "Runner does not answer")
         }
         return ("stopped", "Not running")
-    }
-
-    private static func inferCode(from message: String) -> String {
-        let lower = message.lowercased()
-        if lower == "ready" { return "idle" }
-        if lower == "working" { return "working" }
-        if lower == "paused" { return "paused" }
-        if lower == "unloaded" { return "unloaded" }
-        if lower == "loading" { return "loading" }
-        if lower == "draining" { return "draining" }
-        if lower == "failed" { return "failed" }
-        if lower.contains("does not answer") { return "not_answering" }
-        if lower.contains("memory is low") || lower.contains("gpu memory is full") { return "memory_low" }
-        if lower.contains("waits for a slot") || lower.contains("wait for a slot") { return "waiting_for_slot" }
-        if lower.contains("reading the prompt") { return "rebuilding_prefix" }
-        if lower.contains("slower than usual") { return "slow_decode" }
-        return "idle"
     }
 
     private static func tone(for code: String) -> RunnerStatusLine.Tone {
@@ -797,7 +770,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
     private static func buildAction(
         instance: Instance?,
         endpointID: String?,
-        server: WatchedServer?,
+        server: RunnerReadings.Server?,
         activeOp: Operation?,
         conditionCode: String,
         busyInstances: Set<String>
@@ -808,7 +781,7 @@ struct RunnerStatusState: RunnerWatch, Sendable {
               activeOp == nil else {
             return nil
         }
-        let shownName = RunnerControl.shown(instance.name)
+        let shownName = RunnerControl.shown(instance.name ?? instance.instance_id)
         if instance.pause != nil {
             guard instance.state == "stopped" else { return nil }
             return .init(kind: .resume, title: "Resume", instanceID: instance.instance_id,
@@ -817,9 +790,9 @@ struct RunnerStatusState: RunnerWatch, Sendable {
         guard ["serving", "unloaded"].contains(instance.state) else { return nil }
         let paneBusy = busyInstances.contains(instance.instance_id)
         let activeRequests = (instance.active_requests ?? 0) > 0
-        let liveBusy = !(server?.server.live ?? []).isEmpty
+        let liveBusy = !(server?.live ?? []).isEmpty
         let openBusy = !(server?.open_requests ?? []).isEmpty
-        let slotsBusy = (server?.server.slots.busy.value ?? 0) > 0 && server?.server.slots.busy.state != "unavailable"
+        let slotsBusy = (server?.slots.busy.value ?? 0) > 0 && server?.slots.busy.state != "unavailable"
         let conditionBusy = ["working", "rebuilding_prefix", "waiting_for_slot", "loading", "draining"].contains(conditionCode)
         guard !paneBusy && !activeRequests && !liveBusy && !openBusy && !slotsBusy && !conditionBusy else {
             return nil

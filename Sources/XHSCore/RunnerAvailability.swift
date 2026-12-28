@@ -1,65 +1,21 @@
 import Foundation
 
-/// A passive watch receives one full status followed by changes and removals.
-/// Fold every frame before coalescing UI updates so a missed redraw loses no change.
-protocol RunnerWatch {
+/// Subscribers select fields from one snapshot. Never poll detailed machine data for a hidden card.
+protocol RunnerWatch: Sendable {
     associatedtype Snapshot: Sendable
     static var topics: [String] { get }
-    init(id: String)
-    var snapshot: Snapshot? { get }
-    mutating func receive(_ line: Data) throws
+    static func select(_ state: RunnerStatusState) -> Snapshot?
 }
 
-extension RunnerMonitor: RunnerWatch {
+enum RunnerMonitor: RunnerWatch {
     static let topics = ["telemetry", "machine", "operation", "turn", "event"]
+    static func select(_ state: RunnerStatusState) -> RunnerReadings? { state.readings }
 }
 
-struct RunnerAvailability: RunnerWatch {
+enum RunnerAvailability: RunnerWatch {
+    typealias Server = RunnerStatusState.Instance
     static let topics = ["instance"]
-    struct Server: Decodable, Sendable {
-        let instance_id, state: String
-        let url_here: String?
-        struct Pause: Decodable, Sendable {}
-        let pause: Pause?
-    }
-    private struct Frame: Decodable {
-        let schema, id: String
-        let ok: Bool?
-        let event: String?
-        struct Status: Decodable { let instances: [Server] }
-        let result: Status?
-    }
-    private struct Change<T: Decodable>: Decodable { let data: T }
-    private struct Removal: Decodable { let object, id: String }
-
-    private let id: String
-    private(set) var snapshot: [String: Server]?
-    init(id: String) { self.id = id }
-
-    mutating func receive(_ line: Data) throws {
-        let decoder = JSONDecoder()
-        let frame = try decoder.decode(Frame.self, from: line)
-        guard frame.id == id, frame.schema == RunnerControl.schema else { throw RunnerMonitor.Problem.invalid }
-        if snapshot == nil {
-            guard frame.ok == true, frame.event == nil, let first = frame.result else { throw RunnerMonitor.Problem.invalid }
-            var servers = [String: Server]()
-            for server in first.instances {
-                guard servers.updateValue(server, forKey: server.instance_id) == nil else { throw RunnerMonitor.Problem.invalid }
-            }
-            snapshot = servers
-            return
-        }
-        switch frame.event {
-        case "instance":
-            let next = try decoder.decode(Change<Server>.self, from: line).data
-            snapshot?[next.instance_id] = next
-        case "removed":
-            let removed = try decoder.decode(Change<Removal>.self, from: line).data
-            guard removed.object == "instance" else { throw RunnerMonitor.Problem.invalid }
-            snapshot?[removed.id] = nil
-        default: throw RunnerMonitor.Problem.invalid
-        }
-    }
+    static func select(_ state: RunnerStatusState) -> [String: Server]? { state.servers }
 
     /// The pane still points at its original port. A different listener must
     /// never receive its next message, even if resume reused the same name.
@@ -71,5 +27,46 @@ struct RunnerAvailability: RunnerWatch {
         guard ["serving", "unloaded", "loading"].contains(server.state) else { return "waiting for Runner to accept requests" }
         guard server.url_here.flatMap(RunnerRoles.localAPI) == target.url else { return "Runner moved, reconnect the pane" }
         return nil
+    }
+}
+
+/// The wire owns this store. Fold each frame once before coalescing UI updates.
+final class RunnerWatchStore {
+    private struct View {
+        let topics: [String]
+        let publish: (RunnerStatusState) -> Void
+        let finish: (Error) -> Void
+    }
+    private var views: [UUID: View] = [:]
+    private var state = RunnerStatusState(id: "")
+    var ready: Bool { state.initialized }
+    var topics: [String] {
+        let wanted = Set(views.values.flatMap(\.topics))
+        return ["role", "instance", "endpoint", "operation", "telemetry", "machine", "turn", "event"].filter(wanted.contains)
+    }
+
+    func add<M: RunnerWatch>(_ type: M.Type, key: UUID, output: AsyncThrowingStream<M.Snapshot, Error>.Continuation) {
+        let view = View(topics: M.topics, publish: { state in
+            if let value = M.select(state) { output.yield(value) }
+        }, finish: { output.finish(throwing: $0) })
+        if Set(M.topics).isSubset(of: topics) { view.publish(state) }
+        views[key] = view
+    }
+
+    func remove(_ key: UUID) { views[key] = nil }
+
+    func finish(_ error: Error) {
+        for view in views.values { view.finish(error) }
+        views.removeAll()
+        state = RunnerStatusState(id: "")
+    }
+
+    func reset(_ id: String) { state = RunnerStatusState(id: id) }
+
+    func receive(_ data: Data, event: String?) throws {
+        try state.receive(data)
+        for view in views.values where event == "removed" || event.map(view.topics.contains) ?? true {
+            view.publish(state)
+        }
     }
 }
