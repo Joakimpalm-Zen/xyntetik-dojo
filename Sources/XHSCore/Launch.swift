@@ -360,12 +360,11 @@ public enum Launcher {
         let harness = harnessWords(kind: kind, paneName: paneName, port: busPort, runnerModel: runnerModel, unrestricted: unrestricted, unattended: unattended, session: session, issue: link, dark: dark)
         let path: ShellWord = .raw(#"PATH="$HOME/.dojo/bin:$PATH""#)
         guard let host, !local else {
-            let line = "exec " + Shell.line([.literal("env"), path] + harness)
+            let line = "exec " + Shell.line([.literal("env"), path] + harness, anyShell: true)
             return LaunchPlan(executable: loginShell, args: ["-l", "-i", "-c", line], environment: env, directory: directory,
                               offersDecisions: kind == .deshi && !unattended && !unrestricted)
         }
-        let assignments: [ShellWord] = ["DOJO_PANE", "DOJO_PORT", "DOJO_TOKEN", "DOJO_RUNNER_URL",
-                                        "DOJO_RUNNER_PORT", "DOJO_RUNNER_TRAY"].compactMap { key in
+        let assignments: [ShellWord] = ["DOJO_PANE", "DOJO_PORT", "DOJO_RUNNER_URL"].compactMap { key in
             env[key].map { .literal("\(key)=\($0)") }
         }
         // A Windows host's command is built as before: cmd.exe and MSYS2 bash read it, never fish.
@@ -380,13 +379,28 @@ public enum Launcher {
                           .literal(reachCheck)], anyShell: anyShell) + " && "
             : ""
         let inner = cd + reach + "exec " + Shell.line([.literal("env")] + assignments + [path] + harness, anyShell: anyShell)
+        // A separate non-tty channel keeps the credential out of both command lines and terminal output.
+        // Never reuse a previous pane's file, even if its port has been reassigned.
+        let file = #""$HOME/.dojo/pane-\#(busPort)-\#(UUID().uuidString)""#
+        let stage = #"umask 077; set -C; /bin/mkdir -p "$HOME/.dojo" && /bin/chmod 700 "$HOME/.dojo" && /bin/cat > "# + file
+        let consume = #"IFS= read -r DOJO_TOKEN < "# + file + #" && /bin/rm -f "# + file
+            + #" && [ -n "$DOJO_TOKEN" ] && export DOJO_TOKEN || exit 1; "#
         let remote: String
+        let setup: String
         switch remoteShell {
-        case .posix: remote = #"exec "$SHELL" -l -i -c "# + Shell.quoteAnyShell(inner)
-        case .windows: remote = windowsRemoteCommand(inner: inner, bash: msysBash)
+        case .posix:
+            setup = "exec /bin/sh -c " + Shell.quoteAnyShell(stage)
+            remote = "exec /bin/sh -c " + Shell.quoteAnyShell(consume + #"exec "$@""#)
+                + #" dojo-consume "$SHELL" -l -i -c "# + Shell.quoteAnyShell(inner)
+        case .windows:
+            setup = windowsRemoteCommand(inner: stage, bash: msysBash)
+            remote = windowsRemoteCommand(inner: consume + inner, bash: msysBash)
         }
         let ssh = sshWords(host: host, port: port, remotePort: busPort, remoteCommand: remote)
-        return LaunchPlan(executable: loginShell, args: ["-l", "-i", "-c", "exec " + Shell.line(ssh, anyShell: anyShell)], environment: env)
+        let upload = #"printf '%s\n' "$DOJO_TOKEN" | "$1" -T -o ClearAllForwardings=yes -- "$2" "$3" || exit 1; unset DOJO_TOKEN; shift 3; exec "$@""#
+        let wrapper = ["/bin/sh", "-c", upload, "dojo-stage", "ssh", host, setup].map(ShellWord.literal)
+        let command = "exec " + Shell.line(wrapper + ssh, anyShell: true)
+        return LaunchPlan(executable: loginShell, args: ["-l", "-i", "-c", command], environment: env)
     }
 
     /// The harnesses that report their state to the bus by hooks, and so need the way to it.
@@ -485,7 +499,7 @@ public enum Launcher {
     /// and on Windows which MSYS2 bash its ssh session names.
     public static func probeWords(host: String) -> [ShellWord] {
         [.literal("ssh"), .literal("-o"), .literal("BatchMode=yes"), .literal("-o"), .literal("ConnectTimeout=5"),
-         .literal(host), .literal(RemoteShell.probe)]
+         .literal("--"), .literal(host), .literal(RemoteShell.probe)]
     }
 
     /// Runs the probe. When the host does not answer it (an unknown host key under BatchMode, a password
@@ -890,7 +904,7 @@ public enum Launcher {
         // The keepalive: a dropped connection ends the pane within 90 seconds instead of hanging it.
         let words: [ShellWord] = [.literal("ssh"), .literal("-t"), .literal("-R"), .literal("\(remotePort):127.0.0.1:\(port)")]
         return words + [.literal("-o"), .literal("ServerAliveInterval=30"), .literal("-o"), .literal("ServerAliveCountMax=3"),
-                        .literal(host), .literal(remoteCommand)]
+                        .literal("--"), .literal(host), .literal(remoteCommand)]
     }
 
     /// Where a remote pane's forward can listen on its host: the dynamic ports, which nothing claims for good.

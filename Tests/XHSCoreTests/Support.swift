@@ -120,9 +120,18 @@ func harnessArgs(_ inner: String, home: String = "/home/tester") -> [String] {
 /// The words of that check, nil when the line has none.
 func reachArgs(_ inner: String, home: String = "/home/tester") -> [String]? {
     // what stands before the harness: the folder change, if any, and the check
-    let head = inner.components(separatedBy: " && exec ").dropLast().joined(separator: " && exec ")
+    let command = inner.components(separatedBy: "|| exit 1; ").last ?? inner
+    let head = command.components(separatedBy: " && exec ").dropLast().joined(separator: " && exec ")
     if head.hasPrefix("env ") { return shellArgs(head, home: home) }
     return head.range(of: " && env ").map { shellArgs("env " + String(head[$0.upperBound...]), home: home) }
+}
+
+/// Inspect the argument vector the credential wrapper passes to exec.
+func launchArgs(_ line: String, home: String = "/home/tester") -> [String] {
+    let parts = shellArgs(line, home: home)
+    if parts.count > 7 && parts[3] == "dojo-stage" { return Array(parts.dropFirst(7)) }
+    if parts.count > 4 && parts[3] == "dojo-consume" { return Array(parts.dropFirst(4)) }
+    return parts
 }
 
 func shellArgs(_ line: String, home: String = "/home/tester") -> [String] {

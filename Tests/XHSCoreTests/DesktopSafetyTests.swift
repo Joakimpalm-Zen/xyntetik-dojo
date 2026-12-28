@@ -17,6 +17,16 @@ import Testing
         #expect(!result.text.contains("ijklmnop"))
     }
 
+    @Test func remoteTokenIsNeverAnArgument() throws {
+        for shell in [RemoteShell.posix, .windows] {
+            let plan = Launcher.plan(kind: .codex, paneName: "worker", host: "box", port: 7788,
+                                     token: "private-value", runnerModel: nil, loginShell: "/usr/bin/fish", remoteShell: shell)
+            #expect(!plan.args.joined().contains("private-value"))
+            let remote = try #require(shellArgs(plan.args[3]).last)
+            #expect(!(Launcher.windowsInnerCommand(remote) ?? remote).contains("private-value"))
+        }
+    }
+
     @Test func loginEnvironmentIsFresh() {
         let env = Launcher.paneEnvironment(from: ["DOJO_STUDIO":"x", "DOJO_TOKEN":"old", "HOME":"test"], adding: ["DOJO_TOKEN":"new"])
         #expect(env["DOJO_STUDIO"] == nil && env["DOJO_TOKEN"] == "new")

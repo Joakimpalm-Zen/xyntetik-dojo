@@ -52,7 +52,7 @@ import Testing
         let plain = Launcher.plan(kind: .claude, paneName: "claude-1", host: "box", port: 7788, token: "t",
                                   runnerModel: nil, loginShell: "/bin/zsh", remoteShell: .windows,
                                   msysBash: #"D:\tools\msys2\usr\bin\bash.exe"#).args[3]
-        #expect(plain.contains(#"inherit&& D:\tools\msys2\usr\bin\bash.exe -lc "#))
+        #expect((shellArgs(plain).last ?? "").contains(#"inherit&& D:\tools\msys2\usr\bin\bash.exe -lc "#))
         let spaced = Launcher.windowsRemoteCommand(inner: "true", bash: #"C:\local ai\bash.exe"#)
         #expect(spaced.hasPrefix(#"set MSYS2_PATH_TYPE=inherit&& "C:\local ai\bash.exe" -lc "#))
         #expect(Launcher.windowsRemoteCommand(inner: "true").hasPrefix(#"set MSYS2_PATH_TYPE=inherit&& C:\msys64\usr\bin\bash.exe -lc "#))

@@ -9,6 +9,8 @@ mkdir -p "$tmp/bin"
 cat > "$tmp/bin/ssh" <<'STUB'
 #!/bin/sh
 # The probe answers STUB_PROBE; the setup call's remote command is kept, and the tar it reads listed.
+case " $* " in *" -- user@box "*) ;; *) exit 9 ;; esac
+[ "$STUB_PROBE" != failure ] || exit 4
 last=""
 for a in "$@"; do last=$a; done
 case $last in
@@ -23,9 +25,13 @@ fail() { echo "$1"; cat "$tmp/log"; [ -f "$tmp/remote" ] && cat "$tmp/remote"; e
 # the POSIX line inside a Windows command: base64 between "echo " and " ^|"
 inner() { sed 's/.*\$^(echo \([A-Za-z0-9+/=]*\) ^|.*/\1/' "$tmp/remote" | base64 -d; }
 
+if run failure; then fail "failed probe accepted"; fi
+[ ! -f "$tmp/remote" ] || fail "setup attempted after a failed probe"
+if PATH="$tmp/bin:$PATH" sh "$here/remote-setup.sh" -bad 2>"$tmp/log"; then fail "bad host"; fi
+grep -q usage "$tmp/log" || fail "leading dash must be refused before ssh"
 # A POSIX host echoes the words as written.
 run '%OS% %DOJO_MSYS2_BASH%'
-case $(cat "$tmp/remote") in "mkdir -p ~/.dojo && tar -C ~/.dojo -xf - && python3 ~/.dojo/dojo-mcp.py install") ;; *) fail "posix line" ;; esac
+case $(cat "$tmp/remote") in "umask 077; mkdir -p ~/.dojo && chmod 700 ~/.dojo && tar -C ~/.dojo -xf - && python3 ~/.dojo/dojo-mcp.py install") ;; *) fail "posix line" ;; esac
 [ "$(sort "$tmp/files" | tr '\n' ' ')" = "dojo-mcp.py dojo-pi.ts " ] || fail "send only the shim and pi extension"
 
 # A Windows host whose session names no bash: C:\msys64's.
