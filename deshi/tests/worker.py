@@ -287,6 +287,35 @@ class Worker(unittest.TestCase):
 
         return master, proc, until
 
+    def test_lesson_review_keeps_evidence_local_and_needs_typed_approval(self):
+        self.cmd.remove('--no-skills')
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='110')
+        folder = self.root / '.dojo/lessons'
+        folder.mkdir(parents=True)
+        a = dict(label='baseline', trials=6, passes=4, retained=2, loops=1, seconds=100, uncached=1234)
+        b = dict(a, label='variant', retained=4)
+        record = dict(model=MODEL, confidence='supported', trigger='When checking a build',
+                      procedure=['Check the last diagnostic.'], misses='Private evaluation notes',
+                      baseline=a, variant=b)
+        (folder / 'repair.json').write_text(json.dumps(record))
+        skill = self.root / '.dojo/skills/repair/SKILL.md'
+        master, _, until = self.open_terminal(['--approve'])
+        for answer in (b'no', b'yes'):
+            until(b'\x1b[?2004h').clear()
+            os.write(master, b'/learn --lesson repair\r')
+            review = until(b"Type 'yes'")
+            self.assertIn(b'Private evaluation notes', review)
+            self.assertIn(b'1234 uncached', review)
+            self.assertIn(b'Check the last diagnostic.', review)
+            self.assertFalse(skill.exists())
+            review.clear()
+            os.write(master, answer + b'\r')
+        until(b'wrote skill')
+        self.assertIn('Check the last diagnostic.', skill.read_text())
+        self.assertNotIn('Private evaluation notes', skill.read_text())
+        self.assertEqual(self.requests, [])
+
     def test_picker_cancel_returns_the_next_command_to_the_composer(self):
         self.cmd.remove('--no-color')
         self.env.update(LINES='24', COLUMNS='110')

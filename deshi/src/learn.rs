@@ -744,3 +744,115 @@ fn ensure_component_dir(path: &Path, label: &str) -> anyhow::Result<()> {
         Err(e) => Err(e).with_context(|| format!("could not stat {label}")),
     }
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Evidence {
+    label: String,
+    trials: u32,
+    passes: u32,
+    retained: u32,
+    loops: u32,
+    seconds: f64,
+    uncached: u64,
+}
+
+impl Evidence {
+    fn summary(&self) -> anyhow::Result<String> {
+        if self.trials == 0 || self.passes > self.trials || self.retained > self.passes
+            || !self.seconds.is_finite() || self.seconds <= 0.0
+        {
+            bail!("invalid trial totals");
+        }
+        Ok(format!(
+            "{}: {}/{} passed, {} retained, {} loops, {} s, {} uncached tokens",
+            validate_description(&self.label)?, self.passes, self.trials, self.retained,
+            self.loops, self.seconds, self.uncached
+        ))
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lesson {
+    model: String,
+    confidence: String,
+    trigger: String,
+    procedure: Vec<String>,
+    misses: String,
+    baseline: Evidence,
+    variant: Evidence,
+}
+
+/// Review a comparison explicitly. Never include the record in a model request.
+pub fn read_lesson(root: &Path, name: &str, model: &str) -> anyhow::Result<(SkillDraft, String)> {
+    let name = validate_name(name)?;
+    let root = canonicalize_root(root)?;
+    let file = resolve_path(&root, &Path::new(".dojo/lessons").join(format!("{name}.json")))?;
+    let meta = fs::metadata(&file)?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES as u64 {
+        bail!("expected a lesson file of at most 16 KiB");
+    }
+    let lesson: Lesson = serde_json::from_str(&read_capped_text(&file, MAX_FILE_BYTES)?)?;
+    if lesson.model != model || !matches!(lesson.confidence.as_str(), "supported" | "replicated") {
+        bail!("expected a supported or replicated comparison for the current model");
+    }
+    let a = lesson.baseline;
+    let b = lesson.variant;
+    let review = format!(
+        "Comparison for {} ({})\n- {}\n+ {}\nMisses: {}",
+        validate_description(model)?, lesson.confidence, a.summary()?, b.summary()?,
+        validate_description(&lesson.misses)?
+    );
+    let cheaper = b.seconds <= a.seconds && b.uncached <= a.uncached
+        && (b.seconds < a.seconds || b.uncached < a.uncached);
+    if b.trials != a.trials || b.label == a.label || b.passes < a.passes || b.retained < a.retained
+        || b.loops > a.loops || (a.passes == b.passes && a.retained == b.retained && !cheaper)
+        || b.passes == 0
+    {
+        bail!("no supported gain on equal trials");
+    }
+    let draft = SkillDraft {
+        name,
+        description: validate_description(&lesson.trigger)?,
+        steps: validate_steps(&lesson.procedure)?,
+    };
+    Ok((draft, review))
+}
+
+#[cfg(test)]
+mod lesson_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_supported_local_lesson_can_be_reviewed_and_evidence_stays_out_of_the_skill() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let folder = root.join(".dojo/lessons");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("repair.json");
+        let mut record = json!({
+            "trigger":"Repair a failing build", "procedure":["Inspect the final diagnostic."],
+            "model":"fixture","confidence":"supported","misses":"Partial outputs",
+            "baseline":{"label":"unchanged", "trials":6,"passes":5,"retained":2,"loops":0,"seconds":100,"uncached":5000},
+            "variant":{"label":"candidate", "trials":6,"passes":5,"retained":4,"loops":0,"seconds":105,"uncached":4000}
+        });
+        fs::write(&path,record.to_string()).unwrap();
+        let (draft, review) = read_lesson(root,"repair","fixture").unwrap();
+        assert!(review.contains("Partial outputs") && review.contains("4000"));
+        assert!(!draft.render_markdown().contains("Partial outputs"));
+        assert!(draft.description.contains("Repair a failing build"));
+        assert!(!root.join(".dojo/skills").exists());
+        assert!(read_lesson(root,"repair","other").is_err());
+        assert!(read_lesson(root,"../repair","fixture").is_err());
+        record["variant"]["retained"] = json!(2);
+        record["variant"]["uncached"] = json!(5000);
+        fs::write(&path,record.to_string()).unwrap();
+        assert!(read_lesson(root,"repair","fixture").is_err());
+        record["confidence"] = json!("inconclusive");
+        record["variant"]["passes"] = json!(6);
+        fs::write(&path,record.to_string()).unwrap();
+        assert!(read_lesson(root,"repair","fixture").is_err());
+    }
+}

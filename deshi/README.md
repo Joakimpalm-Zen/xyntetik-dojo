@@ -96,7 +96,7 @@ deshi --eval evals/smoke-suite.json --eval-out eval-report.json
 * `/permissions` lists effective rules. `/permissions [project] allow RULE` and `/permissions [project] deny RULE` persist them. Use `remove-allow` or `remove-deny` to remove a rule. Selectors include `tool:<name|prefix*>`, `bash:<literal words>`, `path:<prefix>`, and `mcp:<server>`. Denies take precedence across global and trusted-project settings.
 * `/settings` inspects or edits `~/.dojo/deshi.json` and project settings. `/trust [on|off|reset]` manages project trust, `/reload` refreshes resources, and `/hotkeys` lists active keybindings.
 * `/add-dir [path]` manages extra workspace directories. `/init [--yes]` prepares `AGENTS.md` from a read-only review. `/doctor` or `deshi doctor` checks the backend and integrations.
-* `/skills` lists skills and templates. `/learn <file|folder|url>` previews a new project skill before saving it in a trusted project. `/memory` manages persistent project memory.
+* `/skills` lists skills and templates. `/learn <file|folder|url>` previews a new project skill before saving it in a trusted project. `/memory` manages persistent project memory. [Review an offline comparison](docs/lesson-review.md) with `/learn --lesson <name>`.
 * `/mcp` manages MCP servers, `/import-config <claude|codex>` previews and imports supported MCP servers and hooks, and `/lsp` shows the availability of language-server tools enabled with `--lsp` in trusted projects.
 
 ### Input and automation

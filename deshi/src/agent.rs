@@ -4684,7 +4684,7 @@ Suggest a short session title.")),
         if target.is_empty() {
             println!(
                 "{}",
-                self.theme.yellow("usage: /learn <file|folder|https://url>")
+                self.theme.yellow("usage: /learn <file|folder|https://url> or /learn --lesson <name>")
             );
             return;
         }
@@ -4716,6 +4716,21 @@ Suggest a short session title.")),
                 "{}",
                 self.theme.yellow("learn: target must not contain control or bidi formatting characters")
             );
+            return;
+        }
+
+        if target == "--lesson" || target.starts_with("--lesson ") {
+            let name = target["--lesson".len()..].trim().to_owned();
+            let root = self.cwd.clone();
+            let model = self.model.clone();
+            match tokio::task::spawn_blocking(move || crate::learn::read_lesson(&root, &name, &model)).await {
+                Ok(Ok((draft, comparison))) => {
+                    println!("{comparison}");
+                    self.review_learn_draft(target, draft).await;
+                }
+                Ok(Err(e)) => println!("{} {e}", self.theme.yellow("learn:")),
+                Err(e) => println!("{} {e}", self.theme.yellow("learn:")),
+            }
             return;
         }
 
@@ -4772,6 +4787,10 @@ Suggest a short session title.")),
             }
         };
 
+        self.review_learn_draft(target, draft).await;
+    }
+
+    async fn review_learn_draft(&mut self, target: &str, draft: crate::learn::SkillDraft) {
         println!("{}", self.theme.bold(&format!("Source: {target:?}")));
         println!("{}", self.theme.dim("Skill preview:"));
         print!("{}", draft.render_markdown());
