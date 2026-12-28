@@ -1955,10 +1955,10 @@ static void on_close_clicked(GtkButton *button, gpointer data) {
     if (pane->live && pane->cb.close) pane->cb.close(pane->cb.ctx);
 }
 
-// Codex and pi read an image from the same machine's clipboard on Ctrl-V.
+// Codex, pi and Deshi read an image from the same machine's clipboard on Ctrl-V.
 // VTE asks for text, which produces no input for an image alone.
 static gboolean uses_image_key(const char *kind, int local) {
-    return local && (g_str_equal(kind, "codex") || g_str_equal(kind, "pi"));
+    return local && (g_str_equal(kind, "codex") || g_str_equal(kind, "pi") || g_str_equal(kind, "deshi"));
 }
 
 static gboolean image_without_text(GdkClipboard *clipboard) {

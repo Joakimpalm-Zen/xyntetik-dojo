@@ -7,12 +7,12 @@ enum ImagePaste {
     /// The program looks at the clipboard itself when a paste comes in empty (Claude, agy), or takes no
     /// images from it (Deshi, a shell).
     case emptyPaste
-    /// It ignores an empty paste and takes the image on its own Ctrl-V (Codex, pi).
+    /// It ignores an empty paste and takes the image on its own Ctrl-V (Codex, pi, Deshi).
     case controlV
 
     /// A harness on a host would look at that host's clipboard, so there the paste stays empty.
     static func of(_ kind: HarnessKind, host: String) -> ImagePaste {
-        host.isEmpty && (kind == .codex || kind == .pi) ? .controlV : .emptyPaste
+        host.isEmpty && (kind == .codex || kind == .pi || kind == .deshi) ? .controlV : .emptyPaste
     }
 }
 

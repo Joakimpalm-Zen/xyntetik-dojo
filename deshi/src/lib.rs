@@ -1,3 +1,4 @@
+mod vision;
 pub mod agent;
 mod approval_review;
 mod arena;

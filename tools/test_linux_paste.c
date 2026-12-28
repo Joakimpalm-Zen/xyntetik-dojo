@@ -139,12 +139,12 @@ int main(int argc, char **argv) {
     GdkContentProvider *text = gdk_content_provider_new_typed(G_TYPE_STRING, "typed");
     GdkContentProvider *both = gdk_content_provider_new_union(
         (GdkContentProvider *[]){ g_object_ref(image), g_object_ref(text) }, 2);
-    const char *kinds[] = {"codex", "pi", "claude", "agy", "deshi", "shell"};
+    const char *kinds[] = {"codex", "pi", "deshi", "claude", "agy", "shell"};
     for (size_t i = 0; i < G_N_ELEMENTS(kinds); i++) {
         g_test_message("local %s", kinds[i]);
         pane.image_key = uses_image_key(kinds[i], TRUE);
-        paste(&pane, image, i < 2 ? "\026" : "");
-        if (i < 2) {
+        paste(&pane, image, i < 3 ? "\026" : "");
+        if (i < 3) {
             paste(&pane, encoded, "\026");
             paste(&pane, text, "typed");
             paste(&pane, both, "typed");

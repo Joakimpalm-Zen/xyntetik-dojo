@@ -48,6 +48,10 @@ pub struct DeshiSettings {
     pub helper_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -128,6 +132,12 @@ impl DeshiSettings {
         if other.helper_model.is_some() {
             self.helper_model = other.helper_model;
         }
+        if other.vision_url.is_some() {
+            self.vision_url = other.vision_url;
+        }
+        if other.vision_model.is_some() {
+            self.vision_model = other.vision_model;
+        }
         if other.helper_url.is_some() {
             self.helper_url = other.helper_url;
         }
@@ -140,6 +150,8 @@ impl DeshiSettings {
     pub fn project_merge_from(&mut self, other: DeshiSettings) {
         let mut other = other;
         other.helper_url = None;
+        other.vision_url = None;
+        other.vision_model = None;
         self.merge_from(other);
     }
 
@@ -286,6 +298,8 @@ impl DeshiSettings {
         lines.push(format!("  pin_context:      {}", opt_bool(self.pin_context)));
         lines.push(format!("  loop_guard:       {}", opt_bool(self.loop_guard)));
         lines.push(format!("  commit_trailer:   {}", opt_str(&self.commit_trailer)));
+        lines.push(format!("  vision_model:    {}", opt_str(&self.vision_model)));
+        lines.push(format!("  vision_url:      {}", self.vision_url.as_deref().map(redacted_helper_url).unwrap_or_else(|| "(off)".into())));
         lines.push(format!("  helper_model:    {}", opt_str(&self.helper_model)));
         lines.push(format!(
             "  helper_url:      {}",
@@ -387,9 +401,11 @@ pub fn validate_setting_key(key: &str) -> Result<()> {
         | "commit_trailer"
         | "helper_model"
         | "helper_url"
+        | "vision_url"
+        | "vision_model"
         | "permissions" => Ok(()),
         _ => Err(anyhow!(
-            "unknown setting '{key}' (valid: profile, default_model, permission_mode, thinking_display, reasoning_budget, reasoning_effort, soft_context, max_tokens, max_steps, color, pin_context, loop_guard, max_retries, retry_base_delay_ms, http_idle_timeout_ms, commit_trailer, helper_model, helper_url, permissions)"
+            "unknown setting '{key}' (valid: profile, default_model, permission_mode, thinking_display, reasoning_budget, reasoning_effort, soft_context, max_tokens, max_steps, color, pin_context, loop_guard, max_retries, retry_base_delay_ms, http_idle_timeout_ms, commit_trailer, helper_model, helper_url, vision_model, vision_url, permissions)"
         )),
     }
 }
@@ -465,12 +481,16 @@ pub fn validate_setting_value(key: &str, value: &str) -> Result<Value> {
             rules.validate()?;
             Ok(serde_json::to_value(rules)?)
         }
-        "helper_model" => {
+        "vision_url" => {
+            crate::vision::endpoint(trimmed)?;
+            Ok(json!(trimmed))
+        }
+        "helper_model" | "vision_model" => {
             if trimmed.is_empty() {
-                return Err(anyhow!("helper_model cannot be empty"));
+                return Err(anyhow!("{key} cannot be empty"));
             }
             if trimmed.chars().any(|c| c.is_control()) {
-                return Err(anyhow!("helper_model must not contain control characters"));
+                return Err(anyhow!("{key} must not contain control characters"));
             }
             Ok(json!(trimmed))
         }

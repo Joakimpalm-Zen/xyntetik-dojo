@@ -162,3 +162,11 @@ Apache 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
 The default `scripts/compare-workers.py` pairing remains Pi and Deshi. For a same-model comparison, add `--candidate edit`, `--candidate procedure` or `--candidate skill` and `--candidate-file FILE`. Supply only the replacement edit description, the additional procedure or one reviewed SKILL.md, respectively. Leave the baseline unchanged. Use `--suite FILE` only with trusted fixtures because the verifier runs local commands. Use an isolated environment for the workers and verifiers.
 
 Record the budget, stop rule, model, Runner revision and task set first. Each pair starts in separate fresh workspaces. Order reverses each round. The report hashes the candidate and checks the actual requests. Skill availability does not prove that the worker read it. Missing variant evidence makes a result inconclusive. Keep private captures separate. Compare completion, file checks, retained edits, worker build results, independent verification, loop interventions, token usage and total wall time including misses. Divide cost by successes only when at least one task passed.
+
+### Paste an image into a text conversation
+
+Start a separate local vision service that accepts image data URLs at its OpenAI-compatible chat endpoint. Use a different port from the text model. In Deshi, set the vision base URL with `/settings set vision_url http://127.0.0.1:8081/v1` and select the served model with `/settings set vision_model MODEL`. Only global settings can select this service. Use `/settings unset vision_url` to turn it off.
+
+In an idle local Deshi pane, paste an image with Cmd-V on Mac or Ctrl-Shift-V on Linux. An image-only clipboard sends Ctrl-V to the composer. Text wins when both are available. Mac uses AppKit through osascript. Linux requires wl-paste on Wayland or xclip on X11 and a PNG clipboard format. File paths remain text.
+
+The draft holds up to four images, each up to 8 MiB. On Enter, the vision service receives each image separately with a description request. The text model gets your words and labelled descriptions in place of the markers. If a request fails, press Enter to retry, delete its marker to remove the image, or use Ctrl-C to clear the draft. Successful descriptions are reused on retry. Closing a pane discards any pending images.

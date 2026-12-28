@@ -333,6 +333,53 @@ class Worker(unittest.TestCase):
         os.write(master, b'/stats\r')
         self.assertIn(MODEL.encode(), until(b'tokens:'))
 
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'uses a private Wayland clipboard stand-in')
+    def test_pasted_images_retry_only_the_missing_description(self):
+        import base64
+        vision = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        vision.requests, vision.request_ids = [], []
+        threading.Thread(target=vision.serve_forever, args=(.02,), daemon=True).start()
+        self.addCleanup(vision.server_close)
+        self.addCleanup(vision.shutdown)
+        answers = iter(['first view @clip', '  ', 'second view'])
+        vision.respond = lambda b: {'choices': [{'message': {'content': next(answers)}}]}
+        self.cmd.remove('--no-color')
+        self.env.update(LINES='24', COLUMNS='80', WAYLAND_DISPLAY='scripted',
+                        PATH=str(self.root) + os.pathsep + self.env['PATH'])
+        (self.root / '.dojo').mkdir()
+        settings = {'vision_url': f'http://127.0.0.1:{vision.server_port}/v1', 'vision_model': 'camera'}
+        (self.root / '.dojo/deshi.json').write_text(json.dumps({'settings': settings}))
+        # The stand-in reads a fixture. No real clipboard is used.
+        encoded = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+        (self.root / 'clip').write_bytes(base64.b64decode(encoded))
+        helper = self.root / 'wl-paste'
+        helper.write_text('#!/bin/sh\ncat "$HOME/clip"\n')
+        helper.chmod(0o700)
+        self.server.respond = lambda body: reply('RESULT')
+        master, _, until = self.open_terminal([])
+        until(b'\x1b[?2004h').clear()
+        for word in (b'before ', b' between '):
+            os.write(master, word + b'\x16')
+            until(b'\x1b[?2004h', timeout=3).clear()
+        os.write(master, b' after image.png\r')
+        until(b'Enter to retry')
+        # Enter is translated to LF by the PTY until the pinned composer owns it again.
+        until(b'\x1b[?2004h').clear()
+        self.assertFalse(self.requests)
+        (self.root / 'clip').unlink()
+        os.write(master, b'\r')
+        until(b'RESULT')
+        self.assertEqual(len(vision.requests), 3)
+        for body in vision.requests:
+            self.assertEqual(body['model'], 'camera')
+            self.assertNotIn('between', str(body))
+            self.assertIn('data:image/png;base64,' + encoded, str(body))
+        self.assertEqual(len(self.requests), 1)
+        self.assertNotIn(encoded, str(self.requests))
+        text = self.requests[0]['messages'][-1]['content']
+        self.assertIn('before [Image description: first view ＠clip] between [Image description: second view] after image.png', text)
+        self.assertEqual(text.count('first view'), 1)
+
     def test_composer_edits_multiple_lines_before_one_submit(self):
         self.cmd.remove('--no-color')
         self.env.update(LINES='24', COLUMNS='80')
