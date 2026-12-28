@@ -815,6 +815,30 @@ class Worker(unittest.TestCase):
         return subprocess.run([os.environ['DESHI_BIN'], 'changes', '--session-dir', str(self.root / 'sessions'), *args],
                               cwd=self.root, env=self.env, text=True, capture_output=True, timeout=10)
 
+    def test_branch_restore_reports_shell_changes_and_discards_interrupted_summary(self):
+        target = self.root / 'tracked.txt'
+        target.write_text('old')
+        self.play(reply('base'))
+        self.assertEqual(self.prompt().returncode, 0)
+        history = (self.root / 'sessions/worker.jsonl').read_text().splitlines()
+        base = next(n['id'] for n in map(json.loads, history) if n.get('message', {}).get('role') == 'assistant')
+        self.play(reply(calls=[call('write', path=target.name, content='new')]),
+                  reply(calls=[call('bash', command='printf side > untracked.txt')]), reply('done'))
+        self.assertEqual(self.prompt('change', '--continue', '--unattended').returncode, 0)
+        self.assertEqual(target.read_text(), 'new')
+        self.play(reply('partial branch detail', reason='length'), reply('done'))
+        before = len(self.requests)
+        result = subprocess.run(self.cmd + ['--continue'], cwd=self.root, env=self.env, text=True,
+                                input=f'/tree {base} --restore-files --summarize\nreport\n/quit\n',
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.requests), before + 2)
+        self.assertFalse(self.requests[before].get('tools'))
+        self.assertNotIn('partial branch detail', str(self.requests[-1]['messages']))
+        self.assertEqual(target.read_text(), 'old')
+        self.assertEqual((self.root / 'untracked.txt').read_text(), 'side')
+        self.assertIn('Review changes made by shell commands separately', result.stdout + result.stderr)
+
     def test_changes_lists_what_a_session_wrote_and_reads_nothing_else(self):
         self.play(reply(calls=[call('write', path='notes/a.txt', content='first line\n')]), reply('Done'))
         self.assertEqual(self.prompt('Write the note').returncode, 0)

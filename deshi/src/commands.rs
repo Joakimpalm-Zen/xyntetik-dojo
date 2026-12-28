@@ -235,7 +235,7 @@ pub const COMMANDS: &[Command] = &[
         aliases: &[],
         forms: &[form(
             "[node-prefix] [--restore-files] [--summarize]",
-            "Inspect or switch branches, optionally restoring files",
+            "Inspect or switch branches, optionally restoring file checkpoints",
         )],
     },
     Command {

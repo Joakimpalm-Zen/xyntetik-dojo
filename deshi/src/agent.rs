@@ -7812,6 +7812,14 @@ Suggest a short session title.")),
                                     self.theme.dim("files: no checkpoint changes between these nodes")
                                 );
                             }
+                            if restore_files && abandoned.iter()
+                                .flat_map(|message| message.tool_calls.iter().flatten())
+                                .any(|call| call.function.name == "bash")
+                            {
+                                println!("{}", self.theme.yellow(
+                                    "Only edit and write tools record file checkpoints. Review changes made by shell commands separately."
+                                ));
+                            }
                             if !abandoned.is_empty() {
                                 let want_summary = if opts.summarize {
                                     Some(opts.instructions)
