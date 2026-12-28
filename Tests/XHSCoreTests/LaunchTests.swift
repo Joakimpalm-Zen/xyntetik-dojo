@@ -368,7 +368,7 @@ import Testing
         let foot = ["DOJO_HARNESS=agy", "/bin/sh", "-c", Launcher.agyFootStart, "sh"]
         #expect(shellArgs(plan.args[3]) == ["env", "PATH=/home/tester/.dojo/bin:/usr/bin:/bin", rule] + foot + ["agy", "--settings", settings])
         let parsed = try JSONSerialization.jsonObject(with: Data(settings.utf8)) as! NSDictionary
-        #expect(parsed == ["statusLine": ["type": "command", "command": #"python3 "$HOME/.dojo/dojo-mcp.py" statusline agy"#]] as NSDictionary)
+        #expect(parsed == ["statusLine": ["type": "command", "command": #"exec python3 "$HOME/.dojo/dojo-mcp.py" statusline agy"#]] as NSDictionary)
         let id = "d38d38d3-8d38-4d38-8d38-d38d38d38d38"
         let start: [ShellWord] = [.literal(rule)] + foot.map { .literal($0) } + [.literal("agy")]
         let tail: [ShellWord] = [.literal("--settings"), .literal(settings)]

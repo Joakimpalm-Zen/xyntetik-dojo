@@ -17,6 +17,13 @@ import Foundation
         self.willChange = willChange
     }
 
+    @discardableResult
+    public func markCoordinator(_ name: String?) -> String? {
+        if let trouble = bus.setCoordinator(name) { return trouble }
+        for index in waiting.indices where waiting[index].coordinator { waiting[index].coordinator = false }
+        return nil
+    }
+
     public struct Refusal: Error { public let reason: String }
 
     public struct Opening {

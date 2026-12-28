@@ -61,7 +61,7 @@ public enum Permissions {
         if ticked { kinds.insert(kind) } else { kinds.remove(kind) }
         let text = kinds.map(\.rawValue).sorted().map { $0 + "\n" }.joined()
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? text.write(to: file, atomically: true, encoding: .utf8)
+        _ = SavedPanes.writePrivate(Data(text.utf8), to: file, tempPrefix: "permissions")
         return kinds
     }
 }

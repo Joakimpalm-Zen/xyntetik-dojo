@@ -30,7 +30,7 @@ import Testing
     }
 
     @Test func codexShowsItsPlaceholderWhenEmpty() {
-        for placeholder in ["Ask Codex to do anything", "Ask a follow-up question", "Waiting for startup"] {
+        for placeholder in ["Ask Codex to do anything", "Ask a follow-up question"] {
             #expect(Composer.shownEmpty(kind: .codex, screen: Self.codex("› " + placeholder)), "\(placeholder)")
         }
         #expect(Composer.shownEmpty(kind: .codex, screen: Self.codex("›")))

@@ -96,7 +96,7 @@ public struct UsageBudget: Equatable, Sendable {
                     var joined = ""
                     for part in footer[index...] {
                         let columns = part.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
-                        if !joined.isEmpty { joined += " " }
+                        if !joined.isEmpty, !joined.hasSuffix("↻"), !columns[0].trimmingCharacters(in: .whitespaces).hasPrefix(",") { joined += " " }
                         joined += columns[0].trimmingCharacters(in: .whitespaces)
                         let parts = joined.components(separatedBy: " · ")
                         if let m = parts[0].wholeMatch(of: Pattern.fiveHours) {
@@ -155,9 +155,12 @@ struct UsageHold {
     private var five = Window()
     private var week = Window()
 
-    mutating func update(_ usage: UsageBudget, now: Date) {
-        five.update(zero: usage.fiveLeft == 0, reset: usage.fiveReset, now: now)
-        week.update(zero: usage.weekLeft == 0, reset: usage.weekReset, now: now)
+    mutating func update(_ usage: UsageBudget, now: Date, remote: Bool = false) {
+        func clock(_ reset: String?) -> String? {
+            remote && reset?.contains(":") == true ? nil : reset
+        }
+        five.update(zero: usage.fiveLeft == 0, reset: clock(usage.fiveReset), now: now)
+        week.update(zero: usage.weekLeft == 0, reset: clock(usage.weekReset), now: now)
     }
 
     func active(at date: Date) -> Bool {
@@ -170,7 +173,7 @@ struct UsageHold {
         if !reset.contains(":") {
             var seconds = 0
             for part in reset.matches(of: UsageHold.countdownPart) {
-                guard let count = Int(part.1) else { return nil }
+                guard let count = Int(part.1), count <= 604800 else { return nil }
                 seconds += count * (part.2 == "d" ? 86400 : part.2 == "h" ? 3600 : 60)
             }
             return seconds <= 7 * 86400 ? now.addingTimeInterval(TimeInterval(seconds)) : nil
@@ -189,7 +192,7 @@ struct UsageHold {
         // Already in the printed minute means the hold has ended. A
         // five-hour reset further away than five hours is a stale clock.
         guard let date = calendar.nextDate(after: now.addingTimeInterval(-60), matching: match, matchingPolicy: .nextTime),
-              match.weekday != nil || date.timeIntervalSince(now) <= 5 * 3600 else { return nil }
+              date.timeIntervalSince(now) <= (match.weekday == nil ? 5 : 6 * 24 + 23) * 3600 else { return nil }
         return date
     }
 }

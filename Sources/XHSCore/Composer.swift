@@ -33,7 +33,7 @@ public enum Composer {
     /// composer's place, their highlighted choice marked `> 1.`.
     static func rule(for kind: HarnessKind) -> Rule? {
         switch kind {
-        case .codex: return Rule(marks: ["›"], placeholders: ["Ask Codex to do anything", "Ask a follow-up question", "Waiting for startup"],
+        case .codex: return Rule(marks: ["›"], placeholders: ["Ask Codex to do anything", "Ask a follow-up question"],
                                  hintAfterPlaceholder: true)
         case .claude: return Rule(marks: ["❯", ">"], placeholders: [])
         case .agy: return Rule(marks: [">"], placeholders: agyModes)
@@ -65,7 +65,7 @@ public enum Composer {
     /// What a dialog says about its keys, in either harness, and no footer does: read off Codex's own menu
     /// ("enter select · esc back") and its approval, and off Claude Code's dialogs. Lowercase.
     static let dialogKeyHints = ["enter select", "enter to select", "enter to confirm", "press enter", "esc back",
-                                 "esc to cancel", "esc to go back", "tab to amend", "to navigate"]
+                                 "esc to cancel", "esc to go back", "tab to amend", "to navigate", "(y/n)", "[y/n]"]
     /// What each harness writes in its composer in place of a long paste, up to the part that changes.
     static func standIn(for kind: HarnessKind) -> String { kind == .codex ? "[Pasted Content " : "[Pasted text #" }
     /// A hint row a harness shows under its composer once text has been pasted, which was not there before:
@@ -293,6 +293,7 @@ public enum Composer {
         } else {
             guard let row = marked, let text = afterMark(row), !isNumberedChoice(text) else { return nil }
             at = row
+            if kind == .codex && text.hasPrefix("Waiting for startup") { return nil }
             first = text
             let standIn = Composer.standIn(for: kind)
             /// The composer's rows from `at` to `end`, without the mark.
@@ -460,8 +461,20 @@ public enum Composer {
 
     /// `holds`, against the look before the paste: a stand-in that was in the composer already says nothing
     /// about this paste, so it counts only when the composer's row has changed.
+    nonisolated(unsafe) private static let codexCount = #/\[Pasted Content ([0-9]+) chars\]/#
+    nonisolated(unsafe) private static let pasteNumber = #/\[Pasted text #[0-9]+(?: \+([0-9]+) lines?)?\]/#
     static func arrived(_ pasted: String, rows: [String], standIn: String, before: Look?, partial: Bool = false) -> Bool {
-        if rows.count == 1, isStandIn(rows[0], standIn) { return rows[0] != before?.composer }
+        if rows.count == 1, isStandIn(rows[0], standIn) {
+            let row = rows[0]
+            guard row != before?.composer else { return false }
+            if let code = row.wholeMatch(of: codexCount), let count = Int(code.1) {
+                return count >= 1000 && [pasted.count, pasted.utf8.count, pasted.unicodeScalars.count].contains(count)
+            }
+            guard let marker = row.wholeMatch(of: pasteNumber) else { return false }
+            let breaks = pasted.filter(\.isNewline).count
+            if let lines = marker.1 { return breaks > 0 && Int(lines) == breaks + (partial ? 1 : 0) }
+            return pasted.count >= 1000 || breaks >= 3
+        }
         if partial, let shown = shownPart(rows) { return shown.isPart(of: pasted) }
         return sameText(rows.joined(), pasted)
     }
@@ -618,15 +631,16 @@ public enum Composer {
     /// Whether a row carries a dialog's key hint. A hint is whole words: it begins where a word begins (the
     /// start of a part of the row, after a space, or after an opening bracket) and ends where a word ends.
     /// A path is the owner's status and never a hint, whatever the folder is called: it begins at a word
-    /// that starts with a tilde or a slash and runs to the end of its part. A slash inside a word ("↑/↓",
+    /// that starts with a tilde or a slash and ends at the next space. A slash inside a word ("↑/↓",
     /// "Esc/Ctrl+C", "(y/n)") begins no path.
     static func hasKeyHint(_ row: String) -> Bool {
         let parts = row.lowercased().components(separatedBy: " · ").flatMap { $0.components(separatedBy: "  ") }
         return parts.contains { piece in
-            var part = Array(piece.trimmingCharacters(in: .whitespaces))
-            if let path = part.indices.first(where: { "~/".contains(part[$0]) && ($0 == 0 || part[$0 - 1] == " ") }) {
-                part = Array(part[..<path])
-            }
+            // A standalone home-relative folder between status separators can include spaces.
+            if piece.hasPrefix("~/"), row.contains(" · " + piece + " · ") { return false }
+            let part = Array(piece.split(whereSeparator: \.isWhitespace).map { word in
+                word.hasPrefix("/") || word.hasPrefix("~") ? "_" : String(word)
+            }.joined(separator: " "))
             return dialogKeyHints.contains { hint in
                 let words = Array(hint)
                 guard part.count >= words.count else { return false }
@@ -683,6 +697,13 @@ public enum Composer {
     }
 
     public static func shownEmpty(kind: HarnessKind, screen: String, columns: Int? = nil) -> Bool {
+        if kind == .pi {
+            let rows = screen.split(separator: "\n", omittingEmptySubsequences: false).suffix(footRows)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard let last = rows.lastIndex(where: isRuledLine), last >= 2, rows.count - last <= footerRows + 1,
+                  isRuledLine(rows[last - 2]), rows[last - 1].isEmpty else { return false }
+            return !rows.suffix(from: last + 1).contains(where: hasKeyHint)
+        }
         guard let rule = rule(for: kind) else { return false }
         let blank = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\u{a0}"))
         var lines = screen.components(separatedBy: "\n")

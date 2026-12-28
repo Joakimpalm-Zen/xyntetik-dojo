@@ -607,6 +607,7 @@ final class LinuxModel {
             self?.plan?.linkedItem(store: issue.store, id: issue.id)
         }
         bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
+        bus.cursorEvidence = [.claude, .codex]
         bus.onChange = { [weak self] in
             guard let self else { return }
             self.refreshHeaders()
@@ -630,7 +631,7 @@ final class LinuxModel {
         if !smoke {
             bus.followClaims()
             ToolInstall.install { [weak self] trouble in
-                MainActor.assumeIsolated {
+                Task { @MainActor in
                     if let trouble { self?.problem = trouble }
                 }
             }
@@ -1307,7 +1308,7 @@ final class LinuxModel {
         if let app, !smoke {
             var width: Int32 = 0, height: Int32 = 0, maximized: Int32 = 0
             dojo_app_get_size(app, &width, &height, &maximized)
-            if width > 0, height > 0 { try? "\(width) \(height) \(maximized)\n".write(to: state.windowFile, atomically: true, encoding: .utf8) }
+            if width > 0, height > 0 { _ = SavedPanes.writePrivate(Data("\(width) \(height) \(maximized)\n".utf8), to: state.windowFile, tempPrefix: "window") }
             dojo_app_hold_awake(app, 0, "")
             var recovered = false
             for item in items {
@@ -1380,7 +1381,7 @@ final class LinuxModel {
 
     /// Marks `name` as the coordinator, or none with nil; a menu choice of the owner's.
     private func markCoordinator(_ name: String?) {
-        if let trouble = bus.setCoordinator(name) { problem = trouble }
+        if let trouble = roster.markCoordinator(name) { problem = trouble }
         savePanes()
         refreshHeaders()
     }

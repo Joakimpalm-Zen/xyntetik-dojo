@@ -88,6 +88,10 @@ import Testing
         let token = bus.add(name: "ordinary", kind: .deshi)
         #expect(bus.handle(path: "/hook", token: token, body: bytes).status == 200)
         #expect(bus.info("ordinary")?.activity?.mode == .manual)
+        let before = bus.info("ordinary")?.model
+        _ = bus.handle(path: "/hook", token: token, body: body(["hook_event_name": "PermissionRequest", "model": "unexpected"]))
+        #expect(bus.info("ordinary")?.model == before)
+        #expect(bus.info("ordinary")?.state == .idle)
         #expect(bus.sessionId("ordinary") == nil)
     }
 }

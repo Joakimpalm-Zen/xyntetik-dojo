@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// D21.5: typed messages. Four shapes the panes already wrote by hand (an assignment, a work report, a
 /// merge notice, a bug report), checked by the bus and delivered as text that every harness reads alike: a first line
@@ -59,11 +60,11 @@ public enum Typed {
             let value: String
             switch given[field.name] {
             case let s as String: value = s
-            case let n as NSNumber: value = n.stringValue
+            case let n as NSNumber where CFGetTypeID(n) != CFBooleanGetTypeID(): value = n.stringValue
             case nil: value = ""
             default: return .failure(Refusal("field \(field.name) must be text"))
             }
-            if value.contains(where: { $0 == "\n" || $0 == "\r" }) { return .failure(Refusal("field \(field.name) must be one line")) }
+            if value.contains(where: \.isNewline) { return .failure(Refusal("field \(field.name) must be one line")) }
             let text = Delivery.sanitize(value)
             if text.isEmpty {
                 if field.required { return .failure(Refusal("\(type) needs \(field.name)")) }

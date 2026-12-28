@@ -235,6 +235,7 @@ final class AppModel: NSObject, ObservableObject {
             return BockaHost.linkedItem(plan, store: issue.store, id: issue.id)
         }
         bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
+        bus.cursorEvidence = [.claude, .codex]
         bus.onChange = { [weak self] in
             guard let self else { return }
             self.revision &+= 1
@@ -259,7 +260,7 @@ final class AppModel: NSObject, ObservableObject {
         if policy == .app, !smoke {
             bus.followClaims()
             tools.install { [weak self] trouble in
-                MainActor.assumeIsolated {
+                Task { @MainActor in
                     if let trouble { self?.problem = trouble }
                 }
             }
@@ -746,7 +747,7 @@ final class AppModel: NSObject, ObservableObject {
 
     /// Marks `name` as the coordinator, or none with nil; a menu choice of the owner's.
     func markCoordinator(_ name: String?) {
-        if let trouble = bus.setCoordinator(name) { problem = trouble }
+        if let trouble = roster.markCoordinator(name) { problem = trouble }
         savePanes()
     }
 

@@ -280,7 +280,7 @@ import Testing
         // by the shape alone, with no word of what was pasted, the first empty row ends the composer
         #expect(Composer.shown(kind: .codex, screen: Self.codex("› [from: fable] Please explain this choice:\n  › 1. Yes"), afterPaste: true) == true)
         // a long paste, as Codex stands in for one
-        #expect(Composer.shown(kind: .codex, screen: Self.codex("› [Pasted Content 2040 chars]"), afterPaste: true, pasted: pasted) == true)
+        #expect(Composer.shown(kind: .codex, screen: Self.codex("› [Pasted Content 2040 chars]"), afterPaste: true, pasted: String(repeating: "a", count: 2040)) == true)
         // and before anything is typed, rows under the mark are not a one-row composer
         #expect(Composer.shown(kind: .codex, screen: Self.codex(rows)) == false)
     }

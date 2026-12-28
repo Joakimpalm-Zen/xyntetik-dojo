@@ -95,7 +95,7 @@ public struct SavedPane: Codable, Equatable, Sendable {
     public let unattended: Bool
     public let session: String?
     /// The owner's coordinator (D21.2), and the panes this one may read as a worker.
-    public let coordinator: Bool
+    public var coordinator: Bool
     public internal(set) var mayRead: [String]
     public let issue: IssueLink?
 
@@ -170,7 +170,7 @@ public enum SavedPanes {
     }
 
     /// Writes `data` atomically with `0600` permissions from creation, checking full write and close.
-    static func writePrivate(_ data: Data, to url: URL, tempPrefix: String) -> Bool {
+    public static func writePrivate(_ data: Data, to url: URL, tempPrefix: String) -> Bool {
         let dir = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let temp = dir.appendingPathComponent(".\(tempPrefix)-\(UUID().uuidString).tmp")
@@ -201,7 +201,8 @@ public enum SavedPanes {
     /// What can be trusted of the file: a pane with a bad name or host goes, a bad session id reopens fresh.
     public static func load(_ file: URL) -> [SavedPane] {
         guard let data = try? Data(contentsOf: file), let panes = try? JSONDecoder().decode([SavedPane].self, from: data) else { return [] }
-        return panes.filter { PaneNames.isValid($0.name) && ($0.host.isEmpty || Hosts.isValid($0.host)) }
+        var seen = Set<String>()
+        return panes.filter { PaneNames.isValid($0.name) && ($0.host.isEmpty || Hosts.isValid($0.host)) && seen.insert($0.name.lowercased()).inserted }
     }
 }
 
@@ -309,7 +310,7 @@ public enum RecentHosts {
         values.insert(value, at: 0)
         values = Array(values.prefix(limit))
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? (values.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        _ = SavedPanes.writePrivate(Data((values.joined(separator: "\n") + "\n").utf8), to: file, tempPrefix: "history")
         return values
     }
 

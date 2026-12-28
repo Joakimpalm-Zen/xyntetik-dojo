@@ -195,6 +195,7 @@ public enum Launcher {
             "UserPromptSubmit": group,
             "PermissionRequest": group,
             "PostToolUse": group,
+            "PostToolUseFailure": group,
             "Stop": group,
             "Notification": [["matcher": "permission_prompt|idle_prompt|agent_needs_input|elicitation_dialog", "hooks": [hook]]],
         ]]
@@ -227,7 +228,7 @@ public enum Launcher {
     /// while a confirmation dialog shows, and `dojo statusline agy` reports that to the bus. It prints one
     /// plain line like the other panes.
     public static func agySettings() -> [String: Any] {
-        ["statusLine": ["type": "command", "command": #"python3 "$HOME/.dojo/dojo-mcp.py" statusline agy"#]]
+        ["statusLine": ["type": "command", "command": #"exec python3 "$HOME/.dojo/dojo-mcp.py" statusline agy"#]]
     }
 
     /// Claude Code MCP config passed with --mcp-config.
@@ -389,7 +390,7 @@ public enum Launcher {
     }
 
     /// The harnesses that report their state to the bus by hooks, and so need the way to it.
-    public static let reportsHooks: Set<HarnessKind> = [.claude, .codex, .pi, .agy]
+    public static let reportsHooks: Set<HarnessKind> = [.claude, .codex, .pi, .agy, .deshi]
 
     /// D35.2: what a remote pane runs on its host before its harness, with the pane's own DOJO_PORT and
     /// DOJO_TOKEN. Without its way to the bus a harness starts with no hooks, so the bus never learns of a
@@ -505,8 +506,24 @@ public enum Launcher {
             // own: with the queue's threads all taken, the limit came before anyone had begun to read,
             // and answered "no answer" for a host that had answered at once.
             Thread.detachNewThread {
-                let data = child.output.readDataToEndOfFile()
-                let errData = child.errorOutput?.readDataToEndOfFile() ?? Data()
+                // Drain both streams concurrently so a full diagnostic pipe cannot block stdout.
+                let stderr = DispatchGroup()
+                final class Collector: @unchecked Sendable { var bytes: Data? }
+                let errors = Collector()
+                stderr.enter()
+                Thread.detachNewThread {
+                    defer { stderr.leave() }
+                    if let file = child.errorOutput { errors.bytes = boundedRead(file, limit: 65536) }
+                    else { errors.bytes = Data() }
+                    if errors.bytes == nil { child.stop() }
+                }
+                let stdout = boundedRead(child.output, limit: 65536)
+                if stdout == nil { child.stop() }
+                stderr.wait()
+                guard let data = stdout, let errData = errors.bytes else {
+                    answer.give(("", "invalid or oversized probe output", -1))
+                    return
+                }
                 child.outputEnded()
                 let status = child.exitCode()
                 answer.give((String(decoding: data, as: UTF8.self), String(decoding: errData, as: UTF8.self), status))
@@ -543,7 +560,11 @@ public enum Launcher {
             // Read on a thread of its own, as the host's answer above and for the same reason: the limit
             // answered no for a program that had listed the flag at once.
             Thread.detachNewThread {
-                let data = child.output.readDataToEndOfFile()
+                guard let data = boundedRead(child.output, limit: 1024 * 1024) else {
+                    answer.give(false)
+                    child.stop()
+                    return
+                }
                 child.outputEnded()
                 answer.give(String(decoding: data, as: UTF8.self).contains(flag))
             }
@@ -854,7 +875,8 @@ public enum Launcher {
 
     /// The line a pane shows when its host did not answer the shell probe.
     public static func probeNote(error: String) -> String {
-        let first = error.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? "no answer"
+        let line = error.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? "no answer"
+        let first = String(line.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(240))
         return "The host did not answer the shell probe (\(first)); assuming a POSIX shell. " +
             "For a Windows host, connect once from a terminal (ssh host) to accept its key, then add the pane again."
     }
@@ -884,11 +906,8 @@ public enum Launcher {
     /// With those inherited, the pane's Claude thinks it is a child session and stops saving its transcript.
     /// The login shell the pane runs re-sets what the owner's profile exports.
     public static func paneEnvironment(from base: [String: String], adding extra: [String: String]) -> [String: String] {
-        var env = base.filter { !$0.key.hasPrefix("CLAUDE") && $0.key != "DOJO_RUNNER_ROLE" }
-        // An app launched inside a worker must not give siblings that worker's identity.
-        env.removeValue(forKey: "DOJO_DECIDE_SOCKET")
-        let toolChild = env.removeValue(forKey: "DOJO_DESHI_CHILD") == "1"
-        if env.removeValue(forKey: "DOJO_ASSIGNMENT") != nil || toolChild {
+        var env = base.filter { !$0.key.hasPrefix("CLAUDE") && !$0.key.hasPrefix("DOJO_") }
+        if base["DOJO_ASSIGNMENT"] != nil || base["DOJO_DESHI_CHILD"] == "1" {
             env.removeValue(forKey: "BOCKA_ITEM")
             env.removeValue(forKey: "BOCKA_ACTOR")
         }
