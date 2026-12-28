@@ -580,50 +580,28 @@ pub fn parse_nvidia_smi_output(gpu_csv: &str, apps_csv: Option<&str>, full_gpu: 
 }
 
 #[cfg(any(test, target_os = "macos"))]
-fn mac_readings(system: &str, vm: &str) -> (FieldReading<u64>, FieldReading<u64>, FieldReading<f64>) {
-    let get = |name| system.lines().find_map(|line| line.strip_prefix(name).map(str::trim));
-    let total = get("hw.memsize:").and_then(|n| n.parse().ok()).filter(|&n| n > 0);
-    let load = get("vm.loadavg:")
-        .and_then(|v| v.strip_prefix('{')?.strip_suffix('}')?.split_whitespace().next()?.parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v >= 0.);
-    // vm_stat splits speculative pages out of Mach's free_count. Match Runner's
-    // estimate of free, inactive and purgeable pages, without promising a fit.
-    let available = (|| {
-        let size = vm.lines().next()?.split_once("page size of ")?.1.split_whitespace().next()?.parse::<u64>().ok()?;
-        if !size.is_power_of_two() {
-            return None;
-        }
-        let pages = |key| vm.lines().find_map(|l| l.strip_prefix(key)?.trim().trim_end_matches('.').parse::<u64>().ok());
-        pages("Pages free:")?
-            .checked_add(pages("Pages speculative:")?)?
-            .checked_add(pages("Pages inactive:")?)?
-            .checked_add(pages("Pages purgeable:")?)?
-            .checked_mul(size)
-    })();
-    (
-        total.map(FieldReading::Measured).unwrap_or_else(|| FieldReading::Unavailable("Missing memory size".into())),
-        available
-            .filter(|n| total.is_some_and(|t| *n <= t))
-            .map(FieldReading::Estimated)
-            .unwrap_or_else(|| FieldReading::Unavailable("No usable page counts".into())),
-        load.map(FieldReading::Measured).unwrap_or_else(|| FieldReading::Unavailable("Missing load average".into())),
-    )
+fn mac_readings(total: u64, available: u64, load: f64) -> (FieldReading<u64>, FieldReading<u64>, FieldReading<f64>) {
+    let total_bytes = if total > 0 { FieldReading::Measured(total) } else { FieldReading::Unavailable("Missing memory size".into()) };
+    let available_bytes = if available > 0 && available <= total {
+        FieldReading::Estimated(available)
+    } else {
+        FieldReading::Unavailable("No usable page counts".into())
+    };
+    let load = if load.is_finite() && load >= 0.0 {
+        FieldReading::Measured(load)
+    } else {
+        FieldReading::Unavailable("Missing system load".into())
+    };
+    (total_bytes, available_bytes, load)
 }
 
 #[cfg(target_os = "macos")]
-fn mac_output(path: &str, args: &[&str], timeout: Duration) -> String {
-    let mut c = Command::new(path);
-    c.args(args).env_clear().env("LC_ALL", "C");
-    process::output_within(c, timeout)
-        .ok()
-        .filter(|(e, _)| e.code == Some(0))
-        .and_then(|(_, data)| String::from_utf8(data).ok())
-        .unwrap_or_default()
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn mac_memory(timeout: Duration) -> (FieldReading<u64>, FieldReading<u64>, FieldReading<f64>) {
-    mac_readings(&mac_output("/usr/sbin/sysctl", &["hw.memsize", "vm.loadavg"], timeout), &mac_output("/usr/bin/vm_stat", &[], timeout))
+fn mac_memory() -> (FieldReading<u64>, FieldReading<u64>, FieldReading<f64>) {
+    // Native Mach statistics include speculative pages in the free count. Reclaimable
+    // inactive and purgeable pages remain an estimate, just as in Runner.
+    let mut system = sysinfo::System::new();
+    system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+    mac_readings(system.total_memory(), system.available_memory(), sysinfo::System::load_average().one)
 }
 
 fn nvidia_sample(smi: &std::path::Path, full_gpu: bool, timeout: Duration) -> GpuDriverSample {
@@ -695,7 +673,7 @@ fn read_real_host(query: &HostQuery) -> HostSample {
     }
 
     #[cfg(target_os = "macos")]
-    let (ram_total_bytes, ram_available_bytes, load_1m) = mac_memory(query.driver_timeout);
+    let (ram_total_bytes, ram_available_bytes, load_1m) = mac_memory();
     let gpu = if !query.poll_gpu {
         GpuDriverSample::Skipped
     } else if cfg!(target_os = "macos") {
@@ -2777,18 +2755,17 @@ mod tests {
     }
 
     #[test]
-    fn mac_sample_keeps_available_an_estimate_and_uses_the_reported_page_size() {
-        let vm = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 62217.\nPages inactive: 116591.\nPages speculative: 13597.\nPages purgeable: 237.";
-        let (total, available, load) = mac_readings("hw.memsize: 8589934592\nvm.loadavg: { 1.70 1.97 2.02 }", vm);
+    fn mac_sample_keeps_reclaimable_memory_an_estimate() {
+        let (total, available, load) = mac_readings(8589934592, 3156541440, 1.70);
         assert_eq!(total, FieldReading::Measured(8589934592));
         let m = available.into_measurement("bytes", "now", "os");
-        assert_eq!(m.value, Some((62217 + 116591 + 13597 + 237) * 16384));
+        assert_eq!(m.value, Some(3156541440));
         assert_eq!(m.state, MeasurementState::Estimated);
         assert_eq!(load, FieldReading::Measured(1.70));
-        for broken in [vm.replace("inactive", "unknown"), vm.replace("16384", "0"), vm.replace("62217", "18446744073709551615")] {
-            assert!(matches!(mac_readings("hw.memsize: 8589934592", &broken).1, FieldReading::Unavailable(_)));
+        for broken in [0, u64::MAX] {
+            assert!(matches!(mac_readings(8589934592, broken, 1.).1, FieldReading::Unavailable(_)));
         }
-        let (total, _, load) = mac_readings("hw.memsize: 0\nvm.loadavg: { NaN }", "");
+        let (total, _, load) = mac_readings(0, 0, f64::NAN);
         assert!(matches!((total, load), (FieldReading::Unavailable(_), FieldReading::Unavailable(_))));
     }
 

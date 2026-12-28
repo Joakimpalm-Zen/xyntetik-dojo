@@ -102,63 +102,58 @@ impl MemoryProbe {
         Self(Arc::new(f))
     }
     pub fn real() -> Self {
-        Self::from_fn(read_real_memory)
+        Self::using(crate::telemetry::HostProbe::real())
+    }
+    fn using(host: crate::telemetry::HostProbe) -> Self {
+        Self::from_fn(move |pid| {
+            let query = crate::telemetry::HostQuery {
+                full_gpu: false,
+                poll_gpu: true,
+                pids: pid.into_iter().collect(),
+                driver_timeout: Duration::from_secs(2),
+            };
+            MemoryReading::from_host(host.read(&query), pid)
+        })
     }
     pub fn read(&self, pid: Option<u32>) -> MemoryReading {
         (self.0)(pid)
     }
 }
 
-fn read_real_memory(pid: Option<u32>) -> MemoryReading {
-    let mut r = MemoryReading::default();
-    #[cfg(target_os = "macos")]
-    if let crate::telemetry::FieldReading::Estimated(bytes) = crate::telemetry::mac_memory(Duration::from_secs(2)).1 {
-        r.ram_available_bytes = Some(bytes);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
-            for line in meminfo.lines() {
-                if let Some(rest) = line.strip_prefix("MemAvailable:")
-                    && let Some(kb) = rest.split_whitespace().next().and_then(|w| w.parse::<u64>().ok())
-                {
-                    r.ram_available_bytes = Some(kb.saturating_mul(1024));
-                    break;
-                }
-            }
-        }
-        if let Some(p) = pid
-            && let Ok(status) = std::fs::read_to_string(format!("/proc/{p}/status"))
-        {
-            for line in status.lines() {
-                if let Some(rest) = line.strip_prefix("VmRSS:")
-                    && let Some(kb) = rest.split_whitespace().next().and_then(|w| w.parse::<u64>().ok())
-                {
-                    r.process_rss_bytes = Some(kb.saturating_mul(1024));
-                    break;
-                }
-            }
-        }
-    }
-    let smi = std::path::Path::new("/usr/bin/nvidia-smi");
-    if smi.is_file() {
-        let query = |flag: &str| {
-            let mut c = Command::new(smi);
-            c.args([flag, "--format=csv,noheader,nounits"]).env_clear().env("PATH", "/usr/bin:/bin");
-            process::output_within(c, Duration::from_secs(2))
-                .ok()
-                .filter(|(e, _)| e.code == Some(0))
-                .and_then(|(_, b)| String::from_utf8(b).ok())
+impl MemoryReading {
+    fn from_host(sample: crate::telemetry::HostSample, pid: Option<u32>) -> Self {
+        use crate::telemetry::{FieldReading, GpuDriverSample};
+        let ram_available_bytes = match sample.ram_available_bytes {
+            FieldReading::Measured(n) | FieldReading::Estimated(n) => Some(n),
+            FieldReading::Unavailable(_) => None,
         };
-        if let Some(gpu_csv) = query("--query-gpu=memory.used") {
-            let apps_csv = query("--query-compute-apps=pid,process_name,used_gpu_memory");
-            let gpu = MemoryReading::from_nvidia_smi(&gpu_csv, apps_csv.as_deref(), pid);
-            r.gpu_used_bytes = gpu.gpu_used_bytes;
-            r.process_gpu_bytes = gpu.process_gpu_bytes;
-            r.other_gpu_processes = gpu.other_gpu_processes;
+        let process_rss_bytes =
+            pid.and_then(|id| sample.processes.get(&id)).map(|p| p.rss_anon_plus_shmem_bytes.saturating_add(p.rss_file_bytes));
+        let mut r = Self { ram_available_bytes, process_rss_bytes, ..Self::default() };
+        if let GpuDriverSample::Cards(cards) = sample.gpu
+            && !cards.is_empty()
+        {
+            r.gpu_used_bytes = cards.iter().try_fold(0u64, |sum, c| match c.vram_used_bytes {
+                FieldReading::Measured(n) => sum.checked_add(n),
+                _ => None,
+            });
+            r.process_gpu_bytes = pid.and_then(|id| {
+                cards.iter().try_fold(0u64, |sum, c| sum.checked_add(c.per_process_bytes.as_ref()?.get(&id).copied().unwrap_or(0)))
+            });
+            for card in cards {
+                for (id, bytes) in card.per_process_bytes.unwrap_or_default() {
+                    if Some(id) != pid && bytes > 0 {
+                        let name = std::fs::read_to_string(format!("/proc/{id}/comm")).unwrap_or_default();
+                        let name = name.trim().replace(char::is_control, "");
+                        r.other_gpu_processes.push(if name.is_empty() { format!("pid {id}") } else { format!("{name} (pid {id})") });
+                    }
+                }
+            }
+            r.other_gpu_processes.sort();
+            r.other_gpu_processes.dedup();
         }
+        r
     }
-    r
 }
 
 /// What a supervisor uses that is not its own. Tests put stand-ins here.
@@ -181,8 +176,8 @@ impl Outside {
         // The socket tests run this binary in a guarded test home. They must use
         // the same stand-in as the in-process tests, even on a machine with a GPU.
         let in_test = std::env::var_os("DOJO_RUNNER_TEST").is_some();
-        let memory = if in_test { MemoryProbe::none() } else { MemoryProbe::real() };
         let host = if in_test { crate::telemetry::HostProbe::none() } else { crate::telemetry::HostProbe::real() };
+        let memory = MemoryProbe::using(host.clone());
         Self { runner: Source::shipped(), around: std::env::vars_os().collect(), memory, host, hub: crate::hub::Hub::real() }
     }
 }
@@ -4363,7 +4358,7 @@ impl Supervisor {
     fn local_pids(st: &St) -> Vec<u32> {
         let mut pids: Vec<u32> = st.instances.iter().filter(|i| i.running()).filter_map(|i| i.p.pid).collect();
         for et in st.endpoint_telemetry.values() {
-            if let Some(p) = et.pid.filter(|p| process::alive(*p)) {
+            if let Some(p) = et.pid {
                 pids.push(p);
             }
         }
@@ -4486,7 +4481,7 @@ impl Supervisor {
         open_requests_count: usize,
     ) -> (String, String) {
         let (ram_total, ram_avail) = st.machine_tracker.ram_numbers();
-        let local_pid = et.and_then(|t| t.pid).filter(|p| process::alive(*p));
+        let local_pid = et.and_then(|t| t.pid);
         let free_vram = st.machine_tracker.min_free_vram_for(local_pid);
         let live: &[probe::LiveSlot] = et.map_or(&[], |t| &t.live_slots);
         let turns: Vec<_> = et.map_or_else(Vec::new, |t| t.recent_turn_summaries.iter().cloned().collect());
@@ -4678,7 +4673,7 @@ impl Supervisor {
         };
         let activity = build_activity(act_total, act_busy, &live, &open_requests);
 
-        let local_pid = if is_runner && e.reachable { et.and_then(|t| t.pid).filter(|p| process::alive(*p)) } else { None };
+        let local_pid = if is_runner && e.reachable { et.and_then(|t| t.pid) } else { None };
         let no_pid_reason = if !e.reachable {
             "Attached server does not answer"
         } else if !is_runner {
@@ -5738,7 +5733,7 @@ impl Supervisor {
     pub fn endpoint_add(&self, url: &str, name: Option<&str>) -> Result<Endpoint, ApiError> {
         let addr = parse_url(url)?;
         name.map_or(Ok(()), check_name)?;
-        let seen = probe::identify(addr, self.limits.health_timeout);
+        let seen = sample_endpoint(probe::identify(addr, self.limits.health_timeout));
         let ep_health = if seen.as_ref().and_then(|s| s.server.as_deref()) == Some("runner") {
             probe::health(addr, self.limits.health_timeout).ok()
         } else {
@@ -5802,7 +5797,7 @@ impl Supervisor {
             };
             for (id, url) in all {
                 let addr = parse_url(&url).ok();
-                let seen = addr.and_then(|a| probe::identify(a, self.limits.health_timeout));
+                let seen = sample_endpoint(addr.and_then(|a| probe::identify(a, self.limits.health_timeout)));
                 let ep_health = match (&addr, seen.as_ref().and_then(|s| s.server.as_deref())) {
                     (Some(a), Some("runner")) => probe::health(*a, self.limits.health_timeout).ok(),
                     _ => None,
@@ -5935,6 +5930,14 @@ fn blank_endpoint(endpoint_id: String, name: String, url: String) -> Endpoint {
     }
 }
 
+/// Called before locking supervisor state, both on attach and on every endpoint poll.
+fn sample_endpoint(mut seen: Option<probe::Identity>) -> Option<probe::Identity> {
+    if let Some(identity) = &mut seen {
+        identity.pid = identity.pid.filter(|pid| process::alive(*pid));
+    }
+    seen
+}
+
 fn look_with_telemetry(e: &mut Endpoint, et: &mut EndpointTelemetry, seen: Option<probe::Identity>, health: Option<Health>) {
     let ts = now();
     e.checked_at = Some(ts.clone());
@@ -5973,6 +5976,7 @@ fn look_with_telemetry(e: &mut Endpoint, et: &mut EndpointTelemetry, seen: Optio
         }
     } else {
         et.missed = et.missed.saturating_add(1);
+        et.pid = None;
         et.live_slots.clear();
         et.active_requests = None;
     }

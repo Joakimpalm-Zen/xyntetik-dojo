@@ -1379,6 +1379,13 @@
     "license": "MIT",
     "selected": "MIT"
   },
+  "registry+https://github.com/rust-lang/crates.io-index/sysinfo@0.33.1#4fc858248ea01b66f19d8e8a6d55f41deaf91e9d495246fd01368d99935c6c01": {
+    "files": {
+      "LICENSE": "666ccdb468b5fe0f408f90ebb563c95e4d453e89bd1660e93aa7463f2807ae36"
+    },
+    "license": "MIT",
+    "selected": "MIT"
+  },
   "registry+https://github.com/rust-lang/crates.io-index/tempfile@3.27.0#32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd": {
     "files": {
       "LICENSE-APACHE": "143368af9701a24ebaf89fe5310ad8116ca71e8e99f17415c0dd893f6a256ae4",

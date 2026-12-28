@@ -223,7 +223,43 @@ fn look(pid: u32) -> Result<Option<Look>, String> {
     Ok(Some(Look { zombie: false, start, program: Ok(program) }))
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Keep the normalized UTC start string recorded by earlier versions using ps -o lstart.
+#[cfg(any(test, target_os = "macos"))]
+fn mac_start(seconds: u64) -> Option<String> {
+    let time = std::time::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))?;
+    let iso = crate::contract::rfc3339(time);
+    let day = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(seconds / 86400 % 7) as usize];
+    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][iso[5..7].parse::<usize>().ok()? - 1];
+    Some(format!("{day} {month} {} {} {}", iso[8..10].parse::<u8>().ok()?, &iso[11..19], &iso[..4]))
+}
+
+#[cfg(target_os = "macos")]
+fn look(pid: u32) -> Result<Option<Look>, String> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
+    if pid == 0 || pid > i32::MAX as u32 {
+        return Err("invalid pid".into());
+    }
+    let id = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[id]), true, ProcessRefreshKind::nothing().with_exe(UpdateKind::Always));
+    let Some(process) = system.process(id) else {
+        // Failure to inspect a live process is not proof of exit.
+        return match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None) {
+            Err(nix::errno::Errno::ESRCH) => Ok(None),
+            _ => Err(format!("cannot inspect pid {pid}")),
+        };
+    };
+    let seconds = process.start_time();
+    if seconds == 0 {
+        return Err(format!("unknown start time for pid {pid}"));
+    }
+    let start = mac_start(seconds).ok_or_else(|| format!("invalid start time for pid {pid}"))?;
+    let program =
+        process.exe().filter(|path| path.is_absolute()).map(Path::to_owned).ok_or_else(|| format!("unknown executable for pid {pid}"));
+    Ok(Some(Look { zombie: process.status() == ProcessStatus::Zombie, start, program }))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn look(pid: u32) -> Result<Option<Look>, String> {
     let mut c = Command::new("/bin/ps");
     c.args(["-o", "stat=", "-o", "lstart=", "-o", "comm=", "-p", &pid.to_string()]).env_clear().env("LC_ALL", "C").env("TZ", "UTC");
@@ -238,7 +274,7 @@ fn look(pid: u32) -> Result<Option<Look>, String> {
 }
 
 /// `Ss   Tue Dec 16 02:17:33 2026 /a path/to/program`
-#[cfg(any(not(target_os = "linux"), test))]
+#[cfg(any(not(any(target_os = "linux", target_os = "macos")), test))]
 fn read_ps(line: &str) -> Option<Look> {
     let mut rest = line.trim();
     let mut word = || {
@@ -580,6 +616,8 @@ pub(crate) mod tests {
         assert_eq!((l.zombie, l.start.as_str(), l.program), (false, "Tue Dec 16 02:17:33 2026", Ok("/a path/to/runner".into())));
         assert!(read_ps("Z Tue Dec  1 02:17:33 2026 <defunct>").unwrap().zombie);
         assert!(read_ps("Ss Tue").is_none());
+        assert_eq!(mac_start(0).as_deref(), Some("Thu Jan 1 00:00:00 1970"));
+        assert_eq!(mac_start(1_797_371_429).as_deref(), Some("Tue Dec 15 21:50:29 2026"));
     }
 
     #[test]
