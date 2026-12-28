@@ -586,6 +586,7 @@ final class LinuxModel {
             self?.plan?.linkedItem(store: issue.store, id: issue.id)
         }
         desktop.bind(reopen: { [weak self] binding, next in self?.moveSession(binding, to: next) ?? false },
+                     clearAttention: { [weak self] in self?.clearAttention($0) },
                      changed: { [weak self] in
             guard let self else { return }
             self.refreshHeaders()
@@ -1100,7 +1101,7 @@ final class LinuxModel {
             guard let self, let pane else { return }
             Task { await self.launch(pane, token: token, reopened: reopened) }
         }
-        pane.focus()
+        if shown.shows(ObjectIdentifier(pane)) { pane.focus() } else { pane.showAlone() }
         return nil
     }
 
@@ -1293,12 +1294,27 @@ final class LinuxModel {
         roster.canReconnect(item.name)
     }
 
+    private func clearAttention(_ item: Item) {
+        unseen.remove(item.id)
+        withdraw(item.name)
+    }
+
+    private func show(_ tab: Shown<ObjectIdentifier>) {
+        guard let app, tab != shown else { return }
+        switch tab {
+        case .all: dojo_app_show_all(app)
+        case .bocka: dojo_app_show_plan(app)
+        case .runner: dojo_app_show_runner(app)
+        case .pane(let id): items.first { $0.id == id }?.pane.showAlone()
+        }
+    }
+
     private func reopen(_ item: Item) {
         guard canReopen(item) else { return }
-        if let trouble = roster.reconnect(item, replace: { pane in
+        if let trouble = desktop.reconnect(item, shown: shown, replace: { pane in
             close(pane.name, preservingPendingReads: true)
             return restore(pane)
-        }) { problem = trouble }
+        }, swap: swap, show: show) { problem = trouble }
         savePanes()
     }
 

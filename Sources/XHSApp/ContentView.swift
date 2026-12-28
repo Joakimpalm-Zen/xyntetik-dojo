@@ -698,6 +698,8 @@ private struct DeshiActivityButton: View {
 struct PaneCell: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var rename = RenameForm()
+    @FocusState private var editingName: Bool
+    private static let paneType = UTType(exportedAs: "com.xyntetik.dojo.pane")
     let item: AppModel.Item
 
     /// The name's menu: rename, and the roles of D21.2 for an agent pane.
@@ -734,6 +736,8 @@ struct PaneCell: View {
                         .font(.system(.callout, design: .monospaced))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 160)
+                        .focused($editingName)
+                        .onAppear { editingName = true }
                         .onSubmit { commitRename() }
                         .onExitCommand { rename.editing = false }
                     if !rename.error.isEmpty {
@@ -836,7 +840,15 @@ struct PaneCell: View {
                 Rectangle().fill(Color(focused ? Theme.teal : Theme.line)).frame(height: focused ? Theme.ruleWidth : 1)
             }
             // Drag a header onto another pane and the two swap places.
-            .onDrag { NSItemProvider(object: item.name as NSString) }
+            .onDrag {
+                let provider = NSItemProvider()
+                let data = Data(item.runnerPaneID.utf8)
+                provider.registerDataRepresentation(forTypeIdentifier: Self.paneType.identifier, visibility: .ownProcess) { send in
+                    send(data, nil)
+                    return nil
+                }
+                return provider
+            }
             InsetTerminalHost(view: item.view)
         }
         // The card: its corners are rounded off in the window's colour, and its edge is drawn over them.
@@ -851,11 +863,17 @@ struct PaneCell: View {
                               lineWidth: waiting ? 3 : 1)
                 .allowsHitTesting(false)
         }
-        .onDrop(of: [.plainText], isTargeted: nil) { providers in
-            guard let provider = providers.first else { return false }
-            _ = provider.loadObject(ofClass: NSString.self) { object, _ in
-                guard let dragged = object as? String else { return }
-                DispatchQueue.main.async { model.swap(dragged, with: item.name) }
+        .onDrop(of: [Self.paneType], isTargeted: nil) { providers in
+            let type = Self.paneType.identifier
+            guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(type) }) else { return false }
+            let target = item.runnerPaneID
+            _ = provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
+                guard let data, let source = String(data: data, encoding: .utf8) else { return }
+                DispatchQueue.main.async {
+                    guard let a = model.items.first(where: { $0.runnerPaneID == source }),
+                          let b = model.items.first(where: { $0.runnerPaneID == target }) else { return }
+                    model.swap(a.name, with: b.name)
+                }
             }
             return true
         }

@@ -208,6 +208,7 @@ final class AppModel: NSObject, ObservableObject {
             return BockaHost.linkedItem(plan, store: issue.store, id: issue.id)
         }
         desktop.bind(reopen: { [weak self] binding, next in self?.moveSession(binding, to: next) ?? false },
+                     clearAttention: { [weak self] in self?.clearAttention($0) },
                      changed: { [weak self] in
             guard let self else { return }
             self.revision &+= 1
@@ -389,13 +390,19 @@ final class AppModel: NSObject, ObservableObject {
         guard let item = items.first(where: { $0.name == name }) else { return }
         if !Seen.viewed(active: ownerInFront, keys: focusedPane, pane: item.id) { unseen.insert(item.id) }
         guard Seen.notifies(active: ownerInFront, shown: shown, pane: item.id) else { return }
-        if smoke || policy == .test { smokeNotified.append("\(name) \(attention.rawValue)") } else { notifier.post(pane: name, attention) }
+        if smoke || policy == .test { smokeNotified.append("\(name) \(attention.rawValue)") } else { notifier.post(id: item.runnerPaneID, pane: name, attention) }
     }
 
     /// The pane with the keys is viewed, once the owner is in front.
     func markSeen() {
         guard ownerInFront, let focusedPane, unseen.contains(focusedPane) else { return }
-        unseen.remove(focusedPane)
+        if let item = items.first(where: { $0.id == focusedPane }) { clearAttention(item) }
+    }
+
+    private func clearAttention(_ item: Item) {
+        guard unseen.contains(item.id) else { return }
+        unseen.remove(item.id)
+        if !smoke, policy != .test { notifier.withdraw(item.runnerPaneID) }
     }
 
     /// Starts listening for clicks on notifications, also those from before a relaunch, and records what
@@ -406,9 +413,10 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     /// A click on a notification: the app in front, on that pane's tab.
-    private func open(_ name: String) {
+    private func open(_ id: String) {
+        guard let item = agents.first(where: { $0.runnerPaneID == id }) else { return }
         NSApp.activate(ignoringOtherApps: true)
-        if let item = agents.first(where: { $0.name == name }) { show(tab: item.id) }
+        show(tab: item.id)
     }
 
     /// The next tab (Cmd-Shift-]) or the previous (Cmd-Shift-[), through the overview.
@@ -505,7 +513,8 @@ final class AppModel: NSObject, ObservableObject {
         if let session { bus.setSession(name, session) }
         savePanes()
         Task { await launch(view, token: token, reopened: reopened) }
-        give(keys: view)
+        let id = ObjectIdentifier(view)
+        if !shown.shows(id) { show(tab: id) } else { give(keys: view) }
         return nil
     }
 
@@ -576,6 +585,7 @@ final class AppModel: NSObject, ObservableObject {
         // Re-parenting drops the first responder; give it back to the pane that had it.
         let focused = items.first { $0.view.window?.firstResponder === $0.view }?.view
         items.swapAt(i, j)
+        savePanes()
         if let focused { give(keys: focused) }
     }
 
@@ -589,7 +599,7 @@ final class AppModel: NSObject, ObservableObject {
         item.view.onExit = nil
         item.view.terminate()
         bus.remove(name)
-        unseen.remove(item.id)
+        clearAttention(item)
         launcher.closed(item.view)
         tokens[name] = nil
         remoteShells[name] = nil
@@ -680,10 +690,10 @@ final class AppModel: NSObject, ObservableObject {
 
     func reopen(_ item: Item) {
         guard canReopen(item) else { return }
-        if let trouble = roster.reconnect(item, replace: { pane in
+        if let trouble = desktop.reconnect(item, shown: shown, replace: { pane in
             close(pane.name, preservingPendingReads: true)
             return restore(pane)
-        }) { problem = trouble }
+        }, swap: swap, show: show) { problem = trouble }
         savePanes()
     }
 

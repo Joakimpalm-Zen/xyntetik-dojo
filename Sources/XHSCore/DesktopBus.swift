@@ -131,7 +131,8 @@ public struct DesktopPane<View: DesktopTerminal>: Identifiable, RestorablePane {
     }
 
     public func bind(reopen: @escaping (RunnerRoles.Binding, RunnerRoles.Target) -> Bool,
-                     changed: @escaping () -> Void, save: @escaping () -> Void, attention: @escaping (String, Attention) -> Void) {
+                     clearAttention: @escaping (Item) -> Void, changed: @escaping () -> Void,
+                     save: @escaping () -> Void, attention: @escaping (String, Attention) -> Void) {
         roster.waiting = SavedPanes.load(state.panesFile)
         bus.record = BusRecord(directory: state.auditFolder)
         roles.sessionForReview = { [weak bus] in bus?.sessionId($0.name) }
@@ -144,7 +145,9 @@ public struct DesktopPane<View: DesktopTerminal>: Identifiable, RestorablePane {
         bus.onChange = { [weak self] in
             guard let self else { return }
             self.roles.activity(self.items().compactMap { item in
-                guard let target = item.runnerTarget, let info = self.bus.info(item.name), info.state != .exited else { return nil }
+                guard let info = self.bus.info(item.name) else { return nil }
+                if info.state == .running || info.state == .exited { clearAttention(item) }
+                guard let target = item.runnerTarget, info.state != .exited else { return nil }
                 return RunnerRoles.Binding(id: item.runnerPaneID, name: item.name, kind: item.kind, target: target,
                                            busy: self.bus.hasOpenTurn(item.name))
             })
@@ -181,6 +184,20 @@ public struct DesktopPane<View: DesktopTerminal>: Identifiable, RestorablePane {
         if let why = outside.problem, why != before { return warning(why) }
         if outside.problem == nil, let before, problem == warning(before) { return "" }
         return problem
+    }
+
+    /// Reconnecting replaces the terminal. Restore its grid position and map the old tab to the new identity.
+    public func reconnect(_ item: Item, shown: Shown<ObjectIdentifier>, replace: (SavedPane) -> String?,
+                          swap: (String, String) -> Void, show: (Shown<ObjectIdentifier>) -> Void) -> String? {
+        guard let index = items().firstIndex(where: { $0.id == item.id }) else { return nil }
+        return roster.reconnect(item) { pane in
+            if let trouble = replace(pane) { return trouble }
+            let panes = items()
+            guard let last = panes.last, last.name == pane.name else { return "Pane was not restored." }
+            for other in panes.dropFirst(index).dropLast().reversed() { swap(last.name, other.name) }
+            show(shown == .pane(item.id) ? .pane(last.id) : shown)
+            return nil
+        }
     }
 
     public func save() {
