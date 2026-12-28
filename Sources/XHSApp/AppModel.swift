@@ -568,17 +568,14 @@ final class AppModel: NSObject, ObservableObject {
 
     /// Renames a pane. Returns a message for the header when the name is not usable.
     func rename(_ name: String, to rawNew: String) -> String? {
-        let new = rawNew.trimmingCharacters(in: .whitespaces).lowercased()
         guard let index = items.firstIndex(where: { $0.name == name }) else { return "no pane named '\(name)'" }
-        if let problem = roster.nameProblem(new, excluding: name) { return problem }
-        if let problem = bus.rename(name, to: new) { return problem }
-        tokens[new] = tokens.removeValue(forKey: name)
-        remoteShells[new] = remoteShells.removeValue(forKey: name)
-        items[index].name = new
-        items[index].view.paneName = new
-        roster.renamed(name, to: new)
-        savePanes()
-        return nil
+        return roster.rename(name, to: rawNew) { new in
+            tokens[new] = tokens.removeValue(forKey: name)
+            remoteShells[new] = remoteShells.removeValue(forKey: name)
+            items[index].name = new
+            items[index].view.paneName = new
+            savePanes()
+        }
     }
 
     /// Changes every pane's text size by `step` points, within 8 and 24; nil resets to the default.

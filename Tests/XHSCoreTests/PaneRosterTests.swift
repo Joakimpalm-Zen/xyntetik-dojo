@@ -76,8 +76,7 @@ extension PaneRosterTests {
         }
         #expect(message == "waiting: missing folder")
         #expect(!roster.keepingList && bus.info("ready")?.reads == [])
-        #expect(bus.rename("ready", to: "other") == nil)
-        roster.renamed("ready", to: "other")
+        #expect(roster.rename("ready", to: "other") { _ in } == nil)
         let next = Bus(), relaunched = PaneRoster(bus: next)
         relaunched.waiting = roster.snapshot([saved("other")])
         #expect(relaunched.waiting.map(\.mayRead) == [["waiting"], ["other"]])
@@ -214,5 +213,20 @@ extension PaneRosterTests {
         #expect(bus.info("local")?.reads == ["remote"])
         #expect(bus.info("remote")?.reads == ["later"])
         #expect(bus.coordinatorName == "remote")
+    }
+}
+
+extension PaneRosterTests {
+    @Test func observersSeeTheSameNameOnTheBusAndInTheWindowThroughoutARename() {
+        let bus = Bus(), roster = PaneRoster(bus: bus)
+        _ = bus.add(name: "worker", kind: .deshi)
+        var window = "worker"
+        var observed: [String] = []
+        bus.onChange = { if bus.info(window) != nil { observed.append(window) } }
+        defer { bus.onChange = nil }
+        let result = roster.rename(window, to: " OTHER ") { window = $0 }
+        #expect(result == nil)
+        #expect(roster.rename(window, to: "other") { _ in Issue.record("Renamed to itself") } == nil)
+        #expect(observed == ["other"])
     }
 }

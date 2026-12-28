@@ -132,9 +132,14 @@ extension PaneRoster {
         pendingReads.removeAll()
     }
 
-    public func renamed(_ name: String, to new: String) {
-        pendingReads[new] = pendingReads.removeValue(forKey: name)
-        updateReaders(of: name, replacement: new)
+    public func rename(_ name: String, to raw: String, update: (String) -> Void) -> String? {
+        let new = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if let problem = nameProblem(new, excluding: name) { return problem }
+        return bus.rename(name, to: new) {
+            pendingReads[new] = pendingReads.removeValue(forKey: name)
+            updateReaders(of: name, replacement: new)
+            update(new)
+        }
     }
 
     public func closed(_ name: String) {

@@ -447,7 +447,7 @@ public final class Bus {
 
     /// Gives a pane a new name. Its token, state and queue stay; from now on its messages carry the new name
     /// and others reach it by the new name only. Returns a reason when the name is not usable.
-    public func rename(_ name: String, to new: String) -> String? {
+    public func rename(_ name: String, to new: String, commit: () -> Void = {}) -> String? {
         guard let p = pane(named: name) else { return "no pane named '\(name)'" }
         guard PaneNames.isValid(new) else { return PaneNames.rule }
         if new == name { return nil }
@@ -458,6 +458,8 @@ public final class Bus {
         }
         guard pane(named: new) == nil else { return "\(new) is already open." }
         p.name = new
+        // Publish only after window observers can look up the pane under its new name.
+        commit()
         claimsMayHaveChanged(p)
         note(["op": "rename", "pane": name, "to": new])
         onChange?()

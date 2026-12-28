@@ -1146,18 +1146,13 @@ final class LinuxModel {
 
     /// Renames a pane. Returns a message for the header when the name is not usable.
     private func rename(_ name: String, to rawNew: String) -> String? {
-        let new = rawNew.trimmingCharacters(in: .whitespaces).lowercased()
         guard let index = items.firstIndex(where: { $0.name == name }) else { return "no pane named '\(name)'" }
-        if new == name { return nil }
-        if let problem = roster.nameProblem(new, excluding: name) { return problem }
-        if let problem = bus.rename(name, to: new) { return problem }
-        withdraw(name)
-        items[index].name = new
-        items[index].pane.paneName = new
-        roster.renamed(name, to: new)
-        savePanes()
-        refreshHeaders()
-        return nil
+        return roster.rename(name, to: rawNew) { new in
+            withdraw(name)
+            items[index].name = new
+            items[index].view.paneName = new
+            savePanes()
+        }
     }
 
     /// Changes every pane's text size by `step` points, within 8 and 24; nil resets to the default.
