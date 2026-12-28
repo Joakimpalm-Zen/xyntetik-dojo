@@ -314,6 +314,29 @@ def total(rows, key):
     return sum(values) if values and None not in values else None
 
 
+def pair_order(arms, round_index, task_index):
+    # Preserve the original Pi schedule. Counterbalance candidates within a
+    # single round as well as across rounds of the same task.
+    offset = 0 if arms[0] == 'pi' else task_index
+    return arms if (round_index + offset) % 2 == 0 else arms[::-1]
+
+
+def trial_cost(rows):
+    passes = sum(r['passed'] for r in rows)
+    seconds = sum(r['wall_seconds'] for r in rows)
+    result = dict(seconds_per_pass=round(seconds / passes, 3) if passes else None,
+                  inconclusive=sum(r['inconclusive'] for r in rows))
+    for label, main in [('main', True), ('auxiliary', False)]:
+        calls = [c for r in rows for c in r['calls'] if c['main'] == main]
+        tokens = {k: total(calls, k) if calls else 0
+                  for k in ('prompt_tokens', 'cached_tokens', 'completion_tokens', 'reasoning_tokens')}
+        prompt, cached = tokens['prompt_tokens'], tokens['cached_tokens']
+        tokens['uncached_tokens'] = prompt - cached if None not in (prompt, cached) else None
+        tokens['cache_reuse'] = cached / prompt if prompt and cached is not None else None
+        result[label] = dict(calls=len(calls), **tokens)
+    return result
+
+
 def trial(args, relay, task, client, round_number):
     folder = getattr(args, 'capture_dir', None)
     capture = None
@@ -479,8 +502,8 @@ def main():
         # A short poll: shutdown waits for the next one, half a second by default, at the end of every run.
         threading.Thread(target=relay.serve_forever, args=(0.05,), daemon=True).start()
         for i in range(args.rounds):
-            for task in tasks:
-                for client in (arms if i % 2 == 0 else arms[::-1]):
+            for j, task in enumerate(tasks):
+                for client in pair_order(arms, i, j):
                     row = trial(args, relay, task, client, i+1)
                     rows.append(row)
                     print('end', {k: v for k, v in row.items() if k != 'calls'}, flush=True)
@@ -488,6 +511,7 @@ def main():
                     for name in arms:
                         group = [r for r in rows if r['client'] == name]
                         result['totals'][name] = {k: total(group, k) for k in (*COUNTERS, 'wall_seconds', 'passed')}
+                        result['totals'][name].update(trial_cost(group))
                     args.out.write_text(json.dumps(result, indent=2) + '\n')
         relay.shutdown()
 

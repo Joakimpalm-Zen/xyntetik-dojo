@@ -1431,6 +1431,29 @@ class Worker(unittest.TestCase):
         self.assertNotIn('OLD-', str(self.requests[3:]))
         self.assertFalse(self.server.tickets)
 
+    def test_comparison_charges_misses_and_separates_auxiliary_work(self):
+        import runpy
+        script = pathlib.Path(__file__).resolve().parents[1] / 'scripts/compare-workers.py'
+        compare = runpy.run_path(str(script))
+        arms = ['skill', 'deshi']
+        self.assertEqual(compare['pair_order'](arms, 0, 0), arms)
+        self.assertEqual(compare['pair_order'](arms, 0, 1), arms[::-1])
+        self.assertEqual(compare['pair_order'](arms, 1, 0), arms[::-1])
+        self.assertEqual(compare['pair_order'](['pi', 'deshi'], 0, 1), ['pi', 'deshi'])
+        a = dict(main=True, prompt_tokens=40, cached_tokens=10, completion_tokens=5, reasoning_tokens=2)
+        b = dict(main=False, prompt_tokens=12, cached_tokens=None, completion_tokens=6, reasoning_tokens=None)
+        miss = dict(calls=[a, b], passed=False, wall_seconds=6, inconclusive=True)
+        passed = dict(calls=[a], passed=True, wall_seconds=4, inconclusive=False)
+        report = compare['trial_cost']([passed, miss])
+        self.assertEqual(report['seconds_per_pass'], 10)
+        self.assertEqual(report['inconclusive'], 1)
+        self.assertEqual(report['main']['uncached_tokens'], 60)
+        self.assertEqual(report['main']['cache_reuse'], .25)
+        self.assertEqual(report['auxiliary']['completion_tokens'], 6)
+        self.assertIsNone(report['auxiliary']['reasoning_tokens'])
+        self.assertIsNone(report['auxiliary']['cache_reuse'])
+        self.assertIsNone(compare['trial_cost']([miss])['seconds_per_pass'])
+
     def test_comparison_worker_variants_reach_only_the_intended_arm(self):
         import runpy
         from types import SimpleNamespace
