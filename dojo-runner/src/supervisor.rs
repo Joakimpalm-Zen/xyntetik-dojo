@@ -323,6 +323,7 @@ impl Fetched {
 /// What a role switch holds while it runs: its instances, against every request but its own, and the old one's
 /// port, for a restore.
 struct Switching {
+    profile_id: String,
     op: String,
     role: crate::roles::Role,
     by: StartedBy,
@@ -3713,6 +3714,7 @@ impl Supervisor {
         st.may_own(by)?;
         let p = self.enlist(&mut st, Kind::Switch, json!(ask.role).as_str().unwrap_or("primary").into(), false);
         st.switching = Some(Switching {
+            profile_id: ask.profile_id.clone(),
             op: p.operation_id.clone(),
             role: ask.role,
             by,
@@ -4275,7 +4277,9 @@ impl Supervisor {
         st.open()?;
         let roles = st.roles.get()?;
         crate::profiles::apply(&self.paths.profiles(), request, |id| {
-            roles.uses_profile(id) || st.instances.iter().any(|i| i.p.profile.as_deref() == Some(id))
+            roles.uses_profile(id)
+                || st.switching.as_ref().is_some_and(|s| s.profile_id == id)
+                || st.instances.iter().any(|i| i.p.profile.as_deref() == Some(id))
         })
     }
 
@@ -4973,9 +4977,7 @@ impl Supervisor {
                 if st.instances[at].turns.iter().any(|(_, t)| t.request_id == report.request_id) {
                     if report.harness.as_ref().and_then(|h| h.held_by_harness) == Some(true) {
                         for (_, ev) in &mut st.instances[at].events {
-                            if ev.request_id.as_deref() == Some(report.request_id.as_str()) {
-                                ev.held_by_harness = Some(true);
-                            }
+                            ev.mark_held(&report.request_id);
                         }
                     }
                     self.sync_conditions(&mut st);
@@ -5063,9 +5065,7 @@ impl Supervisor {
                         && let Some(et) = st.endpoint_telemetry.get_mut(&ep_id)
                     {
                         for (_, ev) in &mut et.events {
-                            if ev.request_id.as_deref() == Some(report.request_id.as_str()) {
-                                ev.held_by_harness = Some(true);
-                            }
+                            ev.mark_held(&report.request_id);
                         }
                     }
                     self.sync_conditions(&mut st);
@@ -5297,7 +5297,21 @@ impl Supervisor {
                 st = self.wait(st, Duration::from_secs(1));
             };
             drop(st);
-            for (key, v) in &now {
+            // The final component of an event ID is a sequence number, not a string sort key.
+            let mut ordered: Vec<_> = now.iter().collect();
+            if topics.contains(&Topic::Event) {
+                ordered.sort_by_key(|((topic, id), _)| {
+                    (
+                        *topic,
+                        if *topic == Topic::Event {
+                            id.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or_default()
+                        } else {
+                            0
+                        },
+                    )
+                });
+            }
+            for (key, v) in ordered {
                 if !had.get(key).is_some_and(|h| same(h, v)) && !tell(Told::Changed(key.0, v.clone())) {
                     return Ok(());
                 }

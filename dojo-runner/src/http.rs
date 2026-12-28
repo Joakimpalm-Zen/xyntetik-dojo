@@ -100,7 +100,12 @@ pub fn request(addr: SocketAddr, method: &str, path: &str, timeout: Duration) ->
         }
         let Some((name, value)) = header.split_once(':') else { continue };
         if name.trim().eq_ignore_ascii_case("content-length") {
-            length = value.trim().parse::<usize>().ok();
+            let digits = value.trim();
+            let n = digits.parse::<usize>().map_err(|_| HttpError::Malformed("invalid Content-Length".into()))?;
+            if !digits.bytes().all(|b| b.is_ascii_digit()) || length.is_some_and(|prior| prior != n) {
+                return Err(HttpError::Malformed("invalid Content-Length".into()));
+            }
+            length = Some(n);
         } else if name.trim().eq_ignore_ascii_case("transfer-encoding") {
             chunked = value.to_ascii_lowercase().contains("chunked");
         }
@@ -194,6 +199,15 @@ mod tests {
             slow,
         );
         assert_eq!(request(a, "GET", "/", Duration::from_secs(5)).unwrap().body, b"0123456789abcdef");
+    }
+
+    #[test]
+    fn bad_lengths_are_not_close_delimited() {
+        for length in ["1x", "+1", "1\r\nContent-Length: 2"] {
+            let raw = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nok");
+            let a = serve(vec![raw.into_bytes()], Duration::ZERO);
+            assert!(matches!(request(a, "GET", "/", Duration::from_secs(2)), Err(HttpError::Malformed(_))));
+        }
     }
 
     #[test]

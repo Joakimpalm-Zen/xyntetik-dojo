@@ -267,7 +267,7 @@ fn request(a: &Args) -> Result<(&'static str, Value, bool), String> {
             use std::io::Read;
             a.only(&[])?;
             let mut data = Vec::new();
-            open_own(std::path::Path::new(file), Open::Look)
+            std::fs::File::open(file)
                 .and_then(|f| f.take(crate::limits::LINE_MAX as u64 + 1).read_to_end(&mut data))
                 .map_err(|e| e.to_string())?;
             if data.len() > crate::limits::LINE_MAX / 2 {
@@ -431,10 +431,19 @@ pub fn run() -> i32 {
             return 3;
         }
     };
-    let Some((op, params, wait)) = ask else {
+    let Some((op, mut params, wait)) = ask else {
         let socket = paths.map(|p| p.socket().to_string_lossy().into_owned()).unwrap_or_default();
         return out(&Ok(json!({"socket": socket, "protocol": PROTOCOL})), &|v| format!("{}\n", v["socket"].as_str().unwrap_or("")));
     };
+    // A copy can carry the revision of the profile it came from. Creation still uses
+    // compare-and-set, so another writer creating the same profile wins cleanly.
+    if op == "profile.save"
+        && !params["base_revision"].is_null()
+        && let Ok(Err(e)) = client.ask("profile.get", json!({"profile_id":params["profile"]["profile_id"]}))
+        && e.code == Code::NotFound
+    {
+        params["base_revision"] = Value::Null;
+    }
     let mut asked = client.ask(op, params);
     // A look that found a supervisor says where it listens: the app's Runner tab watches its readings there, on a
     // socket that a supervisor which has ended leaves nobody to answer, so that nothing can start one.
@@ -492,6 +501,10 @@ pub fn run() -> i32 {
                 None
             };
             let ended = client.follow(|mut v| {
+                // Ring-buffer eviction is bookkeeping for watch clients, not a new event.
+                if follow_events_only && v["event"] != "event" {
+                    return true;
+                }
                 if let Some((ref want_inst, ref want_ep)) = target_filter
                     && v["event"] == "event"
                 {

@@ -1737,6 +1737,15 @@ pub struct ReliabilityEventView {
     pub held_by_harness: Option<bool>,
 }
 
+impl ReliabilityEventView {
+    pub(crate) fn mark_held(&mut self, request: &str) {
+        if self.code == "low_confidence" && self.request_id.as_deref() == Some(request) {
+            self.held_by_harness = Some(true);
+            self.message = self.message.replace("Nothing was held back", "Held by the harness");
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventListResponse {
     pub events: Vec<ReliabilityEventView>,
@@ -2565,9 +2574,10 @@ pub fn build_turn_and_events(
                 det.insert("at_token".into(), Value::from(v));
             }
             let thresh = dec.confirm_below.unwrap_or(0.0);
+            let outcome = if held == Some(true) { "Held by the harness" } else { "Nothing was held back" };
             let msg = match dec.min_chosen_prob {
-                Some(p) => format!("The model was unsure: {p:.2}, below your {thresh:.2}. Nothing was held back"),
-                None => format!("The model was unsure, below your {thresh:.2}. Nothing was held back"),
+                Some(p) => format!("The model was unsure: {p:.2}, below your {thresh:.2}. {outcome}"),
+                None => format!("The model was unsure, below your {thresh:.2}. {outcome}"),
             };
             push_event("low_confidence", EventSeverity::Info, msg, det, held);
         }

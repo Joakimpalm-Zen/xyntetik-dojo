@@ -283,13 +283,18 @@ fn parse_named(text: &[u8]) -> (Option<String>, Result<Override, String>) {
 
 fn parse_into(text: &[u8], named: &mut Option<String>) -> Result<Override, String> {
     let (mut file, mut args, mut env) = (None::<String>, String::new(), String::new());
+    let mut keys = std::collections::BTreeSet::new();
     for (at, line) in text.split(|b| *b == b'\n').enumerate() {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
         let n = at + 1;
         if line.is_empty() || line.starts_with(b"#") {
             continue;
         }
         let line = std::str::from_utf8(line).map_err(|_| format!("line {n} is not text"))?;
         let Some((key, value)) = line.split_once('=') else { return Err(format!("line {n} is not key=value")) };
+        if !keys.insert(key) {
+            return Err(format!("line {n} repeats a key"));
+        }
         match key {
             "file" => file = Some(value.into()),
             "args" => args = value.into(),
@@ -487,8 +492,9 @@ mod tests {
         let o = parse(text.as_bytes()).unwrap();
         assert_eq!((o.file.as_path(), o.args.as_slice()), (m.as_path(), &["-c", "32768", "--kv", "q8", "--mlock"].map(String::from)[..]));
         assert_eq!(o.env, [("RUNNER_A".to_string(), "1".to_string()), ("_B".to_string(), "two=2".to_string())]);
-        // A later line wins; a last line without a line feed counts.
-        let o = parse(format!("args=-c 1\nfile={}\nargs=-c 2", m.display()).as_bytes()).unwrap();
+        // Duplicate keys are ambiguous. A last line without a line feed still counts.
+        assert!(parse(format!("args=-c 1\nfile={}\nargs=-c 2", m.display()).as_bytes()).is_err());
+        let o = parse(format!("file={}\r\nargs=-c 2", m.display()).as_bytes()).unwrap();
         assert_eq!(o.args, ["-c", "2"]);
         assert_eq!(
             o.arguments(18200, 7)[..7],

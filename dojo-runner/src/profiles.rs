@@ -78,7 +78,25 @@ fn change(doc: &mut Value, edit: &str) -> Result<(), ApiError> {
         }
         let map = at.as_object_mut().ok_or_else(|| invalid(format!("not an object in {key}")))?;
         if path.peek().is_none() {
-            let val = if key == "name" || key == "min_runner" || key.ends_with("path") {
+            let val = if raw == "null" {
+                Value::Null
+            } else if key.ends_with("path")
+                || matches!(
+                    key,
+                    "name"
+                        | "min_runner"
+                        | "model.tag"
+                        | "model.revision"
+                        | "model.sha256"
+                        | "model.repo"
+                        | "model.source"
+                        | "server.kv"
+                        | "server.draft.source"
+                        | "request_defaults.reasoning_effort"
+                        | "trust.public_key"
+                        | "trust.bundle"
+                )
+            {
                 json!(raw)
             } else {
                 serde_json::from_str(raw).unwrap_or_else(|_| json!(raw))
@@ -137,4 +155,13 @@ pub fn apply(folder: &Path, request: Request, in_use: impl Fn(&str) -> bool) -> 
             Ok(json!({"deleted":profile_id}))
         }
     }
+}
+
+#[test]
+fn edits_keep_numeric_tags_and_clear_optional_strings() {
+    let mut doc = json!({"model": {"path": "/m.gguf"}});
+    change(&mut doc, "model.tag=4").unwrap();
+    change(&mut doc, "model.path=null").unwrap();
+    assert_eq!(doc["model"]["tag"], "4");
+    assert!(doc["model"]["path"].is_null());
 }

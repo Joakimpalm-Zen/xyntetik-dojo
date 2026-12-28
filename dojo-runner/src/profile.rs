@@ -333,6 +333,9 @@ impl Profile {
         if self.schema != PROFILE_SCHEMA {
             return Err(invalid("schema", format!("is not {PROFILE_SCHEMA}")));
         }
+        if self.min_runner.as_deref().is_some_and(|s| crate::setup::parse_version(s).is_none()) {
+            return Err(invalid("min_runner", "expected a version such as 1.25.0"));
+        }
         match self.model.source.as_deref() {
             None | Some("" | "hub" | "local") => {}
             Some(_) => return Err(invalid("model.source", "must be hub or local")),
@@ -833,6 +836,11 @@ mod tests {
     }
     fn fit_words(p: &Profile) -> Vec<String> {
         p.fit_arguments().into_iter().map(|a| a.into_string().unwrap()).collect()
+    }
+
+    #[test]
+    fn profile_minimum_must_be_a_version() {
+        assert!(load(with("min_runner", json!("1.twenty.3"))).is_err());
     }
 
     #[test]
