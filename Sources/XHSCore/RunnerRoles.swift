@@ -1434,17 +1434,7 @@ private struct Reply: Decodable {
 
         func fitReport(_ name: String) throws -> [RunnerRoles.Group] {
             guard let answer else { throw Failure.invalid }
-            let verdict: String
-            switch answer {
-            case "fits": verdict = "Fits on this computer"
-            case "fits_with_kv": verdict = "Fits with a compressed KV cache"
-            case "partial_gpu": verdict = "Fits with some layers on the GPU"
-            case "pages": verdict = "Would page from disk"
-            case "does_not_fit": verdict = "Does not fit"
-            case "will_not_load": verdict = "Will not load"
-            case "incomplete": verdict = "Incomplete estimate"
-            default: verdict = "Fit unknown"
-            }
+            let verdict = RunnerLocal.verdict(answer)
             var parts = [name, verdict]
             if let context { parts.append("\(context) tokens") }
             if let kv_format { parts.append("KV " + kv_format) }

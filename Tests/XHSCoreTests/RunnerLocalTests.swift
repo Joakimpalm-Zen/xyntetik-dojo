@@ -413,6 +413,20 @@ import Testing
 
     // MARK: the Studio grouping
 
+    @Test func studioMetersKeepIdenticallyNamedDevicesAndStaleFreeReadingsDistinct() throws {
+        func gpu(_ used: Double) -> [String: Any] {
+            ["name": "Same", "utilization_pct": Self.measure(0, unit: "percent"),
+             "power_w": Self.measure(0, unit: "watts"), "temperature_c": Self.measure(0, unit: "celsius"),
+             "vram_total_bytes": Self.measure(32 * Self.gib), "vram_used_bytes": Self.measure(used * Self.gib)]
+        }
+        var card = RunnerLocal(unified: false)
+        card.readings = .once(try Self.machine(freeState: "stale", gpus: [gpu(2), gpu(17)]))
+        let meters = card.view().studio.meters
+        #expect(meters[0].notes.contains { $0.text.hasPrefix("Reading stale") })
+        #expect(meters[1].figure == "30.0")
+        #expect(meters[2].figure == "15.0")
+    }
+
     @Test func studioMetersShowFreeFiguresTotalsAndLegendsAndTheDiskOnceListed() throws {
         var card = RunnerLocal(unified: false)
         let running = try Self.server("coder", code: "ok", ram: Self.measure(2 * Self.gib), vram: Self.measure(20 * Self.gib))

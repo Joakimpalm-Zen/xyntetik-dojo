@@ -215,12 +215,6 @@ impl Drop for Gone {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PaneUse {
-    busy: std::collections::BTreeMap<String, Vec<String>>,
-}
-
 /// Serve one connection. Returns whether the app was on it and did not say that it quits.
 pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) -> bool {
     let mut desktop = false;
@@ -241,9 +235,6 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
             Ok(n) if n > 0 && line.ends_with(b"\n") => {}
             // The end, or a line nobody sends. What follows could not be told from its rest.
             _ => {
-                if desktop {
-                    sup.window_activity(conn_id, Default::default());
-                }
                 return desktop;
             }
         }
@@ -271,17 +262,9 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
                 });
                 send(&writer, id.as_deref(), &r);
             }
-            "pane.use" if desktop && request.params.get("busy").is_some_and(Value::is_object) => {
-                let r = params::<PaneUse>(request.params).map(|p| {
-                    sup.window_activity(conn_id, p.busy);
-                    json!({})
-                });
-                send(&writer, id.as_deref(), &r);
-            }
             "desktop.quit" if desktop => {
                 let r = params::<Nothing>(request.params).map(|_| {
                     desktop = false;
-                    sup.window_activity(conn_id, Default::default());
                     json!({"operations": sup.desktop_quit()})
                 });
                 send(&writer, id.as_deref(), &r);

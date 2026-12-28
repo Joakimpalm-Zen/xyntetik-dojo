@@ -262,8 +262,6 @@ struct HostFlight {
 #[derive(Default)]
 struct St {
     roles: crate::roles::Stored,
-    // Window connection -> stable instance id -> pane names in running turns.
-    activity: BTreeMap<u64, BTreeMap<String, Vec<String>>>,
     instances: Instances,
     endpoints: Vec<Endpoint>,
     endpoint_telemetry: BTreeMap<String, EndpointTelemetry>,
@@ -1798,29 +1796,6 @@ impl Supervisor {
             o.bound_profile = Some(bound_for_op);
         }
         Ok(op)
-    }
-
-    /// One complete snapshot for this connection. An empty snapshot also releases
-    /// its holds on disconnect, without clearing activity in another window.
-    pub(crate) fn window_activity(&self, window: u64, mut busy: BTreeMap<String, Vec<String>>) {
-        let mut st = self.lock();
-        busy.retain(|id, names| !names.is_empty() && st.instances.iter().any(|i| i.p.instance_id == *id));
-        if busy.is_empty() {
-            if st.activity.remove(&window).is_none() {
-                return;
-            }
-        } else {
-            st.activity.insert(window, busy);
-        }
-        let St { instances, activity, .. } = &mut *st;
-        for i in instances.all.values_mut() {
-            i.busy_panes = activity.values().filter_map(|panes| panes.get(&i.p.instance_id)).flatten().cloned().collect();
-            i.busy_panes.sort();
-            if !i.busy_panes.is_empty() {
-                i.quiet_since = None;
-            }
-        }
-        self.changed.notify_all();
     }
 
     /// Record the names of panes that are currently busy on `who`, so a pause waits for them between requests.
@@ -6085,27 +6060,26 @@ mod tests {
         };
         let (mut one, t1) = connect(1);
         let (mut two, t2) = connect(2);
-        let snapshot = |name| json!({"busy":{"i-1":[name]}});
-        let premature = ask(&mut one, "pane.use", snapshot("first"));
+        let retired = json!({"busy":{"i-1":["old"]}});
+        assert!(!ask(&mut one, "pane.use", retired.clone()));
         let hello = ask(&mut one, "desktop.hello", json!({})) && ask(&mut two, "desktop.hello", json!({}));
-        let sent = ask(&mut one, "pane.use", snapshot("first")) && ask(&mut two, "pane.use", snapshot("second"));
-        let detail = json!({"pane_id":"pane-owned","pane_name":"busy","harness":"deshi","role":"primary","instance_id":"i-1","busy":true});
-        let registered = ask(&mut one, "pane.use", detail.clone());
-        let stolen = ask(&mut two, "pane.use", detail);
-        let holds = Supervisor::effective_busy_panes(&b.me.lock(), b.at);
-        let first = b.me.lock().instances[b.at].busy_panes.clone();
-        let cleared = ask(&mut two, "pane.use", json!({"busy":{}}));
-        let next = b.me.lock().instances[b.at].busy_panes.clone();
+        assert!(!ask(&mut one, "pane.use", retired));
+        let binding = |name| json!({"pane_id":name,"pane_name":name,"harness":"deshi","role":"primary","instance_id":"i-1","busy":true});
+        let registered = ask(&mut one, "pane.use", binding("first")) && ask(&mut two, "pane.use", binding("second"));
+        let stolen = ask(&mut two, "pane.use", binding("first"));
+        let mut first = Supervisor::effective_busy_panes(&b.me.lock(), b.at);
+        first.sort();
+        let cleared = ask(&mut two, "pane.release", json!({"pane_id":"second"}));
+        let next = Supervisor::effective_busy_panes(&b.me.lock(), b.at);
         drop(one);
         t1.join().unwrap();
         let last = Supervisor::effective_busy_panes(&b.me.lock(), b.at);
         let quit = ask(&mut two, "desktop.quit", json!({}));
         drop(two);
         t2.join().unwrap();
-        assert!(!premature && hello && sent && cleared && quit);
+        assert!(hello && cleared && quit);
         assert!(registered);
         assert!(!stolen);
-        assert!(holds.iter().any(|name| name == "busy"));
         assert_eq!(first, ["first", "second"]);
         assert_eq!(next, ["first"]);
         assert!(last.is_empty());

@@ -33,6 +33,17 @@ struct RunnerReadings: Decodable, Sendable {
             return String(format: "%.0f B", bytes)
         }
 
+        func age(at now: Date) -> String {
+            let parser = ISO8601DateFormatter()
+            let source = at ?? ""
+            var date = parser.date(from: source)
+            if date == nil {
+                parser.formatOptions.insert(.withFractionalSeconds)
+                date = parser.date(from: source)
+            }
+            return date.map { ", " + String(max(0, Int(now.timeIntervalSince($0)))) + " s ago" } ?? ""
+        }
+
         func text(at now: Date) -> String {
             guard let value, value.isFinite, value >= 0, ["stale", "estimated", "measured"].contains(state) else {
                 return "Not available" + (reason.map { " (" + RunnerControl.shown($0) + ")" } ?? "")
@@ -54,14 +65,7 @@ struct RunnerReadings: Decodable, Sendable {
             default: break
             }
             if state == "stale" {
-                let parser = ISO8601DateFormatter()
-                let source = at ?? ""
-                var date = parser.date(from: source)
-                if date == nil {
-                    parser.formatOptions.insert(.withFractionalSeconds)
-                    date = parser.date(from: source)
-                }
-                let age = date.map { ", " + String(max(0, Int(now.timeIntervalSince($0)))) + " s ago" } ?? ""
+                let age = age(at: now)
                 return number + " (stale" + age + ")"
             }
             return state == "estimated" ? number + " (estimated)" : number
