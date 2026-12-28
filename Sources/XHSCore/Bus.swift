@@ -364,7 +364,15 @@ public final class Bus {
     public var idleFlagAfter: TimeInterval = 600
 
     private var panes: [Pane] = []
-    private var rolesEnabled = false
+    private(set) var rolesEnabled = false
+
+    /// A saved coordinator can fail to reopen. Apply the worker limits first.
+    func restoreWorkerLimits() {
+        guard !rolesEnabled else { return }
+        rolesEnabled = true
+        note(["op": "role", "coordinator": "", "workersRestricted": true])
+        onChange?()
+    }
     var transcriptRoot = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
     /// Called after any change a pane header shows.
     public var onChange: (() -> Void)?
@@ -910,7 +918,7 @@ public final class Bus {
 
     /// Why a worker may not do this, or nil. Only `read` and `watch` are limited: every pane may list the
     /// panes, ask a state and send (workers to each other too, the owner's choice); a pane that is not an
-    /// agent, and every pane while no coordinator is marked, may do everything.
+    /// agent, and every pane while roles are disabled, may do everything.
     private func refusal(_ op: String, from sender: Pane, _ args: [String: Any]) -> String? {
         guard role(of: sender) == .worker, let target = target(args) else { return nil }
         let coordinator = panes.first(where: { $0.coordinator })

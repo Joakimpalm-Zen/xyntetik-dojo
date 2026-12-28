@@ -167,3 +167,27 @@ extension PaneRosterTests {
         #expect(bus.coordinatorName == "remote")
     }
 }
+
+extension PaneRosterTests {
+    @Test func workerLimitsSurviveAnUnavailableCoordinatorAndASecondRestart() throws {
+        let bus = Bus(), roster = PaneRoster(bus: bus)
+        roster.waiting = [saved("one"), saved("two"), saved("lead", coordinator: true)]
+        _ = roster.reopen { pane in
+            pane.name == "lead" ? "missing directory" : register(pane, on: bus)
+        }
+        #expect(bus.info("one")?.role == "worker")
+        _ = roster.reopen { register($0, on: bus) }
+        #expect(bus.coordinatorName == "lead")
+        bus.remove("lead")
+        let remaining = [saved("one"), saved("two")]
+        let data = try JSONEncoder().encode(roster.snapshot(remaining))
+        let next = Bus(), restored = PaneRoster(bus: next)
+        restored.waiting = try JSONDecoder().decode([SavedPane].self, from: data)
+        _ = restored.reopen { register($0, on: next) }
+        #expect(next.info("one")?.role == "worker")
+        #expect(next.info("two")?.role == "worker")
+        restored.markCoordinator(nil)
+        #expect(next.info("two")?.role == "")
+        #expect(restored.snapshot(remaining) == remaining)
+    }
+}

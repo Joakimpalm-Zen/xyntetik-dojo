@@ -20,7 +20,12 @@ import Foundation
     @discardableResult
     public func markCoordinator(_ name: String?) -> String? {
         if let trouble = bus.setCoordinator(name) { return trouble }
-        for index in waiting.indices where waiting[index].coordinator { waiting[index].coordinator = false }
+        waiting = waiting.map { saved in
+            var pane = saved
+            pane.coordinator = false
+            pane.workersRestricted = false
+            return pane
+        }
         return nil
     }
 
@@ -115,7 +120,11 @@ extension PaneRoster {
             pane.mayRead = Set(pane.mayRead).union(pendingReads[item.name] ?? []).sorted()
             return pane
         }
-        return opened + waiting
+        var panes = opened + waiting
+        if bus.rolesEnabled && !panes.contains(where: \.coordinator) {
+            for index in panes.indices { panes[index].workersRestricted = true }
+        }
+        return panes
     }
 
     public func dismiss() {
@@ -165,6 +174,9 @@ extension PaneRoster {
         preservingList {
             var errors = waiting.filter { $0.kind == .runner }.map { LocalRunner.notReopened($0.name) }
             waiting.removeAll { $0.kind == .runner }
+            if waiting.contains(where: { $0.coordinator || $0.workersRestricted }) {
+                bus.restoreWorkerLimits()
+            }
             // Take the final grants after all opens, including any revocations.
             var opened = Set<String>()
             for pane in waiting {

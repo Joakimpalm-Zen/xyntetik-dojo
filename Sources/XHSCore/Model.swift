@@ -86,6 +86,8 @@ public struct SavedPane: Codable, Equatable, Sendable {
     public let session: String?
     /// The owner's coordinator (D21.2), and the panes this one may read as a worker.
     public var coordinator: Bool
+    /// Keep worker restrictions even when the coordinator was closed before saving.
+    var workersRestricted = false
     public internal(set) var mayRead: [String]
     public let issue: IssueLink?
 
@@ -107,7 +109,7 @@ public struct SavedPane: Codable, Equatable, Sendable {
     // Until D21.1 a pane recorded `askFirst`, the opposite tick, with false meaning "no prompts". A file
     // written then reopens each pane the way it ran. Both keys are written, so an earlier build can still
     // read the file.
-    private enum CodingKeys: String, CodingKey { case kind, host, directory, name, unrestricted, unattended, askFirst, session, coordinator, mayRead, issue }
+    private enum CodingKeys: String, CodingKey { case kind, host, directory, name, unrestricted, unattended, askFirst, session, coordinator, workersRestricted, mayRead, issue }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -127,6 +129,7 @@ public struct SavedPane: Codable, Equatable, Sendable {
                       coordinator: c.decodeIfPresent(Bool.self, forKey: .coordinator) ?? false,
                       mayRead: readers.filter(PaneNames.isValid),
                       issue: c.decodeIfPresent(IssueLink.self, forKey: .issue))
+        workersRestricted = try c.decodeIfPresent(Bool.self, forKey: .workersRestricted) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -142,6 +145,7 @@ public struct SavedPane: Codable, Equatable, Sendable {
         try c.encodeIfPresent(issue, forKey: .issue)
         // written only when set, so a file without roles stays as an earlier build wrote it
         if coordinator { try c.encode(true, forKey: .coordinator) }
+        if workersRestricted { try c.encode(true, forKey: .workersRestricted) }
         if !mayRead.isEmpty { try c.encode(mayRead, forKey: .mayRead) }
     }
 }
