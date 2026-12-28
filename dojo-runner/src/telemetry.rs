@@ -396,9 +396,9 @@ impl HostProbe {
 /// whose supervisor is not running. The OS once and the GPU driver once, each within `driver_timeout`. It
 /// starts nothing and writes nothing.
 pub fn machine_once(host: &HostProbe, driver_timeout: Duration) -> MachineView {
-    let query = HostQuery { full_gpu: false, poll_gpu: true, pids: Vec::new(), driver_timeout };
+    let query = HostQuery { full_gpu: true, poll_gpu: true, pids: Vec::new(), driver_timeout };
     let mut tracker = MachineTracker::default();
-    tracker.apply(host.read(&query), false, Instant::now(), 1, Duration::ZERO);
+    tracker.apply(host.read(&query), query.full_gpu, Instant::now(), 1, Duration::ZERO);
     tracker.machine_view(&[])
 }
 
@@ -493,16 +493,18 @@ pub fn parse_nvidia_smi_output(gpu_csv: &str, apps_csv: Option<&str>, full_gpu: 
         }
         let index = cols[0].parse::<u32>().map_err(|_| line.to_string())?;
         let uuid = (!cols[1].is_empty() && !cols[1].starts_with('[')).then(|| cols[1].to_string());
-        let name = cols[2].to_string();
-        let vram_total_bytes = parse_smi_mib(cols[3]);
-        let vram_used_bytes = parse_smi_mib(cols[4]);
+        let start = cols.len() - (min_cols - 3);
+        let name = cols[2..start].join(", ").trim_matches('"').to_owned();
+        let metrics = &cols[start..];
+        let vram_total_bytes = parse_smi_mib(metrics[0]);
+        let vram_used_bytes = parse_smi_mib(metrics[1]);
         let (utilization_pct, memory_activity_pct, power_w, power_limit_w, temperature_c) = if full_gpu {
             (
-                Some(parse_smi_f64(cols[5])),
-                Some(parse_smi_f64(cols[6])),
-                Some(parse_smi_f64(cols[7])),
-                Some(parse_smi_f64(cols[8])),
-                Some(parse_smi_f64(cols[9])),
+                Some(parse_smi_f64(metrics[2])),
+                Some(parse_smi_f64(metrics[3])),
+                Some(parse_smi_f64(metrics[4])),
+                Some(parse_smi_f64(metrics[5])),
+                Some(parse_smi_f64(metrics[6])),
             )
         } else {
             (None, None, None, None, None)
@@ -801,7 +803,7 @@ impl Default for MachineTracker {
 impl MachineTracker {
     /// Whether this computer has a GPU, once the host has been looked at; not known before.
     pub fn has_gpu(&self) -> Option<bool> {
-        self.last_full_at.map(|_| !self.cards.is_empty() || self.unified_device.is_some())
+        self.last_any_at.map(|_| !self.cards.is_empty() || self.memory_kind == MemoryKind::Unified)
     }
 
     pub fn needs_full_refresh(&self, now: Instant, max_age: Duration) -> bool {
@@ -877,11 +879,12 @@ impl MachineTracker {
                 self.memory_kind = MemoryKind::Discrete;
                 let prev_by_idx: BTreeMap<u32, StoredCard> = self.cards.drain(..).map(|c| (c.view.index, c)).collect();
                 for rc in raw_cards {
-                    let prev = prev_by_idx.get(&rc.index);
+                    let prev = prev_by_idx.get(&rc.index).filter(|old| old.view.name.as_ref() == Some(&rc.name));
                     let keep_or_unavail = |opt: Option<FieldReading<f64>>, unit: &str, prev_m: Option<&Measurement<f64>>| match opt {
                         Some(fr) => fr.into_measurement(unit, &at, "driver"),
                         None => prev_m
                             .cloned()
+                            .map(Measurement::into_stale)
                             .unwrap_or_else(|| Measurement::unavailable(unit, "driver", "Detailed GPU telemetry is not watched")),
                     };
                     let view = GpuHealthView {
@@ -2673,7 +2676,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_machine_reading_outside_a_supervisor_asks_the_driver_once_for_memory_only() {
+    fn gpu_presence_and_details_have_independent_freshness() {
+        let mut tracker = MachineTracker::default();
+        let mut sample = HostSample::unavailable("fixture");
+        assert_eq!(tracker.has_gpu(), None);
+        sample.gpu = GpuDriverSample::Unified { device: None, reason: String::new() };
+        tracker.apply(sample.clone(), false, Instant::now(), 1, Duration::ZERO);
+        assert_eq!(tracker.has_gpu(), Some(true));
+        for full in [true, false] {
+            let csv = if full { "0, A, Card, Rev 2, 1024, 8, 3, 5, 6, 8, 44" } else { "0, A, Card, Rev 2, 1024, 8" };
+            sample.gpu = GpuDriverSample::Cards(parse_nvidia_smi_output(csv, None, full).unwrap());
+            tracker.apply(sample.clone(), full, Instant::now(), 1, Duration::ZERO);
+            let card = &tracker.machine_view(&[]).gpus[0];
+            assert_eq!(card.name.as_deref(), Some("Card, Rev 2"));
+            assert_eq!(card.vram_used_bytes.value, Some(8 << 20));
+            assert_eq!(card.utilization_pct.state, if full { MeasurementState::Measured } else { MeasurementState::Stale });
+        }
+    }
+
+    #[test]
+    fn one_machine_reading_outside_a_supervisor_asks_the_driver_once_for_details() {
         let asked = Arc::new(std::sync::Mutex::new(vec![]));
         let seen = asked.clone();
         let probe = HostProbe::from_fn(move |q| {
@@ -2701,7 +2723,7 @@ mod tests {
             }
         });
         let view = machine_once(&probe, Duration::from_millis(700));
-        assert_eq!(*asked.lock().unwrap(), vec![(false, true, vec![], Duration::from_millis(700))]);
+        assert_eq!(*asked.lock().unwrap(), vec![(true, true, vec![], Duration::from_millis(700))]);
         assert_eq!((view.ram_total_bytes.value, view.ram_available_bytes.value), (Some(64 << 30), Some(40 << 30)));
         assert_eq!(view.ram_available_bytes.state, MeasurementState::Measured);
         assert_eq!(view.gpus.len(), 1);

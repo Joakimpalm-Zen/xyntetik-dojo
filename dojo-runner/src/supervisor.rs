@@ -750,6 +750,16 @@ impl Inst {
         self.p.started_by == StartedBy::Desktop
     }
 
+    fn can_resume(&self) -> Result<(), ApiError> {
+        if self.orphan.is_some() {
+            return Err(ApiError::new(Code::Orphan, format!("Stop the orphan of {} before resuming", self.p.name)));
+        }
+        if self.p.pause.is_some() && self.running() {
+            return Err(ApiError::new(Code::Busy, format!("Stop {} before it starts again", self.p.name)));
+        }
+        Ok(())
+    }
+
     fn running(&self) -> bool {
         self.child.is_some() || self.collecting || self.orphan.is_some()
     }
@@ -1629,6 +1639,7 @@ impl Supervisor {
             st.open()?;
             let at = st.find(who)?;
             st.not_held(Some(at), "")?;
+            st.instances[at].can_resume()?;
             if st.instances[at].serves_local {
                 drop(st);
                 return self.resume_local(who, by);
@@ -1667,13 +1678,7 @@ impl Supervisor {
                     format!("{} is not paused. Use start to start it", st.instances[at].p.name),
                 ));
             }
-            if st.instances[at].stuck && st.instances[at].running() {
-                let m = format!(
-                    "the last process of {} could not be ended, and is there still. Stop {} before it starts again",
-                    st.instances[at].p.name, st.instances[at].p.name
-                );
-                return Err(ApiError::new(Code::Busy, m));
-            }
+            st.instances[at].can_resume()?;
             if st.instances[at].p.started_by == StartedBy::Desktop && by == StartedBy::Desktop {
                 st.may_own(StartedBy::Desktop)?;
             }
@@ -1759,13 +1764,7 @@ impl Supervisor {
             }
             return Err(ApiError::new(Code::InvalidRequest, format!("{} is not paused. Use start to start it", st.instances[at].p.name)));
         }
-        if st.instances[at].stuck && st.instances[at].running() {
-            let m = format!(
-                "the last process of {} could not be ended, and is there still. Stop {} before it starts again",
-                st.instances[at].p.name, st.instances[at].p.name
-            );
-            return Err(ApiError::new(Code::Busy, m));
-        }
+        st.instances[at].can_resume()?;
         if st.instances[at].p.started_by == StartedBy::Desktop {
             if by == StartedBy::Desktop {
                 st.may_own(StartedBy::Desktop)?;
@@ -3534,10 +3533,7 @@ impl Supervisor {
             }
             return Err(ApiError::new(Code::InvalidRequest, format!("{name} is not paused. Use start to start it")));
         }
-        if st.instances[at].stuck && st.instances[at].running() {
-            let m = format!("the last process of {name} could not be ended, and is there still. Stop {name} before it starts again");
-            return Err(ApiError::new(Code::Busy, m));
-        }
+        st.instances[at].can_resume()?;
         if st.instances[at].p.started_by == StartedBy::Desktop {
             if by == StartedBy::Desktop {
                 st.may_own(StartedBy::Desktop)?;
@@ -6140,6 +6136,20 @@ mod tests {
         assert_eq!(b.me.lock().detached, 1);
         drop(request);
         assert_eq!(b.me.lock().detached, 0);
+    }
+
+    #[test]
+    fn paused_live_process_must_be_accounted_for_before_resume() {
+        let b = Bench::new();
+        let pause = Pause { since: now(), method: PauseMethod::Stop, port: None, release: None };
+        b.me.lock().instances[b.at].p.pause = Some(pause);
+        for local in [false, true] {
+            b.me.lock().instances[b.at].serves_local = local;
+            assert_eq!(b.me.resume("a", StartedBy::Cli).unwrap_err().code, Code::Busy);
+            b.me.lock().instances[b.at].orphan = Some(Held::refused());
+            assert_eq!(b.me.resume("a", StartedBy::Cli).unwrap_err().code, Code::Orphan);
+            b.me.lock().instances[b.at].orphan = None;
+        }
     }
 
     impl Bench {
