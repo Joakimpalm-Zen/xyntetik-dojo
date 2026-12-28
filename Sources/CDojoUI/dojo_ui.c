@@ -148,7 +148,7 @@ struct DojoPane {
     GtkWidget *state_word;
     GtkWidget *reopen;
     GtkWidget *activity, *summary, *changes, *diffs, *review_title, *request;
-    GtkWidget *term;
+    GtkWidget *term, *find_bar, *find_entry;
     GtkWidget *expand;
     GtkWidget *tab;
     GtkWidget *tab_group;
@@ -1967,6 +1967,83 @@ static gboolean image_without_text(GdkClipboard *clipboard) {
         && !gdk_content_formats_contain_gtype(formats, G_TYPE_STRING);
 }
 
+// Search the terminal's own scrollback without resizing the PTY or sending search text to it.
+static gboolean find_step(DojoPane *pane, gboolean previous) {
+    VteTerminal *term = VTE_TERMINAL(pane->term);
+    if (!vte_terminal_search_get_regex(term)) return FALSE;
+    gboolean found = previous ? vte_terminal_search_find_previous(term) : vte_terminal_search_find_next(term);
+    if (found) gtk_widget_remove_css_class(pane->find_entry, "error");
+    else gtk_widget_add_css_class(pane->find_entry, "error");
+    return found;
+}
+
+static void find_changed(GtkEditable *entry, DojoPane *pane) {
+    const char *text = gtk_editable_get_text(entry);
+    VteTerminal *term = VTE_TERMINAL(pane->term);
+    gtk_widget_remove_css_class(pane->find_entry, "error");
+    vte_terminal_unselect_all(term);
+    char *literal = g_regex_escape_string(text, -1);
+    // PCRE2_MULTILINE (required by VTE) and PCRE2_CASELESS.
+    VteRegex *regex = *text ? vte_regex_new_for_search(literal, -1, VTE_REGEX_FLAGS_DEFAULT | 0x408u, NULL) : NULL;
+    g_free(literal);
+    vte_terminal_search_set_regex(term, regex, 0);
+    if (regex) {
+        vte_regex_unref(regex);
+        find_step(pane, TRUE);
+    }
+}
+
+static void find_close(DojoPane *pane) {
+    gtk_editable_set_text(GTK_EDITABLE(pane->find_entry), "");
+    gtk_widget_set_visible(pane->find_bar, FALSE);
+    gtk_widget_grab_focus(pane->term);
+}
+
+static gboolean find_key(GtkEventControllerKey *keys, guint key, guint code, GdkModifierType state, DojoPane *pane) {
+    if (key == GDK_KEY_Escape) find_close(pane);
+    else if (key == GDK_KEY_Return || key == GDK_KEY_KP_Enter) find_step(pane, state & GDK_SHIFT_MASK);
+    else return FALSE;
+    return TRUE;
+}
+
+static void find_button(GtkButton *button, DojoPane *pane) {
+    const char *icon = gtk_button_get_icon_name(button);
+    if (g_str_equal(icon, "window-close-symbolic")) find_close(pane);
+    else find_step(pane, g_str_equal(icon, "go-up-symbolic"));
+}
+
+static GtkWidget *searchable_terminal(DojoPane *pane) {
+    GtkWidget *overlay = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(overlay), pane->term);
+    GtkWidget *bar = pane->find_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+    gtk_widget_set_halign(bar, GTK_ALIGN_END);
+    gtk_widget_set_valign(bar, GTK_ALIGN_START);
+    gtk_widget_add_css_class(bar, "toolbar");
+    gtk_widget_add_css_class(bar, "background");
+    gtk_widget_set_visible(bar, FALSE);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), bar);
+    GtkWidget *entry = pane->find_entry = gtk_entry_new();
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Find in pane");
+    gtk_entry_set_max_length(GTK_ENTRY(entry), 1024);
+    gtk_box_append(GTK_BOX(bar), entry);
+    g_signal_connect(entry, "changed", G_CALLBACK(find_changed), pane);
+    GtkEventController *keys = gtk_event_controller_key_new();
+    gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+    g_signal_connect(keys, "key-pressed", G_CALLBACK(find_key), pane);
+    gtk_widget_add_controller(entry, keys);
+    const char *icons[] = {"go-up-symbolic", "go-down-symbolic", "window-close-symbolic"};
+    const char *tips[] = {"Previous (Shift+Enter)", "Next (Enter)", "Close (Esc)"};
+    for (guint i = 0; i < G_N_ELEMENTS(icons); ++i) {
+        GtkWidget *button = gtk_button_new_from_icon_name(icons[i]);
+        gtk_widget_set_tooltip_text(button, tips[i]);
+        gtk_widget_set_focus_on_click(button, FALSE);
+        g_signal_connect(button, "clicked", G_CALLBACK(find_button), pane);
+        gtk_box_append(GTK_BOX(bar), button);
+    }
+    vte_terminal_search_set_wrap_around(VTE_TERMINAL(pane->term), TRUE);
+    return overlay;
+}
+
 // Ctrl-Shift-C and Ctrl-Shift-V copy and paste. Ctrl-Enter sends now.
 static gboolean on_pane_key(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
     DojoPane *pane = data;
@@ -1977,6 +2054,12 @@ static gboolean on_pane_key(GtkEventControllerKey *controller, guint keyval, gui
     }
     GdkModifierType wanted = GDK_CONTROL_MASK | GDK_SHIFT_MASK;
     if ((state & (wanted | GDK_ALT_MASK | GDK_SUPER_MASK)) != wanted) return FALSE;
+    if (keyval == GDK_KEY_F || keyval == GDK_KEY_f) {
+        gtk_widget_set_visible(pane->find_bar, TRUE);
+        gtk_widget_grab_focus(pane->find_entry);
+        gtk_editable_select_region(GTK_EDITABLE(pane->find_entry), 0, -1);
+        return TRUE;
+    }
     if (keyval == GDK_KEY_C || keyval == GDK_KEY_c) {
         vte_terminal_copy_clipboard_format(VTE_TERMINAL(pane->term), VTE_FORMAT_TEXT);
         return TRUE;
@@ -2297,7 +2380,7 @@ static GtkWidget *terminal_new(DojoPane *pane) {
     gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(drop), GTK_PHASE_CAPTURE);
     g_signal_connect(drop, "drop", G_CALLBACK(on_drop), pane);
     gtk_widget_add_controller(term, GTK_EVENT_CONTROLLER(drop));
-    return term;
+    return searchable_terminal(pane);
 }
 
 static void on_expand(GtkButton *button, gpointer data) {
@@ -2544,9 +2627,8 @@ static void build_cell(DojoPane *pane, gboolean review) {
     g_signal_connect(drop, "drop", G_CALLBACK(on_pane_dropped), pane);
     gtk_widget_add_controller(pane->box, GTK_EVENT_CONTROLLER(drop));
 
-    terminal_new(pane);
     gtk_box_append(GTK_BOX(pane->box), pane->header);
-    gtk_box_append(GTK_BOX(pane->box), pane->term);
+    gtk_box_append(GTK_BOX(pane->box), terminal_new(pane));
 
     pane->tab = gtk_toggle_button_new();
     gtk_widget_set_focusable(pane->tab, FALSE);

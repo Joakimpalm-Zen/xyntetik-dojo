@@ -361,6 +361,14 @@ final class AppModel: NSObject, ObservableObject {
         }
     }
 
+    /// SwiftTerm owns the scrollback, selection and next/previous controls.
+    func findInPane() {
+        guard !picking, let pane = items.first(where: { $0.id == focusedPane }), shown.shows(pane.id) else { return }
+        let item = NSMenuItem()
+        item.tag = Int(NSFindPanelAction.showFindPanel.rawValue)
+        pane.view.performFindPanelAction(item)
+    }
+
     /// D80: Cmd-Return, for the pane with the keys. Never from behind the picker.
     func sendNow() {
         guard !picking, let pane = items.first(where: { ObjectIdentifier($0.view) == focusedPane }) else { return }
