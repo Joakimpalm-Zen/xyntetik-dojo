@@ -234,9 +234,7 @@ final class TerminalPane: TerminalView, PaneIO {
     /// whole, past the edge after a narrowing, is not public. So the text and these counts are two calls.
     func usedCells(last: Int) -> [Int]? {
         guard let snapshot = terminalContentSnapshot(region: .history(maximumScrollbackRows: max(last, 0))) else { return nil }
-        return snapshot.rows.map { row in
-            row.cells.lastIndex { !$0.text.isEmpty && $0.text != "\u{0}" && $0.text != " " }.map { $0 + max(row.cells[$0].width, 1) } ?? 0
-        }
+        return snapshot.usedCells
     }
 
     /// The live screen in one step: the rows as the terminal holds them, with a row it wrapped joined to the
@@ -271,11 +269,14 @@ final class TerminalPane: TerminalView, PaneIO {
 
     // MARK: bytes from the harness
 
-    /// Bytes from the harness that might be the start of a `[from: <name>]` tag, held for the next chunk.
-    private var carry: [UInt8] = []
-    /// A control sequence cut off at the end of a chunk, held for the next.
-    private var sequenceCarry: [UInt8] = []
-    private var flush: DispatchWorkItem?
+    private let output = OutputStreamFilter()
+    private var escalation: Task<Void, Never>?
+
+    func stopForMove() {
+        escalation?.cancel()
+        escalation = process.stopForMove()
+    }
+
     /// The end of the last chunk, for a palette reset cut in two.
     private var paletteTail: [UInt8] = []
 
@@ -295,24 +296,7 @@ final class TerminalPane: TerminalView, PaneIO {
     }
 
     func show(_ bytes: [UInt8]) {
-        flush?.cancel()
-        let repainted = Repaint.apply(bytes, carry: &sequenceCarry)
-        let out = Highlight.tagged(repainted, carry: &carry, color: Highlight.tagColor)
-        if !out.isEmpty { present(out) }
-        if !carry.isEmpty || !sequenceCarry.isEmpty {
-            // A chunk ended inside a possible tag or sequence; if nothing follows at once, show the bytes as they are.
-            let item = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                // Stream order: the tag carry holds the end of the repainted output, the sequence carry
-                // the raw tail after it.
-                let held = self.carry + self.sequenceCarry
-                self.sequenceCarry = []
-                self.carry = []
-                if !held.isEmpty { self.present(held) }
-            }
-            flush = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: item)
-        }
+        output.receive(bytes) { [weak self] in self?.present($0) }
     }
 }
 
@@ -323,7 +307,18 @@ extension TerminalPane: LocalProcessDelegate {
     }
 
     nonisolated func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
-        MainActor.assumeIsolated { onExit?(exitCode) }
+        MainActor.assumeIsolated {
+            escalation?.cancel()
+            output.finish(present)
+            onExit?(exitCode)
+        }
+    }
+
+    nonisolated func processFailedToStart(_ source: LocalProcess, error: LocalProcessError) {
+        MainActor.assumeIsolated {
+            show(Array("Could not start the process (\(error)).\r\n".utf8))
+        }
+        processTerminated(source, exitCode: nil)
     }
 
     nonisolated func getWindowSize() -> winsize {
@@ -347,17 +342,28 @@ extension TerminalPane: TerminalViewDelegate {
     func setTerminalTitle(source: TerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}
-    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) { TerminalView.openDefaultLink(link) }
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+        guard !Headless.isRequested, let url = URL(string: link), url.scheme != nil else { return }
+        if !TerminalLink.opensDirectly(url) {
+            let alert = NSAlert()
+            alert.messageText = "Open this link in another app?"
+            alert.informativeText = url.absoluteString
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Open")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        NSWorkspace.shared.open(url)
+    }
     func bell(source: TerminalView) { NSSound.beep() }
 
     func clipboardCopy(source: TerminalView, content: Data) {
-        guard let text = String(data: content, encoding: .utf8) else { return }
+        guard !Headless.isRequested, let text = String(data: content, encoding: .utf8) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
 
     func clipboardRead(source: TerminalView) -> Data? {
-        NSPasteboard.general.string(forType: .string)?.data(using: .utf8)
+        nil
     }
 
     func kittyClipboardCapabilities(source: TerminalView) -> KittyClipboardCapabilities { [] }

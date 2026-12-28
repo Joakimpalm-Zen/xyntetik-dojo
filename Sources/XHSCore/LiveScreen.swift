@@ -37,3 +37,61 @@ extension PaneScreen {
         dimHintAtCursor = hint
     }
 }
+
+import Foundation
+
+extension TerminalContentSnapshot {
+    public var usedCells: [Int] {
+        rows.map { row in
+            row.cells.lastIndex { !$0.text.isEmpty && $0.text != "\u{0}" && $0.text != " " }.map { $0 + max(row.cells[$0].width, 1) } ?? 0
+        }
+    }
+}
+
+public enum TerminalLink {
+    public static func opensDirectly(_ url: URL) -> Bool {
+        ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "")
+    }
+}
+
+/// One filter per terminal. Finish any partial control sequence before reusing a pane.
+@MainActor public final class OutputStreamFilter {
+    private var carry: [UInt8] = []
+    private var sequence: [UInt8] = []
+    private var flush: DispatchWorkItem?
+    public init() {}
+
+    public func receive(_ bytes: [UInt8], present: @escaping ([UInt8]) -> Void) {
+        flush?.cancel()
+        let repainted = Repaint.apply(bytes, carry: &sequence)
+        let out = Highlight.tagged(repainted, carry: &carry, color: Highlight.tagColor)
+        if !out.isEmpty { present(out) }
+        guard !carry.isEmpty || !sequence.isEmpty else { flush = nil; return }
+        let work = DispatchWorkItem { [weak self] in self?.finish(present) }
+        flush = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+    }
+
+    public func finish(_ present: ([UInt8]) -> Void) {
+        flush?.cancel()
+        flush = nil
+        let tail = carry + sequence
+        carry = []
+        sequence = []
+        if !tail.isEmpty { present(tail) }
+    }
+}
+
+extension LocalProcess {
+    /// A role change reuses the process object, so releasing it cannot provide SwiftTerm's usual escalation.
+    /// The caller cancels the deadline in the exit callback before starting the replacement.
+    @MainActor public func stopForMove() -> Task<Void, Never> {
+        let pid = shellPid
+        terminate()
+        return Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, pid > 0, self?.shellPid == pid else { return }
+            _ = kill(pid, SIGKILL)
+        }
+    }
+}

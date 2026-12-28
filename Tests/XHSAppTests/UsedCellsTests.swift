@@ -79,3 +79,14 @@ import Testing
         }
     }
 }
+
+extension UsedCellsTests {
+    @Test func failedStartAndClipboardRead() {
+        let pane = Self.pane(80, "")
+        #expect(pane.clipboardRead(source: pane) == nil)
+        var exited = false
+        pane.onExit = { exited = $0 == nil }
+        pane.processFailedToStart(LocalProcess(delegate: pane, dispatchQueue: .main), error: .forkFailed(EMFILE))
+        #expect(exited)
+    }
+}

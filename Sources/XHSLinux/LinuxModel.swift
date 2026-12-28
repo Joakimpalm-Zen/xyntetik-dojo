@@ -1209,7 +1209,7 @@ final class LinuxModel {
                                      session: session, runnerURL: target.url, runnerRole: target.role, issue: current.issue)
             self.start(terminal, plan)
         }
-        terminal.terminate()
+        terminal.stopForMove()
         return true
     }
 

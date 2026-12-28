@@ -49,3 +49,25 @@ import Testing
         #expect(!Composer.arrived("short", rows: ["[Pasted Content 2011 chars]"], standIn: "[Pasted Content ", before: nil))
     }
 }
+
+@MainActor @Suite struct TerminalLifetimeTests {
+    @Test func aSplitTagFinishesBeforeTheNextSession() {
+        let filter = OutputStreamFilter()
+        var received = [UInt8]()
+        filter.receive(Array("[fro".utf8)) { received += $0 }
+        #expect(received.isEmpty)
+        filter.finish { received += $0 }
+        #expect(String(decoding: received, as: UTF8.self) == "[fro")
+        filter.finish { received += $0 }
+        #expect(received.count == 4)
+    }
+
+    @Test func onlyWebAndMailLinksOpenDirectly() {
+        for target in ["https://example.org", "HTTP://example.org", "mailto:a@example.org"] {
+            #expect(TerminalLink.opensDirectly(URL(string: target)!))
+        }
+        for target in ["file:///etc", "ssh://example.org", "custom:action", "smb://example.org", "relative"] {
+            #expect(!TerminalLink.opensDirectly(URL(string: target)!))
+        }
+    }
+}
