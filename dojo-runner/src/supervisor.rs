@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// One sample of GPU and host memory before or after a stop.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MemoryReading {
+struct MemoryReading {
     pub gpu_used_bytes: Option<u64>,
     pub process_gpu_bytes: Option<u64>,
     pub other_gpu_processes: Vec<String>,
@@ -35,92 +35,16 @@ pub struct MemoryReading {
 }
 
 impl MemoryReading {
-    /// Parse recorded `nvidia-smi` CSV outputs (`--query-gpu=memory.used` and
-    /// `--query-compute-apps=pid,process_name,used_gpu_memory`, in MiB without units).
-    pub fn from_nvidia_smi(gpu_csv: &str, apps_csv: Option<&str>, pid: Option<u32>) -> Self {
-        let mut gpu_total = 0u64;
-        let mut saw_gpu = false;
-        for line in gpu_csv.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let Ok(mib) = line.parse::<u64>() else {
-                saw_gpu = false;
-                break;
-            };
-            gpu_total = gpu_total.saturating_add(mib.saturating_mul(1024 * 1024));
-            saw_gpu = true;
-        }
-        let mut proc_gpu = None;
-        let mut others = Vec::new();
-        if saw_gpu && let Some(apps) = apps_csv {
-            let mut my_bytes = 0u64;
-            let mut saw_apps_ok = true;
-            for line in apps.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                let mut parts = line.split(',').map(str::trim);
-                let (Some(p_s), Some(name), Some(m_s)) = (parts.next(), parts.next(), parts.next()) else {
-                    saw_apps_ok = false;
-                    break;
-                };
-                let (Ok(app_pid), Ok(mib)) = (p_s.parse::<u32>(), m_s.parse::<u64>()) else {
-                    saw_apps_ok = false;
-                    break;
-                };
-                if Some(app_pid) == pid {
-                    my_bytes = my_bytes.saturating_add(mib.saturating_mul(1024 * 1024));
-                } else if mib > 0 {
-                    let base = std::path::Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or(name);
-                    others.push(format!("{base} (pid {app_pid})"));
-                }
-            }
-            if saw_apps_ok && pid.is_some() {
-                proc_gpu = Some(my_bytes);
-            }
-        }
-        Self { gpu_used_bytes: saw_gpu.then_some(gpu_total), process_gpu_bytes: proc_gpu, other_gpu_processes: others, ..Self::default() }
+    fn read(host: &crate::telemetry::HostProbe, pid: Option<u32>) -> Self {
+        let query = crate::telemetry::HostQuery {
+            full_gpu: false,
+            poll_gpu: true,
+            pids: pid.into_iter().collect(),
+            driver_timeout: Duration::from_secs(2),
+        };
+        Self::from_host(host.read(&query), pid)
     }
-}
 
-/// How GPU and system memory are read before and after a stop.
-#[derive(Clone)]
-pub struct MemoryProbe(Arc<dyn Fn(Option<u32>) -> MemoryReading + Send + Sync>);
-
-impl std::fmt::Debug for MemoryProbe {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("MemoryProbe(..)")
-    }
-}
-
-impl Default for MemoryProbe {
-    fn default() -> Self {
-        Self::none()
-    }
-}
-
-impl MemoryProbe {
-    pub fn none() -> Self {
-        Self(Arc::new(|_| MemoryReading::default()))
-    }
-    pub fn from_fn(f: impl Fn(Option<u32>) -> MemoryReading + Send + Sync + 'static) -> Self {
-        Self(Arc::new(f))
-    }
-    pub fn real() -> Self {
-        Self::using(crate::telemetry::HostProbe::real())
-    }
-    fn using(host: crate::telemetry::HostProbe) -> Self {
-        Self::from_fn(move |pid| {
-            let query = crate::telemetry::HostQuery {
-                full_gpu: false,
-                poll_gpu: true,
-                pids: pid.into_iter().collect(),
-                driver_timeout: Duration::from_secs(2),
-            };
-            MemoryReading::from_host(host.read(&query), pid)
-        })
-    }
-    pub fn read(&self, pid: Option<u32>) -> MemoryReading {
-        (self.0)(pid)
-    }
-}
-
-impl MemoryReading {
     fn from_host(sample: crate::telemetry::HostSample, pid: Option<u32>) -> Self {
         use crate::telemetry::{FieldReading, GpuDriverSample};
         let ram_available_bytes = match sample.ram_available_bytes {
@@ -163,9 +87,7 @@ pub struct Outside {
     pub runner: Source,
     /// The environment it was started in. The login shell begins with this, and with nothing else.
     pub around: Env,
-    /// How GPU and system memory are read before and after a stop.
-    pub memory: MemoryProbe,
-    /// How live computer and GPU telemetry are read while watched or asked for.
+    /// The same readings drive live telemetry and before/after release checks.
     pub host: crate::telemetry::HostProbe,
     /// Where models come from.
     pub hub: crate::hub::Hub,
@@ -177,8 +99,7 @@ impl Outside {
         // the same stand-in as the in-process tests, even on a machine with a GPU.
         let in_test = std::env::var_os("DOJO_RUNNER_TEST").is_some();
         let host = if in_test { crate::telemetry::HostProbe::none() } else { crate::telemetry::HostProbe::real() };
-        let memory = MemoryProbe::using(host.clone());
-        Self { runner: Source::shipped(), around: std::env::vars_os().collect(), memory, host, hub: crate::hub::Hub::real() }
+        Self { runner: Source::shipped(), around: std::env::vars_os().collect(), host, hub: crate::hub::Hub::real() }
     }
 }
 
@@ -1852,7 +1773,7 @@ impl Supervisor {
         self.changed.notify_all();
         drop(st);
 
-        let mut before = if still_running { self.outside.memory.read(pid) } else { MemoryReading::default() };
+        let mut before = if still_running { MemoryReading::read(&self.outside.host, pid) } else { MemoryReading::default() };
         before.process_rss_bytes = health_rss.or(before.process_rss_bytes);
         before.process_footprint_bytes = health_fp.or(before.process_footprint_bytes);
 
@@ -1871,7 +1792,7 @@ impl Supervisor {
         let measure_began = Instant::now();
         let mut prev_after: Option<MemoryReading> = None;
         let release = loop {
-            let after = self.outside.memory.read(None);
+            let after = MemoryReading::read(&self.outside.host, None);
             let rel = judge_release(&before, &after);
             let no_gpu_signal = before.gpu_used_bytes.is_none() && before.process_footprint_bytes.is_none();
             let steady = prev_after
@@ -5291,13 +5212,7 @@ mod tests {
             let paths = Paths { runner: dir.path().join("runner"), run: dir.path().join("run") };
             paths.prepare().unwrap();
             let none = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
-            let outside = Outside {
-                runner: none,
-                around: Env::new(),
-                memory: MemoryProbe::none(),
-                host: crate::telemetry::HostProbe::none(),
-                hub: nobody(),
-            };
+            let outside = Outside { runner: none, around: Env::new(), host: crate::telemetry::HostProbe::none(), hub: nobody() };
             let me = Supervisor::new(paths, "/no/program".into(), limits, outside);
             let child = process::spawn(process::bare("sleep").arg("60")).unwrap();
             let pid = child.id();
@@ -5843,7 +5758,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn pause_can_measure_available_unified_memory() {
-        assert!(MemoryProbe::real().read(None).ram_available_bytes.is_some());
+        assert!(MemoryReading::read(&crate::telemetry::HostProbe::real(), None).ram_available_bytes.is_some());
     }
 
     #[test]
@@ -5975,7 +5890,7 @@ mod tests {
             ..Limits::default()
         };
         let none_src = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
-        let outside = Outside { runner: none_src, around: Env::new(), memory: MemoryProbe::none(), host, hub: nobody() };
+        let outside = Outside { runner: none_src, around: Env::new(), host, hub: nobody() };
         let sup = Supervisor::new(paths, "/no/program".into(), limits, outside);
 
         let child = process::spawn(process::bare("sleep").arg("60")).unwrap();
@@ -6452,7 +6367,7 @@ mod tests {
             ..Limits::default()
         };
         let none_src = Source { base: "http://127.0.0.1:9".into(), repository: "owner/runner".into(), digests: Default::default() };
-        let outside = Outside { runner: none_src, around: Env::new(), memory: MemoryProbe::none(), host, hub: nobody() };
+        let outside = Outside { runner: none_src, around: Env::new(), host, hub: nobody() };
         let sup = Supervisor::new(paths.clone(), "/no/program".into(), limits, outside);
 
         let child = process::spawn(process::bare("sleep").arg("60")).unwrap();
