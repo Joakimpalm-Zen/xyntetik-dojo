@@ -342,7 +342,7 @@ pub(crate) fn file_stamp(m: std::fs::Metadata) -> FileStamp {
     (m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(), m.mode())
 }
 
-fn stamp(p: &Path) -> Stamp {
+pub(crate) fn stamp(p: &Path) -> Stamp {
     p.symlink_metadata().ok().map(file_stamp)
 }
 
@@ -410,7 +410,7 @@ pub fn status(paths: &Paths) -> Value {
     status_of(paths, (read(paths), saved))
 }
 
-fn status_of(paths: &Paths, (found, saved): (Found, bool)) -> Value {
+pub(crate) fn status_of(paths: &Paths, (found, saved): (Found, bool)) -> Value {
     let dir = folder(paths);
     let state = state_of(&(found.clone(), saved));
     let mut v = json!({"state": state, "path": dir.join("local").to_string_lossy(), "saved_present": saved, "file": null, "args": [], "env_names": [], "reason": null});

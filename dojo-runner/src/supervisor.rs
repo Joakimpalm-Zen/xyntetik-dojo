@@ -182,7 +182,10 @@ impl Outside {
     }
 }
 
+mod restart;
+
 pub struct Supervisor {
+    restart_cache: Mutex<restart::Cache>,
     state: Mutex<St>,
     changed: Condvar,
     pub limits: Limits,
@@ -1046,6 +1049,7 @@ impl Supervisor {
             program,
             outside,
             env: OnceLock::new(),
+            restart_cache: Default::default(),
             local_seen: Default::default(),
             adopting: Mutex::new(()),
             earlier_seen: Mutex::new(None),
@@ -3104,18 +3108,13 @@ impl Supervisor {
     }
 
     pub fn instances(&self) -> Result<Vec<Instance>, ApiError> {
+        let files = self.restart_files(true);
         let st = self.lock();
         st.open()?;
-        Ok(self.list(&st))
+        Ok(self.list(&st, &files))
     }
 
-    fn list(&self, st: &St) -> Vec<Instance> {
-        // The override as it is now, read once, and only when an instance serves one.
-        let local_now = st.instances.iter().any(|i| i.serves_local && i.child.is_some()).then(|| self.local_seen.get(&self.paths).0);
-        let selected = self
-            .env
-            .get()
-            .and_then(|env| setup::select_binary(&self.paths, env.get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str())).ok());
+    fn list(&self, st: &St, files: &restart::Snapshot) -> Vec<Instance> {
         st.instances
             .iter()
             .map(|i| {
@@ -3139,21 +3138,21 @@ impl Supervisor {
                     p.warnings.push("context_may_page".into());
                 }
                 if i.child.is_some() {
-                    if let Some(now) = &selected
+                    if let Some(now) = &files.selected
                         && p.binary.as_deref() != Some(&*now.to_string_lossy())
                     {
                         p.restart_needed.push("version".into());
                     }
                     if let (Some(id), Some(was)) = (&p.profile, &i.profile)
-                        && Profile::load(&self.paths.profiles(), id)
-                            .is_ok_and(|now| now.arguments(0, 0) != was.arguments(0, 0) || now.environment() != was.environment())
+                        && files
+                            .profiles
+                            .get(id)
+                            .is_some_and(|now| now.arguments(0, 0) != was.arguments(0, 0) || now.environment() != was.environment())
                     {
                         p.restart_needed.push("profile".into());
                     }
                     // The file changed since this one was started from it, or it is gone or set aside.
-                    if i.serves_local
-                        && !matches!(&local_now, Some(crate::local::Found::Active(o)) if Some(&o.digest) == i.local_digest.as_ref())
-                    {
+                    if i.serves_local && (files.digest.is_none() || files.digest != i.local_digest) {
                         p.restart_needed.push("local_override".into());
                     }
                 }
@@ -4173,6 +4172,7 @@ impl Supervisor {
     }
 
     pub fn role_request(&self, request: crate::roles::Request) -> Result<Value, ApiError> {
+        let local = self.local_seen.status(&self.paths);
         let mut st = self.lock();
         st.open()?;
         // No role becomes a new user of either server while a switch runs, and the switching role is not set by hand.
@@ -4211,7 +4211,7 @@ impl Supervisor {
             self.changed.notify_all();
         }
         // The same object as status and the watch give for the roles.
-        Ok(self.roles_view(&st))
+        Ok(self.roles_view(&st, &local))
     }
 
     pub fn import_previous(&self) -> Result<Value, ApiError> {
@@ -5177,27 +5177,28 @@ impl Supervisor {
     }
 
     pub fn status(&self) -> Result<Value, ApiError> {
+        let files = self.restart_files(true);
         let st = self.lock();
         st.open()?;
-        Ok(self.status_of(&st))
+        Ok(self.status_of(&st, &files))
     }
 
     /// The roles, and beside them the state of the local override, which decides what Primary serves: a shell sees
     /// a toggle or a change of the file on the role, also without profiles or with an attached Primary.
-    fn roles_view(&self, st: &St) -> Value {
+    fn roles_view(&self, st: &St, local: &Value) -> Value {
         let mut v = st.roles.status();
-        v["local_override"] = json!({"state": self.local_seen.state(&self.paths)});
+        v["local_override"] = json!({"state": local["state"]});
         v
     }
 
-    fn status_of(&self, st: &St) -> Value {
+    fn status_of(&self, st: &St, files: &restart::Snapshot) -> Value {
         json!({
             "supervisor": self.info,
-            "roles":self.roles_view(st),
-            "instances": self.list(st),
+            "roles":self.roles_view(st, &files.local),
+            "instances": self.list(st, files),
             "endpoints": st.endpoints,
             "operations": st.operations.iter().map(|o| &o.p).collect::<Vec<_>>(),
-            "local_override": self.local_seen.status(&self.paths),
+            "local_override": files.local,
         })
     }
 
@@ -5247,28 +5248,32 @@ impl Supervisor {
             self.refresh_host_if_needed(false, self.limits.telemetry_memory_poll);
         }
 
+        let mut files = self.restart_files(true);
         let mut st = self.lock();
         st.open()?;
         // Only the topics included in `status` start in `had`. Explicit `telemetry` and `machine` objects
         // are not part of `status`, so any that exist are sent right after the initial `First(status)`.
         let status_topics: Vec<Topic> =
             topics.iter().copied().filter(|t| matches!(t, Topic::Role | Topic::Instance | Topic::Operation | Topic::Endpoint)).collect();
-        let (mut had, first) = (self.objects(&st, &status_topics), self.status_of(&st));
+        let (mut had, first) = (self.objects(&st, &status_topics, &files), self.status_of(&st, &files));
         drop(st);
         if !tell(Told::First(first)) {
             return Ok(());
         }
         loop {
-            st = self.lock();
             let now = loop {
+                if topics.contains(&Topic::Instance) || topics.contains(&Topic::Role) {
+                    files = self.restart_files(topics.contains(&Topic::Instance));
+                }
+                st = self.lock();
                 if !go_on() || st.over {
                     return Ok(());
                 }
-                let now = self.objects(&st, topics);
+                let now = self.objects(&st, topics, &files);
                 if now.len() != had.len() || now.iter().any(|(k, v)| !had.get(k).is_some_and(|h| same(h, v))) {
                     break now;
                 }
-                st = self.wait(st, Duration::from_secs(1));
+                drop(self.wait(st, Duration::from_secs(1)));
             };
             drop(st);
             // The final component of an event ID is a sequence number, not a string sort key.
@@ -5299,14 +5304,14 @@ impl Supervisor {
         }
     }
 
-    fn objects(&self, st: &St, topics: &[Topic]) -> BTreeMap<(Topic, String), Value> {
+    fn objects(&self, st: &St, topics: &[Topic], files: &restart::Snapshot) -> BTreeMap<(Topic, String), Value> {
         let mut all = BTreeMap::new();
         for topic in topics {
             match topic {
                 Topic::Role => {
-                    all.insert((*topic, "roles".to_string()), self.roles_view(st));
+                    all.insert((*topic, "roles".to_string()), self.roles_view(st, &files.local));
                 }
-                Topic::Instance => all.extend(self.list(st).into_iter().map(|i| ((*topic, i.instance_id.clone()), json!(i)))),
+                Topic::Instance => all.extend(self.list(st, files).into_iter().map(|i| ((*topic, i.instance_id.clone()), json!(i)))),
                 Topic::Operation => all.extend(st.operations.iter().map(|o| ((*topic, o.p.operation_id.clone()), json!(o.p)))),
                 Topic::Endpoint => all.extend(st.endpoints.iter().map(|e| ((*topic, e.endpoint_id.clone()), json!(e)))),
                 Topic::Telemetry => {
