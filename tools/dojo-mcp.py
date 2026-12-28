@@ -128,10 +128,14 @@ def bus_call(op, payload, timeout=10):
     if not token:
         raise BusError("not inside Xyntetik Dojo: DOJO_TOKEN is not set")
     port = os.environ.get("DOJO_PORT", DEFAULT_PORT)
+    return _post_bus(port, op, payload, "X-Dojo-Token", token, timeout)
+
+
+def _post_bus(port, op, payload, header, token, timeout):
     req = urllib.request.Request(
         "http://127.0.0.1:%s/%s" % (port, op),
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "X-Dojo-Token": token},
+        headers={"Content-Type": "application/json", header: token},
         method="POST",
     )
     try:
@@ -205,26 +209,7 @@ def outside_send(pane, text, timeout=10):
     except (OSError, ValueError, KeyError, TypeError):
         raise BusError("not inside Xyntetik Dojo: DOJO_TOKEN is not set, and sending from outside is off "
                        "(see Sending from outside Dojo in the guide)")
-    req = urllib.request.Request(
-        "http://127.0.0.1:%d/outside/send" % port,
-        data=json.dumps({"pane": pane, "text": text}).encode("utf-8"),
-        headers={"Content-Type": "application/json", "X-Dojo-Outside-Token": token},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read()
-    except urllib.error.HTTPError as e:
-        with e:  # its response, closed once read (D39: left to the garbage collector before)
-            detail = e.read().decode("utf-8", "replace")
-        try:
-            detail = json.loads(detail).get("error", detail)
-        except ValueError:
-            pass
-        raise BusError("bus refused (%d): %s" % (e.code, detail))
-    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
-        raise BusError(bus_trouble(port, e))
-    return json.loads(body.decode("utf-8")) if body else {}
+    return _post_bus(port, "outside/send", {"pane": pane, "text": text}, "X-Dojo-Outside-Token", token, timeout)
 
 
 # ---------------------------------------------------------------- hook events (D51)
@@ -273,15 +258,20 @@ def tool_payload(name, args):
         return {}
     if name == "send":
         if args.get("type") is not None:
-            fields = args.get("fields") or {}
-            if not isinstance(fields, dict):
+            if "text" in args:
+                raise ValueError("use either text or a typed message")
+            fields = args.get("fields", {})
+            if not isinstance(fields, dict) or any(isinstance(v, bool) for v in fields.values()):
                 raise ValueError("fields must be an object")
             return {"pane": str(args.get("pane", "")), "type": str(args["type"]),
                     "fields": {str(k): str(v) for k, v in fields.items()}}
         text = args.get("text")
         return {"pane": str(args.get("pane", "")), "text": "" if text is None else str(text)}
     if name == "read":
-        return {"pane": str(args.get("pane", "")), "lines": int(args.get("lines", 40) or 40)}
+        lines = args.get("lines", 40)
+        if type(lines) is not int or not 1 <= lines <= 500:
+            raise ValueError("lines must be an integer from 1 to 500")
+        return {"pane": str(args.get("pane", "")), "lines": lines}
     return {"pane": str(args.get("pane", ""))}
 
 
@@ -291,9 +281,11 @@ def handle(msg):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
     method = msg.get("method")
     mid = msg.get("id")
-    if mid is None:
+    if "id" not in msg:
         return None
-    params = msg.get("params") or {}
+    params = msg.get("params", {})
+    if not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "Expected named parameters"}}
     if method == "initialize":
         asked = params.get("protocolVersion")
         version = asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
@@ -308,9 +300,9 @@ def handle(msg):
         result = {"tools": TOOLS if os.environ.get("DOJO_TOKEN") else []}
     elif method == "tools/call":
         name = params.get("name")
-        if name not in TOOL_NAMES:
+        if not isinstance(name, str) or name not in TOOL_NAMES:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "Unknown tool: %s" % name}}
-        arguments = params.get("arguments") or {}
+        arguments = params.get("arguments", {})
         try:
             payload = tool_payload(name, arguments)
         except (TypeError, ValueError, OverflowError) as e:
@@ -446,18 +438,23 @@ def toml_stanzas(text, strip_old_marker=False):
                 # TOML basic keys share JSON escapes and also allow eight-digit Unicode escapes.
                 # Decode left to right so an escaped backslash before U remains literal text.
                 decoded, i = [], 1
-                escapes = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+                escapes = {"e": "\x1b", "b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
                 while i < len(part) - 1:
                     if part[i] != "\\":
                         decoded.append(part[i])
                         i += 1
                         continue
                     code = part[i + 1]
-                    if code in "uU":
-                        width = 4 if code == "u" else 8
-                        decoded.append(chr(int(part[i + 2:i + 2 + width], 16)))
+                    if code in "xuU":
+                        width = {"x": 2, "u": 4, "U": 8}[code]
+                        digits = part[i + 2:i + 2 + width]
+                        if len(digits) != width or not re.fullmatch("[0-9a-fA-F]+", digits) or int(digits, 16) > 0x10ffff:
+                            return None
+                        decoded.append(chr(int(digits, 16)))
                         i += 2 + width
                     else:
+                        if code not in escapes:
+                            return None
                         decoded.append(escapes[code])
                         i += 2
                 part = "".join(decoded)
@@ -532,6 +529,7 @@ def install(home=None, out=sys.stdout, windows=None):
     if not os.path.exists(script):
         out.write("dojo install: put this script at %s first\n" % script)
         return 1
+    os.chmod(dojo_dir, 0o700)
     os.chmod(script, 0o755)
     bin_dir = os.path.join(dojo_dir, "bin")
     os.makedirs(bin_dir, exist_ok=True)
@@ -580,7 +578,7 @@ def install(home=None, out=sys.stdout, windows=None):
 # owner can switch off or remove with agy plugin disable / uninstall. The owner's pick on 2026-11-16. The
 # route lives in `register_agy_plugin`: the fallback (agy mcp add and a hooks.json entry) goes there.
 
-AGY_HOOK_COMMAND = 'python3 "$HOME/.dojo/dojo-mcp.py" hook agy'
+AGY_HOOK_COMMAND = 'exec python3 "$HOME/.dojo/dojo-mcp.py" hook agy'
 
 
 def agy_plugin_files(home):
@@ -621,14 +619,17 @@ def find_agy(home):
     if found:
         return found
     local = os.path.join(home, ".local", "bin", "agy")
-    return local if os.access(local, os.X_OK) else None
+    for candidate in (local, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
 
 
-def register_agy_plugin(agy, folder):
+def register_agy_plugin(agy, folder, home):
     """The install route, in one place: agy copies the plugin into its config and records it (agy plugin
     install replaces an earlier copy, and keeps the owner's enabled or disabled choice)."""
     import subprocess
-    env = dict(os.environ, BROWSER="/usr/bin/true")
+    env = dict(os.environ, HOME=home, BROWSER="/usr/bin/true")
     return subprocess.run([agy, "plugin", "install", folder], capture_output=True, text=True, env=env, timeout=60,
                           stdin=subprocess.DEVNULL)
 
@@ -652,7 +653,7 @@ def install_agy(home, out, windows):
         out.write("dojo install: agy already has Dojo's plugin (%s)\n" % installed)
         return
     try:
-        done = register_agy_plugin(agy, folder)
+        done = register_agy_plugin(agy, folder, home)
     except Exception as e:
         out.write("dojo install: agy plugin install failed: %s\n" % e)
         return
@@ -1002,35 +1003,70 @@ class AgyPane:
     undoes or skips what the other set (the second read of #113 found two records that could)."""
 
     def __init__(self, token):
-        import tempfile
-        self.path = os.path.join(tempfile.gettempdir(), "dojo-agy-" + hashlib.sha256(token.encode()).hexdigest()[:16])
+        import stat
+        from pathlib import Path
+        home = Path.home() / ".dojo"
+        folder = home / "run"
+        for directory in (home, folder):
+            directory.mkdir(mode=0o700, exist_ok=True)
+            st = directory.lstat()
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+                raise OSError("invalid private folder")
+            if st.st_mode & 0o077:
+                directory.chmod(0o700)
+        key = hashlib.sha256(token.encode()).hexdigest()[:16]
+        self.path = str(folder / ("agy-" + key))
 
     def __enter__(self):
-        self.lock = open(self.path + ".lock", "a")
+        import fcntl
+        import stat
+        from pathlib import Path
+        # One directory lock serializes pruning with opening the record.
+        folder = Path(self.path).parent
+        fd = os.open(folder / "agy.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        self.lock = os.fdopen(fd, "r+")
         try:
-            import fcntl
-            fcntl.flock(self.lock, fcntl.LOCK_EX)
-        except ImportError:
-            pass  # no fcntl (a native Windows Python): agy is not supported there
-        try:
-            with open(self.path) as f:
-                self.record = json.load(f)
-        except (OSError, ValueError):
-            self.record = {}
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            if not os.path.lexists(self.path):
+                for entry in folder.glob("agy-*"):
+                    try:
+                        if re.fullmatch(r"agy-[0-9a-f]{16}(?:\..+)?", entry.name) and entry.lstat().st_mtime < time.time() - 7*86400:
+                            entry.unlink()
+                    except OSError:
+                        pass
+            try:
+                fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd) as f:
+                    st = os.fstat(fd)
+                    if not stat.S_ISREG(st.st_mode) or st.st_size > BUS_BODY_LIMIT:
+                        raise OSError("invalid state")
+                    self.record = json.load(f)
+            except (FileNotFoundError, ValueError):
+                self.record = {}
+        except BaseException:
+            self.lock.close()
+            raise
         if not isinstance(self.record, dict):
             self.record = {}
         return self
 
     def report(self, event):
         """Posts `event`; the state it leaves the pane in is kept once it has reached the bus."""
-        post_hook(event)
+        post_hook(hook_payload(event))
         self.record["state"] = AGY_EVENT_STATES.get(event["hook_event_name"], self.record.get("state"))
 
-    def __exit__(self, *exc):
+    def __exit__(self, exc_type, *_):
+        import tempfile
         try:
-            with open(self.path + ".tmp", "w") as f:
-                json.dump(self.record, f)
-            os.replace(self.path + ".tmp", self.path)
+            if exc_type is None:
+                fd, tmp = tempfile.mkstemp(prefix=os.path.basename(self.path) + ".", dir=os.path.dirname(self.path))
+                try:
+                    with os.fdopen(fd, "w") as f:
+                        json.dump(self.record, f)
+                    os.replace(tmp, self.path)
+                finally:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
         finally:
             self.lock.close()
         return False
@@ -1129,10 +1165,25 @@ Typed messages:
   mergeable: yes|no|unknown; quote values containing spaces."""
 
 
+def private_group(gid):
+    import grp
+    import pwd
+    if gid != os.getgid():
+        return False
+    try:
+        user, group = pwd.getpwuid(os.getuid()), grp.getgrgid(gid)
+        return (group.gr_name == user.pw_name and set(group.gr_mem) <= {user.pw_name}
+                and {p.pw_uid for p in pwd.getpwall() if p.pw_gid == gid} == {user.pw_uid})
+    except (OSError, KeyError):
+        return False
+
+
 def runner_program():
     """Find the controller paired with this shim, without searching PATH."""
     from pathlib import Path
     import stat
+    if not hasattr(os, "getuid"):
+        return None
     folder = Path(__file__).resolve().parent
     if folder == (Path.home() / ".dojo").resolve():
         # The app copies this shim into the user's home. It leaves the signed
@@ -1143,7 +1194,7 @@ def runner_program():
                 or record.st_mode & 0o022 or record.st_size > 4096):
             return None
         with marker.open(encoding="utf-8") as file:
-            path = Path(file.read(4097))
+            path = Path(file.read(4097).strip())
         if not path.is_absolute() or path.name != "dojo-runner":
             return None
     elif folder.parts[-2:] == ("Resources", "tools"):
@@ -1154,6 +1205,16 @@ def runner_program():
         path = folder.parent / "dojo-runner"
     else:
         return None
+    if ".." in path.parts:
+        return None
+    for parent in path.parents:
+        directory = parent.lstat()
+        if not stat.S_ISDIR(directory.st_mode) or directory.st_uid not in (0, os.getuid()):
+            return None
+        if directory.st_uid == 0 and directory.st_mode & stat.S_ISVTX:
+            continue
+        if directory.st_mode & 0o002 or directory.st_mode & 0o020 and not private_group(directory.st_gid):
+            return None
     info = path.lstat()
     if (stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.getuid())
             and not info.st_mode & 0o022 and os.access(path, os.X_OK)):

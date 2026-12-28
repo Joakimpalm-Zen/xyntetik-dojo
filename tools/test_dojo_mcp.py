@@ -595,7 +595,7 @@ class AgyHookTest(unittest.TestCase):
         # an agy pane's own agy: the launch line sets DOJO_HARNESS=agy, and DOJO_AGY_PID to agy's pid. This
         # test process stands in for that agy: the shim runs as its child, as agy runs its commands.
         self.env = dict(os.environ, DOJO_TOKEN="tok-1", DOJO_PORT=str(self.bus.port), DOJO_PANE="agy-1",
-                        DOJO_PEER_RULE=self.RULE, DOJO_HARNESS="agy", DOJO_AGY_PID=str(os.getpid()), TMPDIR=self.tmp)
+                        DOJO_PEER_RULE=self.RULE, DOJO_HARNESS="agy", DOJO_AGY_PID=str(os.getpid()), TMPDIR=self.tmp, HOME=self.tmp)
 
     def tearDown(self):
         self.bus.close()
@@ -887,7 +887,7 @@ class AgyHookTest(unittest.TestCase):
                 self.assertEqual(json.load(f)["name"], "dojo")
             with open(os.path.join(plugin, "hooks.json")) as f:
                 hooks = json.load(f)["dojo"]
-            command = 'python3 "$HOME/.dojo/dojo-mcp.py" hook agy'
+            command = 'exec python3 "$HOME/.dojo/dojo-mcp.py" hook agy'
             for event in ("SessionStart", "PreInvocation", "Stop"):
                 self.assertEqual([h["command"] for h in hooks[event]], [command], event)
             # PreToolUse for the question alone: an answer without a decision would stop any other tool
