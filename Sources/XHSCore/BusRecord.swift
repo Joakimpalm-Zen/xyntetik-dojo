@@ -25,6 +25,17 @@ public final class BusRecord {
 
     public var now: () -> Date = { Date() }
     private var prunedFor: String?
+    private var desktop: String?
+
+    func beginDesktop() {
+        desktop = UUID().uuidString.lowercased()
+    }
+
+    func endDesktop() {
+        guard desktop != nil else { return }
+        append(["op": "desktop-stop"])
+        desktop = nil
+    }
 
     public init(directory: URL) {
         self.directory = directory
@@ -59,6 +70,10 @@ public final class BusRecord {
             prunedFor = day
         }
         var line = fields
+        if let desktop, fields["message_id"] != nil || fields["message_ids"] != nil || fields["op"] as? String == "desktop-stop" {
+            line["desktop"] = desktop
+            line["pid"] = getpid()
+        }
         line["time"] = BusRecord.stamp(date)
         line["prev"] = try newestHash() ?? BusRecord.origin
         let data = try JSONSerialization.data(withJSONObject: line, options: [.sortedKeys, .withoutEscapingSlashes])

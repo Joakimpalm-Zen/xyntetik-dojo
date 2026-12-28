@@ -1397,6 +1397,39 @@ class AuditTest(unittest.TestCase):
                 prev = hashlib.sha256(line).hexdigest()
         return prev
 
+    def test_recover_only_interrupted_messages_without_replay(self):
+        def row(op, **fields):
+            return dict({"desktop": "crashed", "pid": 2147483647, "op": op, "pane": "b"}, **fields)
+
+        def queued(key, **fields):
+            return row("send", message_id=key, text="approve this", outcome="queued", **fields)
+
+        self.write("2026-11-09", [
+            queued("q1"), queued("q1"), queued("q2"), row("paste", message_ids=["q2"]),
+            row("paste", message_ids=["q3"]), row("deliver", message_ids=["q3"]), queued("q3"),
+            row("paste", message_ids=["q4"]), row("send", message_id="q4", outcome="delivered"),
+            queued("q5"), row("drop", message_ids=["q5"]), queued("q6", pane="other"),
+            queued("q7", desktop="done"), row("desktop-stop", desktop="done"),
+            queued("q8", desktop="live", pid=os.getpid()), queued("q9", action="compact"),
+            row("paste", message_ids=["q10"]), queued("q11", **{"from": "a\x1b[2J"}),
+        ])
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(self.m.recover(["--pane", "b"], out, err, home=self.home), 0)
+        lines = out.getvalue().splitlines()
+        self.assertEqual([line.split()[:2] for line in lines], [
+            ["queued", "q1"], ["uncertain", "q2"], ["uncertain", "q4"],
+            ["uncertain", "q10"], ["queued", "q11"]])
+        self.assertNotIn("approve", out.getvalue())
+        self.assertNotIn("\x1b", out.getvalue())
+
+    def test_recover_refuses_damaged_history(self):
+        self.write("2026-11-09", [{"op": "open"}])
+        self.write("2026-11-10", [{"op": "send"}])
+        out, err = io.StringIO(), io.StringIO()
+        self.assertEqual(self.m.recover([], out, err, home=self.home), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("chain breaks", err.getvalue())
+
     def run_audit(self, *argv, now=None):
         out, err = io.StringIO(), io.StringIO()
         code = self.m.audit(list(argv), out, err, home=self.home, now=now)

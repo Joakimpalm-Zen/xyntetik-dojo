@@ -239,6 +239,17 @@ Each line carries the SHA-256 of the line before it. Files older than 30 days ar
 Writers sharing the folder take turns under a file lock and read the last line before appending. A busy writer makes the next one wait; a crashed writer releases its lock. Leave `.writer.lock` in place, even when the app is closed. This requires a shared filesystem that supports advisory locks; separate cloud-synced copies do not share a lock. Keep the record on a local filesystem when that guarantee is needed. Lock or write errors go to the app's standard error, not a dialog, and the bus keeps running.
 
 <a id="build-and-run"></a>
+### After an unexpected exit
+
+Reopen your saved panes. A harness can resume a conversation only if it reported a session and still has the transcript. The terminal, unfinished input, permission dialogs and in-memory queues are lost. Check your working tree and Bocka claims before resuming the job.
+
+Run `dojo recover` on the desktop that stopped, optionally with `--pane NAME`. Each row shows the last known state, message ID, time, sender and original destination. Look up that ID in `dojo audit`. Use the assignment and the resumed conversation to decide what remains. Write a fresh assignment for missing work and make any permission decisions again.
+
+- **queued** means the record has a receipt and no recorded paste.
+- **uncertain** means Dojo may already have written to the terminal. Check the recipient's transcript and work before sending anything.
+
+The command never submits anything. It excludes recorded deliveries, drops, clean exits and processes that still appear to be running. Reused process IDs can hide an older queue. Only retained records with desktop identifiers are eligible. Missing writes or a truncated log can leave an incomplete picture. A broken chain stops the report.
+
 ## Build and run
 
 ```

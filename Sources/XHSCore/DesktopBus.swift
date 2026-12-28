@@ -135,6 +135,7 @@ public struct DesktopPane<View: DesktopTerminal>: Identifiable, RestorablePane {
                      save: @escaping () -> Void, attention: @escaping (String, Attention) -> Void) {
         roster.waiting = SavedPanes.load(state.panesFile)
         bus.record = BusRecord(directory: state.auditFolder)
+        bus.record?.beginDesktop()
         roles.sessionForReview = { [weak bus] in bus?.sessionId($0.name) }
         roles.reopen = reopen
         roles.protectDelivery(on: bus)
@@ -209,6 +210,7 @@ public struct DesktopPane<View: DesktopTerminal>: Identifiable, RestorablePane {
         timer?.cancel()
         timer = nil
         server.stop()
+        bus.record?.endDesktop()
         live.remove()
         outside.off()
         bus.outsideToken = nil

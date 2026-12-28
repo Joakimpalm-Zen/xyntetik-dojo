@@ -13,6 +13,7 @@ Modes:
   dojo label [text...]        add a note beside this terminal's open claims; no text clears the note
   dojo hook                   forward a harness hook event (JSON on stdin) to the bus
   dojo install                link ~/.dojo/bin/dojo and add the Codex MCP server and hooks
+  dojo recover [--pane P]     list interrupted message IDs for review
   dojo audit [--pane P] [--since WHEN] [--type T]
                               print the record of bus traffic, the owner's, from ~/.dojo/audit
 
@@ -723,6 +724,77 @@ def audit_entries(folder):
     return entries, problems
 
 
+def recover(argv, out, err, home=None):
+    """Review interrupted queues without sending anything or exposing the message body."""
+    if argv and (len(argv) != 2 or argv[0] != "--pane"):
+        err.write("usage: dojo recover [--pane NAME]\n")
+        return 2
+    if os.name != "posix":
+        err.write("Run recovery on the desktop that wrote the record.\n")
+        return 1
+    try:
+        entries, problems = audit_entries(audit_folder(home))
+    except OSError as exc:
+        err.write("Cannot read audit files: %s\n" % exc)
+        return 1
+    if problems:
+        err.write("\n".join(problems) + "\n")
+        return 1
+
+    # Paste and even retirement can precede the send receipt. Neither paste nor the
+    # immediate 'delivered' receipt proves that the harness accepted an Enter.
+    pending, finished, uncertain, stopped = {}, set(), set(), set()
+    for entry in entries:
+        run, op = entry.get("desktop"), entry.get("op")
+        if not isinstance(run, str) or not run:
+            continue
+        if op == "desktop-stop":
+            stopped.add(run)
+        elif op == "send" and isinstance(entry.get("message_id"), str):
+            key = run, entry["message_id"]
+            if entry.get("action") or entry.get("outcome") not in ("queued", "delivered"):
+                finished.add(key)
+            else:
+                pending[key] = entry
+                if entry["outcome"] == "delivered":
+                    uncertain.add(key)
+        elif op in ("paste", "deliver", "drop") and isinstance(entry.get("message_ids"), list):
+            for ident in entry["message_ids"]:
+                if isinstance(ident, str):
+                    key = run, ident
+                    if op == "paste":
+                        pending.setdefault(key, entry)
+                        uncertain.add(key)
+                    else:
+                        finished.add(key)
+
+    def inactive(pid):
+        if type(pid) is int and 0 < pid < 2**31:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            except OSError:
+                pass
+        return False
+
+    count = 0
+    for key, entry in pending.items():
+        run, ident = key
+        if key in finished or run in stopped or (argv and entry.get("pane") != argv[1]):
+            continue
+        if not inactive(entry.get("pid")) or not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", ident):
+            continue
+        route = [json.dumps(entry.get(k, "?")) for k in ("time", "from", "pane")]
+        out.write(" ".join(["uncertain" if key in uncertain else "queued", ident, *route]) + "\n")
+        count += 1
+    if count:
+        err.write("Review message IDs in dojo audit and check the resumed conversation before assigning work again.\n")
+    else:
+        err.write("No interrupted messages found in retained desktop records.\n")
+    return 0
+
+
 def audit_text(entry):
     """One entry as text: time, operation, who to whom, outcome, the other fields, then a send's text."""
     # D53: a line is shown whatever its fields are; one with a number for its time stopped the whole listing.
@@ -1152,7 +1224,7 @@ def agy_hook_cli(stdin, out):
 
 # ---------------------------------------------------------------- CLI
 
-USAGE = """usage: dojo --version | runner <arguments...> | panes | send <pane> <text...> | send <pane> - (text on stdin) | read <pane> [lines] | state <pane> | watch <pane> | label [text...] | relay <words...> | hook | install | audit [--pane P] [--since WHEN]
+USAGE = """usage: dojo --version | runner <arguments...> | panes | send <pane> <text...> | send <pane> - (text on stdin) | read <pane> [lines] | state <pane> | watch <pane> | label [text...] | relay <words...> | hook | install | recover [--pane P] | audit [--pane P] [--since WHEN]
 
 Typed messages:
   dojo send <deshi-pane> --new-task <text or ->
@@ -1257,6 +1329,8 @@ def cli(argv, out=sys.stdout, err=sys.stderr, stdin=sys.stdin):
         return 0
     if cmd == "install":
         return install(out=out)
+    if cmd == "recover":
+        return recover(rest, out, err)
     if cmd == "audit":
         return audit(rest, out, err)
     try:

@@ -32,6 +32,21 @@ import Testing
         }
     }
 
+    @Test func queueHistoryIdentifiesOneDesktopAcrossPasteAndStop() throws {
+        record.beginDesktop()
+        record.append(["op": "send", "message_id": "id"])
+        record.append(["op": "paste", "message_ids": ["id"]])
+        record.endDesktop()
+        record.endDesktop()
+        record.beginDesktop()
+        record.append(["op": "send", "message_id": "id2"])
+        let rows = lines()
+        #expect(rows.compactMap { $0["op"] as? String } == ["send", "paste", "desktop-stop", "send"])
+        let desktop = try #require(rows.first?["desktop"] as? String)
+        #expect(rows.prefix(3).allSatisfy { $0["desktop"] as? String == desktop && $0["pid"] as? Int32 == getpid() })
+        #expect(rows.last?["desktop"] as? String != desktop)
+    }
+
     // MARK: the file
 
     @Test func eachLineCarriesTheHashOfTheLineBefore() {
