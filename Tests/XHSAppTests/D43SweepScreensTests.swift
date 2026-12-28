@@ -157,6 +157,7 @@ import XHSCore
         let io = RecordingPaneIO(name: "worker", cols: entry.cols, rows: entry.rows)
         let bytes = try! Data(contentsOf: sweepDir.appendingPathComponent("\(entry.id).bin"))
         let bus = Bus()
+        bus.cursorEvidence = [.claude, .codex]
         var clock = Date(timeIntervalSince1970: 10_000)
         var pending: (() -> Void)?
         bus.now = { clock }
@@ -276,6 +277,8 @@ import XHSCore
         let footUnder = (Composer.look(kind: .claude, lines: rig.io.liveScreen().lines, cursorLine: nil)?.under ?? []).map { "  " + $0 }.joined(separator: "\r\n")
         let afterVisible = "\u{1b}[2J\u{1b}[H\(rule)\r\n❯\u{a0}[from: probe] short\r\n\(rule)\r\n\(footUnder)\r\n"
         rig.io.show(Data(afterVisible.utf8)[...])
+        // The synthetic redraw, like the recordings, puts the cursor back on the input row.
+        rig.io.show(Data("\u{1b}[2;21H".utf8)[...])
         rig.fire()
         #expect(rig.io.enterCount == 1)
     }
