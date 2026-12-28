@@ -276,6 +276,7 @@ struct St {
     record_seq: u64,
     ids: u64,
     clients: usize,
+    detached: usize,
     /// The app, while it is here or may come back.
     desktop: Option<Desktop>,
     idle_since: Option<Instant>,
@@ -2945,7 +2946,16 @@ impl Supervisor {
     // ------------------------------------------------------ lifetimes and reads
 
     pub fn client_came(&self) {
-        self.lock().clients += 1;
+        let mut st = self.lock();
+        st.idle_since = None;
+        st.clients += 1;
+    }
+
+    pub(crate) fn request_started(self: &Arc<Self>) -> PendingRequest {
+        let mut st = self.lock();
+        st.idle_since = None;
+        st.detached += 1;
+        PendingRequest(self.clone())
     }
 
     /// A connection ended. `desktop` says that the app was on it without saying `desktop.quit`: that is a crash, or a
@@ -2956,6 +2966,7 @@ impl Supervisor {
 
     pub fn client_left_conn(&self, desktop: bool, conn_id: u64) {
         let mut st = self.lock();
+        st.idle_since = None;
         st.clients -= 1;
         if let Some(d) = st.desktop.as_mut().filter(|_| desktop) {
             d.connections -= 1;
@@ -3069,7 +3080,7 @@ impl Supervisor {
             }
             self.notice_desktop_loss(&mut st);
             self.retire_displaced(&mut st);
-            if st.clients > 0 || st.at_work() || st.closing {
+            if st.clients > 0 || st.detached > 0 || st.at_work() || st.closing {
                 st.idle_since = None;
             } else if st.idle_since.get_or_insert_with(Instant::now).elapsed() >= self.limits.supervisor_idle_exit {
                 (st.closing, st.over) = (true, true);
@@ -6110,6 +6121,27 @@ mod tests {
         _dir: tempfile::TempDir,
     }
 
+    #[test]
+    fn activity_restarts_the_idle_clock() {
+        let b = Bench::new();
+        b.me.lock().idle_since = Some(Instant::now());
+        b.me.client_came();
+        assert!(b.me.lock().idle_since.is_none());
+        b.me.client_left(false);
+        assert!(b.me.lock().idle_since.is_none());
+    }
+
+    #[test]
+    fn disconnected_request_keeps_the_supervisor_alive() {
+        let b = Bench::new();
+        b.me.client_came();
+        let request = b.me.request_started();
+        b.me.client_left(false);
+        assert_eq!(b.me.lock().detached, 1);
+        drop(request);
+        assert_eq!(b.me.lock().detached, 0);
+    }
+
     impl Bench {
         fn new() -> Self {
             Self::with(Limits::default())
@@ -7348,5 +7380,17 @@ mod tests {
             let _ = c.wait();
         }
         sup.end();
+    }
+}
+
+/// Acquired before spawning, released even when the caller disconnects during the request.
+pub(crate) struct PendingRequest(Arc<Supervisor>);
+
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        let mut st = self.0.lock();
+        st.detached -= 1;
+        st.idle_since = None;
+        self.0.changed.notify_all();
     }
 }

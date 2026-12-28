@@ -293,7 +293,9 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
             // These can take long. An answer carries its request's id, so the others need not wait for it.
             "watch" | "instance.logs" => {
                 let (sup, writer, gone) = (sup.clone(), writer.clone(), streams.begin(id.as_deref()));
+                let request_guard = sup.request_started();
                 std::thread::spawn(move || {
+                    let _pending = request_guard;
                     let mut out = Stream { writer, gone, id, seq: 0 };
                     let r =
                         if request.op == "watch" { watch(&sup, request.params, &mut out) } else { logs(&sup, request.params, &mut out) };
@@ -305,7 +307,9 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
             // It can take minutes, and is ended when its client goes away.
             "fit.check" | "profile.options" | "fit.preview" => {
                 let (sup, writer, gone) = (sup.clone(), writer.clone(), streams.begin(id.as_deref()));
+                let request_guard = sup.request_started();
                 std::thread::spawn(move || {
+                    let _pending = request_guard;
                     let cancelled = || gone.load(SeqCst);
                     let r = if request.op == "profile.options" {
                         params(request.params).and_then(|ask| sup.profile_options_until(ask, &cancelled))
@@ -319,7 +323,9 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
             }
             op if can_take_long(op) => {
                 let (sup, writer) = (sup.clone(), writer.clone());
+                let request_guard = sup.request_started();
                 std::thread::spawn(move || {
+                    let _pending = request_guard;
                     let result = answer_to(&sup, &request.op, request.params, by(desktop), conn_id);
                     let over = request.op == "supervisor.shutdown" && result.is_ok();
                     if !over {
