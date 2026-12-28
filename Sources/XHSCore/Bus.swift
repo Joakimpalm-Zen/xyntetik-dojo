@@ -860,10 +860,6 @@ public final class Bus {
         case .starting where quiet >= readyAfterQuiet && p.kind == .codex:
             if Composer.shownEmpty(kind: .codex, screen: io.liveScreen(), columns: io.columns),
                composerShown(p, io, record: false) { setState(p.name, .idle) }
-        case .starting where quiet >= readyAfterQuiet:
-            if let fingerprint = IdleFingerprint.text(for: p.kind), screen.contains(fingerprint) {
-                setState(p.name, .idle)
-            }
         default:
             break
         }
