@@ -175,6 +175,17 @@ import XHSCore
     @Test(arguments: D43SweepScreensTests.cases)
     func sweepRecordingThroughRealBus(_ entry: SweepCase) throws {
         let pasted = String(decoding: try Data(contentsOf: Self.sweepDir.appendingPathComponent("\(entry.id).txt")), as: UTF8.self)
+        // The raw 1500-character recording ends in a space. The bus trims it,
+        // so the original echo must hold. Also exercise a count-preserving send.
+        if entry.id == "codex-105x24-s1500" {
+            try checkSend(entry, pasted: pasted, expectCountMismatch: true)
+            try checkSend(entry, pasted: String(pasted.dropLast()) + ".")
+        } else {
+            try checkSend(entry, pasted: pasted)
+        }
+    }
+
+    private func checkSend(_ entry: SweepCase, pasted: String, expectCountMismatch: Bool = false) throws {
         let rig = Self.makeBusRig(entry: entry)
         let body = try JSONSerialization.data(withJSONObject: ["pane": "worker", "text": Self.sendPayload(from: pasted)])
 
@@ -189,6 +200,13 @@ import XHSCore
 
             rig.io.show(rig.bytes[entry.beforeOffset..<entry.afterOffset])
             rig.fire()
+            if expectCountMismatch {
+                let sent = Delivery.sanitize(pasted)
+                #expect(sent.count == 1499)
+                #expect(rig.io.writes == [Delivery.bytes(sent, bracketedPaste: rig.io.bracketedPasteEnabled)])
+                #expect(rig.bus.info("worker")?.noComposer == true)
+                return
+            }
             #expect(rig.io.enterCount == 1, "\(entry.id): Enter not pressed after settled paste screen")
             #expect(rig.bus.info("worker")?.noComposer == false, "\(entry.id): noComposer stayed true")
         } else {
