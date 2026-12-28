@@ -697,7 +697,7 @@ public final class Bus {
     /// A read may come between ticks. Sample on send and on a state query as
     /// well, without waiting for a hook or a quiet screen.
     private func readUsage(_ p: Pane) {
-        guard p.state != .exited, [.claude, .codex, .agy].contains(p.kind), let io = p.io else { return }
+        guard p.state != .exited, p.kind.profile.usage != .none, let io = p.io else { return }
         let screen = io.liveScreen()
         if let home = p.harnessBuffer, let alternate = screen.alternate, alternate != home { return }
         guard let look = Composer.look(kind: p.kind, lines: screen.lines, cursorLine: nil,

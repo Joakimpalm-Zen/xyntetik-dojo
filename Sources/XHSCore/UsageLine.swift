@@ -26,7 +26,7 @@ public struct UsageLine: Equatable, Sendable {
 
     /// Nil for a pane whose program has no such budget: pi and Deshi on a Runner, a shell, Runner itself.
     public static func of(_ kind: HarnessKind, _ usage: UsageBudget?) -> UsageLine? {
-        guard [.claude, .codex, .agy].contains(kind) else { return nil }
+        guard kind.profile.usage != .none else { return nil }
         guard let usage else {
             return UsageLine(windows: [], reset: nil, tone: .unknown, words: "Usage unknown: the pane's status line shows no budget Dojo can read.")
         }

@@ -35,17 +35,7 @@ public enum HarnessKind: String, Codable, CaseIterable, Sendable {
     /// A local-model harness backed by Xyntetik Runner.
     public var usesRunner: Bool { self == .pi || self == .deshi }
 
-    public var title: String {
-        switch self {
-        case .claude: return "Claude"
-        case .codex: return "Codex"
-        case .pi: return "pi"
-        case .agy: return "Antigravity"
-        case .deshi: return "Deshi"
-        case .runner: return "Runner"
-        case .shell: return "Shell"
-        }
-    }
+    public var title: String { profile.title }
 }
 
 /// What a pane is doing, as far as the bus knows.

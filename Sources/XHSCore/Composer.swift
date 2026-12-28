@@ -10,7 +10,7 @@ import Foundation
 /// later version brings, a draft over two rows, a screen scrolled away, a harness with no rule, is not shown
 /// empty, and the hold stays. A miss costs only the old behaviour; a false yes would type into the owner's text.
 public enum Composer {
-    struct Rule {
+    struct Rule: Sendable {
         /// What the composer row starts with.
         var marks: [String]
         /// What the harness shows in an empty composer. Taken from the harness itself, not guessed.
@@ -32,14 +32,7 @@ public enum Composer {
     /// two ruled lines as Claude Code's, with its mode as the placeholder (`agyModes`); its dialogs and its question take the
     /// composer's place, their highlighted choice marked `> 1.`.
     static func rule(for kind: HarnessKind) -> Rule? {
-        switch kind {
-        case .codex: return Rule(marks: ["›"], placeholders: ["Ask Codex to do anything", "Ask a follow-up question"],
-                                 hintAfterPlaceholder: true)
-        case .claude: return Rule(marks: ["❯", ">"], placeholders: [])
-        case .agy: return Rule(marks: [">"], placeholders: agyModes)
-        case .deshi: return Rule(marks: ["❯"], placeholders: [])
-        case .pi, .runner, .shell: return nil
-        }
+        kind.profile.rule
     }
 
     /// What agy writes in its empty composer in each mode but its plain one: Auto, its own default, shows
@@ -52,7 +45,7 @@ public enum Composer {
     /// Whether the rows under a harness's composer are set in. agy draws its status line from the first
     /// column (the pane's own line, `dojo statusline agy`, and any line of the owner's); Claude Code and
     /// Codex set theirs in.
-    static func footerSetIn(_ kind: HarnessKind) -> Bool { kind != .agy && kind != .deshi }
+    static func footerSetIn(_ kind: HarnessKind) -> Bool { kind.profile.footerSetIn }
 
     /// The composer sits at the foot of the screen, under the transcript.
     static let footRows = 12
@@ -67,16 +60,12 @@ public enum Composer {
     static let dialogKeyHints = ["enter select", "enter to select", "enter to confirm", "press enter", "esc back",
                                  "esc to cancel", "esc to go back", "tab to amend", "to navigate", "(y/n)", "[y/n]"]
     /// What each harness writes in its composer in place of a long paste, up to the part that changes.
-    static func standIn(for kind: HarnessKind) -> String { kind == .codex ? "[Pasted Content " : "[Pasted text #" }
+    static func standIn(for kind: HarnessKind) -> String { kind.profile.standIn }
     /// A hint row a harness shows under its composer once text has been pasted, which was not there before:
     /// read off panes of both on 2026-11-15. Codex shows its own only while it works; idle, its hint row just
     /// loses a part.
     static func hintsAfterAPaste(for kind: HarnessKind) -> [String] {
-        switch kind {
-        case .claude: return ["paste again to expand"]
-        case .codex: return ["tab to queue message"]
-        case .pi, .agy, .deshi, .runner, .shell: return []
-        }
+        kind.profile.pasteHints
     }
 
     /// What a harness writes in a free composer that holds no typed text, where that is not an empty one by
@@ -85,7 +74,7 @@ public enum Composer {
     /// pasted, and where a draft hold ends: on an empty composer, or on this row after the owner's Enter
     /// with no key of theirs since (D71).
     static func rowsOfAComposerTheTextLeft(for kind: HarnessKind) -> [String] {
-        kind == .claude ? ["Press up to edit queued messages"] : []
+        kind.profile.queuedRows
     }
 
     /// What the bus saw of a composer when it typed into it: what the composer's row said after its mark, and
@@ -306,8 +295,8 @@ public enum Composer {
                 }
                 return true
             }
-            switch kind {
-            case .claude, .agy:
+            switch kind.profile.layout {
+            case .ruled:
                 // Primary-screen pastes tall enough to scroll the top ruled line off row 0 leave `❯` at `at == 0`.
                 let topScrolledOff = kind == .claude && afterPaste && pasted != nil && at == 0 && alternate == false
                 guard topScrolledOff || (at > 0 && isRuledLine(foot[at - 1].text)),
@@ -397,7 +386,7 @@ public enum Composer {
                     return nil
                 }
                 (end, block) = (closing + 1, closing)
-            case .pi, .runner, .shell:
+            case .unknown:
                 return nil
             }
         }
@@ -719,8 +708,8 @@ public enum Composer {
         // /status"). A placeholder is only drawn in an empty composer, so one followed by the harness's own
         // padding is still empty; a single space and more words is the owner's text.
         guard rule.empty(rest) else { return false }
-        switch kind {
-        case .claude, .agy:
+        switch kind.profile.layout {
+        case .ruled:
             return at > 0 && isRuledLine(foot[at - 1].text) && at + 1 < foot.count && isRuledLine(foot[at + 1].text)
         case .codex:
             if at > 0, !foot[at - 1].text.isEmpty {
@@ -734,7 +723,7 @@ public enum Composer {
             return !under[first...].contains(where: \.isEmpty)
         case .deshi:
             return look(kind: kind, lines: lines, cursorLine: nil)?.composer.isEmpty == true
-        case .pi, .runner, .shell:
+        case .unknown:
             return false
         }
     }

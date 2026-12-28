@@ -81,14 +81,14 @@ public struct UsageBudget: Equatable, Sendable {
         var budget = UsageBudget()
         if kind == .codex { budget.refused = refusal(lines) }
         for (index, row) in footer.enumerated() {
-            switch kind {
+            switch kind.profile.usage {
             case .codex:
                 for field in row.components(separatedBy: " · ") {
                     guard let m = field.wholeMatch(of: Pattern.codexField) else { continue }
                     if m.1 == "5h" { budget.fiveLeft = Int(m.2) }
                     else { budget.weekLeft = Int(m.2) }
                 }
-            case .claude, .agy:
+            case .statusLine:
                 if row.hasPrefix("Usage:") {
                     // The composer supplies at most four footer rows. Try each
                     // contiguous prefix so a separate hint cannot hide a valid
@@ -125,7 +125,7 @@ public struct UsageBudget: Equatable, Sendable {
                         }
                     }
                 }
-            case .pi, .deshi, .runner, .shell: return nil
+            case .none: return nil
             }
         }
         guard budget.fiveLeft != nil || budget.weekLeft != nil || budget.fiveBelowOne ||
