@@ -71,6 +71,8 @@ public final class DesktopBus {
 
 @MainActor public protocol DesktopTerminal: PaneIO {
     var onExit: ((Int32?) -> Void)? { get set }
+    var onOwnerInput: ((Bus.OwnerKey) -> Void)? { get set }
+    var processID: Int32 { get }
     func stopForMove()
 }
 
@@ -103,7 +105,7 @@ public struct DesktopPane<View: DesktopTerminal>: Identifiable, RestorablePane {
 @MainActor public final class DesktopSession<View: DesktopTerminal> {
     public typealias Item = DesktopPane<View>
     public let roster: PaneRoster
-    public let launcher: PaneLauncher
+    private let launcher: PaneLauncher
     public let outside: OutsideRoute
     private let bus: Bus
     private let server = DesktopBus()
@@ -128,6 +130,48 @@ public struct DesktopPane<View: DesktopTerminal>: Identifiable, RestorablePane {
         launcher = PaneLauncher(roster: roster, roles: useRoles ? roles : nil, port: port, loginShell: loginShell)
         live = LiveState(url: state.liveFile)
         outside = OutsideRoute(switchFile: state.outsideSwitch, tokenFile: state.outsideTokenFile, port: port)
+    }
+
+    /// Look up the live terminal at delivery time. A retired view can have
+    /// queued callbacks even after another pane has taken the same name.
+    public func register(_ view: View, opening: PaneRoster.Opening, kind: HarnessKind,
+                         unrestricted: Bool, unattended: Bool) -> (Item, String) {
+        view.onExit = { [weak bus, weak view] _ in
+            if let view, let name = bus?.name(of: view) { bus?.setState(name, .exited) }
+        }
+        view.onOwnerInput = { [weak bus, weak view] key in
+            if let view, let name = bus?.name(of: view) { bus?.noteOwnerInput(name, key) }
+        }
+        let item = Item(name: opening.name, kind: kind, unrestricted: unrestricted, unattended: unattended,
+                        view: view, issue: opening.issue, directory: opening.directory)
+        let token = bus.add(name: opening.name, kind: kind, host: opening.host, unrestricted: unrestricted,
+                            assignment: opening.issue?.assignment, io: view)
+        return (item, token)
+    }
+
+    public func prepare(_ view: View, token: String, reopened: Bool, preview: Bool, dark: Bool,
+                        update: (Int, PaneLauncher.Update) -> Void) async -> LaunchPlan? {
+        guard let item = items().first(where: { $0.view === view }) else { return nil }
+        return await launcher.prepare(view, pane: roster.saved(item), token: token, reopened: reopened,
+                                      previewOnly: preview && item.kind.isAgent, dark: dark) { change in
+            guard let index = items().firstIndex(where: { $0.view === view }) else { return }
+            update(index, change)
+        }
+    }
+
+    public func environment(_ plan: LaunchPlan, for view: View) -> [String] {
+        let env = bus.launchEnvironment(plan, from: ProcessInfo.processInfo.environment) { [weak view] in
+            view?.processID ?? 0
+        }
+        return env.map { "\($0.key)=\($0.value)" }.sorted()
+    }
+
+    public func remove(_ item: Item, preservingPendingReads: Bool) {
+        if !preservingPendingReads { roster.closed(item.name) }
+        item.view.onExit = nil
+        item.view.onOwnerInput = nil
+        bus.remove(item.name)
+        launcher.closed(item.view)
     }
 
     public func bind(reopen: @escaping (RunnerRoles.Binding, RunnerRoles.Target) -> Bool,

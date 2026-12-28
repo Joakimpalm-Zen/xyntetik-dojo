@@ -72,3 +72,25 @@ import Testing
         }
     }
 }
+
+extension PaneLauncherTests {
+    @Test func aReplacedTerminalCannotExitOrHoldTheNewPane() throws {
+        let bus = Bus(), old = MockIO()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let desktop = DesktopSession<MockIO>(bus: bus, roles: RunnerRoles(program: nil, home: nil),
+                                            useRoles: false, state: StatePaths(root: root), port: 7788,
+                                            loginShell: "/bin/sh", items: { [] })
+        let opening = try desktop.roster.opening(.codex, host: "", name: "worker", directory: "")
+        let (pane, _) = desktop.register(old, opening: opening, kind: .codex, unrestricted: false, unattended: false)
+        let finish = try #require(old.onExit), input = try #require(old.onOwnerInput)
+        desktop.remove(pane, preservingPendingReads: false)
+        let current = MockIO()
+        _ = bus.add(name: "worker", kind: .codex, io: current)
+        var changes = 0
+        bus.onChange = { changes += 1 }
+        input(.text)
+        finish(0)
+        #expect(changes == 0)
+        #expect(bus.info("worker")?.state == .starting)
+    }
+}

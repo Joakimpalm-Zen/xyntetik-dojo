@@ -116,7 +116,6 @@ final class AppModel: NSObject, ObservableObject {
         bus: bus, roles: runnerRoles, useRoles: policy == .app, state: state, port: port, loginShell: loginShell,
         items: { [weak self] in self?.items ?? [] }, willChange: { [weak self] in self?.objectWillChange.send() })
     var roster: PaneRoster { desktop.roster }
-    private var launcher: PaneLauncher { desktop.launcher }
     var outside: OutsideRoute { desktop.outside }
     let port: Int
     let smoke: Bool
@@ -500,23 +499,20 @@ final class AppModel: NSObject, ObservableObject {
         do {
             opening = try roster.opening(kind, host: rawHost, name: rawName, directory: rawDirectory, claiming: saved, issue: issue)
         } catch { return error.reason }
-        let (host, name, directory, linked) = (opening.host, opening.name, opening.directory, opening.issue)
+        let (host, name, directory) = (opening.host, opening.name, opening.directory)
         let view = TerminalPane(name: name)
         if fontSize != TerminalPane.defaultFont.pointSize { view.setTextSize(fontSize) }
-        view.onExit = { [weak self, weak view] _ in if let view { self?.bus.setState(view.paneName, .exited) } }
         view.onLanded = { [weak self, weak view] in
             // It may land before the pane it replaces has left. A rename field that has the keys keeps them.
             guard let view, self?.keyPane === view, let window = view.window, !(window.firstResponder is NSText) else { return }
             window.makeFirstResponder(view)
         }
-        // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
-        view.onOwnerInput = { [weak self, weak view] key in if let view { self?.bus.noteOwnerInput(view.paneName, key) } }
         view.imagePaste = ImagePaste.of(kind, host: host)
-        let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, assignment: linked?.assignment, io: view)
+        let (item, token) = desktop.register(view, opening: opening, kind: kind, unrestricted: unrestricted, unattended: unattended)
         tokens[name] = token
         if !host.isEmpty { recentHosts = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { recentFolders = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, view: view, issue: linked, directory: directory))
+        items.append(item)
         syncPowerHold()
         if let session { bus.setSession(name, session) }
         savePanes()
@@ -538,11 +534,8 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func launch(_ terminal: TerminalPane, token: String, reopened: Bool) async {
-        guard let item = items.first(where: { $0.view === terminal }) else { return }
-        let preview = smoke && HarnessKind.pickable.contains(item.kind)
-        let plan = await launcher.prepare(terminal, pane: roster.saved(item), token: token, reopened: reopened,
-                                          previewOnly: preview, dark: terminal.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua) { update in
-            guard let index = items.firstIndex(where: { $0.view === terminal }) else { return }
+        let plan = await desktop.prepare(terminal, token: token, reopened: reopened, preview: smoke,
+                                         dark: terminal.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua) { index, update in
             switch update {
             case .session: savePanes()
             case .startedFresh:
@@ -558,11 +551,8 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func start(_ view: TerminalPane, _ plan: LaunchPlan) {
-        let env = bus.launchEnvironment(plan, from: ProcessInfo.processInfo.environment) { [weak view] in
-            view?.processID ?? 0
-        }
         view.startProcess(executable: plan.executable, args: plan.args,
-                          environment: env.map { "\($0.key)=\($0.value)" }.sorted(),
+                          environment: desktop.environment(plan, for: view),
                           execName: nil, currentDirectory: plan.directory ?? NSHomeDirectory())
     }
 
@@ -596,16 +586,14 @@ final class AppModel: NSObject, ObservableObject {
 
     func close(_ name: String, preservingPendingReads: Bool = false) {
         guard let item = items.first(where: { $0.name == name }) else { return }
-        if !preservingPendingReads { roster.closed(name) }
         // Re-parenting the grid drops the first responder; give it back to the pane that had it.
         var focused = items.first { $0.view !== item.view && $0.view.window?.firstResponder === $0.view }?.view
         let hadKeys = item.view.window?.firstResponder === item.view
         let place = agents.firstIndex { $0.id == item.id }
         item.view.onExit = nil
         item.view.terminate()
-        bus.remove(name)
+        desktop.remove(item, preservingPendingReads: preservingPendingReads)
         clearAttention(item)
-        launcher.closed(item.view)
         tokens[name] = nil
         remoteShells[name] = nil
         items.removeAll { $0.name == name }

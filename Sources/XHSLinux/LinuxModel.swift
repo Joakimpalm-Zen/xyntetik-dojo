@@ -16,7 +16,6 @@ final class LinuxModel {
         bus: bus, roles: runnerRoles, useRoles: true, state: state, port: port, loginShell: loginShell,
         items: { [weak self] in self?.items ?? [] })
     private var roster: PaneRoster { desktop.roster }
-    private var launcher: PaneLauncher { desktop.launcher }
     var outside: OutsideRoute { desktop.outside }
     let port: Int
     /// A launch proof with no person at the screen (DOJO_SMOKE=1): a state folder of its own, no tools
@@ -1037,9 +1036,8 @@ final class LinuxModel {
         do {
             opening = try roster.opening(kind, host: rawHost, name: rawName, directory: rawDirectory, claiming: saved, issue: issue)
         } catch { return error.reason }
-        let (host, name, directory, linked) = (opening.host, opening.name, opening.directory, opening.issue)
+        let (host, name, directory) = (opening.host, opening.name, opening.directory)
         let pane = LinuxPane(app: app, name: name, kind: kind, local: host.isEmpty)
-        pane.onExit = { [weak self, weak pane] _ in if let pane { self?.bus.setState(pane.paneName, .exited) } }
         pane.onClose = { [weak self, weak pane] in if let pane { self?.close(pane.paneName) } }
         pane.onFocused = { [weak self] in
             self?.syncRunnerStatusScope()
@@ -1085,13 +1083,11 @@ final class LinuxModel {
             if let app = self?.app { dojo_app_set_clipboard(app, text) }
         }
         if fontSize != LinuxModel.defaultTextSize { pane.setTextSize(fontSize) }
-        // The bus holds relayed messages while the owner types in the pane and while unsent text sits there.
-        pane.onOwnerInput = { [weak self, weak pane] key in if let pane { self?.bus.noteOwnerInput(pane.paneName, key) } }
         pane.onSendNow = { [weak self, weak pane] in if let pane { self?.bus.sendNow(pane.paneName) } }
-        let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, assignment: linked?.assignment, io: pane)
+        let (item, token) = desktop.register(pane, opening: opening, kind: kind, unrestricted: unrestricted, unattended: unattended)
         if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { _ = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, view: pane, issue: linked, directory: directory))
+        items.append(item)
         if let session { bus.setSession(name, session) }
         savePanes()
         showSaved()
@@ -1115,11 +1111,8 @@ final class LinuxModel {
     }
 
     private func launch(_ terminal: LinuxPane, token: String, reopened: Bool) async {
-        guard let item = items.first(where: { $0.pane === terminal }) else { return }
-        let preview = smoke && item.kind != .shell
-        let plan = await launcher.prepare(terminal, pane: roster.saved(item), token: token, reopened: reopened,
-                                          previewOnly: preview, dark: app.map { dojo_app_is_dark($0) != 0 } ?? false) { update in
-            guard let index = items.firstIndex(where: { $0.pane === terminal }) else { return }
+        let plan = await desktop.prepare(terminal, token: token, reopened: reopened, preview: smoke,
+                                         dark: app.map { dojo_app_is_dark($0) != 0 } ?? false) { index, update in
             switch update {
             case .session: savePanes()
             case .startedFresh:
@@ -1136,11 +1129,8 @@ final class LinuxModel {
     }
 
     private func start(_ pane: LinuxPane, _ plan: LaunchPlan) {
-        let env = bus.launchEnvironment(plan, from: ProcessInfo.processInfo.environment) { [weak pane] in
-            pane?.processID ?? 0
-        }
         pane.startProcess(executable: plan.executable, args: plan.args,
-                          environment: env.map { "\($0.key)=\($0.value)" }.sorted(),
+                          environment: desktop.environment(plan, for: pane),
                           currentDirectory: plan.directory ?? NSHomeDirectory())
     }
 
@@ -1179,13 +1169,11 @@ final class LinuxModel {
         guard let item = items.first(where: { $0.name == name }) else { return }
         let hadFocus = item.pane.hasKeys
         let place = items.firstIndex { $0.name == name }
-        if !preservingPendingReads { roster.closed(name) }
         let id = ObjectIdentifier(item.pane)
         item.pane.remove()
-        bus.remove(name)
+        desktop.remove(item, preservingPendingReads: preservingPendingReads)
         unseen.remove(id)
         withdraw(name)
-        launcher.closed(item.pane)
         items.removeAll { $0.name == name }
         if hadFocus, let place, let heir = TabOrder.heir(of: place, among: items.count) { items[heir].pane.focus() }
         syncRunnerStatusScope()

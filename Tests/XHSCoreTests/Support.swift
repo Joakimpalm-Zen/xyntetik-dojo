@@ -2,7 +2,12 @@ import Foundation
 @testable import XHSCore
 
 @MainActor
-final class MockIO: PaneIO {
+final class MockIO: DesktopTerminal {
+    var onExit: ((Int32?) -> Void)?
+    var onOwnerInput: ((Bus.OwnerKey) -> Void)?
+    var processID: Int32 { 0 }
+    func stopForMove() { onExit?(0) }
+
     var written: [[UInt8]] = []
     var bracketedPasteEnabled = false
     var columns = 0
