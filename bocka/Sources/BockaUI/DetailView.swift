@@ -92,7 +92,7 @@ struct DetailView: View {
             HStack {
                 StatusControl(item: item)
                 Text(item.id).font(Theme.mono).textSelection(.enabled)
-                Badges(item: item, inLane: false)
+                if let badges = Badges(item: item, model: model, inLane: false) { badges }
                 Spacer()
                 // An item opened in place from another list goes to its own from here
                 if model.selectionIsOutsideItsList {
