@@ -1,21 +1,10 @@
 import Foundation
+import BockaCore
 
 /// A snapshot for all local panes. Read only the fields needed for labels.
 /// A missing or unreadable plan replaces the previous snapshot with no IDs.
 enum ClaimLabels {
     typealias Snapshot = [String: [String]]
-
-    private struct Response: Decodable {
-        let command: String
-        let schema_version: Int
-        let items: [Item]
-
-        struct Item: Decodable {
-            let id: String
-            let status: String
-            let claimed_by: String?
-        }
-    }
 
     /// Built once each: a pattern written where it is used is built again every time that line runs,
     /// here once for every item of the plan at every read of its claims.
@@ -26,16 +15,14 @@ enum ClaimLabels {
         nonisolated(unsafe) static let moreAtTheEnd = #/(?:^|\s)\+[0-9]+$/#
     }
 
-    static func parse(_ data: Data) -> Snapshot? {
-        guard let result = try? JSONDecoder().decode(Response.self, from: data),
-              result.command == "active", result.schema_version == 1 else { return nil }
-        var claims = Snapshot()
-        for item in result.items where item.status == "open" {
-            guard let name = item.claimed_by, !name.isEmpty,
-                  item.id.wholeMatch(of: Pattern.itemID) != nil else { continue }
-            claims[name, default: []].append(item.id)
+    static func snapshot(_ items: [Item]) -> Snapshot {
+        var result = Snapshot()
+        for item in items where item.status == .open {
+            if let name = item.claimedBy, !name.isEmpty, item.id.wholeMatch(of: Pattern.itemID) != nil {
+                result[name, default: []].append(item.id)
+            }
         }
-        return claims
+        return result
     }
 
     /// An older Bocka sent a comma-separated list, sometimes ending in
@@ -49,27 +36,23 @@ enum ClaimLabels {
         return remainder.isEmpty ? nil : remainder
     }
 
-    static func read() -> Snapshot? {
-        // GUI apps need not inherit the login shell's PATH.
-        let env = ProcessInfo.processInfo.environment
-        let path = (env["PATH"] ?? "").components(separatedBy: ":").filter { $0.hasPrefix("/") }
-        let directories = path + [NSHomeDirectory() + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
-        guard let program = directories.map({ $0 + "/bocka" }).first(where: FileManager.default.isExecutableFile) else { return nil }
-        return read(program, environment: env)
+    static func read(environment: [String: String] = ProcessInfo.processInfo.environment) -> Snapshot? {
+        let config = BockaConfig.standard(environment: environment)
+        guard let plan = StoreLocation.resolve(flag: nil, environment: environment, config: config),
+              let store = try? Store.load(plan.url) else { return nil }
+        return snapshot(store.claims())
     }
+}
 
-    static func read(_ program: String, environment: [String: String], timeout: TimeInterval = 5) -> Snapshot? {
-        guard let child = Launcher.Detached(program, ["active", "--json"],
-                        environment: environment.filter { !$0.key.hasPrefix("DOJO_") }) else { return nil }
-        child.ifStillThere(after: timeout) { $0.stop() }
-        var data = Data()
-        do {
-            while let part = try child.output.read(upToCount: 65536), !part.isEmpty {
-                guard data.count + part.count <= 16 * 1024 * 1024 else { child.stop(); return nil }
-                data.append(part)
-            }
-        } catch { child.stop(); return nil }
-        child.outputEnded()
-        return child.exitCode() == 0 ? parse(data) : nil
+/// Standalone Bocka still uses its external tool. A hosted plan shares the window's bus.
+@MainActor public final class PlanTransport: PushTransport {
+    private weak var bus: Bus?
+    public init(_ bus: Bus) { self.bus = bus }
+
+    public nonisolated func send(_ messages: [PushMessage]) {
+        Task { @MainActor [weak self] in
+            guard let bus = self?.bus else { return }
+            for message in messages { bus.planNotice(to: message.pane, text: message.text) }
+        }
     }
 }

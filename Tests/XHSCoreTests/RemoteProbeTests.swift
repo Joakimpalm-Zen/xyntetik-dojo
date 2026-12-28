@@ -51,14 +51,14 @@ import Testing
             // once each first: the queues and threads these use open files of their own
             _ = await Launcher.probeRemoteShell(host: "box", ssh: "/usr/bin/true")
             _ = await Launcher.helpLists("x", command: "true", loginShell: "/bin/sh")
-            _ = ClaimLabels.read("/usr/bin/true", environment: [:])
+            _ = ClaimLabels.read(environment: ["BOCKA_STORE": "/dev/null"])
             var before = await settled(from: 0)
             before = open()
             for _ in 0..<60 { _ = await Launcher.probeRemoteShell(host: "box", ssh: "/usr/bin/true") }
             let afterProbes = await settled(from: before)
             for _ in 0..<60 { _ = await Launcher.helpLists("x", command: "true", loginShell: "/bin/sh") }
             let afterShells = await settled(from: before)
-            for _ in 0..<60 { _ = ClaimLabels.read("/usr/bin/true", environment: [:]) }
+            for _ in 0..<60 { _ = ClaimLabels.read(environment: ["BOCKA_STORE": "/dev/null"]) }
             let afterClaims = await settled(from: before)
             guard afterProbes <= before + 4, afterShells <= before + 4, afterClaims <= before + 4 else {
                 // Said, and the status left at 0: a failed exit test gives its caller nothing to read.

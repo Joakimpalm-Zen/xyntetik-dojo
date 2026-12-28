@@ -164,11 +164,14 @@ public enum BockaHost {
         model.mayDropUnsaved()
     }
 
-    /// When the app quits: the last look is remembered, and what the owner changed in the last seconds
-    /// still goes out, a few seconds at most.
+    public static func connect(_ model: AppModel, liveFile: URL, transport: PushTransport?) {
+        model.liveFile = liveFile
+        model.notices.transport = transport
+    }
+
     public static func leave(_ model: AppModel) {
         model.rememberLookOnLeaving()
-        model.notices.flush(waiting: true)
+        model.notices.cancel()
     }
 }
 

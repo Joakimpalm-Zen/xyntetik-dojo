@@ -297,7 +297,8 @@ final class LinuxModel {
     private func addPlan(_ app: OpaquePointer) {
         let named = ProcessInfo.processInfo.environment["DOJO_SMOKE_PLAN"].flatMap { $0.isEmpty ? nil : $0 }
         guard !smoke || named != nil, let window = dojo_app_window(app) else { return }
-        let plan = BockaPlanPart(window: window, plan: smoke ? named : nil)
+        let plan = BockaPlanPart(window: window, plan: smoke ? named : nil,
+                                 liveFile: state.liveFile, transport: smoke ? nil : PlanTransport(bus))
         self.plan = plan
         // The widgets are Bocka's, made through its own way to GTK: they cross as pointers without a type.
         plan.addWorkerButton { [weak self] in

@@ -726,6 +726,12 @@ public final class Bus {
         tell(coordinator, about: p, "\(p.name) is low on usage. \(usage.summary).")
     }
 
+    func planNotice(to pane: String, text: String) {
+        var line: [String: Any] = ["op": "send", "from": Outside.sender, "via": "bocka", "pane": pane]
+        let result = send(from: outsider, ["pane": pane, "text": text], &line)
+        _ = recorded(line, result)
+    }
+
     private var claims = ClaimLabels.Snapshot()
     private var readingClaims = false
     private var nextClaimRead: Date?

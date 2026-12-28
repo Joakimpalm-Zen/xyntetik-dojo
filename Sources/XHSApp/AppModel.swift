@@ -188,6 +188,7 @@ final class AppModel: NSObject, ObservableObject {
         // Making it asks nothing: see `show`.
         runnerTab = RunnerTab(beside: program, roles: policy == .app && !smoke ? runnerRoles : nil)
         super.init()
+        if let plan { BockaHost.connect(plan, liveFile: state.liveFile, transport: smoke ? nil : PlanTransport(bus)) }
         appearance = DojoAppearance.load(from: state)
         runnerTab?.onChange = { [weak self] in
             guard let self, let tab = self.runnerTab else { return }
