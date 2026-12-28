@@ -41,7 +41,17 @@ public struct RunnerProfileForm: Sendable, Equatable {
         }
     }
 
-    struct Invalid: Error { let message: String }
+    struct Invalid: Error {
+        let message: String
+        var field: String?
+    }
+
+    mutating func reveal(_ key: String?) {
+        guard let key, !isHub else { return }
+        if let match = fields.first(where: { $0.key == key || $0.option == key || key.hasPrefix($0.option + ".") }) {
+            page = match.page
+        }
+    }
     private static let identifier = try! NSRegularExpression(pattern: #"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\z"#)
     private let document: Data?
     public let title: String
@@ -137,18 +147,14 @@ public struct RunnerProfileForm: Sendable, Equatable {
             guard let n = input[key].flatMap(UInt32.init), n >= minimum else {
                 throw Invalid(message: "\(label) must be a whole number of at least \(minimum).")
             }
-            guard n <= Int32.max else { throw Invalid(message: "\(label) must be at most \(Int32.max).") }
             return n
         }
         let slots = try number("slots", "Slots")
-        guard slots <= 16 else { throw Invalid(message: "Choose 1 to 16 slots.") }
         let auto = input["context"] == "auto"
         let tokens = auto || input["context"] == "" ? nil : try number("context", "Context")
-        guard let kv = input["kv"], ["auto", "f16", "q8", "k8v4", "fp4"].contains(kv)
-            else { throw Invalid(message: "Choose a listed KV cache format.") }
+        let kv = input["kv"] ?? "auto"
         let placement = input["gpu"] ?? ""
         let layers = ["auto", "off"].contains(placement) ? nil : try number("gpu", "GPU layers")
-        if let layers, layers > 100_000 { throw Invalid(message: "Choose at most 100000 GPU layers.") }
         if isHub {
             let model = input["model"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard model.split(separator: "/", omittingEmptySubsequences: false).count == 2,
@@ -181,7 +187,6 @@ public struct RunnerProfileForm: Sendable, Equatable {
         server["slots"] = slots
         server.removeValue(forKey: "idle_unload_s")
         if input["idle"] != "" {
-            guard slots == 1 else { throw Invalid(message: "Idle unload requires one slot.") }
             server["idle_unload_s"] = try number("idle", "Idle unload", minimum: 0)
         }
         server.removeValue(forKey: "context")

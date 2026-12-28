@@ -642,6 +642,18 @@ import Testing
         #expect(changed.visibleFields.allSatisfy { $0.disabledReason == nil })
     }
 
+    @Test func controllerFieldSelectsThePageEvenForNestedProfileErrors() {
+        var form = RunnerProfileForm()
+        form.reveal("server.draft.path")
+        #expect(form.page == 3)
+        form.reveal("server.adapters")
+        #expect(form.page == 2)
+        form.reveal("server.gpu.layers")
+        #expect(form.page == 1)
+        form.reveal("server.idle_unload_s")
+        #expect(form.page == 0)
+    }
+
     @Test func advancedProfileSettingsSurviveEditingAndCanBeCleared() throws {
         let form = RunnerProfileForm(path: "/tmp/example.gguf")
         var input = ["id": "test", "context": "auto", "server.cpu_moe": "auto",
@@ -668,11 +680,17 @@ import Testing
         #expect(String(decoding: roundTrip, as: UTF8.self) == String(decoding: expected, as: UTF8.self))
         let changed = try profile(edit.request(["server.lora.path": "", "server.lora.scale": ""]))
         #expect((changed["server"] as? [String: Any])?["lora"] == nil)
-        for (key, bad) in [("slots", "17"), ("gpu", "0"), ("limits.reserve_vram_pct", "101"),
-                           ("context", "2147483648"), ("idle", "2147483648"), ("server.cpu_moe", "2147483648"),
-                           ("gpu", "off"), ("server.reasoning.budget_tokens", "2147483648"), ("server.lora.scale", "1e50"),
-                           ("server.reasoning.temperature", "nan"), ("server.draft.k", "16"),
-                           ("trust.public_key", ""), ("server.lora.path", "relative")] {
+        // Preserve the draft for the controller's field-specific validation, including
+        // new options a later controller understands. Only conversion errors stop here.
+        for (key, value) in [("slots", "17"), ("limits.reserve_vram_pct", "101"), ("server.draft.k", "16"),
+                             ("kv", "future"), ("server.draft.source", "future"), ("server.lora.scale", "1e50"),
+                             ("gpu", "off"), ("trust.public_key", "")] {
+            var draft = input
+            draft[key] = value
+            _ = try form.filled(draft).optionsRequest()
+        }
+        for (key, bad) in [("slots", "many"), ("server.reasoning.temperature", "nan"),
+                           ("server.draft.k", "1.5"), ("server.lora.path", "relative")] {
             var invalid = input
             invalid[key] = bad
             #expect(throws: RunnerProfileForm.Invalid.self) { try form.request(invalid) }
@@ -681,9 +699,7 @@ import Testing
         var alt = try profile(form.request(input))
         alt["revision"] = 1
         let more = try RunnerProfileForm(document: JSONSerialization.data(withJSONObject: alt))
-        #expect(throws: RunnerProfileForm.Invalid.self) {
-            try more.request(["adapter1": "style=/tmp/second.gguf"])
-        }
+        _ = try more.request(["adapter1": "style=/tmp/second.gguf"])
         let values = try #require(alt["server"] as? [String: Any])
         #expect(values["adapters"] as? [[String: String]] == [["name": "style", "path": "/tmp/with space.gguf"]])
     }
@@ -703,7 +719,7 @@ import Testing
         #expect(server["context"] == nil)
         #expect(server["kv"] as? String == "q8")
         #expect((server["gpu"] as? [String: Any])?["layers"] as? Int == 12)
-        #expect(throws: Error.self) { try form.request(["slots": "2", "idle": "30"]) }
+        _ = try form.request(["slots": "2", "idle": "30"])
         #expect(throws: Error.self) { try form.request(["context": "-1"]) }
         let fresh = RunnerProfileForm(path: "/tmp/example.gguf")
         #expect(throws: Error.self) { try fresh.request(["id": "../outside"]) }

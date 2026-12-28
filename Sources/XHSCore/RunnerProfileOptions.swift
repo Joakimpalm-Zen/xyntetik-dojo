@@ -4,7 +4,7 @@ extension RunnerProfileForm {
     typealias Object = [String: Any]
 
     private enum Value {
-        case flag, path, moe, count(ClosedRange<Int>), real(ClosedRange<Double>), choice([String])
+        case flag, path, moe, count, real, choice
     }
 
     private struct Option {
@@ -32,14 +32,13 @@ extension RunnerProfileForm {
                 if text.hasPrefix("/"), text.rangeOfCharacter(from: .controlCharacters) == nil { return text }
             case .moe:
                 if ["auto", "all"].contains(text) { return text }
-                if let n = Int32(text), n > 0 { return n }
-            case .count(let range):
-                if let n = Int(text), range.contains(n) { return n }
-            case .real(let range):
-                if let n = Double(text), n.isFinite, range.contains(n) { return n }
-            case .choice(let words):
-                if words.contains(text) { return text }
-                throw Invalid(message: "Choose \(words.joined(separator: ", ")) for \(label).")
+                if let n = Int(text) { return n }
+            case .count:
+                if let n = Int(text) { return n }
+            case .real:
+                if let n = Double(text), n.isFinite { return n }
+            case .choice:
+                return text
             }
             throw Invalid(message: "Check \(label).")
         }
@@ -49,24 +48,24 @@ extension RunnerProfileForm {
         Option("server.cpu_moe", "CPU experts (auto, all or layers)", .moe),
         Option("server.inkling2_cuda", "Inkling 2 CUDA (yes/no)", .flag),
         Option("server.qwen4_extended_context", "Experimental Qwen4 context (fixed size, yes/no)", .flag),
-        Option("limits.reserve_vram_pct", "Reserve VRAM (0 to 100%)", .count(0...100)),
-        Option("limits.reserve_ram_pct", "Reserve RAM (0 to 100%)", .count(0...100)),
-        Option("limits.vram_priority", "VRAM priority (-1000 to 1000)", .count(-1000...1000)),
+        Option("limits.reserve_vram_pct", "Reserve VRAM (0 to 100%)", .count),
+        Option("limits.reserve_ram_pct", "Reserve RAM (0 to 100%)", .count),
+        Option("limits.vram_priority", "VRAM priority (-1000 to 1000)", .count),
         Option("server.lora.path", "LoRA file", .path),
-        Option("server.lora.scale", "LoRA scale (0 or more)", .real(0...Double(Float.greatestFiniteMagnitude))),
-        Option("server.draft.source", "Draft (model, mtp, mtp_file, lookup)", .choice(["model", "mtp", "mtp_file", "lookup"])),
+        Option("server.lora.scale", "LoRA scale (0 or more)", .real),
+        Option("server.draft.source", "Draft (model, mtp, mtp_file, lookup)", .choice),
         Option("server.draft.path", "Draft file (model or mtp_file)", .path),
-        Option("server.draft.k", "Draft tokens (1 to 15)", .count(1...15)),
-        Option("server.reasoning.budget_tokens", "Reasoning tokens (0 or more)", .count(0...Int(Int32.max))),
-        Option("server.reasoning.temperature", "Reasoning temperature (0 to 2)", .real(0...2)),
+        Option("server.draft.k", "Draft tokens (1 to 15)", .count),
+        Option("server.reasoning.budget_tokens", "Reasoning tokens (0 or more)", .count),
+        Option("server.reasoning.temperature", "Reasoning temperature (0 to 2)", .real),
         Option("server.reasoning.loop_guard", "Loop guard (yes/no)", .flag),
         Option("trust.require_signed", "Require a signature (yes/no)", .flag),
         Option("trust.public_key", "Public key file", .path),
         Option("trust.bundle", "Signature bundle", .path),
         Option("request_defaults.enable_thinking", "Ask for thinking (yes/no)", .flag),
         Option("request_defaults.preserve_thinking", "Ask to keep thinking (yes/no)", .flag),
-        Option("request_defaults.reasoning_effort", "Requested reasoning effort", .choice(["none", "minimal", "low", "medium", "high", "xhigh", "max", "off"])),
-        Option("request_defaults.confirm_below", "Ask below probability (0 to 1)", .real(0.nextUp...1.nextDown))
+        Option("request_defaults.reasoning_effort", "Requested reasoning effort", .choice),
+        Option("request_defaults.confirm_below", "Ask below probability (0 to 1)", .real)
     ]
 
     static func advanced(_ doc: Object) -> [Field] {
@@ -103,31 +102,9 @@ extension RunnerProfileForm {
                 throw Invalid(message: "Enter the adapter name, an equals sign and its absolute path.")
             }
             let name = String(pair[0])
-            guard name.utf8.count <= 63, name.utf8.allSatisfy({
-                (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0)
-            }), !adapters.contains(where: { $0["name"] == name }) else {
-                throw Invalid(message: "Use a different name for each adapter, with up to 63 letters, digits, dots, underscores or hyphens.")
-            }
             adapters.append(["name": name, "path": String(pair[1])])
         }
-        if input["gpu"] == "off", server["cpu_moe"] != nil {
-            throw Invalid(message: "Clear CPU experts when the GPU is off.")
-        }
         if adapters != previous { server["adapters"] = adapters.isEmpty ? nil : adapters }
-        if let lora = server["lora"] as? Object, lora["scale"] is NSNumber, !(lora["path"] is String) {
-            throw Invalid(message: "Choose a LoRA file for this scale.")
-        }
-        if !adapters.isEmpty && (input["gpu"] != "off" || server["lora"] is Object) {
-            throw Invalid(message: "CPU adapters need GPU off and no LoRA file.")
-        }
-        if let draft = server["draft"] as? Object {
-            guard let source = draft["source"] as? String, ["model", "mtp_file"].contains(source) == (draft["path"] is String)
-            else { throw Invalid(message: "Choose a draft source. Only model and mtp_file take a file.") }
-        }
-        if let trust = doc["trust"] as? Object, (trust["require_signed"] as? Bool == true || trust["bundle"] is String),
-           !(trust["public_key"] is String) {
-            throw Invalid(message: "Choose a public key to verify the signature.")
-        }
         doc["server"] = server
     }
 }

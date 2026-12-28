@@ -400,7 +400,10 @@ public final class RunnerRoles {
             return receipt + Self.controls(status, profiles: list.profiles ?? []) + reconnectRows()
         } catch {
             if let invalid = error as? RunnerProfileForm.Invalid {
-                if let form { return editor(form, problem: invalid.message) }
+                if var form {
+                    form.reveal(invalid.field)
+                    return editor(form, problem: invalid.message)
+                }
                 return [Group(invalid.message)]
             }
             if case Failure.refused(let why) = error {
@@ -990,6 +993,8 @@ public final class RunnerRoles {
             let reply = try await connection.ask("model.pull", [:], payload: JSONEncoder().encode(selection))
             guard let id = reply.operation_id, !id.isEmpty else { throw Failure.invalid }
             return .success(id)
+        } catch let invalid as RunnerProfileForm.Invalid {
+            return .failure(invalid.message)
         } catch Failure.refused(let why) {
             return .failure(RunnerControl.shown(why))
         } catch {
@@ -1077,6 +1082,8 @@ public final class RunnerRoles {
             case .link: break
             }
             return .success(id)
+        } catch let invalid as RunnerProfileForm.Invalid {
+            return .failure(invalid.message)
         } catch Failure.refused(let why) {
             return .failure(RunnerControl.shown(why))
         } catch {
@@ -1868,6 +1875,11 @@ private final class RunnerConnection: @unchecked Sendable {
 
     private func decode(_ line: Data, name: String) throws -> Reply.Result {
         let reply = try JSONDecoder().decode(Reply.self, from: line)
+        if reply.schema == RunnerControl.schema, !reply.ok,
+           name == "profile.options" || name == "profile.save",
+           let problem = reply.error, let field = problem.details?.field {
+            throw RunnerProfileForm.Invalid(message: RunnerControl.shown(problem.message), field: field)
+        }
         var result = try reply.checked()
         // Preserve fields the form does not edit, including version constraints.
         if name == "profile.get", let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
