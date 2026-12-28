@@ -4,6 +4,28 @@ import Testing
 
 /// The Runner tab's card: what it says and draws for readings, models, contexts, Runner's fit and its buttons.
 @Suite struct RunnerLocalTests {
+    @Test func hubProfilesWithoutPathsAndCacheNames() throws {
+        let doc = #"{"schema":"dojo.runner.profile.v1","profile_id":"small","revision":2,"model":{"source":"hub","repo":"Owner/Repo","tag":"Q4"}}"#
+        let form = try RunnerProfileForm(document: Data(doc.utf8))
+        #expect(form.title.contains("Owner/Repo"))
+        let entry = RunnerCatalogModel(spec: "Owner/Repo:Q4", files: ["Q4/M.gguf"], bytes: 42, architecture: "m", sparse: false)
+        #expect(entry.matches(.init(path: "/x/m.GGUF", name: nil, repo: "owner--repo", bytes: 42, parts: 1,
+                                    complete: true, in_cache: true, profiles: [])))
+    }
+
+    @Test @MainActor func snapshotSymlinksRequireARegularTarget() throws {
+        let dir = fixtureDirectory.appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let link = dir.appendingPathComponent("m.gguf"), blob = dir.appendingPathComponent("blob")
+        try fm.createSymbolicLink(at: link, withDestinationURL: blob)
+        #expect(!RunnerTab.validModelFile(link.path))
+        try Data([1]).write(to: blob)
+        #expect(RunnerTab.validModelFile(link.path))
+        #expect(RunnerTab.sameFile(link.path, blob.path))
+    }
+
     static let gib = 1_073_741_824.0
 
     static func measure(_ value: Double?, _ state: String = "measured", reason: String? = nil, unit: String = "bytes") -> [String: Any] {

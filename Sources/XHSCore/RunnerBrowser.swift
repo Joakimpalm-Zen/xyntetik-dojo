@@ -32,8 +32,9 @@ struct RunnerCatalogModel: Equatable, Decodable, Sendable {
     func matches(_ model: RunnerLocal.Choices.Model) -> Bool {
         guard let file = files.first else { return false }
         let name = URL(fileURLWithPath: model.path).lastPathComponent
+        let repo = String(spec.prefix { $0 != ":" }).lowercased()
         return name.caseInsensitiveCompare(URL(fileURLWithPath: file).lastPathComponent) == .orderedSame
-            && (model.repo == nil || model.repo == String(spec.prefix { $0 != ":" }))
+            && (model.repo == nil || model.repo?.lowercased() == repo || model.repo?.lowercased() == repo.replacingOccurrences(of: "/", with: "--"))
     }
 }
 

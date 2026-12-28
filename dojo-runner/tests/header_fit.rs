@@ -1084,6 +1084,9 @@ fn a_hub_profiles_file_is_fetched_at_its_start_held_to_its_fit_and_served_from_t
     assert!(was_fetching, "the start shows its fetch");
     assert_eq!(ran(&cache).unwrap()["args"], json!(["--pull", "o/m:Q4", "--json"]));
     let first = cache.join("o--m/Q4/M-Q4-00001-of-00002.gguf");
+    let view = s.profile_request(dojo_runner::profiles::Request::Resolve { profile_id: "hubbed".into() }).unwrap();
+    assert_eq!(view["model_present"], true, "{view}");
+    assert!(view["args"].as_array().unwrap().contains(&json!(first)));
     let given = std::fs::read_to_string(format!("{}.env", first.display())).unwrap();
     assert!(given.contains(&format!("-m {}", first.display())), "{given}");
     let v = serde_json::to_value(s.instances().unwrap().into_iter().find(|i| i.name == "hubbed").unwrap()).unwrap();

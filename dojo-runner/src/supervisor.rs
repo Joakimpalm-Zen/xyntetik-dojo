@@ -4273,6 +4273,10 @@ impl Supervisor {
     }
 
     pub fn profile_request(&self, request: crate::profiles::Request) -> Result<Value, ApiError> {
+        if matches!(request, crate::profiles::Request::Resolve { .. }) {
+            self.lock().open()?;
+            return crate::profiles::apply_with_cache(&self.paths.profiles(), request, |_| false, self.env());
+        }
         let st = self.lock();
         st.open()?;
         let roles = st.roles.get()?;

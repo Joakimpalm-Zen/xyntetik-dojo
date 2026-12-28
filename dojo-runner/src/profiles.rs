@@ -110,6 +110,15 @@ fn change(doc: &mut Value, edit: &str) -> Result<(), ApiError> {
 }
 
 pub fn apply(folder: &Path, request: Request, in_use: impl Fn(&str) -> bool) -> Result<Value, ApiError> {
+    apply_with_cache(folder, request, in_use, &crate::setup::Env::new())
+}
+
+pub(crate) fn apply_with_cache(
+    folder: &Path,
+    request: Request,
+    in_use: impl Fn(&str) -> bool,
+    env: &crate::setup::Env,
+) -> Result<Value, ApiError> {
     match request {
         Request::List {} => {
             let mut profiles = vec![];
@@ -129,7 +138,7 @@ pub fn apply(folder: &Path, request: Request, in_use: impl Fn(&str) -> bool) -> 
         }
         Request::Get { profile_id } => Profile::document(folder, &profile_id).map(|(_, doc)| doc),
         Request::Resolve { profile_id } => {
-            let p = Profile::load(folder, &profile_id)?;
+            let p = crate::fit::cached_profile(&Profile::load(folder, &profile_id)?, env);
             let args: Vec<_> = p.model_arguments().into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
             let env_names: Vec<_> = p.environment().into_iter().map(|(name, _)| name).collect();
             Ok(json!({"profile_id":profile_id,"revision":p.revision,"args":args,"env_names":env_names,

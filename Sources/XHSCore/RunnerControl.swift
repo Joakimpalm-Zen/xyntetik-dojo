@@ -929,11 +929,20 @@ public final class RunnerTab {
         checkChoice()
     }
 
+    static func sameFile(_ a: String, _ b: String) -> Bool {
+        a == b || (a.hasPrefix("/") && b.hasPrefix("/") &&
+            URL(fileURLWithPath: a).resolvingSymlinksInPath() == URL(fileURLWithPath: b).resolvingSymlinksInPath())
+    }
+
+    static func validModelFile(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), path.lowercased().hasSuffix(".gguf") else { return false }
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        return (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+    }
+
     /// Link a file in place. A file picker never moves or copies weights.
     private func linkFile(_ path: String) {
-        guard let roles, !local.listing, path.hasPrefix("/"), path.lowercased().hasSuffix(".gguf"),
-              let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              attrs[.type] as? FileAttributeType == .typeRegular,
+        guard let roles, !local.listing, Self.validModelFile(path),
               let name = local.profileName(file: URL(fileURLWithPath: path).lastPathComponent, context: .auto)
         else {
             local.receipt = ["Choose a regular local GGUF file."]
@@ -951,7 +960,7 @@ public final class RunnerTab {
             let checked = await self.preview(.init(path: path, context: .auto), using: roles)
             guard !Task.isCancelled else { return }
             guard case .success(let data) = checked, let p = RunnerLocal.decodePreview(data),
-                  p.question?.model_path == path, p.fit?.model != nil else {
+                  p.question?.model_path.map({ Self.sameFile($0, path) }) == true, p.fit?.model != nil else {
                 self.local.listing = false
                 self.local.receipt = ["Runner could not verify the selected GGUF. No profile was saved."]
                 self.localChanged()
@@ -1036,7 +1045,7 @@ public final class RunnerTab {
         let reply = await roles.previewLocal(local.question(path: path, context: asked.context))
         guard !Task.isCancelled, case .success(let data) = reply,
               let fit = RunnerLocal.decodePreview(data), fit.fit?.model != nil,
-              [fit.question?.model_path, fit.fit?.path].compactMap({ $0 }).allSatisfy({ $0 == path }) else { return reply }
+              [fit.question?.model_path, fit.fit?.path].compactMap({ $0 }).allSatisfy({ Self.sameFile($0, path) }) else { return reply }
         local.remember(fit, for: path)
         if cuda == local.usesCUDA(path) || fit.question?.inkling2_cuda == local.usesCUDA(path) { return reply }
         return await roles.previewLocal(local.question(path: path, context: asked.context))

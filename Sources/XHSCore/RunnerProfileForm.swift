@@ -98,7 +98,8 @@ public struct RunnerProfileForm: Sendable, Equatable {
         guard let doc = try JSONSerialization.jsonObject(with: document) as? [String: Any],
               doc["schema"] as? String == "dojo.runner.profile.v1",
               let id = doc["profile_id"] as? String, doc["revision"] is UInt64,
-              let model = doc["model"] as? [String: Any], let path = model["path"] as? String else {
+              let model = doc["model"] as? [String: Any],
+              let path = model["path"] as? String ?? (model["source"] as? String == "hub" ? model["repo"] as? String : nil) else {
             throw Invalid(message: "Cannot read this profile. Refresh to try again.")
         }
         self.document = document

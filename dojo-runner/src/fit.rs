@@ -40,7 +40,7 @@ fn disk_bytes(cache_root: Option<&str>) -> Option<(u64, u64)> {
     Some(((vfs.blocks_available() as u64).saturating_mul(unit), (vfs.blocks() as u64).saturating_mul(unit)))
 }
 
-fn profile_model_usage(profiles_dir: &Path) -> BTreeMap<PathBuf, Vec<String>> {
+fn profile_model_usage(profiles_dir: &Path, env: &Env) -> BTreeMap<PathBuf, Vec<String>> {
     let mut map: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
     let Ok(meta) = profiles_dir.symlink_metadata() else { return map };
     if !meta.is_dir() || meta.uid() != nix::unistd::geteuid().as_raw() {
@@ -50,7 +50,9 @@ fn profile_model_usage(profiles_dir: &Path) -> BTreeMap<PathBuf, Vec<String>> {
     for entry in entries.flatten() {
         let file = entry.file_name();
         let Some(id) = file.to_str().and_then(|s| s.strip_suffix(".json")).filter(|s| plain_name(s)) else { continue };
-        if let Some(p) = Profile::load(profiles_dir, id).ok().filter(|p| !p.model_path().as_os_str().is_empty()) {
+        if let Some(p) =
+            Profile::load(profiles_dir, id).ok().map(|p| cached_profile(&p, env)).filter(|p| !p.model_path().as_os_str().is_empty())
+        {
             map.entry(normalized_path(p.model_path())).or_default().push(p.profile_id);
         }
     }
@@ -64,6 +66,34 @@ fn profile_model_usage(profiles_dir: &Path) -> BTreeMap<PathBuf, Vec<String>> {
 pub(crate) fn cache_root(env: &Env) -> Option<PathBuf> {
     let get = |key: &str| env.get(OsStr::new(key)).filter(|v| !v.is_empty()).map(PathBuf::from);
     get("RUNNER_HF_CACHE").map(|p| Path::new("/").join(p)).or_else(|| get("HOME").map(|h| h.join(".cache/xyntetik-runner/hf")))
+}
+
+/// Only for local inspection. Launch still checks the pinned revision and digests before serving.
+pub(crate) fn cached_profile(profile: &Profile, env: &Env) -> Profile {
+    let resolve = || {
+        if profile.model_path().is_file() {
+            return None;
+        }
+        let (target, _, files) = profile.fetch_spec()?;
+        let spec = crate::hub::parse_spec(&target).ok()?;
+        let folder = cache_root(env)?.join(spec.repo.replace('/', "--"));
+        if !folder.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+        for file in &files {
+            let path = folder.join(file);
+            if !path.symlink_metadata().ok()?.is_file() {
+                return None;
+            }
+            for parent in path.ancestors().skip(1).take_while(|p| *p != folder) {
+                if !parent.symlink_metadata().ok()?.is_dir() {
+                    return None;
+                }
+            }
+        }
+        profile.served_from(&folder.join(files.first()?)).ok()
+    };
+    resolve().unwrap_or_else(|| profile.clone())
 }
 
 /// Ask the selected Runner for `cached --json --sizes-only` (or `cached --json` when `digests` is set).
@@ -115,7 +145,7 @@ pub fn inventory(paths: &Paths, env: &Env, limits: &Limits, digests: bool) -> Re
         .with("schema_version", shown));
     }
 
-    let usage = profile_model_usage(&paths.profiles());
+    let usage = profile_model_usage(&paths.profiles(), env);
     let mut models = Vec::new();
     for entry in doc.get("models").and_then(Value::as_array).into_iter().flatten() {
         let mut item = entry.clone();
@@ -338,6 +368,7 @@ pub fn check_profile(
     running: Vec<String>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, ApiError> {
+    let profile = &cached_profile(profile, env);
     let question = profile.fit_question();
     let (binary, runner_version) = match fit_runner(paths, env, limits, profile.min_runner.as_deref()) {
         Ok(r) => r,
@@ -854,6 +885,7 @@ pub fn options(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, ApiError> {
     use crate::profile::DraftSource;
+    let profile = &cached_profile(profile, env);
     // What would stop a start before any question: no Runner to run, or no model file. Said as the start says it.
     let mut stops: Option<Value> = None;
     let (version, raw, why): (Option<String>, Option<Value>, Option<String>) =
@@ -1570,7 +1602,7 @@ fn parts_on_disk(first: &Path) -> (Option<u64>, u64, bool) {
 }
 
 /// The saved profiles as the tab lists them: each one's model file and context, or why it cannot be read.
-fn saved_profiles(profiles_dir: &Path) -> Vec<Value> {
+fn saved_profiles(profiles_dir: &Path, env: &Env) -> Vec<Value> {
     let Ok(meta) = profiles_dir.symlink_metadata() else { return vec![] };
     if !meta.is_dir() || meta.uid() != nix::unistd::geteuid().as_raw() {
         return vec![];
@@ -1584,6 +1616,7 @@ fn saved_profiles(profiles_dir: &Path) -> Vec<Value> {
     ids.into_iter()
         .map(|id| match Profile::document(profiles_dir, &id) {
             Ok((profile, doc)) => {
+                let profile = cached_profile(&profile, env);
                 let path = profile.model_path();
                 let context = &doc["server"]["context"];
                 let context = if context["mode"] == "auto" { json!("auto") } else { context["tokens"].clone() };
@@ -1608,7 +1641,7 @@ fn saved_profiles(profiles_dir: &Path) -> Vec<Value> {
 /// writes nothing, not even the earlier Runner copied in. Without a Runner to ask, the profiles' models are listed
 /// all the same, and `errors` says why the cache is not. That a file is complete says nothing of whether it fits.
 pub fn choices(paths: &Paths, env: &Env, limits: &Limits) -> Value {
-    let profiles = saved_profiles(&paths.profiles());
+    let profiles = saved_profiles(&paths.profiles(), env);
     let mut errors: Vec<Value> = vec![];
     let cached = inventory(paths, env, limits, false)
         .map_err(|e| errors.push(json!(format!("Runner's download cache could not be read: {}", e.message))))
@@ -1807,7 +1840,7 @@ fn preview_once(
     running: Vec<String>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, ApiError> {
-    let profile = preview_profile(paths, ask)?;
+    let profile = cached_profile(&preview_profile(paths, ask)?, env);
     let mut question = profile.fit_question();
     question["inkling2_cuda"] = json!(profile.inkling2_cuda());
     question["qwen4_extended_context"] = json!(profile.qwen4_extended_context());
