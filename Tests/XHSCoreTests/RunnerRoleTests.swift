@@ -125,6 +125,13 @@ import Testing
         """)
         let home = program.deletingLastPathComponent()
         defer { try? FileManager.default.removeItem(at: home) }
+        let roles = RunnerRoles(program: program, home: home.path)
+        defer { roles.quit() }
+        let socket = dir.appendingPathComponent("test").path
+        guard case .failure = await roles.listLocal(runningSocket: socket) else {
+            Issue.record("The missing passive socket unexpectedly opened")
+            return
+        }
         let arguments = ["python3", "-I", "-c", #"""
         import socket, sys, json, signal
         signal.alarm(12)
@@ -166,8 +173,6 @@ import Testing
         let mock = try TestProgram.start("/usr/bin/env", arguments, environment: ["PATH": "/usr/bin:/bin"])
         defer { mock.stop() }
         try #require(mock.output.availableData == Data("ready\n".utf8))
-        let roles = RunnerRoles(program: program, home: home.path)
-        defer { roles.quit() }
         func ensures() throws -> String { try String(contentsOf: dir.appendingPathComponent("calls"), encoding: .utf8) }
         async let first = roles.listLocal()
         async let second = roles.listLocal()

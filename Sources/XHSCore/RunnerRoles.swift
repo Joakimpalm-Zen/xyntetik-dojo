@@ -74,8 +74,8 @@ public final class RunnerRoles {
     private var passive: RunnerConnection?
 
     private func existing(_ path: String) -> RunnerConnection {
-        if let connection, connection.socketPath == path { return connection }
-        if let passive, passive.socketPath == path { return passive }
+        if let connection, !connection.ended, connection.socketPath == path { return connection }
+        if let passive, !passive.ended, passive.socketPath == path { return passive }
         let new = RunnerConnection(path: path)
         passive?.quit()
         passive = new
@@ -130,6 +130,7 @@ public final class RunnerRoles {
                 } catch {}
                 guard !Task.isCancelled else { return }
                 self?.servers = nil
+                guard !channel.ended else { return }
                 try? await Task.sleep(for: .seconds(1))
             }
         }
@@ -193,7 +194,7 @@ public final class RunnerRoles {
     }
 
     private func channel(using helper: URL) async throws -> RunnerConnection {
-        if let connection { return connection }
+        if let connection, !connection.ended { return connection }
         let epoch = generation
         // The controller waits up to 20 seconds for its predecessor. Pane restores share that wait.
         let pending = ensuring ?? Task {
@@ -203,15 +204,20 @@ public final class RunnerRoles {
         let reply = await pending.value
         if ensuring == pending { ensuring = nil }
         guard generation == epoch, !Task.isCancelled else { throw Failure.invalid }
-        if let connection { return connection }
+        if let connection, !connection.ended { return connection }
         guard case .response(let data, 0) = reply,
               let path = try JSONDecoder().decode(Reply.self, from: data).checked().socket else { throw Failure.invalid }
         let new = existing(path)
         passive = nil
         new.activity(Array(registrations.values), released: [])
         stopObserving()
+        statusWatch?.cancel()
+        statusWatch = nil
+        statusWatchEndedPath = nil
+        statusSnapshot = nil
         connection = new
         observeDelivery(new)
+        syncStatusWatch()
         return new
     }
 
@@ -401,7 +407,7 @@ public final class RunnerRoles {
                 if let form { return editor(form, problem: RunnerControl.shown(why)) }
                 return receipt + [Group(RunnerControl.shown(why))]
             }
-            if wire === connection { connection = nil }
+            if wire === connection, wire?.ended == true { connection = nil }
             return [Group("Cannot confirm controller status. Refresh before trying again.")]
         }
     }
@@ -679,7 +685,7 @@ public final class RunnerRoles {
         } catch Failure.refused(let message) {
             return .blocked(message == Self.setupSteps ? Self.paneSetupSteps : RunnerControl.shown(message))
         } catch {
-            if wire === connection { connection = nil }
+            if wire === connection, wire?.ended == true { connection = nil }
             return .blocked("Cannot reach the configured Runner role. Check the Runner tab.")
         }
     }
@@ -730,7 +736,7 @@ public final class RunnerRoles {
         } catch Failure.refused(let why) {
             return receipt + [Group(RunnerControl.shown(why))]
         } catch {
-            if wire === connection { connection = nil }
+            if wire === connection, wire?.ended == true { connection = nil }
             return [Group("Cannot confirm controller status. Refresh before trying again.")]
         }
     }
@@ -950,7 +956,7 @@ public final class RunnerRoles {
                     } catch Failure.refused(let why) {
                         throw Failure.refused(why)
                     } catch {
-                        if connection === current { connection = nil }
+                        if connection === current, current.ended { connection = nil }
                     }
                     guard epoch == generation, !Task.isCancelled else { throw Failure.invalid }
                 }
@@ -1167,7 +1173,7 @@ public final class RunnerRoles {
         } catch Failure.refused(let why) {
             return RunnerControl.shown(why)
         } catch {
-            if action.kind == .yieldGPU, client === connection {
+            if client === connection, client.ended {
                 connection = nil
                 syncStatusWatch()
             }
@@ -1562,7 +1568,15 @@ private final class RunnerConnection: @unchecked Sendable {
     private var fd: Int32 = -1
     private var reader: DispatchSourceRead?
     private var buffer = Data()
-    private var ended = false
+    /// Read by the desktop and by the socket queue without waiting for any socket I/O.
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var raised: Bool { lock.withLock { value } }
+        func raise() { lock.withLock { value = true } }
+    }
+    private let closed = Flag()
+    var ended: Bool { closed.raised }
     private var registered = false
     private var joining = false
     private var roster: [String: RunnerRoles.Binding]
@@ -1595,11 +1609,12 @@ private final class RunnerConnection: @unchecked Sendable {
              desktop: Bool = true) async throws -> Reply.Result {
         let id = UUID().uuidString
         let cancellable = ["fit.check", "fit.preview", "profile.options"].contains(name)
+        let cancelled = Flag()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let cancelled = Task.isCancelled
+                let alreadyCancelled = Task.isCancelled
                 queue.async {
-                    guard !cancelled else { continuation.resume(throwing: CancellationError()); return }
+                    guard !alreadyCancelled, !cancelled.raised else { continuation.resume(throwing: CancellationError()); return }
                     var body: [String: Any] = params
                     if let payload {
                         guard let dict = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else {
@@ -1615,7 +1630,10 @@ private final class RunnerConnection: @unchecked Sendable {
                 }
             }
         } onCancel: {
-            if cancellable { self.queue.async { self.cancel(id, error: CancellationError()) } }
+            if cancellable {
+                cancelled.raise()
+                self.queue.async { self.cancel(id, error: CancellationError()) }
+            }
         }
     }
 
@@ -1780,7 +1798,7 @@ private final class RunnerConnection: @unchecked Sendable {
 
     private func end() {
         guard !ended else { return }
-        ended = true
+        closed.raise()
         if let reader { reader.cancel(); self.reader = nil } else if fd >= 0 { close(fd) }
         fd = -1
         registered = false
