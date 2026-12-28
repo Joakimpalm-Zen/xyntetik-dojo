@@ -34,24 +34,7 @@ final class AppModel: NSObject, ObservableObject {
         AppModel(stateRoot: stateRoot, smoke: true, policy: .test)
     }
 
-    struct Item: Identifiable, RestorablePane {
-        /// The pane's identity for the grid: the terminal view, which outlives a rename.
-        var id: ObjectIdentifier { ObjectIdentifier(view) }
-        var name: String
-        let kind: HarnessKind
-        /// Opened with "Skip permission prompts" ticked (D21.1). `Permissions.unrestricted` says whether
-        /// the pane runs without prompts, which pi always does.
-        let unrestricted: Bool
-        let unattended: Bool
-        let view: TerminalPane
-        let runnerPaneID = UUID().uuidString.lowercased()
-        var runnerTarget: RunnerRoles.Target? = nil
-        var issue: IssueLink? = nil
-        /// The start folder as given, empty for the home folder.
-        let directory: String
-        /// Reopened with no session to resume. The header says so: the harness clears the terminal when it draws.
-        var startedFresh = false
-    }
+    typealias Item = DesktopPane<TerminalPane>
 
     @Published private(set) var items: [Item] = []
     /// The tab shown: nil for the overview (every agent pane in the grid), else one pane filling the window.
@@ -114,7 +97,6 @@ final class AppModel: NSObject, ObservableObject {
         notifier.onOpen = { [weak self] pane in self?.open(pane) }
         return notifier
     }()
-    private lazy var roster = PaneRoster(bus: bus) { [weak self] in self?.objectWillChange.send() }
     func suggestedName(for kind: HarnessKind) -> String { roster.suggestedName(for: kind) }
 
     var lastPanes: [SavedPane] { roster.waiting }
@@ -130,6 +112,12 @@ final class AppModel: NSObject, ObservableObject {
     private weak var keyPane: TerminalPane? { didSet { dimPanes(); syncRunnerStatusScope() } }
 
     let bus = Bus()
+    private lazy var desktop = DesktopSession<TerminalPane>(
+        bus: bus, roles: runnerRoles, useRoles: policy == .app, state: state, port: port, loginShell: loginShell,
+        items: { [weak self] in self?.items ?? [] }, willChange: { [weak self] in self?.objectWillChange.send() })
+    private var roster: PaneRoster { desktop.roster }
+    private var launcher: PaneLauncher { desktop.launcher }
+    var outside: OutsideRoute { desktop.outside }
     let port: Int
     let smoke: Bool
     @Published private(set) var appearance: DojoAppearance = .system
@@ -157,14 +145,7 @@ final class AppModel: NSObject, ObservableObject {
     private let loginShell: String
     private var tokens: [String: String] = [:]
     private var remoteShells: [String: RemoteShell] = [:]
-    private lazy var launcher = PaneLauncher(roster: roster, roles: policy == .app ? runnerRoles : nil, port: port, loginShell: loginShell)
-    private let server = DesktopBus()
-    private var timer: Timer?
     private lazy var powerHold: PowerHold? = (smoke || policy == .test) ? nil : PowerHold()
-    /// D15: ~/.dojo/live.json (a smoke's or test's goes in its isolated folder).
-    let live: LiveState
-    /// D15 (b): sending from outside Dojo, while the owner's ~/.dojo/outside is there (Outside).
-    private(set) lazy var outside = OutsideRoute(switchFile: state.outsideSwitch, tokenFile: state.outsideTokenFile, port: port)
 
     init(stateRoot: URL, smoke: Bool = Headless.isRequested, policy: ServicePolicy = .app, port given: Int? = nil,
          tools: Tools = .real, runnerBeside program: URL? = RunnerControl.ownProgram()) {
@@ -181,7 +162,6 @@ final class AppModel: NSObject, ObservableObject {
             plan = nil
         }
         self.state = StatePaths(root: stateRoot)
-        self.live = LiveState(url: self.state.liveFile)
         loginShell = AppModel.userShell()
         // Making it asks nothing: see `show`.
         runnerTab = RunnerTab(beside: program, roles: policy == .app && !smoke ? runnerRoles : nil)
@@ -213,12 +193,6 @@ final class AppModel: NSObject, ObservableObject {
         recentHosts = RecentHosts.load(state.hostsFile)
         recentFolders = RecentHosts.load(state.foldersFile, valid: RecentHosts.isFolder)
         unrestrictedKinds = Permissions.remembered(state.unrestrictedFile)
-        roster.waiting = SavedPanes.load(state.panesFile)
-        // D21.2: one line per bus operation, in the app's own folder (a smoke's/test's is an isolated one).
-        bus.record = BusRecord(directory: state.auditFolder)
-        runnerRoles.sessionForReview = { [weak self] binding in self?.bus.sessionId(binding.name) }
-        runnerRoles.reopen = { [weak self] binding, next in self?.moveSession(binding, to: next) ?? false }
-        runnerRoles.protectDelivery(on: bus)
         if policy == .app, !smoke {
             runnerRoles.onStatusLine = { [weak self] line in
                 guard let self else { return }
@@ -233,28 +207,16 @@ final class AppModel: NSObject, ObservableObject {
             guard let plan = self?.plan else { return nil }
             return BockaHost.linkedItem(plan, store: issue.store, id: issue.id)
         }
-        bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
-        bus.cursorEvidence = [.claude, .codex]
-        bus.onChange = { [weak self] in
+        desktop.bind(reopen: { [weak self] binding, next in self?.moveSession(binding, to: next) ?? false },
+                     changed: { [weak self] in
             guard let self else { return }
             self.revision &+= 1
             self.syncPowerHold()
-            self.runnerRoles.activity(self.items.compactMap { item in
-                guard let target = item.runnerTarget, let info = self.bus.info(item.name), info.state != .exited else { return nil }
-                return RunnerRoles.Binding(id: item.runnerPaneID, name: item.name, kind: item.kind, target: target,
-                                           busy: self.bus.hasOpenTurn(item.name))
-            })
             self.syncRunnerStatusScope()
-            // D15: the panes as a file other tools can read (LiveState), at most once a second.
-            self.live.changed { [weak self] in self?.bus.all ?? [] }
-        }
-        live.write([])
-        bus.onSession = { [weak self] in self?.savePanes() }
-        bus.onAttention = { [weak self] name, attention in self?.attend(name, attention) }
+        }, save: { [weak self] in self?.savePanes() }, attention: { [weak self] name, attention in self?.attend(name, attention) })
         guard policy != .test else { return }
-        server.start(bus: bus, port: port, paths: state) { [weak self] trouble in
-            if let trouble { self?.problem = trouble }
-        }
+        desktop.start(problem: { [weak self] in self?.problem = $0 },
+                      refresh: { [weak self] in self?.refreshOutside() })
         // "dojo install" once the bus is up, off the main thread (D39)
         if policy == .app, !smoke {
             bus.followClaims()
@@ -264,30 +226,15 @@ final class AppModel: NSObject, ObservableObject {
                 }
             }
         }
-        refreshOutside()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.bus.tick()
-                self.ticks += 1
-                if self.ticks % 5 == 0 {
-                    self.refreshOutside()
-                }
-            }
-        }
     }
 
     /// Stops timers/listeners, closes every pane, and removes `live.json` when a test finishes.
     func stopForTesting() {
         clearStatusWindowWatches()
-        timer?.invalidate()
-        timer = nil
         for name in items.map(\.name) { close(name) }
-        server.stop()
-        live.remove()
+        desktop.stop()
     }
 
-    private var ticks = 0
 
     var agents: [Item] { items }
 
@@ -563,31 +510,14 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func moveSession(_ binding: RunnerRoles.Binding, to target: RunnerRoles.Target) -> Bool {
-        guard let item = items.first(where: { $0.runnerPaneID == binding.id }), item.name == binding.name,
-              item.runnerTarget == binding.target, let session = bus.sessionId(item.name),
-              tokens[item.name] != nil, bus.beginRunnerChange(item.name, session: session) else { return false }
-        let terminal = item.view
-        let previous = terminal.onExit
-        terminal.onExit = { [weak self, weak terminal] _ in
-            guard let self, let terminal, let index = self.items.firstIndex(where: { $0.view === terminal }) else { return }
-            terminal.onExit = previous
-            let current = self.items[index]
-            guard let token = self.bus.finishRunnerChange(current.name) else {
-                self.bus.setState(current.name, .exited)
-                return
-            }
-            self.tokens[current.name] = token
+        guard tokens[binding.name] != nil else { return false }
+        return desktop.move(binding, to: target) { [weak self] index, terminal, token, plan in
+            guard let self else { return }
+            self.tokens[self.items[index].name] = token
             self.items[index].runnerTarget = target
             self.syncRunnerStatusScope()
-            self.bus.setModel(current.name, target.role.capitalized + " · " + target.model)
-            let plan = Launcher.plan(kind: current.kind, paneName: current.name, host: nil, port: self.port,
-                                     token: token, runnerModel: target.model, loginShell: self.loginShell,
-                                     directory: current.directory, unrestricted: current.unrestricted, unattended: current.unattended,
-                                     session: session, runnerURL: target.url, runnerRole: target.role, issue: current.issue)
             self.start(terminal, plan)
         }
-        terminal.stopForMove()
-        return true
     }
 
     private func launch(_ terminal: TerminalPane, token: String, reopened: Bool) async {
@@ -685,14 +615,9 @@ final class AppModel: NSObject, ObservableObject {
         // A look at the Runner control plane that is under way is given up, which ends the program it asked.
         runnerTab?.giveUp()
         runnerRoles.quit()
-        timer?.invalidate()
-        timer = nil
         roster.preservingList { for item in items { close(item.name) } }
-        server.stop()
+        desktop.stop()
         powerHold?.release()
-        live.remove()
-        outside.off()
-        bus.outsideToken = nil
     }
 
     private func syncPowerHold() {
@@ -701,21 +626,14 @@ final class AppModel: NSObject, ObservableObject {
 
     /// The owner switched the outside route on or off: the token file and the bus follow within seconds.
     func refreshOutside() {
-        let before = outside.problem
-        outside.refresh()
-        bus.outsideToken = outside.token
-        if let why = outside.problem {
-            if why != before { problem = "Sending from outside Dojo stays off: \(why)." }
-        } else if let before, problem == "Sending from outside Dojo stays off: \(before)." {
-            problem = ""
-        }
+        let next = desktop.refreshOutside(problem: problem)
+        if next != problem { problem = next }
     }
 
     // MARK: reopening
 
     private func savePanes() {
-        guard !roster.keepingList else { return }
-        SavedPanes.save(roster.snapshot(items), to: state.panesFile)
+        desktop.save()
     }
 
     private func restore(_ pane: SavedPane, claiming: String? = nil) -> String? {

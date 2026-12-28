@@ -68,3 +68,160 @@ public final class DesktopBus {
         }
     }
 }
+
+@MainActor public protocol DesktopTerminal: PaneIO {
+    var onExit: ((Int32?) -> Void)? { get set }
+    func stopForMove()
+}
+
+/// The identity of a pane is its terminal, independent of its name and position.
+public struct DesktopPane<View: DesktopTerminal>: Identifiable, RestorablePane {
+    public var id: ObjectIdentifier { ObjectIdentifier(view) }
+    public var name: String
+    public let kind: HarnessKind
+    public let unrestricted, unattended: Bool
+    public let view: View
+    public let runnerPaneID = UUID().uuidString.lowercased()
+    public var runnerTarget: RunnerRoles.Target?
+    public var issue: IssueLink?
+    public let directory: String
+    public var startedFresh = false
+
+    public init(name: String, kind: HarnessKind, unrestricted: Bool, unattended: Bool,
+                view: View, issue: IssueLink?, directory: String) {
+        self.name = name
+        self.kind = kind
+        self.unrestricted = unrestricted
+        self.unattended = unattended
+        self.view = view
+        self.issue = issue
+        self.directory = directory
+    }
+}
+
+/// One controller per window. Frontends own the visible list and native focus.
+@MainActor public final class DesktopSession<View: DesktopTerminal> {
+    public typealias Item = DesktopPane<View>
+    public let roster: PaneRoster
+    public let launcher: PaneLauncher
+    public let outside: OutsideRoute
+    private let bus: Bus
+    private let server = DesktopBus()
+    private let state: StatePaths
+    private let live: LiveState
+    private let roles: RunnerRoles
+    private let port: Int
+    private let loginShell: String
+    private let items: () -> [Item]
+    private var timer: DispatchSourceTimer?
+    private var ticks = 0
+
+    public init(bus: Bus, roles: RunnerRoles, useRoles: Bool, state: StatePaths, port: Int, loginShell: String,
+                items: @escaping () -> [Item], willChange: @escaping () -> Void = {}) {
+        self.bus = bus
+        self.roles = roles
+        self.state = state
+        self.port = port
+        self.loginShell = loginShell
+        self.items = items
+        roster = PaneRoster(bus: bus, willChange: willChange)
+        launcher = PaneLauncher(roster: roster, roles: useRoles ? roles : nil, port: port, loginShell: loginShell)
+        live = LiveState(url: state.liveFile)
+        outside = OutsideRoute(switchFile: state.outsideSwitch, tokenFile: state.outsideTokenFile, port: port)
+    }
+
+    public func bind(reopen: @escaping (RunnerRoles.Binding, RunnerRoles.Target) -> Bool,
+                     changed: @escaping () -> Void, save: @escaping () -> Void, attention: @escaping (String, Attention) -> Void) {
+        roster.waiting = SavedPanes.load(state.panesFile)
+        bus.record = BusRecord(directory: state.auditFolder)
+        roles.sessionForReview = { [weak bus] in bus?.sessionId($0.name) }
+        roles.reopen = reopen
+        roles.protectDelivery(on: bus)
+        bus.onRunnerTurn = { [weak roles] name, data in roles?.report(data, from: name) }
+        bus.cursorEvidence = [.claude, .codex]
+        bus.onSession = save
+        bus.onAttention = attention
+        bus.onChange = { [weak self] in
+            guard let self else { return }
+            self.roles.activity(self.items().compactMap { item in
+                guard let target = item.runnerTarget, let info = self.bus.info(item.name), info.state != .exited else { return nil }
+                return RunnerRoles.Binding(id: item.runnerPaneID, name: item.name, kind: item.kind, target: target,
+                                           busy: self.bus.hasOpenTurn(item.name))
+            })
+            changed()
+            self.live.changed { [weak self] in self?.bus.all ?? [] }
+        }
+        live.write([])
+    }
+
+    public func start(problem: @escaping (String) -> Void, refresh: @escaping () -> Void, tick: @escaping () -> Void = {}) {
+        server.start(bus: bus, port: port, paths: state) { trouble in
+            if let trouble { problem(trouble) } else { refresh() }
+        }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.bus.tick()
+                tick()
+                self.ticks += 1
+                if self.ticks % 5 == 0, self.server.active { refresh() }
+            }
+        }
+        timer.resume()
+        self.timer = timer
+    }
+
+    public func refreshOutside(problem: String) -> String {
+        let before = outside.problem
+        outside.refresh()
+        bus.outsideToken = outside.token
+        func warning(_ why: String) -> String { "Sending from outside Dojo stays off: \(why)." }
+        if let why = outside.problem, why != before { return warning(why) }
+        if outside.problem == nil, let before, problem == warning(before) { return "" }
+        return problem
+    }
+
+    public func save() {
+        guard !roster.keepingList else { return }
+        SavedPanes.save(roster.snapshot(items()), to: state.panesFile)
+    }
+
+    public func stop() {
+        timer?.cancel()
+        timer = nil
+        server.stop()
+        live.remove()
+        outside.off()
+        bus.outsideToken = nil
+    }
+
+    public func move(_ binding: RunnerRoles.Binding, to target: RunnerRoles.Target,
+                     start: @escaping (Int, View, String, LaunchPlan) -> Void) -> Bool {
+        guard let item = items().first(where: { $0.runnerPaneID == binding.id }), item.name == binding.name,
+              item.runnerTarget == binding.target, let session = bus.sessionId(item.name),
+              bus.beginRunnerChange(item.name, session: session) else { return false }
+        let terminal = item.view
+        let previous = terminal.onExit
+        terminal.onExit = { [weak self, weak terminal] _ in
+            guard let self, let terminal else { return }
+            terminal.onExit = previous
+            let panes = self.items()
+            guard let index = panes.firstIndex(where: { $0.view === terminal }) else { return }
+            let current = panes[index]
+            guard let token = self.bus.finishRunnerChange(current.name) else {
+                self.bus.setState(current.name, .exited)
+                return
+            }
+            self.bus.setModel(current.name, target.role.capitalized + " · " + target.model)
+            let plan = Launcher.plan(kind: current.kind, paneName: current.name, host: nil, port: self.port,
+                                     token: token, runnerModel: target.model, loginShell: self.loginShell,
+                                     directory: current.directory, unrestricted: current.unrestricted, unattended: current.unattended,
+                                     session: session, runnerURL: target.url, runnerRole: target.role, issue: current.issue)
+            start(index, terminal, token, plan)
+        }
+        terminal.stopForMove()
+        return true
+    }
+}

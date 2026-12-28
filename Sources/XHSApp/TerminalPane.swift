@@ -22,7 +22,7 @@ enum ImagePaste {
 /// to the screen: SwiftTerm's own LocalProcessTerminalView feeds the screen through a private adapter and
 /// never calls that method on a subclass.
 @MainActor
-final class TerminalPane: TerminalView, PaneIO {
+final class TerminalPane: TerminalView, DesktopTerminal {
     /// The font every pane starts with: SF Mono Regular at 10.5 points, drawn with font smoothing. The owner
     /// picked it on 2026-11-06 from a sheet of seven standard fonts, each rendered by this app off screen with
     /// and without smoothing (cell G2). Three earlier settings chosen from offline measurements each looked

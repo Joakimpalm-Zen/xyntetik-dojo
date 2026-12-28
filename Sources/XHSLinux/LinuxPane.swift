@@ -10,7 +10,7 @@ import XHSCore
 /// its rules for a composer were written against (D35.1), so they hold here as they do on the Mac. VTE
 /// answers the program's queries; SwiftTerm's answers are dropped, or the program would hear each twice.
 @MainActor
-final class LinuxPane: PaneIO {
+final class LinuxPane: DesktopTerminal {
     /// The pane's name on the bus; a rename changes it.
     var paneName: String
     let kind: HarnessKind

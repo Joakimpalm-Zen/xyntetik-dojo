@@ -9,22 +9,15 @@ import XHSCore
 /// What the Mac has that this does not is listed in docs/guide.md, under Ubuntu.
 @MainActor
 final class LinuxModel {
-    struct Item: RestorablePane {
-        var name: String
-        let kind: HarnessKind
-        let unrestricted: Bool
-        let unattended: Bool
-        let pane: LinuxPane
-        let runnerPaneID = UUID().uuidString.lowercased()
-        var runnerTarget: RunnerRoles.Target? = nil
-        var issue: IssueLink? = nil
-        /// The start folder as given, empty for the home folder.
-        let directory: String
-        /// Reopened with no session to resume. The header says so.
-        var startedFresh = false
-    }
+    typealias Item = DesktopPane<LinuxPane>
 
     let bus = Bus()
+    private lazy var desktop = DesktopSession<LinuxPane>(
+        bus: bus, roles: runnerRoles, useRoles: true, state: state, port: port, loginShell: loginShell,
+        items: { [weak self] in self?.items ?? [] })
+    private var roster: PaneRoster { desktop.roster }
+    private var launcher: PaneLauncher { desktop.launcher }
+    var outside: OutsideRoute { desktop.outside }
     let port: Int
     /// A launch proof with no person at the screen (DOJO_SMOKE=1): a state folder of its own, no tools
     /// copied, one shell pane, and the app quits by itself.
@@ -51,19 +44,12 @@ final class LinuxModel {
     private var displayedStatusLine: RunnerStatusLine?
     private var displayedBadge: RunnerStatusLine.Badge?
     private var displayedStatusBusy = false
-    private let server = DesktopBus()
-    private var timer: DispatchSourceTimer?
-    private var ticks = 0
-    private lazy var launcher = PaneLauncher(roster: roster, roles: runnerRoles, port: port, loginShell: loginShell)
-    private lazy var roster = PaneRoster(bus: bus)
     private var lastPanes: [SavedPane] { roster.waiting }
     private var reopenProblem = ""
     /// The text size every pane starts with: 10.5 points, as on the Mac.
     static let defaultTextSize = 10.5
     /// Every pane's text size, changed by the text size keys.
     private var fontSize = LinuxModel.defaultTextSize
-    private let live: LiveState
-    private lazy var outside = OutsideRoute(switchFile: state.outsideSwitch, tokenFile: state.outsideTokenFile, port: port)
     private var problem = "" { didSet { showProblem() } }
     /// Panes with a prompt or a finished turn the owner has not viewed. Their tabs are marked.
     private var unseen: Set<ObjectIdentifier> = []
@@ -83,7 +69,6 @@ final class LinuxModel {
         state = StatePaths(root: root)
         let wanted = env["DOJO_PORT"].flatMap { Int($0) }
         port = wanted.flatMap { (1...65535).contains($0) ? $0 : nil } ?? Launcher.defaultPort
-        live = LiveState(url: state.liveFile)
         loginShell = LinuxModel.userShell()
         if let wanted, wanted != port { problem = "DOJO_PORT is \(wanted); a port is 1 to 65535. Using \(port)." }
     }
@@ -594,39 +579,24 @@ final class LinuxModel {
         showProblem()
         // The tools come first, so the recent lists are read from the right folder.
         if !smoke, let trouble = ToolInstall.copy() { problem = trouble }
-        roster.waiting = SavedPanes.load(state.panesFile)
-        // D21.2: one line per bus operation, in the app's own folder (a smoke's is an isolated one).
-        bus.record = BusRecord(directory: state.auditFolder)
-        runnerRoles.sessionForReview = { [weak self] binding in self?.bus.sessionId(binding.name) }
-        runnerRoles.reopen = { [weak self] binding, next in self?.moveSession(binding, to: next) ?? false }
-        runnerRoles.protectDelivery(on: bus)
         if !(smoke && !driven) {
             runnerRoles.onStatusLine = { [weak self] _ in self?.renderRunnerStatus() }
         }
         bus.openItem = { [weak self] issue in
             self?.plan?.linkedItem(store: issue.store, id: issue.id)
         }
-        bus.onRunnerTurn = { [weak self] name, data in self?.runnerRoles.report(data, from: name) }
-        bus.cursorEvidence = [.claude, .codex]
-        bus.onChange = { [weak self] in
+        desktop.bind(reopen: { [weak self] binding, next in self?.moveSession(binding, to: next) ?? false },
+                     changed: { [weak self] in
             guard let self else { return }
             self.refreshHeaders()
             self.syncPowerHold()
-            self.runnerRoles.activity(self.items.compactMap { item in
-                guard let target = item.runnerTarget, let info = self.bus.info(item.name), info.state != .exited else { return nil }
-                return RunnerRoles.Binding(id: item.runnerPaneID, name: item.name, kind: item.kind, target: target,
-                                           busy: self.bus.hasOpenTurn(item.name))
-            })
             self.syncRunnerStatusScope()
-            // D15: the panes as a file other tools can read (LiveState), at most once a second.
-            self.live.changed { [weak self] in self?.bus.all ?? [] }
-        }
-        live.write([])
-        bus.onSession = { [weak self] in self?.savePanes() }
-        bus.onAttention = { [weak self] name, attention in self?.attend(name, attention) }
-        server.start(bus: bus, port: port, paths: state) { [weak self] trouble in
-            if let trouble { self?.problem = trouble }
-        }
+        }, save: { [weak self] in self?.savePanes() }, attention: { [weak self] name, attention in self?.attend(name, attention) })
+        desktop.start(problem: { [weak self] in self?.problem = $0 },
+                      refresh: { [weak self] in self?.refreshOutside() }, tick: { [weak self] in
+            guard let self else { return }
+            if self.problem == LinuxModel.unsavedPlanEdit, self.plan?.unsavedEdits == nil { self.problem = "" }
+        })
         // "dojo install" once the bus is up, off the main thread (D39)
         if !smoke {
             bus.followClaims()
@@ -636,23 +606,7 @@ final class LinuxModel {
                 }
             }
         }
-        refreshOutside()
         showSaved()
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + 1, repeating: 1)
-        timer.setEventHandler { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.bus.tick()
-                self.ticks += 1
-                if self.problem == LinuxModel.unsavedPlanEdit, self.plan?.unsavedEdits == nil { self.problem = "" }
-                if self.ticks % 5 == 0 {
-                    self.refreshOutside()
-                }
-            }
-        }
-        timer.resume()
-        self.timer = timer
         if driven { runDriven() } else if smoke { runSmoke() }
     }
 
@@ -1136,7 +1090,7 @@ final class LinuxModel {
         let token = bus.add(name: name, kind: kind, host: host, unrestricted: unrestricted, assignment: linked?.assignment, io: pane)
         if !host.isEmpty { _ = RecentHosts.remember(host, in: state.hostsFile) }
         if !directory.isEmpty { _ = RecentHosts.remember(directory, in: state.foldersFile, valid: RecentHosts.isFolder) }
-        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, pane: pane, issue: linked, directory: directory))
+        items.append(Item(name: name, kind: kind, unrestricted: unrestricted, unattended: unattended, view: pane, issue: linked, directory: directory))
         if let session { bus.setSession(name, session) }
         savePanes()
         showSaved()
@@ -1151,30 +1105,12 @@ final class LinuxModel {
     }
 
     private func moveSession(_ binding: RunnerRoles.Binding, to target: RunnerRoles.Target) -> Bool {
-        guard let item = items.first(where: { $0.runnerPaneID == binding.id }), item.name == binding.name,
-              item.runnerTarget == binding.target, let session = bus.sessionId(item.name),
-              bus.beginRunnerChange(item.name, session: session) else { return false }
-        let terminal = item.pane
-        let previous = terminal.onExit
-        terminal.onExit = { [weak self, weak terminal] _ in
-            guard let self, let terminal, let index = self.items.firstIndex(where: { $0.pane === terminal }) else { return }
-            terminal.onExit = previous
-            let current = self.items[index]
-            guard let token = self.bus.finishRunnerChange(current.name) else {
-                self.bus.setState(current.name, .exited)
-                return
-            }
+        return desktop.move(binding, to: target) { [weak self] index, terminal, token, plan in
+            guard let self else { return }
             self.items[index].runnerTarget = target
             self.syncRunnerStatusScope()
-            self.bus.setModel(current.name, target.role.capitalized + " · " + target.model)
-            let plan = Launcher.plan(kind: current.kind, paneName: current.name, host: nil, port: self.port,
-                                     token: token, runnerModel: target.model, loginShell: self.loginShell,
-                                     directory: current.directory, unrestricted: current.unrestricted, unattended: current.unattended,
-                                     session: session, runnerURL: target.url, runnerRole: target.role, issue: current.issue)
             self.start(terminal, plan)
         }
-        terminal.stopForMove()
-        return true
     }
 
     private func launch(_ terminal: LinuxPane, token: String, reopened: Bool) async {
@@ -1269,8 +1205,6 @@ final class LinuxModel {
         // The plan remembers the last look before its recipients close.
         plan?.leave()
         plan = nil
-        timer?.cancel()
-        timer = nil
         if let app, !smoke {
             var width: Int32 = 0, height: Int32 = 0, maximized: Int32 = 0
             dojo_app_get_size(app, &width, &height, &maximized)
@@ -1285,24 +1219,19 @@ final class LinuxModel {
             if recovered { savePanes() }
         }
         roster.preservingList { for item in items { close(item.name) } }
-        server.stop()
-        live.remove()
-        outside.off()
-        bus.outsideToken = nil
+        desktop.stop()
     }
 
     /// The owner switched the outside route on or off: the token file and the bus follow within seconds.
-    private func refreshOutside() {
-        guard server.active else { return }
-        outside.refresh()
-        bus.outsideToken = outside.token
+    func refreshOutside() {
+        let next = desktop.refreshOutside(problem: problem)
+        if next != problem { problem = next }
     }
 
     // MARK: reopening
 
     private func savePanes() {
-        guard !roster.keepingList, !smoke else { return }
-        SavedPanes.save(roster.snapshot(items), to: state.panesFile)
+        if !smoke { desktop.save() }
     }
 
     private func showSaved() {
@@ -1578,4 +1507,8 @@ final class LinuxModel {
         }
         return "/bin/sh"
     }
+}
+
+private extension DesktopPane where View == LinuxPane {
+    var pane: LinuxPane { view }
 }
