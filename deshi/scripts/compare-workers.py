@@ -2,7 +2,7 @@
 """Run the same staged tasks against a single local Runner, alternating harness order.
 
 The loopback relay counts Runner finish packets, including auxiliary calls. It
-forwards payloads unchanged. Only --capture-local saves transcripts, separately
+forwards payloads unchanged except for an explicit edit-description experiment. Only --capture-local saves transcripts, separately
 from the report.
 """
 import argparse
@@ -64,7 +64,8 @@ def observe(body, packets):
                 summary='<session_summary>' in text or 'was compacted into the following summary:' in text,
                 closure_events=int(bool(fields)) if tel and final else None,
                 loop_guard_interventions=tel.get('loop_guard', {}).get('interventions'),
-                reasoning_tokens=reason, prompt_tokens=usage.get('prompt_tokens'))
+                reasoning_tokens=reason, prompt_tokens=usage.get('prompt_tokens'),
+                completion_tokens=usage.get('completion_tokens'))
 
 
 def edit_counts(events, emitted):
@@ -127,7 +128,7 @@ def evidence(work, task, main, events, edits, file_passed, env):
     """Use client events in memory. Persist no arguments or command text."""
     result = dict(file_passed=file_passed, first_edit_round=None, calls_before_edit=None,
                   edit_instruction_followed=None, edit_survived=None,
-                  worker_build_rerun=None, build_unchanged=None, repair_passed=None)
+                  worker_build_rerun=None, worker_rerun_success=None, build_unchanged=None, repair_passed=None)
     names = []
     for i, row in enumerate(main, 1):
         for name in row['emitted_tools']:
@@ -170,6 +171,13 @@ def evidence(work, task, main, events, edits, file_passed, env):
                          and e.get('dispatched', True) for c, e in zip(shells, shell_ends))
             if builds >= 2 or builds == len(shells):
                 result['worker_build_rerun'] = builds >= 2
+            if builds >= 2:
+                rerun = [e for c, e in zip(shells, shell_ends) if isinstance(c, str)
+                         and c.strip() in (f'python3 {build}', f'python3 ./{build}') and e.get('dispatched', True)][-1]
+                if rerun.get('status') is not None:
+                    result['worker_rerun_success'] = rerun['status'] == 'success'
+                elif isinstance(rerun.get('isError'), bool):
+                    result['worker_rerun_success'] = not rerun['isError']
         original = task['files'][build]
         try:
             intact = (work / build).read_bytes() == original.encode()
@@ -216,6 +224,21 @@ class Relay(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         chat = self.path.endswith('/chat/completions')
         body = json.loads(raw) if chat else {}
+        if chat and body.get('tools') and getattr(self.server, 'candidate', None):
+            arm, text, checks = self.server.candidate
+            system = '\n'.join(str(m['content']) for m in body['messages'] if m['role'] == 'system')
+            if arm == 'edit':
+                tools = [t['function'] for t in body['tools'] if t['function']['name'] == 'edit']
+                if len(tools) == 1:
+                    tools[0]['description'] = text
+                    raw = json.dumps(body, separators=(',', ':'), ensure_ascii=False).encode()
+                checks.append(len(tools) == 1)
+            elif arm == 'skill':
+                catalog = system.partition('<available_skills>')[2].partition('</available_skills>')[0]
+                entries = [line for line in catalog.splitlines() if line.startswith('- ')]
+                checks.append(len(entries) == 1 and str(text) in entries[0])
+            else:
+                checks.append(text in system)
         calls = self.server.calls
         capture = getattr(self.server, 'capture', None) if chat else None
         if chat and body.get('tools') and sum(c['main'] for c in calls) >= self.server.limit:
@@ -296,6 +319,8 @@ def trial(args, relay, task, client, round_number):
     capture = None
     if folder:
         capture = LocalCapture(folder / f"{round_number:02d}-{task['id']}-{client}")
+    checks = []
+    relay.candidate = None
     relay.capture = capture
     relay.calls = []
     relay.exhausted = False
@@ -321,6 +346,16 @@ def trial(args, relay, task, client, round_number):
                    '--no-mcp', '--no-memory', '--no-skills', '--no-pin-context',
                    '--context-window', str(args.context), '--max-tokens', str(args.output_tokens),
                    '--max-steps', str(relay.limit)]
+            if client == 'skill':
+                # Stage exactly one reviewed file. Both the project and HOME are fresh.
+                skill = work / '.dojo/skills/candidate/SKILL.md'
+                stage(work, {'.dojo/skills/candidate/SKILL.md': args.candidate_text})
+                cmd.remove('--no-skills')
+                relay.candidate = (client, skill, checks)
+            elif client in ('edit', 'procedure'):
+                relay.candidate = (client, args.candidate_text, checks)
+                if client == 'procedure':
+                    cmd.extend(['--append-system-prompt', args.candidate_text])
         cmd.extend(['--model', args.model, '--mode', 'json', '--no-session', task['prompt']])
         start = time.monotonic()
         print('begin', round_number, task['id'], client, flush=True)
@@ -375,7 +410,11 @@ def trial(args, relay, task, client, round_number):
               and task.get('min_steps', 1) <= len(main) <= relay.limit
               and ('max_edit_failures' not in task or failures is not None and failures <= task['max_edit_failures'])
               and all(c['tools'] == sorted(TOOLS) for c in main))
+        verified = len(checks) == len(main) and bool(main) and all(checks) if relay.candidate else None
+        if verified is False:
+            inconclusive, ok = True, False
         return dict(round=round_number, task=task['id'], client=client, passed=ok, completed=completed, timed_out=timed_out,
+                    variant_verified=verified,
                     inconclusive=inconclusive, summary=seen_summary, edits=edits, edit_failures=failures,
                     edit_emitted=emitted, verify_exit=check.returncode, **proof,
                     turns=len(calls), main_rounds=len(main), wall_seconds=round(wall, 2),
@@ -396,9 +435,23 @@ def main():
     parser.add_argument('--output-tokens', type=int, default=2048)
     parser.add_argument('--timeout', type=int, default=2400)
     parser.add_argument('--task', action='append')
+    parser.add_argument('--candidate', choices=('edit', 'procedure', 'skill'),
+                        help='pair unchanged Deshi with one reviewed edit description, procedure or skill')
+    parser.add_argument('--candidate-file', type=Path)
+    parser.add_argument('--suite', type=Path, default=ROOT / 'evals/smoke-suite.json',
+                        help='trusted local task suite, including executable verifiers')
     args = parser.parse_args()
-    suite = (ROOT / 'evals/smoke-suite.json').read_bytes()
+    if bool(args.candidate) != bool(args.candidate_file):
+        parser.error('specify --candidate and --candidate-file together')
+    arms = [args.candidate or 'pi', 'deshi']
+    if args.candidate:
+        args.candidate_text = args.candidate_file.read_text().strip()
+        if not args.candidate_text:
+            parser.error('empty candidate')
+    suite = args.suite.read_bytes()
     tasks = [t for t in json.loads(suite)['tasks'] if not args.task or t['id'] in args.task]
+    if any(not t['id'] or Path(t['id']).name != t['id'] or t['id'] == '..' for t in tasks):
+        parser.error('task IDs must be single path components')
     if not tasks or args.rounds < 1:
         parser.error('specify at least one valid task and one round')
     if args.context <= args.output_tokens + PI_SAFETY_TOKENS:
@@ -406,7 +459,7 @@ def main():
     # Exercise compaction first so an invalid setup is visible early.
     tasks.sort(key=lambda t: not t.get('require_compaction_before_write'))
     versions = {name: subprocess.check_output([exe, '--version'], text=True).strip()
-                for name, exe in [('pi', 'pi'), ('deshi', args.deshi)]}
+                for name, exe in [('pi', 'pi'), ('deshi', args.deshi)] if name in arms}
     versions['deshi_commit'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     if args.capture_local:
         args.capture_dir = args.out.with_name(args.out.name + '.private-trials')
@@ -419,18 +472,20 @@ def main():
                   context=args.context, pi_safety_tokens=PI_SAFETY_TOKENS, pi_recent_tokens=PI_RECENT_TOKENS,
                   timeout=args.timeout, output_tokens=args.output_tokens, rounds=args.rounds,
                   suite_sha256=hashlib.sha256(suite).hexdigest(), results=rows)
+    if args.candidate:
+        result.update(candidate=args.candidate, candidate_sha256=hashlib.sha256(args.candidate_text.encode()).hexdigest())
     with RelayServer(('127.0.0.1', 0), Relay) as relay:
         relay.runner_port = args.port
         # A short poll: shutdown waits for the next one, half a second by default, at the end of every run.
         threading.Thread(target=relay.serve_forever, args=(0.05,), daemon=True).start()
         for i in range(args.rounds):
             for task in tasks:
-                for client in (['pi', 'deshi'] if i % 2 == 0 else ['deshi', 'pi']):
+                for client in (arms if i % 2 == 0 else arms[::-1]):
                     row = trial(args, relay, task, client, i+1)
                     rows.append(row)
                     print('end', {k: v for k, v in row.items() if k != 'calls'}, flush=True)
                     result['totals'] = {}
-                    for name in versions.keys() & {'deshi', 'pi'}:
+                    for name in arms:
                         group = [r for r in rows if r['client'] == name]
                         result['totals'][name] = {k: total(group, k) for k in (*COUNTERS, 'wall_seconds', 'passed')}
                     args.out.write_text(json.dumps(result, indent=2) + '\n')

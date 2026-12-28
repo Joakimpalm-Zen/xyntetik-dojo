@@ -156,3 +156,9 @@ For `single-edit` and `fail-then-fix`, `edit_instruction_followed` requires a ch
 ## License
 
 Apache 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+
+### Comparing one reviewed change
+
+The default `scripts/compare-workers.py` pairing remains Pi and Deshi. For a same-model comparison, add `--candidate edit`, `--candidate procedure` or `--candidate skill` and `--candidate-file FILE`. Supply only the replacement edit description, the additional procedure or one reviewed SKILL.md, respectively. Leave the baseline unchanged. Use `--suite FILE` only with trusted fixtures because the verifier runs local commands. Use an isolated environment for the workers and verifiers.
+
+Record the budget, stop rule, model, Runner revision and task set first. Each pair starts in separate fresh workspaces. Order reverses each round. The report hashes the candidate and checks the actual requests. Skill availability does not prove that the worker read it. Missing variant evidence makes a result inconclusive. Keep private captures separate. Compare completion, file checks, retained edits, worker build results, independent verification, loop interventions, token usage and total wall time including misses. Divide cost by successes only when at least one task passed.

@@ -103,6 +103,7 @@ pub struct Evidence {
     pub calls_before_edit: Option<usize>,
     pub edit_survived: Option<bool>,
     pub worker_build_rerun: Option<bool>,
+    pub worker_rerun_success: Option<bool>,
     pub build_unchanged: Option<bool>,
     pub repair_passed: Option<bool>,
 }
@@ -140,13 +141,16 @@ impl Evidence {
                 } else if call.function.name == "bash" {
                     if let Some(build) = &task.verify_build {
                         let command = args["command"].as_str().unwrap_or_default().trim();
-                        let executed = results.iter().take_while(|m| m.role == "tool")
-                            .find(|m| m.tool_call_id.as_ref() == Some(&call.id))
-                            .and_then(|m| m.content.as_deref())
+                        let result = results.iter().take_while(|m| m.role == "tool")
+                            .find(|m| m.tool_call_id.as_ref() == Some(&call.id));
+                        let executed = result.and_then(|m| m.content.as_deref())
                             .and_then(|text| text.lines().find(|line| !line.starts_with("[Deshi] ")))
                             .is_some_and(|line| line.starts_with("exit ") || line.starts_with("(exit "));
                         if executed && (command == format!("python3 {build}") || command == format!("python3 ./{build}")) {
                             builds += 1;
+                            if builds >= 2 && complete {
+                                self.worker_rerun_success = result.and_then(|m| m.status).map(|status| status.ok());
+                            }
                         } else {
                             opaque_shell = true;
                         }

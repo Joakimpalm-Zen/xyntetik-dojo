@@ -1355,6 +1355,36 @@ class Worker(unittest.TestCase):
         self.assertNotIn('OLD-', str(self.requests[3:]))
         self.assertFalse(self.server.tickets)
 
+    def test_comparison_worker_variants_reach_only_the_intended_arm(self):
+        import runpy
+        from types import SimpleNamespace
+        script = pathlib.Path(__file__).resolve().parents[1] / 'scripts/compare-workers.py'
+        compare = runpy.run_path(str(script))
+        args = SimpleNamespace(model=MODEL, context=12288, output_tokens=2048, timeout=10,
+                               deshi=os.environ['DESHI_BIN'], candidate_text='trial instruction')
+        task = dict(prompt='run', files={}, id='trial', verify_command='true', max_steps=12)
+        self.server.respond = lambda b: reply('done', reasoning_budget={'tokens': 2})
+        with compare['RelayServer'](('127.0.0.1', 0), compare['Relay']) as relay:
+            relay.runner_port = self.server.server_port
+            thread = threading.Thread(target=relay.serve_forever, args=(.05,), daemon=True)
+            thread.start()
+            try:
+                for arm in ['procedure', 'edit', 'skill', 'deshi']:
+                    if arm == 'skill':
+                        args.candidate_text = '---\nname: trial\ndescription: trial instruction\n---\nOnly on demand.'
+                    row = compare['trial'](args, relay, task, arm, 1)
+                    self.assertTrue(row['passed'], arm)
+                    if arm != 'deshi':
+                        self.assertTrue(row['variant_verified'])
+                    request = self.server.requests[-1]
+                    self.assertEqual('trial instruction' in str(request['tools']), arm == 'edit')
+                    self.assertEqual('trial instruction' in str(request['messages']), arm in ['procedure', 'skill'])
+                    self.assertEqual('<available_skills>' in str(request['messages']), arm == 'skill')
+                    self.assertNotIn('Only on demand.', str(request))
+            finally:
+                relay.shutdown()
+                thread.join(2)
+
     def test_comparison_local_capture_is_opt_in_and_separate(self):
         import sys
         script = pathlib.Path(__file__).resolve().parents[1] / 'scripts/compare-workers.py'
@@ -1556,7 +1586,7 @@ print(json.dumps(dict(type='tool_execution_end' if pi else 'tool_result', conten
         direct, shell_only, undone, tampered, limit, other = json.loads(report.read_text())['results']
         self.assertTrue(direct['edit_instruction_followed'] and direct['edit_survived'], direct)
         self.assertEqual((direct['first_edit_round'], direct['calls_before_edit']), (2, 1))
-        self.assertTrue(direct['worker_build_rerun'] and direct['repair_passed'])
+        self.assertTrue(direct['worker_build_rerun'] and direct['worker_rerun_success'] and direct['repair_passed'])
         for row in (shell_only, other):
             self.assertTrue(row['passed'] and row['repair_passed'])
             self.assertIs(row['edit_instruction_followed'], False)
