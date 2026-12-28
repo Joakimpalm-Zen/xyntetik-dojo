@@ -844,9 +844,6 @@ public final class Bus {
     private func watchQuiet(_ p: Pane) {
         guard let io = p.io else { return }
         let screen = io.visibleText()
-        if p.kind == .runner, p.state == .starting, p.model.isEmpty, let fetching = Bus.servingLine(screen) {
-            setModel(p.name, "fetching \(fetching)")
-        }
         let hash = screen.hashValue
         if hash != p.screenHash || p.quietSince == nil {
             p.screenHash = hash
@@ -855,7 +852,7 @@ public final class Bus {
         }
         let quiet = now().timeIntervalSince(p.quietSince!)
         switch p.state {
-        case .running where quiet >= idleAfterQuiet && p.kind != .runner:
+        case .running where quiet >= idleAfterQuiet:
             setState(p.name, .idle)
         case .prompt where quiet >= idleAfterQuiet:
             if Composer.shownEmpty(kind: p.kind, screen: io.liveScreen(), columns: io.columns),
@@ -865,8 +862,7 @@ public final class Bus {
                composerShown(p, io, record: false) { setState(p.name, .idle) }
         case .starting where quiet >= readyAfterQuiet:
             if let fingerprint = IdleFingerprint.text(for: p.kind), screen.contains(fingerprint) {
-                // A server that listens is running for good; a harness showing its composer is idle.
-                setState(p.name, p.kind == .runner ? .running : .idle)
+                setState(p.name, .idle)
             }
         default:
             break
@@ -2190,13 +2186,6 @@ public final class Bus {
 
     private func error(_ status: Int, _ message: String) -> (status: Int, body: Data) {
         (status, (try? JSONSerialization.data(withJSONObject: ["error": message], options: [.sortedKeys])) ?? Data())
-    }
-
-    /// What an earlier Runner pane said it served ("Serving REPO[:TAG] ..."), as the file's own name.
-    static func servingLine(_ screen: String) -> String? {
-        guard let line = screen.split(separator: "\n").first(where: { $0.hasPrefix("Serving ") }),
-              let repo = line.dropFirst("Serving ".count).split(separator: " ").first else { return nil }
-        return String(repo.split(separator: "/").last ?? repo)
     }
 
     /// The last `count` lines, trailing blanks removed.

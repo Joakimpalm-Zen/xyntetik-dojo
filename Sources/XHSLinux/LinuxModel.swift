@@ -22,8 +22,6 @@ final class LinuxModel {
         let directory: String
         /// Reopened with no session to resume. The header says so.
         var startedFresh = false
-        /// A Runner strip: the state its log last opened or closed for.
-        var logFor: PaneState?
     }
 
     let bus = Bus()
@@ -858,28 +856,6 @@ final class LinuxModel {
         LinuxModel.escaped(info?.deliveryNote ?? "")
     }
 
-    /// A Runner strip's phase word, as the Mac's: serving must read at a glance.
-    private static func phase(_ state: PaneState?) -> String {
-        switch state {
-        case .running: return "SERVING"
-        case .exited: return "STOPPED"
-        default: return "LOADING"
-        }
-    }
-
-    /// One phrase after the phase: what is being picked or fetched, what is served, or where to look.
-    private static func status(_ info: Bus.Info?) -> String {
-        guard let info else { return "" }
-        switch info.state {
-        case .running:
-            let place = info.host.isEmpty ? "127.0.0.1:8080" : info.host
-            return info.model.isEmpty ? "on \(place)" : "\(info.model) on \(place)"
-        case .exited: return "open the log to see why"
-        default: return info.model.isEmpty ? "picking a model that fits \(info.host.isEmpty ? "this machine" : info.host)"
-                                           : info.model.replacingOccurrences(of: "fetching ", with: "fetching and loading ")
-        }
-    }
-
     private struct Budget: Equatable {
         var name: String
         var line: UsageLine
@@ -911,27 +887,16 @@ final class LinuxModel {
 
     private func refreshHeaders() {
         refreshUsage()
-        for index in items.indices {
-            let item = items[index]
+        for item in items {
             let info = bus.info(item.name)
             let state = info?.state ?? .starting
-            if item.kind == .runner {
-                item.pane.setStrip(phase: LinuxModel.phase(info?.state), state: state, status: LinuxModel.status(info))
-                // The log is open while Runner starts and closes once it serves; the owner's own click stands
-                // until the state next changes.
-                if item.logFor != state {
-                    items[index].logFor = state
-                    item.pane.setLogOpen(state != .running)
-                }
-            } else {
-                item.pane.setHeader(name: item.name, words: words(item, info), note: note(info), state: state,
-                                    stateWord: finishedUnseen(item) ? "finished" : state.rawValue,
-                                    unseen: finishedUnseen(item), canReopen: canReopen(item))
-                if item.kind == .deshi {
-                    item.pane.showRequest(bus.approval(item.name), workspace: item.directory)
-                }
-                showLabel(item, info)
+            item.pane.setHeader(name: item.name, words: words(item, info), note: note(info), state: state,
+                                stateWord: finishedUnseen(item) ? "finished" : state.rawValue,
+                                unseen: finishedUnseen(item), canReopen: canReopen(item))
+            if item.kind == .deshi {
+                item.pane.showRequest(bus.approval(item.name), workspace: item.directory)
             }
+            showLabel(item, info)
         }
     }
 
@@ -999,7 +964,7 @@ final class LinuxModel {
     private func syncRunnerStatusScope() {
         guard !(smoke && !driven), app != nil else { return }
         let shown = self.shown
-        let agentItems = items.filter { $0.kind != .runner }
+        let agentItems = items
         let focused = agentItems.first(where: { $0.pane.isFocused }).map { ObjectIdentifier($0.pane) }
         let panes = agentItems.map { item -> (id: ObjectIdentifier, live: Bool, target: RunnerRoles.Target?) in
             (ObjectIdentifier(item.pane), bus.info(item.name)?.state != .exited, item.runnerTarget)

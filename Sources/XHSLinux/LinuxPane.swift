@@ -204,16 +204,6 @@ final class LinuxPane: PaneIO {
         if let ui { dojo_pane_set_label(ui, label, tab, idle, tip) }
     }
 
-    /// A Runner strip's line.
-    func setStrip(phase: String, state: PaneState, status: String) {
-        if let ui { dojo_pane_set_strip(ui, phase, state.rawValue, status) }
-    }
-
-    /// A Runner strip's log, open above its line or closed.
-    func setLogOpen(_ open: Bool) {
-        if let ui { dojo_pane_set_log_open(ui, open ? 1 : 0) }
-    }
-
     /// The two panes swap places in the grid.
     static func swap(_ a: LinuxPane, _ b: LinuxPane) {
         if let first = a.ui, let second = b.ui { dojo_pane_swap(first, second) }

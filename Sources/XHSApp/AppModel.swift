@@ -93,8 +93,6 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var revision = 0
     /// The plus button's picker is open.
     @Published var picking = false
-    /// The Runner log is open above the bottom strip (it opens while Runner starts, closes once it serves).
-    @Published var runnerLogOpen = false
     /// Every pane's text size, changed by Cmd-plus, Cmd-minus and Cmd-0.
     @Published private(set) var fontSize: CGFloat = TerminalPane.defaultFont.pointSize
     /// Hosts used for remote panes, latest first (~/.dojo/hosts).
@@ -291,8 +289,7 @@ final class AppModel: NSObject, ObservableObject {
 
     private var ticks = 0
 
-    /// The panes with a tab each, in grid order: every pane but Runner, which has the strip at the bottom.
-    var agents: [Item] { items.filter { $0.kind != .runner } }
+    var agents: [Item] { items }
 
     /// Shows a pane's tab, or the overview for nil, and gives that pane the keys.
     func show(tab id: ObjectIdentifier?) {

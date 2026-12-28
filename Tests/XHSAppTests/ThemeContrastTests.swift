@@ -39,12 +39,6 @@ import XHSCore
         }
     }
 
-    @Test func everyRunnerPhaseWordReadsOnTheStrip() {
-        for state in [PaneState.starting, .running, .exited] {
-            #expect(ratio(RunnerStrip.phase(state).color, Theme.surface) >= 4.5, "\(state)")
-        }
-    }
-
     @Test func aStateDotIsItsOwnFillNotTheTextTone() {
         #expect(PaneCell.fill(.running) == Theme.stateRunning)
         #expect(PaneCell.fill(.idle) == Theme.stateIdle)

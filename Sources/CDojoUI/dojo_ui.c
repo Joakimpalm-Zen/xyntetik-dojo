@@ -1,8 +1,7 @@
 // The Linux window: GTK 4, a VTE terminal in each pane. See dojo_ui.h.
 //
 // It follows the Mac's (ContentView.swift): the title bar with the mark and the name, the tabs, the grid of
-// panes, each a card with rounded corners and a gap to the next, and a strip for each Runner pane along the
-// bottom. The colours are Theme.swift's.
+// panes, each a card with rounded corners and a gap to the next, and a local Runner status line. The colours are Theme.swift's.
 #include "dojo_ui.h"
 
 #include <gtk/gtk.h>
@@ -74,7 +73,6 @@ struct DojoApp {
     GtkWidget *runner_actions;
     GtkWidget *all_count;
     GtkWidget *all_waiting;
-    GtkWidget *strips;
     GtkWidget *status_bar;
     GtkWidget *status_sensor;
     GtkWidget *status_line;
@@ -136,8 +134,6 @@ static DojoPane *solo(DojoApp *app) {
 
 struct DojoPane {
     DojoApp *app;
-    // A Runner pane: a strip along the bottom, not a cell in the grid.
-    gboolean strip;
     gboolean image_key;
     GtkWidget *box;
     GtkWidget *header;
@@ -160,13 +156,6 @@ struct DojoPane {
     GtkWidget *tab_name;
     GtkWidget *tab_label;
     GtkWidget *tab_mark;
-    // A strip's own: the phase, the phrase after it, the log's rule and the chevron.
-    GtkWidget *phase;
-    GtkWidget *spinner;
-    GtkWidget *status;
-    GtkWidget *log_rule;
-    GtkWidget *chevron;
-    gboolean log_open;
     char state[12];
     DojoPaneCallbacks cb;
     int columns;
@@ -273,14 +262,6 @@ static const char *STYLE =
     ".dojo-state.state-prompt { color: @dojo_warning; }"
     ".dojo-state.state-exited { color: @dojo_warning; }"
     ".dojo-pane vte-terminal { padding: 8px 12px 10px; }"
-    ".dojo-strip-line { padding: 3px 8px; background: @dojo_inset; }"
-    ".dojo-strip-line button { min-height: 0; min-width: 0; padding: 1px 3px; color: @dojo_muted; }"
-    ".dojo-strip-name { font-weight: bold; }"
-    ".dojo-phase { font-weight: bold; font-size: 0.82em; letter-spacing: 1px; border-radius: 9px; padding: 1px 7px; }"
-    ".dojo-phase.state-running { background: alpha(@dojo_accent, 0.18); color: @dojo_accent; }"
-    ".dojo-phase.state-starting, .dojo-phase.state-idle, .dojo-phase.state-prompt, .dojo-phase.state-exited"
-    "  { background: alpha(@dojo_warning, 0.18); color: @dojo_warning; }"
-    ".dojo-strip vte-terminal { padding: 2px 8px 4px 8px; }"
     ".dojo-bar { padding: 6px 10px; background: @dojo_alert; color: #16272B; }"
     ".dojo-saved { padding: 6px 10px; background: @dojo_inset; }"
     "window.dojo-sheet { background: @dojo_inset; color: @dojo_ink; }"
@@ -623,12 +604,12 @@ static GtkWidget *rule_new(const char *class) {
 
 // MARK: the grid and the tabs
 
-// The panes of the grid, in order: every pane but the Runner strips. The caller frees the array.
+// The panes of the grid, in order: The caller frees the array.
 static GPtrArray *agents(DojoApp *app) {
     GPtrArray *list = g_ptr_array_new();
     for (guint i = 0; i < app->panes->len; i++) {
         DojoPane *pane = g_ptr_array_index(app->panes, i);
-        if (!pane->strip) g_ptr_array_add(list, pane);
+        g_ptr_array_add(list, pane);
     }
     return list;
 }
@@ -637,7 +618,6 @@ static GPtrArray *agents(DojoApp *app) {
 static void light_panes(DojoApp *app) {
     for (guint i = 0; i < app->panes->len; i++) {
         DojoPane *pane = g_ptr_array_index(app->panes, i);
-        if (pane->strip) continue;
         gboolean lit = pane == app->key_pane;
         if (lit) gtk_widget_add_css_class(pane->box, "focused");
         else gtk_widget_remove_css_class(pane->box, "focused");
@@ -755,7 +735,7 @@ static void show_tab(DojoApp *app, DojoPane *pane) {
     reflow(app);
     gtk_widget_add_tick_callback(app->tabs, reveal_tab, app, NULL);
     DojoPane *keys = pane ? pane : before ? before : app->key_pane;
-    if (!keys || keys->strip) {
+    if (!keys) {
         GPtrArray *list = agents(app);
         keys = list->len ? g_ptr_array_index(list, 0) : NULL;
         g_ptr_array_free(list, TRUE);
@@ -1363,67 +1343,6 @@ void dojo_app_runner_card_tile(DojoApp *app, const char *title, const char *figu
 }
 
 typedef struct {
-    double runner, other, estimate;
-    int fits, drawn;
-} RunnerCardBar;
-
-// Measured use is filled: Runner's share teal, the rest grey. Runner's estimate for the choice is an outline from
-// where the use ends, coral when Runner's fit says it does not fit, with a mark at the end when it runs past it. A
-// pool with no numbers is an empty, dashed track.
-static void draw_runner_card_bar(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointer data) {
-    const RunnerCardBar *bar = data;
-    cairo_set_source_rgba(cr, 0.50, 0.55, 0.62, 0.18);
-    cairo_rectangle(cr, 0, 0, w, h);
-    cairo_fill(cr);
-    if (!bar->drawn) {
-        static const double dash[] = {3, 3};
-        cairo_set_source_rgba(cr, 0.32, 0.30, 0.27, 0.6);
-        cairo_set_dash(cr, dash, 2, 0);
-        cairo_set_line_width(cr, 1);
-        cairo_rectangle(cr, 0.5, 0.5, w - 1, h - 1);
-        cairo_stroke(cr);
-        return;
-    }
-    double clamp_runner = bar->runner < 0 ? 0 : bar->runner > 1 ? 1 : bar->runner;
-    double clamp_other = bar->other < 0 ? 0 : bar->other > 1 - clamp_runner ? 1 - clamp_runner : bar->other;
-    double a = w * clamp_runner, b = w * clamp_other;
-    cairo_set_source_rgb(cr, 0.08, 0.63, 0.56);
-    cairo_rectangle(cr, 0, 0, a, h);
-    cairo_fill(cr);
-    cairo_set_source_rgb(cr, 0.48, 0.52, 0.60);
-    cairo_rectangle(cr, a, 0, b, h);
-    cairo_fill(cr);
-    if (bar->estimate >= 0) {
-        static const double dash[] = {4, 2};
-        double x = a + b, width = w * bar->estimate, end = x + width;
-        if (end > w) end = w;
-        if (bar->fits) cairo_set_source_rgb(cr, 0.04, 0.37, 0.33);
-        else cairo_set_source_rgb(cr, 1.0, 0.48, 0.36);
-        cairo_set_dash(cr, dash, 2, 0);
-        cairo_set_line_width(cr, 1.5);
-        cairo_rectangle(cr, x + 0.75, 0.75, (end - x) - 1.5 > 1 ? (end - x) - 1.5 : 1, h - 1.5);
-        cairo_stroke(cr);
-        if (x + width > w) {
-            cairo_set_dash(cr, NULL, 0, 0);
-            cairo_set_source_rgb(cr, 1.0, 0.48, 0.36);
-            cairo_rectangle(cr, w - 3, 0, 3, h);
-            cairo_fill(cr);
-        }
-    }
-}
-
-void dojo_app_runner_card_bar(DojoApp *app, double runner, double other, double estimate, int estimate_fits, int drawn) {
-    if (!app->runner_card_target) return;
-    RunnerCardBar *bar = g_new(RunnerCardBar, 1);
-    *bar = (RunnerCardBar){ runner, other, estimate, estimate_fits, drawn };
-    GtkWidget *drawing = gtk_drawing_area_new();
-    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(drawing), 12);
-    gtk_widget_add_css_class(drawing, "runner-card-bar");
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(drawing), draw_runner_card_bar, bar, g_free);
-    runner_card_add(app, drawing);
-}
-
-typedef struct {
     DojoApp *app;
     char *key;
     char *id;
@@ -2026,10 +1945,8 @@ static void on_commit(VteTerminal *terminal, const char *text, guint size, gpoin
 static void on_focus_enter(GtkEventControllerFocus *controller, gpointer data) {
     DojoPane *pane = data;
     if (!pane->live) return;
-    if (!pane->strip) {
-        pane->app->key_pane = pane;
-        light_panes(pane->app);
-    }
+    pane->app->key_pane = pane;
+    light_panes(pane->app);
     if (pane->cb.focused) pane->cb.focused(pane->cb.ctx);
 }
 
@@ -2330,52 +2247,12 @@ void dojo_pane_swap(DojoPane *a, DojoPane *b) {
     app->panes->pdata[i] = b;
     app->panes->pdata[j] = a;
     reflow(app);
-    if (app->key_pane && !app->key_pane->strip) gtk_widget_grab_focus(app->key_pane->term);
-}
-
-// MARK: a Runner strip
-
-static void show_log(DojoPane *pane) {
-    gtk_widget_set_visible(pane->term, pane->log_open);
-    gtk_widget_set_visible(pane->log_rule, pane->log_open);
-    gtk_button_set_icon_name(GTK_BUTTON(pane->chevron), pane->log_open ? "pan-down-symbolic" : "pan-up-symbolic");
-    gtk_widget_set_tooltip_text(pane->chevron, pane->log_open ? "Hide Runner's log" : "Show Runner's log");
-}
-
-static void on_strip_toggled(GtkWidget *widget, gpointer data) {
-    DojoPane *pane = data;
-    if (!pane->live) return;
-    pane->log_open = !pane->log_open;
-    show_log(pane);
-}
-
-static void on_strip_pressed(GtkGestureClick *gesture, int presses, double x, double y, gpointer data) {
-    on_strip_toggled(NULL, data);
-}
-
-void dojo_pane_set_log_open(DojoPane *pane, int open) {
-    if (!pane->live || !pane->strip) return;
-    pane->log_open = open != 0;
-    show_log(pane);
+    if (app->key_pane) gtk_widget_grab_focus(app->key_pane->term);
 }
 
 static void on_reopen_pane(GtkButton *button, gpointer data) {
     DojoPane *pane = data;
     if (pane->live && pane->cb.reopen) pane->cb.reopen(pane->cb.ctx);
-}
-
-void dojo_pane_set_strip(DojoPane *pane, const char *phase, const char *state, const char *status) {
-    if (!pane->live || !pane->strip) return;
-    gtk_label_set_text(GTK_LABEL(pane->phase), phase);
-    set_state_class(pane->phase, "state-", state);
-    // A spinner while it loads: serving must read at a glance.
-    gboolean starting = g_strcmp0(state, "starting") == 0;
-    gtk_widget_set_visible(pane->spinner, starting);
-    gtk_spinner_set_spinning(GTK_SPINNER(pane->spinner), starting);
-    gtk_label_set_text(GTK_LABEL(pane->status), status);
-    if (g_strcmp0(state, "exited") == 0) gtk_widget_add_css_class(pane->status, "dojo-error");
-    else gtk_widget_remove_css_class(pane->status, "dojo-error");
-    g_strlcpy(pane->state, state, sizeof pane->state);
 }
 
 // MARK: making a pane
@@ -2437,57 +2314,6 @@ static GtkWidget *close_button(DojoPane *pane, const char *tip) {
     gtk_widget_set_focus_on_click(close, FALSE);
     g_signal_connect(close, "clicked", G_CALLBACK(on_close_clicked), pane);
     return close;
-}
-
-// The strip of a Runner pane: the rule, its log while that is open, and one line.
-static void build_strip(DojoPane *pane) {
-    pane->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_add_css_class(pane->box, "dojo-strip");
-    g_object_set_data_full(G_OBJECT(pane->box), "dojo-pane", pane, g_free);
-
-    terminal_new(pane);
-    // The log is fourteen rows high, about the Mac's 240 points, and no more: the panes keep the rest.
-    gtk_widget_set_vexpand(pane->term, FALSE);
-    vte_terminal_set_size(VTE_TERMINAL(pane->term), 80, 14);
-    pane->log_rule = rule_new("dojo-line");
-
-    GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_add_css_class(line, "dojo-strip-line");
-    GtkWidget *name = gtk_label_new("Runner");
-    gtk_widget_add_css_class(name, "dojo-strip-name");
-    pane->phase = gtk_label_new("LOADING");
-    gtk_widget_add_css_class(pane->phase, "dojo-phase");
-    gtk_widget_add_css_class(pane->phase, "state-starting");
-    gtk_widget_set_valign(pane->phase, GTK_ALIGN_CENTER);
-    pane->status = gtk_label_new("");
-    gtk_widget_add_css_class(pane->status, "dojo-muted");
-    gtk_label_set_ellipsize(GTK_LABEL(pane->status), PANGO_ELLIPSIZE_MIDDLE);
-    gtk_label_set_xalign(GTK_LABEL(pane->status), 0);
-    gtk_widget_set_hexpand(pane->status, TRUE);
-    pane->chevron = gtk_button_new_from_icon_name("pan-up-symbolic");
-    gtk_button_set_has_frame(GTK_BUTTON(pane->chevron), FALSE);
-    gtk_widget_set_focusable(pane->chevron, FALSE);
-    gtk_widget_set_focus_on_click(pane->chevron, FALSE);
-    g_signal_connect(pane->chevron, "clicked", G_CALLBACK(on_strip_toggled), pane);
-    gtk_box_append(GTK_BOX(line), mark_new(14));
-    pane->spinner = gtk_spinner_new();
-    gtk_spinner_set_spinning(GTK_SPINNER(pane->spinner), TRUE);
-    gtk_box_append(GTK_BOX(line), name);
-    gtk_box_append(GTK_BOX(line), pane->spinner);
-    gtk_box_append(GTK_BOX(line), pane->phase);
-    gtk_box_append(GTK_BOX(line), pane->status);
-    gtk_box_append(GTK_BOX(line), pane->chevron);
-    gtk_box_append(GTK_BOX(line), close_button(pane, "Stop Runner"));
-    GtkGesture *click = gtk_gesture_click_new();
-    g_signal_connect(click, "released", G_CALLBACK(on_strip_pressed), pane);
-    gtk_widget_add_controller(pane->status, GTK_EVENT_CONTROLLER(click));
-
-    gtk_box_append(GTK_BOX(pane->box), rule_new("dojo-rule"));
-    gtk_box_append(GTK_BOX(pane->box), pane->term);
-    gtk_box_append(GTK_BOX(pane->box), pane->log_rule);
-    gtk_box_append(GTK_BOX(pane->box), line);
-    pane->log_open = TRUE;
-    show_log(pane);
 }
 
 // The activity view never writes into the terminal. The window requests text only while it is open.
@@ -2750,20 +2576,12 @@ DojoPane *dojo_pane_new(DojoApp *app, const char *kind, int local, DojoPaneCallb
     pane->app = app;
     pane->cb = callbacks;
     pane->live = TRUE;
-    pane->strip = g_strcmp0(kind, "runner") == 0;
     pane->image_key = uses_image_key(kind, local);
     g_strlcpy(pane->state, "starting", sizeof pane->state);
-    if (pane->strip) {
-        build_strip(pane);
-        g_object_ref_sink(pane->box);
-        gtk_box_append(GTK_BOX(app->strips), pane->box);
-        g_ptr_array_add(app->panes, pane);
-    } else {
-        build_cell(pane, local && g_strcmp0(kind, "deshi") == 0);
-        g_object_ref_sink(pane->box);
-        g_ptr_array_add(app->panes, pane);
-        reflow(app);
-    }
+    build_cell(pane, local && g_strcmp0(kind, "deshi") == 0);
+    g_object_ref_sink(pane->box);
+    g_ptr_array_add(app->panes, pane);
+    reflow(app);
     return pane;
 }
 
@@ -2788,7 +2606,7 @@ void dojo_pane_link(DojoPane *pane, const char *id) {
 
 void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_markup, const char *note_markup,
                           const char *state, const char *state_word, int unseen, int can_reopen) {
-    if (!pane->live || pane->strip) return;
+    if (!pane->live) return;
     gtk_label_set_text(GTK_LABEL(pane->name), name);
     gtk_label_set_markup(GTK_LABEL(pane->words), words_markup);
     gtk_label_set_markup(GTK_LABEL(pane->note), note_markup);
@@ -2811,7 +2629,7 @@ void dojo_pane_set_header(DojoPane *pane, const char *name, const char *words_ma
 }
 
 void dojo_pane_set_label(DojoPane *pane, const char *label, const char *tab_label, const char *idle, const char *tip) {
-    if (!pane->live || pane->strip) return;
+    if (!pane->live) return;
     gboolean shown = label && *label, flagged = idle && *idle;
     char *text = flagged ? g_strconcat(label, "  ", idle, NULL) : g_strdup(label ? label : "");
     char *tab_text = flagged ? g_strconcat(tab_label, "  ", idle, NULL) : g_strdup(tab_label ? tab_label : "");
@@ -2829,7 +2647,7 @@ void dojo_pane_set_label(DojoPane *pane, const char *label, const char *tab_labe
 }
 
 void dojo_pane_show_alone(DojoPane *pane) {
-    if (pane->live && !pane->strip) show_tab(pane->app, pane);
+    if (pane->live) show_tab(pane->app, pane);
 }
 
 int dojo_pane_is_alone(DojoPane *pane) {
@@ -2849,7 +2667,7 @@ int dojo_pane_has_keys(DojoPane *pane) {
 }
 
 int dojo_pane_is_focused(DojoPane *pane) {
-    return pane && pane->live && !pane->strip && (gtk_widget_has_focus(pane->term) || pane->app->key_pane == pane);
+    return pane && pane->live && (gtk_widget_has_focus(pane->term) || pane->app->key_pane == pane);
 }
 
 void dojo_pane_get_size(DojoPane *pane, int *columns, int *rows) {
@@ -2858,7 +2676,7 @@ void dojo_pane_get_size(DojoPane *pane, int *columns, int *rows) {
 }
 
 void dojo_pane_focus(DojoPane *pane) {
-    if (pane->live && !pane->strip) gtk_widget_grab_focus(pane->term);
+    if (pane->live) gtk_widget_grab_focus(pane->term);
 }
 
 void dojo_pane_set_font_size(DojoPane *pane, double points) {
@@ -2887,7 +2705,7 @@ void dojo_pane_remove(DojoPane *pane) {
     // Its tab goes with it; the grid shows what is left.
     if (solo(app) == pane) app->shown = (DojoShown){DOJO_SHOWN_ALL, NULL};
     if (app->key_pane == pane) app->key_pane = NULL;
-    if (!pane->strip) reflow(app);
+    reflow(app);
     // the last reference: the widgets go, and the struct with them
     g_object_unref(pane->box);
 }
@@ -3822,8 +3640,6 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(grid), app->rows);
     gtk_stack_add_named(GTK_STACK(app->stack), grid, "grid");
 
-    // One strip for each Runner pane, along the bottom, with the local Runner status line below them.
-    app->strips = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     app->status_bar = build_status_bar(app);
 
     gtk_box_append(GTK_BOX(column), app->problem);
@@ -3841,7 +3657,6 @@ static void on_activate(GtkApplication *gtk, gpointer data) {
     gtk_widget_set_visible(app->usage_view, FALSE);
     gtk_box_append(GTK_BOX(column), app->usage_view);
     gtk_box_append(GTK_BOX(column), app->stack);
-    gtk_box_append(GTK_BOX(column), app->strips);
     gtk_box_append(GTK_BOX(column), app->status_bar);
     gtk_window_set_child(GTK_WINDOW(app->window), body);
     app->content = body;

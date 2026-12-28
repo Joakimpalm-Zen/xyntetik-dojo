@@ -92,11 +92,6 @@ struct ContentView: View {
             } else {
                 PaneGrid(items: agents)
             }
-            // One strip per Runner pane: this Mac's, and one per host that runs one (D12). Each has its own
-            // identity, so a replacement Runner gets a fresh strip (and its log open).
-            ForEach(model.items.filter { $0.kind == .runner }, id: \.id) { runner in
-                RunnerStrip(item: runner).id(runner.id)
-            }
             if let status = model.runnerStatusLine {
                 RunnerStatusBar(line: status, busy: model.runnerStatusBusy)
             }
@@ -111,77 +106,6 @@ struct ContentView: View {
                     .foregroundStyle(Color(Theme.brand))
             }
             .fixedSize()
-        }
-    }
-}
-
-/// The SSH Runner along the bottom of the window: one line with its state, a chevron that opens
-/// its log above the line (open while it starts, closed once it serves) and a close button that stops it.
-struct RunnerStrip: View {
-    @EnvironmentObject private var model: AppModel
-    let item: AppModel.Item
-
-    var body: some View {
-        let info = model.bus.info(item.name)
-        VStack(spacing: 0) {
-            // The rule parts the strip from the panes; with the log open it sits above the log, and a
-            // hairline parts the log from the line below.
-            Rectangle().fill(Color(Theme.rule)).frame(height: Theme.ruleWidth)
-            if model.runnerLogOpen {
-                TerminalHost(view: item.view).frame(height: 240)
-                Rectangle().fill(Color(Theme.line)).frame(height: 1)
-            }
-            HStack(spacing: 8) {
-                EnsoMark().frame(width: 14, height: 14)
-                Text("Runner").bold().foregroundStyle(Color(Theme.ink))
-                // The phase in capitals and colour, a spinner while it loads: serving must read at a glance.
-                let phase = RunnerStrip.phase(info?.state)
-                if info?.state == .starting { ProgressView().controlSize(.small) }
-                Text(phase.word).font(.system(.caption, design: .rounded)).bold().tracking(1)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Color(phase.color).opacity(0.18), in: Capsule())
-                    .foregroundStyle(Color(phase.color))
-                Text(RunnerStrip.status(info)).foregroundStyle(Color(info?.state == .exited ? Theme.coralInk : Theme.muted))
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 4)
-                Image(systemName: model.runnerLogOpen ? "chevron.down" : "chevron.up")
-                    .foregroundStyle(Color(Theme.muted))
-                    .help(model.runnerLogOpen ? "Hide Runner's log" : "Show Runner's log")
-                Button { model.close(item.name) } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(Color(Theme.muted))
-                    .help("Stop Runner")
-            }
-            .font(.callout)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Color(Theme.surface))
-            .contentShape(Rectangle())
-            .onTapGesture { model.runnerLogOpen.toggle() }
-        }
-        .onAppear { model.runnerLogOpen = info?.state != .running }
-        .onChange(of: info?.state) { _, state in if state == .running { model.runnerLogOpen = false } }
-    }
-
-    /// The phase word and its colour: coral-ink while loading and when stopped, teal once serving.
-    static func phase(_ state: PaneState?) -> (word: String, color: NSColor) {
-        switch state {
-        case .running: return ("SERVING", Theme.tealInk)
-        case .exited: return ("STOPPED", Theme.coralInk)
-        default: return ("LOADING", Theme.coralInk)
-        }
-    }
-
-    /// One phrase after the phase: what is being picked or fetched, what is served, or where to look.
-    static func status(_ info: Bus.Info?) -> String {
-        guard let info else { return "" }
-        switch info.state {
-        case .running:
-            let place = info.host.isEmpty ? "127.0.0.1:8080" : info.host
-            return info.model.isEmpty ? "on \(place)" : "\(info.model) on \(place)"
-        case .exited: return "open the log to see why"
-        default: return info.model.isEmpty ? "picking a model that fits \(info.host.isEmpty ? "this Mac" : info.host)"
-                                           : info.model.replacingOccurrences(of: "fetching ", with: "fetching and loading ")
         }
     }
 }
