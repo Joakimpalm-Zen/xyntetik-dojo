@@ -1153,8 +1153,8 @@ impl Supervisor {
 
     fn take_over(&self) {
         let path = self.paths.managed();
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
-        let records = match serde_json::from_str::<Records>(&text) {
+        let Ok(bytes) = setup::read_own(&path) else { return };
+        let records = match serde_json::from_slice::<Records>(&bytes) {
             Ok(r) if r.schema == RECORDS_SCHEMA => r,
             _ => {
                 // It may be the only trace of something. It is put aside and not written over.
@@ -5610,7 +5610,7 @@ impl Supervisor {
     fn take_earlier(&self, env: &Env) -> Option<String> {
         let path = env.get(std::ffi::OsStr::new("PATH")).map(|p| p.as_os_str());
         let open = || {
-            std::fs::read_to_string(self.paths.selected()).unwrap_or_default().trim().is_empty()
+            setup::selected(&self.paths).trim().is_empty()
                 && releases::installed(&self.paths).is_empty()
                 && setup::select_binary(&self.paths, path).is_err()
         };
@@ -5650,7 +5650,7 @@ impl Supervisor {
 
     /// Only the private copy can run. A passive look can identify the release but cannot make that copy.
     fn earlier_notice(&self) -> Option<(String, String)> {
-        let selected = std::fs::read_to_string(self.paths.selected()).unwrap_or_default();
+        let selected = setup::selected(&self.paths);
         if !selected.trim().is_empty() || self.next_start().is_ok() {
             return None;
         }
@@ -5662,7 +5662,7 @@ impl Supervisor {
     }
 
     pub fn versions(&self) -> Value {
-        let selected = std::fs::read_to_string(self.paths.selected()).unwrap_or_default().trim().to_string();
+        let selected = setup::selected(&self.paths).trim().to_string();
         let versions: Vec<_> = releases::installed(&self.paths)
             .into_iter()
             .map(|(version, binary)| json!({"version": version, "binary": binary.to_string_lossy(), "binary_checks": releases::checks_of(&self.paths, &binary)}))
@@ -5691,10 +5691,10 @@ impl Supervisor {
     /// The newest release, asked for again when the last answer is older than `max_age`.
     pub fn version_check(&self, max_age: Duration) -> Result<Value, ApiError> {
         let file = self.paths.latest();
-        let fresh = std::fs::metadata(&file)
+        let fresh = std::fs::symlink_metadata(&file)
             .and_then(|m| m.modified())
             .is_ok_and(|t| SystemTime::now().duration_since(t).is_ok_and(|age| age < max_age));
-        let known = std::fs::read_to_string(&file).ok().filter(|_| fresh).and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let known = setup::read_own(&file).ok().filter(|_| fresh).and_then(|t| serde_json::from_slice::<Value>(&t).ok());
         let mut v = match known.filter(|v| v["version"].is_string()) {
             Some(v) => v,
             None => {
@@ -5993,6 +5993,18 @@ fn parse_url(url: &str) -> Result<SocketAddr, ApiError> {
     let port = port.parse().ok().filter(|p| *p > 0).ok_or_else(|| bad("it has no port"))?;
     let ip = crate::http::loopback(host).ok_or_else(|| bad("only a server on this machine can be added, or one behind a forward to it"))?;
     Ok(SocketAddr::from((ip, port)))
+}
+
+/// Acquired before spawning, released even when the caller disconnects during the request.
+pub(crate) struct PendingRequest(Arc<Supervisor>);
+
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        let mut st = self.0.lock();
+        st.detached -= 1;
+        st.idle_since = None;
+        self.0.changed.notify_all();
+    }
 }
 
 #[cfg(test)]
@@ -7390,17 +7402,5 @@ mod tests {
             let _ = c.wait();
         }
         sup.end();
-    }
-}
-
-/// Acquired before spawning, released even when the caller disconnects during the request.
-pub(crate) struct PendingRequest(Arc<Supervisor>);
-
-impl Drop for PendingRequest {
-    fn drop(&mut self) {
-        let mut st = self.0.lock();
-        st.detached -= 1;
-        st.idle_since = None;
-        self.0.changed.notify_all();
     }
 }

@@ -227,6 +227,9 @@ pub(crate) fn client(sup: &Arc<Supervisor>, stream: UnixStream, conn_id: u64) ->
     if !same_user(&stream) {
         return false;
     }
+    if stream.set_write_timeout(Some(Duration::from_secs(5))).is_err() {
+        return false;
+    }
     let Ok(writer) = stream.try_clone() else { return false };
     let writer = Arc::new(Mutex::new(writer));
     let mut streams = Streams::default();
@@ -388,6 +391,7 @@ impl Streams {
     fn begin(&mut self, id: Option<&str>) -> Arc<AtomicBool> {
         let gone = Arc::<AtomicBool>::default();
         // Those that ended by themselves are let go of here.
+        self.unnamed.retain(|g| Arc::strong_count(&g.0) > 1);
         self.all.retain(|_, g| Arc::strong_count(&g.0) > 1);
         match id {
             Some(id) => drop(self.all.insert(id.into(), Gone(gone.clone()))),
@@ -405,7 +409,11 @@ fn send(writer: &Mutex<UnixStream>, id: Option<&str>, result: &Result<Value, Api
 }
 
 fn write(writer: &Mutex<UnixStream>, v: &Value) -> io::Result<()> {
-    writer.lock().unwrap_or_else(|e| e.into_inner()).write_all(format!("{v}\n").as_bytes())
+    let mut stream = writer.lock().unwrap_or_else(|e| e.into_inner());
+    stream.write_all(format!("{v}\n").as_bytes()).inspect_err(|_| {
+        // A partial frame can never be followed by another reply.
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    })
 }
 
 /// One answer, and then events until the connection ends.
@@ -711,4 +719,15 @@ fn answer_to(sup: &Arc<Supervisor>, op: &str, v: Value, by: StartedBy, conn_id: 
         "desktop.quit" => Err(ApiError::new(Code::InvalidRequest, "desktop.quit comes after desktop.hello on the same connection")),
         _ => Err(ApiError::new(Code::InvalidRequest, format!("no operation {op:?} in this version"))),
     }
+}
+
+#[test]
+fn past_anonymous_streams_do_not_accumulate() {
+    let mut streams = Streams::default();
+    let live = streams.begin(None);
+    for _ in 0..50 {
+        drop(streams.begin(None));
+    }
+    assert_eq!(streams.unnamed.len(), 2);
+    assert!(!live.load(std::sync::atomic::Ordering::Relaxed));
 }

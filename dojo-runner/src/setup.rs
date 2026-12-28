@@ -108,6 +108,7 @@ pub enum Open {
     Look,
     Write,
     Append,
+    Log,
 }
 
 /// Open a file that Dojo keeps under a fixed name, and that it writes in place. Under that name there may be
@@ -125,7 +126,7 @@ pub fn open_own(p: &Path, how: Open) -> io::Result<std::fs::File> {
     match how {
         Open::Look => o.read(true),
         Open::Write => o.read(true).write(true).create(true).truncate(false).mode(0o600),
-        Open::Append => o.read(true).append(true).create(true).mode(0o600),
+        Open::Log | Open::Append => o.read(true).append(true).create(true).mode(0o600),
     };
     let mut f = o.open(p).map_err(|e| {
         // What the system says of a link differs from one to the next. What lies there says it.
@@ -153,6 +154,21 @@ pub fn open_own(p: &Path, how: Open) -> io::Result<std::fs::File> {
         f.unlock()?;
     }
     Ok(f)
+}
+
+/// Bound local control records as well as messages received over the socket.
+pub fn read_own(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = vec![];
+    open_own(path, Open::Look)?.take(crate::limits::BODY_MAX as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > crate::limits::BODY_MAX {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "control record is too large"));
+    }
+    Ok(bytes)
+}
+
+pub fn selected(paths: &Paths) -> String {
+    read_own(&paths.selected()).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default()
 }
 
 /// The end of a file of Dojo's own as text, `most` bytes of it. Empty when there is no such file.
@@ -301,7 +317,7 @@ pub fn select_binary(paths: &Paths, path: Option<&OsStr>) -> Result<PathBuf, Api
     };
     let installed = crate::releases::installed(paths);
     let none = |why: String| ApiError::new(Code::NoBinary, why);
-    let selected = std::fs::read_to_string(paths.selected()).unwrap_or_default();
+    let selected = selected(paths);
     let found = match selected.trim() {
         "" => {
             let newest = installed.last().map(|(_, p)| p.clone());

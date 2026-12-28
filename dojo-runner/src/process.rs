@@ -157,6 +157,7 @@ pub(crate) fn output_until_io(mut command: Command, timeout: Duration, stop: &dy
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 return Err(Error::other(format!("{what}: {e}")));
             }
         }
@@ -415,7 +416,8 @@ fn open_handle(pid: u32) -> std::io::Result<std::os::fd::OwnedFd> {
 
 /// Signal a number. Only for a child that nobody has collected, or right after it was looked at.
 pub fn send(pid: u32, s: nix::sys::signal::Signal) -> Result<bool, String> {
-    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), s) {
+    let pid = i32::try_from(pid).ok().filter(|n| *n > 0).ok_or("invalid process number")?;
+    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), s) {
         Ok(()) => Ok(true),
         Err(nix::errno::Errno::ESRCH) => Ok(false),
         Err(e) => Err(e.to_string()),
