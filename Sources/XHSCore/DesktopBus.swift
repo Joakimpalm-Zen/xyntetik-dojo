@@ -145,13 +145,15 @@ public struct DesktopPane<View: DesktopTerminal>: Identifiable, RestorablePane {
         bus.onAttention = attention
         bus.onChange = { [weak self] in
             guard let self else { return }
-            self.roles.activity(self.items().compactMap { item in
+            // Attention also changes in sessions without a Runner connection.
+            let bindings: [RunnerRoles.Binding] = self.items().compactMap { item in
                 guard let info = self.bus.info(item.name) else { return nil }
                 if info.state == .running || info.state == .exited { clearAttention(item) }
                 guard let target = item.runnerTarget, info.state != .exited else { return nil }
                 return RunnerRoles.Binding(id: item.runnerPaneID, name: item.name, kind: item.kind, target: target,
                                            busy: self.bus.hasOpenTurn(item.name))
-            })
+            }
+            self.roles.activity(bindings)
             changed()
             self.live.changed { [weak self] in self?.bus.all ?? [] }
         }

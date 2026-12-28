@@ -5833,7 +5833,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn pause_can_measure_available_unified_memory() {
-        assert!(read_real_memory(None).ram_available_bytes.is_some());
+        assert!(MemoryProbe::real().read(None).ram_available_bytes.is_some());
     }
 
     #[test]
