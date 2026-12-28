@@ -1221,20 +1221,34 @@ struct HoldMenu: View {
 struct OutlineView: View {
     @EnvironmentObject private var model: AppModel
 
+    /// Give the lazy stack fewer entries to index, without laying out a whole
+    /// project or assuming fixed card heights. A short group fits in the window
+    /// so a jump can target its first ID even before any card in it exists.
+    private struct GroupOfCards: Identifiable {
+        let id: String
+        let cards: ArraySlice<OutlineRow>
+    }
+
     var body: some View {
         let rows = model.rows
+        let size = 4
+        let groups = stride(from: 0, to: rows.count, by: size).map { start in
+            GroupOfCards(id: rows[start].id, cards: rows[start..<min(start + size, rows.count)])
+        }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: FlatRow.spacing) {
-                    // ForEach supplies the identity used by scrollTo. A second ID makes SwiftUI
-                    // resolve individual card views even outside the viewport.
-                    ForEach(rows) { row in
-                        CardRow(row: row)
-                            .onAppear {
-                                if model.selfTestUsesThreads, model.selectedItem == row.id {
-                                    model.lastJumpDrawn = row.id
-                                }
+                    ForEach(groups) { group in
+                        VStack(alignment: .leading, spacing: FlatRow.spacing) {
+                            ForEach(group.cards) { row in
+                                CardRow(row: row)
+                                    .onAppear {
+                                        if model.selfTestUsesThreads, model.selectedItem == row.id {
+                                            model.lastJumpDrawn = row.id
+                                        }
+                                    }
                             }
+                        }
                     }
                 }
                 .padding(12)
@@ -1249,7 +1263,9 @@ struct OutlineView: View {
                 guard let target else { return }
                 DispatchQueue.main.async {
                     guard model.scrollTarget == target else { return }
-                    proxy.scrollTo(target, anchor: .center)
+                    if let index = rows.firstIndex(where: { $0.id == target }) {
+                        proxy.scrollTo(groups[index / size].id, anchor: .center)
+                    }
                     model.scrollTarget = nil
                 }
             }

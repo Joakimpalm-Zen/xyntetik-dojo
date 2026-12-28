@@ -5,7 +5,7 @@ import XHSCore
 /// How a harness takes an image from the clipboard, when Cmd-V finds no text there (D81).
 enum ImagePaste {
     /// The program looks at the clipboard itself when a paste comes in empty (Claude, agy), or takes no
-    /// images from it (Deshi, a shell).
+    /// images from it (a shell).
     case emptyPaste
     /// It ignores an empty paste and takes the image on its own Ctrl-V (Codex, pi, Deshi).
     case controlV
