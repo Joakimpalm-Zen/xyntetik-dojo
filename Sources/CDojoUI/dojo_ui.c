@@ -977,17 +977,41 @@ void dojo_app_runner_transfer(DojoApp *app, const char *title, const char *detai
     gtk_widget_set_visible(app->runner_transfers, TRUE);
 }
 
+static void runner_folder_error(GtkWindow *window, const char *path, const char *why) {
+    GtkAlertDialog *dialog = gtk_alert_dialog_new("Could not open folder");
+    char *detail = g_strdup_printf("%s\n\n%s", path, why);
+    gtk_alert_dialog_set_detail(dialog, detail);
+    gtk_alert_dialog_show(dialog, window);
+    g_free(detail);
+    g_object_unref(dialog);
+}
+
+static void runner_folder_opened(GObject *source, GAsyncResult *result, gpointer data) {
+    GtkFileLauncher *launcher = GTK_FILE_LAUNCHER(source);
+    GtkWindow *window = data;
+    GError *error = NULL;
+    if (!gtk_file_launcher_launch_finish(launcher, result, &error) && gtk_widget_get_visible(GTK_WIDGET(window)) &&
+        !g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_DISMISSED)) {
+        const char *path = g_file_peek_path(gtk_file_launcher_get_file(launcher));
+        runner_folder_error(window, path, error->message);
+    }
+    g_clear_error(&error);
+    g_object_unref(window);
+}
+
 static void runner_open_folder(GtkButton *button, gpointer data) {
     DojoApp *app = data;
+    GtkWindow *window = GTK_WINDOW(app->window);
     const char *path = g_object_get_data(G_OBJECT(button), "folder");
     if (!g_file_test(path, G_FILE_TEST_IS_DIR)) {
-        gtk_button_set_label(button, "Folder unavailable");
+        runner_folder_error(window, path, "The folder is missing or inaccessible. Check the path and refresh local models.");
         return;
     }
     GFile *folder = g_file_new_for_path(path);
-    char *uri = g_file_get_uri(folder);
-    gtk_show_uri(GTK_WINDOW(app->window), uri, GDK_CURRENT_TIME);
-    g_free(uri);
+    GtkFileLauncher *launcher = gtk_file_launcher_new(folder);
+    // The card and its buttons may have been rebuilt by the time the desktop replies.
+    gtk_file_launcher_launch(launcher, window, NULL, runner_folder_opened, g_object_ref(window));
+    g_object_unref(launcher);
     g_object_unref(folder);
 }
 

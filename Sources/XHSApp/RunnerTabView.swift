@@ -385,16 +385,27 @@ struct RunnerCard: View {
         }
     }
 
+    private func openFolder(_ folder: URL) {
+        var directory: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: folder.path, isDirectory: &directory) && directory.boolValue
+        if exists && NSWorkspace.shared.open(folder) { return }
+        let alert = NSAlert()
+        alert.messageText = "Could not open folder"
+        let reason = exists ? "Finder could not open this folder." : "The folder is missing or inaccessible. Check the path and refresh local models."
+        alert.informativeText = folder.path + "\n\n" + reason
+        alert.runModal()
+    }
+
     private func onDevice(_ studio: Studio) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if let analyze = studio.browser.analyze { cardAction(analyze) }
             heading("ON DEVICE", aside: studio.modelsCount)
             modelRows(studio.models)
             if let folder = studio.modelFolder {
-                Button("Open selected model folder") { NSWorkspace.shared.open(folder) }.help(folder.path)
+                Button("Open selected model folder") { openFolder(folder) }.help(folder.path)
             }
             if let folder = studio.cacheFolder, folder != studio.modelFolder {
-                Button("Open download cache") { NSWorkspace.shared.open(folder) }.help(folder.path)
+                Button("Open download cache") { openFolder(folder) }.help(folder.path)
             }
             if studio.browser.analyze != nil {
                 Button("Link existing GGUF…") {

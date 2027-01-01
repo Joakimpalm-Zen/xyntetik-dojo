@@ -32,6 +32,7 @@ or 1 with --required. The keys and the pointer are the plan's own check's, in bo
 """
 import json
 import os
+from pathlib import Path
 import shutil
 import socket
 import subprocess
@@ -851,6 +852,22 @@ class Supervisor:
 
 def model_files(dojo, env, display, folder, hands, port):
     """Exercise the GTK picker against a private inventory, without running a model."""
+    # Give this process a private directory handler. Do not start a desktop file manager.
+    data = os.path.join(folder, "data")
+    os.makedirs(os.path.join(data, "applications"))
+    for shared in ("glib-2.0", "mime", "icons"):
+        os.symlink("/usr/share/" + shared, os.path.join(data, shared))
+    handler = Path(folder, "open-folder")
+    with open(os.path.join(data, "applications", "files.desktop"), "w") as f:
+        f.write('[Desktop Entry]\nType=Application\nName=Files\nMimeType=inode/directory;\n'
+                f'Exec="{handler}" %f\n')
+    handler.write_text('#!/bin/sh\necho "$1" >> "$HOME/opened"\n')
+    handler.chmod(0o700)
+    with open(os.path.join(folder, "mimeapps.list"), "w") as f:
+        f.write("[Default Applications]\ninode/directory=files.desktop\n")
+    env = dict(env, XDG_CONFIG_HOME=folder, XDG_DATA_HOME=data, XDG_DATA_DIRS=data)
+    cache = os.path.join(folder, "download cache")
+    os.mkdir(cache)
     copy, helper = a_copy(dojo, folder, "files")
     sock = os.path.join(folder, "files.sock")
     sup = Supervisor(sock)
@@ -866,7 +883,7 @@ def model_files(dojo, env, display, folder, hands, port):
     path = os.path.join(folder, "restored.gguf")
     model = dict(path=path, complete=False, in_cache=False, profiles=["saved"])
     choices = dict(models=[model], profiles=[dict(profile_id="saved", path=path, context="auto")],
-                   errors=[], runner_version="1.27.0")
+                   errors=[], runner_version="1.27.0", cache_root=cache)
     sup.answers["model.choices"] = choices
     ours = os.path.join(folder, "files.json")
     shown = start(copy, dict(env, GSETTINGS_BACKEND="memory"), display, ours, port)
@@ -926,6 +943,25 @@ def model_files(dojo, env, display, folder, hands, port):
         if len(saved) != 1 or saved[0]["profile"]["model"] != dict(path=new) or sup.asked("role.set") or sup.asked("instance.start"):
             failed("linking should save only the selected file and leave Primary alone")
         print("%s: a rejected file showed the reason and a verified file was linked in place" % NAME)
+
+        opened = Path(folder, "opened")
+        for key, target in [("folder", folder), ("cacheFolder", cache)]:
+            hands.click(place(ours, "runnerCard:" + key, "folder button missing"))
+            wait_for(ours, lambda s: opened.exists() and opened.read_text().strip() == target,
+                     key + " did not open the correct directory", seconds=5)
+            opened.unlink()
+        os.rmdir(cache)
+        hands.click(place(ours, "runnerCard:cacheFolder", "cache button missing"))
+        wait_for(ours, lambda s: s["windows"] == 2, "no error dialog for the missing cache", seconds=5)
+        if opened.exists():
+            failed("a missing directory reached the file manager")
+        hands.xtst.XTestFakeMotionEvent(hands.display, -1, 100, 60, 0)
+        hands.press("Escape")
+        wait_for(ours, lambda s: s["windows"] == 1, "folder error did not close")
+        handler.unlink()
+        hands.click(place(ours, "runnerCard:folder", "model folder button missing"))
+        wait_for(ours, lambda s: s["windows"] == 2, "file manager launch failure went unnoticed", seconds=5)
+        print("%s: both folder buttons opened the right directories and reported missing folders and launch failures" % NAME)
     finally:
         RUNNING[:] = []
         end(shown)
