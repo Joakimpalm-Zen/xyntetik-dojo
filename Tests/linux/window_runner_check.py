@@ -902,6 +902,30 @@ def model_files(dojo, env, display, folder, hands, port):
         if sup.asked("profile.save") or sup.asked("role.set"):
             failed("relinking changed the saved profile or default")
         print("%s: the picker refreshed a restored file without duplicating its profile" % NAME)
+
+        new = os.path.join(folder, "new.gguf")
+        with open(new, "wb") as f:
+            f.write(b"GGUF")
+        query = json.dumps(dict(path=new, context="auto"), sort_keys=True)
+        sup.previews[query] = dict(answer="incomplete", question=dict(model_path=new), steps=[], estimated_bars=[],
+                                   missing=[dict(message="The second part is missing.")])
+        pick("new")
+        wait_for(ours, lambda s: "second part" in s["runnerCard"].get("linkNotice", ""),
+                 "the picker lost the controller's reason", seconds=5)
+        if sup.asked("profile.save"):
+            failed("the picker saved an unverified file")
+        sup.previews[query] = dict(answer="fits", question=dict(model_path=new), steps=[], estimated_bars=[],
+                                   missing=[], fit=dict(model={}))
+        choices["models"].append(dict(model, path=new, complete=True, bytes=4, profiles=["new"]))
+        choices["profiles"].append(dict(profile_id="new", path=new, context="auto"))
+        sup.previews[json.dumps(dict(profile_id="new"))] = sup.previews[query]
+        pick("new")
+        wait_for(ours, lambda s: s["runnerCard"]["model"] == new and "Linked in place" in s["runnerCard"]["linkNotice"],
+                 "the saved file did not appear selected")
+        saved = sup.asked("profile.save")
+        if len(saved) != 1 or saved[0]["profile"]["model"] != dict(path=new) or sup.asked("role.set") or sup.asked("instance.start"):
+            failed("linking should save only the selected file and leave Primary alone")
+        print("%s: a rejected file showed the reason and a verified file was linked in place" % NAME)
     finally:
         RUNNING[:] = []
         end(shown)

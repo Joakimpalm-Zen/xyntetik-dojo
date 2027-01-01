@@ -406,6 +406,7 @@ struct RunnerCard: View {
                     }
                 }
             }
+            if let notice = studio.linkNotice { Text(verbatim: notice) }
             if studio.models.isEmpty, let note = card.modelsNote { line(note) }
             if studio.models.isEmpty && !card.models.isEmpty { Text("No matches. Try a different name or filter.") }
             if studio.browser.family != "All" { Text("Analyze local files to identify unknown model types.").font(.caption) }

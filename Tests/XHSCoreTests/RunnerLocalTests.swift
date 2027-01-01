@@ -28,6 +28,19 @@ import Testing
 
     static let gib = 1_073_741_824.0
 
+    @Test @MainActor func linkingReportsRefusalsAndChecksBothFilePaths() throws {
+        let path = "/models/test.gguf"
+        #expect(RunnerTab.linkProblem(.failure("Controller unavailable"), path: path) == "Controller unavailable")
+        func check(_ fit: [String: Any]) throws -> String? {
+            let report: [String: Any] = ["answer": "incomplete", "question": ["model_path": path],
+                                         "fit": fit, "missing": [], "steps": [], "estimated_bars": []]
+            return RunnerTab.linkProblem(.success(try JSONSerialization.data(withJSONObject: report)), path: path)
+        }
+        #expect(try check(["refusal": ["message": "Unsupported file"]]) == "Unsupported file")
+        #expect(try check(["model": [:], "path": "/models/other.gguf"]) != nil)
+        #expect(try check(["model": [:], "path": path]) == nil)
+    }
+
     static func measure(_ value: Double?, _ state: String = "measured", reason: String? = nil, unit: String = "bytes") -> [String: Any] {
         var m: [String: Any] = ["unit": unit, "at": "2026-12-19T10:00:00Z", "source": "os", "state": state]
         if let value { m["value"] = value }

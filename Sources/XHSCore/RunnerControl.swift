@@ -916,6 +916,7 @@ public final class RunnerTab {
         guard local.choices?.models.contains(where: { $0.path == path }) == true else { return }
         focusDownload = nil
         local.model = path
+        local.linkNotice = nil
         if local.extended != nil || local.extendedChoice(path: path, context: local.context) { local.selectContext(.auto) }
         local.receipt = []
         checkChoice()
@@ -940,10 +941,32 @@ public final class RunnerTab {
         return (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
     }
 
+    static func linkProblem(_ reply: Checked<Data>, path: String) -> String? {
+        switch reply {
+        case .failure(let why): return why
+        case .success(let data):
+            guard let preview = RunnerLocal.decodePreview(data) else { return "Runner returned an invalid fit report." }
+            guard preview.fit?.model != nil else {
+                return preview.missing.first?.message ?? preview.fit?.refusal?.message ?? "Runner could not read the GGUF metadata."
+            }
+            guard let asked = preview.question?.model_path, sameFile(asked, path),
+                  preview.fit?.path.map({ sameFile($0, path) }) != false else {
+                return "Runner did not verify the selected file path."
+            }
+            return nil
+        }
+    }
+
     /// Link a file in place. A file picker never moves or copies weights.
     private func linkFile(_ path: String) {
-        guard let roles, !local.listing, Self.validModelFile(path) else {
-            local.receipt = ["Choose a regular local GGUF file."]
+        guard let roles else { return }
+        guard !local.listing else {
+            local.linkNotice = "Wait for the local model list to finish updating, then try again."
+            localChanged()
+            return
+        }
+        guard Self.validModelFile(path) else {
+            local.linkNotice = "Choose a regular local GGUF file."
             localChanged()
             return
         }
@@ -953,23 +976,23 @@ public final class RunnerTab {
             return
         }
         guard let name = local.profileName(file: URL(fileURLWithPath: path).lastPathComponent, context: .auto) else {
-            local.receipt = ["Could not find an unused profile name for this file."]
+            local.linkNotice = "Could not find an unused profile name for this file."
             localChanged()
             return
         }
         stopChecks()
         checkTask?.cancel()
         local.listing = true
-        local.receipt = ["Checking local file…"]
+        local.receipt = []
+        local.linkNotice = "Checking local file…"
         localChanged()
         localTask = Task { [weak self] in
             guard let self else { return }
             let checked = await self.preview(.init(path: path, context: .auto), using: roles)
             guard !Task.isCancelled else { return }
-            guard case .success(let data) = checked, let p = RunnerLocal.decodePreview(data),
-                  p.question?.model_path.map({ Self.sameFile($0, path) }) == true, p.fit?.model != nil else {
+            if let why = Self.linkProblem(checked, path: path) {
                 self.local.listing = false
-                self.local.receipt = ["Runner could not verify the selected GGUF. No profile was saved."]
+                self.local.linkNotice = "No profile was saved. " + why
                 self.localChanged()
                 return
             }
@@ -981,7 +1004,7 @@ public final class RunnerTab {
             case .success:
                 self.listModels(linked: path)
             case .failure(let why):
-                self.local.receipt = [why]
+                self.local.linkNotice = "Could not link the GGUF. " + why
                 self.localChanged()
             }
         }
@@ -993,6 +1016,7 @@ public final class RunnerTab {
         checkTask?.cancel()
         local.check = .none
         local.receipt = []
+        local.linkNotice = linked == nil ? nil : "Refreshing local models…"
         local.verdicts.removeAll()
         cancelCatalog()
         local.browser = RunnerBrowser()
@@ -1035,6 +1059,9 @@ public final class RunnerTab {
             case .failure(let why):
                 self.local.listProblem = why
             }
+            if linked != nil, let problem = self.local.listProblem {
+                self.local.linkNotice = "Could not refresh local models. " + problem
+            }
             self.localChanged()
         }
     }
@@ -1042,17 +1069,17 @@ public final class RunnerTab {
     private func selectLinkedFile(_ path: String, in choices: RunnerLocal.Choices) {
         // The controller groups aliases of the same file under one inventory path.
         guard let entry = choices.models.first(where: { Self.sameFile($0.path, path) }) else {
-            local.receipt = ["The selected GGUF was not found after refreshing local models."]
+            local.linkNotice = "The selected GGUF was not found after refreshing local models."
             return
         }
         focusDownload = nil
         local.model = entry.path
         local.selectContext(.auto)
         guard entry.complete else {
-            local.receipt = ["Files are still missing. Check that all GGUF parts are together."]
+            local.linkNotice = "Files are still missing. Check that all GGUF parts are together."
             return
         }
-        local.receipt = ["Linked in place. Default unchanged."]
+        local.linkNotice = "Linked in place. Default unchanged."
         checkChoice()
     }
 

@@ -455,6 +455,7 @@ public struct RunnerLocal: Sendable {
     var submitting = Set<String>()
     var indexing = Set<String>()
     var downloadNotice: String?
+    var linkNotice: String?
     var listing = false
     var listProblem: String?
     private var listedPrimary: Primary?
@@ -1308,7 +1309,8 @@ public struct RunnerLocal: Sendable {
             return file ? url.deletingLastPathComponent() : url
         }
         return .init(modelFolder: folder(selectedModel?.path, file: true), cacheFolder: folder(choices?.cache_root, file: false),
-                     transfers: transfers, downloadNotice: downloadNotice, browser: browserView(controls: controls),
+                     linkNotice: linkNotice.map(RunnerControl.shown), transfers: transfers, downloadNotice: downloadNotice,
+                     browser: browserView(controls: controls),
                      playback: controls ? playback : [], header: studioHeader(), meters: studioMeters(at: now), setup: studioSetup(controls: controls),
                      models: studioModels(), modelsCount: count,
                      command: (browser.discover ? onlineEstimate : answer)?.launch?.command, diagnostics: diagnostics(at: now))
@@ -1582,6 +1584,7 @@ extension RunnerLocalView {
         }
 
         public let modelFolder, cacheFolder: URL?
+        public let linkNotice: String?
         public let transfers: [Transfer]
         public let downloadNotice: String?
         public let browser: Browser

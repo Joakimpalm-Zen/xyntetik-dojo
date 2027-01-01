@@ -347,6 +347,7 @@ final class LinuxModel {
     private var drawnTransfers: [RunnerLocalView.Studio.Transfer] = []
     private struct CardControls: Equatable {
         let modelFolder, cacheFolder: URL?
+        let linkNotice: String?
         let downloadNotice: String?
         let browser: RunnerLocalView.Studio.Browser
         let command: String?
@@ -435,6 +436,7 @@ final class LinuxModel {
             dojo_app_runner_diagnostics(app, drawnDiagnostics, create ? 1 : 0)
         }
         let controls = CardControls(modelFolder: studio.modelFolder, cacheFolder: studio.cacheFolder,
+                                    linkNotice: studio.linkNotice,
                                     downloadNotice: studio.downloadNotice, browser: studio.browser, command: studio.command, setup: studio.setup, list: studio.models, count: studio.modelsCount, modelsNote: view.modelsNote,
                                     models: view.models, contexts: view.contexts, model: view.model, context: view.context,
                                     preview: view.preview, note: view.note, receipt: view.receipt)
@@ -552,6 +554,7 @@ final class LinuxModel {
                 dojo_app_runner_card_line(app, "Analyze local files to identify any unknown model types.", 1)
             }
             if browser.analyze != nil { dojo_app_runner_card_action(app, "import", "Link existing GGUF…", 1) }
+            if let notice = studio.linkNotice { dojo_app_runner_card_line(app, notice, 0) }
         } else {
             dojo_app_runner_card_heading(app, "DISCOVER", browser.count, 5, 1)
             dojo_app_runner_card_line(app, browser.hint, 1)
@@ -692,6 +695,7 @@ final class LinuxModel {
                         ["title": $0.title, "detail": $0.detail, "fraction": $0.fraction ?? -1] as [String: Any]
                     },
                     "downloadNotice": card.studio.downloadNotice ?? "",
+                    "linkNotice": card.studio.linkNotice ?? "",
                     "command": drawnControls?.command ?? "",
                     "diagnostics": drawnDiagnostics,
                     "catalogOffset": dojo_app_runner_catalog_offset(app),

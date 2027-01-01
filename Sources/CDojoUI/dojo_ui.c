@@ -1521,11 +1521,10 @@ static void runner_file_response(GtkNativeDialog *dialog, int response, gpointer
     if (response == GTK_RESPONSE_ACCEPT) {
         GFile *file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
         char *path = file ? g_file_get_path(file) : NULL;
-        if (path) {
-            RunnerCardChoice *choice = g_new(RunnerCardChoice, 1);
-            *choice = (RunnerCardChoice){ data, g_strdup("import"), path };
-            g_idle_add(runner_choice_later, choice);
-        }
+        // A non-local selection has no filesystem path. Let the tab explain it.
+        RunnerCardChoice *choice = g_new(RunnerCardChoice, 1);
+        *choice = (RunnerCardChoice){ data, g_strdup("import"), path ? path : g_strdup("") };
+        g_idle_add(runner_choice_later, choice);
         g_clear_object(&file);
     }
     g_object_unref(dialog);
