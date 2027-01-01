@@ -970,8 +970,9 @@ public final class RunnerTab {
             localChanged()
             return
         }
-        // A saved path can still be marked missing after its files have been restored.
-        if local.choices?.models.contains(where: { Self.sameFile($0.path, path) }) == true {
+        // Reuse a saved profile even if the last scan marked its files missing.
+        // Cache entries without a profile still need registration.
+        if local.choices?.models.contains(where: { !$0.profiles.isEmpty && Self.sameFile($0.path, path) }) == true {
             listModels(linked: path)
             return
         }
@@ -1075,6 +1076,10 @@ public final class RunnerTab {
         focusDownload = nil
         local.model = entry.path
         local.selectContext(.auto)
+        guard !entry.profiles.isEmpty else {
+            local.linkNotice = "The file is in the cache, but no saved profile was found. Try linking it again."
+            return
+        }
         guard entry.complete else {
             local.linkNotice = "Files are still missing. Check that all GGUF parts are together."
             return

@@ -909,12 +909,15 @@ def model_files(dojo, env, display, folder, hands, port):
                  "missing profile did not appear")
         with open(path, "wb") as f:
             f.write(b"GGUF")
-        choices["models"] = [dict(model, complete=True, bytes=4)]
+        cached = os.path.join(folder, "cached.gguf")
+        Path(cached).write_bytes(b"GGUF")
+        choices["models"] = [dict(model, complete=True, bytes=4),
+                             dict(path=cached, complete=True, in_cache=True, bytes=4, profiles=[])]
         sup.previews[json.dumps(dict(profile_id="saved"))] = dict(
             answer="fits", question=dict(model_path=path), fit=dict(model={}), steps=[], estimated_bars=[], missing=[])
         pick("restored")
-        wait_for(ours, lambda s: s["runnerCard"]["model"] == path and "files missing" not in
-                 s["runnerCard"]["studio"]["models"][0][1], "the restored file stayed missing", seconds=5)
+        wait_for(ours, lambda s: s["runnerCard"]["model"] == path and "files missing" not in s["runnerCard"]["disk"],
+                 "the restored file stayed missing", seconds=5)
         wait_for(ours, lambda s: dict(profile_id="saved") in sup.asked("fit.preview"), "restored profile was not checked")
         if sup.asked("profile.save") or sup.asked("role.set"):
             failed("relinking changed the saved profile or default")
@@ -943,6 +946,18 @@ def model_files(dojo, env, display, folder, hands, port):
         if len(saved) != 1 or saved[0]["profile"]["model"] != dict(path=new) or sup.asked("role.set") or sup.asked("instance.start"):
             failed("linking should save only the selected file and leave Primary alone")
         print("%s: a rejected file showed the reason and a verified file was linked in place" % NAME)
+
+        # A cache entry alone is not a saved profile.
+        cached_fit = dict(sup.previews[query], question=dict(model_path=cached))
+        sup.previews[json.dumps(dict(path=cached, context="auto"), sort_keys=True)] = cached_fit
+        sup.previews[json.dumps(dict(profile_id="cached"))] = cached_fit
+        choices["models"][1]["profiles"] = ["cached"]
+        choices["profiles"].append(dict(profile_id="cached", path=cached, context="auto"))
+        pick("cached")
+        wait_for(ours, lambda s: s["runnerCard"]["model"] == cached and "Linked in place" in s["runnerCard"]["linkNotice"],
+                 "the cached file was not selected")
+        if len(sup.asked("profile.save")) != 2 or sup.asked("profile.save")[-1]["profile"]["model"] != dict(path=cached):
+            failed("linking a cached file without a profile skipped registration")
 
         opened = Path(folder, "opened")
         for key, target in [("folder", folder), ("cacheFolder", cache)]:
