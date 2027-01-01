@@ -942,14 +942,21 @@ public final class RunnerTab {
 
     /// Link a file in place. A file picker never moves or copies weights.
     private func linkFile(_ path: String) {
-        guard let roles, !local.listing, Self.validModelFile(path),
-              let name = local.profileName(file: URL(fileURLWithPath: path).lastPathComponent, context: .auto)
-        else {
+        guard let roles, !local.listing, Self.validModelFile(path) else {
             local.receipt = ["Choose a regular local GGUF file."]
             localChanged()
             return
         }
-        if local.choices?.models.contains(where: { $0.path == path }) == true { chooseModel(path); return }
+        // A saved path can still be marked missing after its files have been restored.
+        if local.choices?.models.contains(where: { Self.sameFile($0.path, path) }) == true {
+            listModels(linked: path)
+            return
+        }
+        guard let name = local.profileName(file: URL(fileURLWithPath: path).lastPathComponent, context: .auto) else {
+            local.receipt = ["Could not find an unused profile name for this file."]
+            localChanged()
+            return
+        }
         stopChecks()
         checkTask?.cancel()
         local.listing = true
@@ -972,8 +979,6 @@ public final class RunnerTab {
             self.local.listing = false
             switch result {
             case .success:
-                self.local.model = path
-                self.local.selectContext(.auto)
                 self.listModels(linked: path)
             case .failure(let why):
                 self.local.receipt = [why]
@@ -1026,15 +1031,29 @@ public final class RunnerTab {
                     }
                     self.local.check = .none
                 }
-                if let linked, linked == self.local.model {
-                    self.local.receipt = ["Linked in place. Default unchanged."]
-                    self.checkChoice()
-                }
+                if let linked { self.selectLinkedFile(linked, in: choices) }
             case .failure(let why):
                 self.local.listProblem = why
             }
             self.localChanged()
         }
+    }
+
+    private func selectLinkedFile(_ path: String, in choices: RunnerLocal.Choices) {
+        // The controller groups aliases of the same file under one inventory path.
+        guard let entry = choices.models.first(where: { Self.sameFile($0.path, path) }) else {
+            local.receipt = ["The selected GGUF was not found after refreshing local models."]
+            return
+        }
+        focusDownload = nil
+        local.model = entry.path
+        local.selectContext(.auto)
+        guard entry.complete else {
+            local.receipt = ["Files are still missing. Check that all GGUF parts are together."]
+            return
+        }
+        local.receipt = ["Linked in place. Default unchanged."]
+        checkChoice()
     }
 
     /// A renamed file can first reveal its architecture in the fit reply.

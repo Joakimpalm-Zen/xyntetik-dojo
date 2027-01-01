@@ -849,6 +849,65 @@ class Supervisor:
         self.server.close()
 
 
+def model_files(dojo, env, display, folder, hands, port):
+    """Exercise the GTK picker against a private inventory, without running a model."""
+    copy, helper = a_copy(dojo, folder, "files")
+    sock = os.path.join(folder, "files.sock")
+    sup = Supervisor(sock)
+    with open(os.path.join(CONTRACT, "status.json")) as f:
+        look = json.load(f)
+    with open(helper, "w") as f:
+        f.write(STAND_IN)
+    os.chmod(helper, 0o755)
+    with open(helper + ".answer", "w") as f:
+        f.write(answer(dict(look, socket=sock)))
+    sup.initial = dict(telemetry=[], machine=machine(0))
+    sup.answers["status"] = dict(roles=dict(revision=1, roles={}), instances=[])
+    path = os.path.join(folder, "restored.gguf")
+    model = dict(path=path, complete=False, in_cache=False, profiles=["saved"])
+    choices = dict(models=[model], profiles=[dict(profile_id="saved", path=path, context="auto")],
+                   errors=[], runner_version="1.27.0")
+    sup.answers["model.choices"] = choices
+    ours = os.path.join(folder, "files.json")
+    shown = start(copy, dict(env, GSETTINGS_BACKEND="memory"), display, ours, port)
+    try:
+        def pick(name):
+            hands.click(place(ours, "runnerCard:import", "no GGUF link button"))
+            wait_for(ours, lambda s: s["windows"] == 2, "file picker did not open")
+            # The private X server has no window manager. Keep the pointer over the dialog.
+            hands.xtst.XTestFakeMotionEvent(hands.display, -1, 320, 220, 0)
+            hands.press("asciitilde", "Shift_L")
+            hands.press("slash")
+            hands.type(name)
+            hands.press("period")
+            hands.type("gguf")
+            hands.press("End", "Shift_L")
+            hands.press("Delete")
+            hands.press("Return")
+            wait_for(ours, lambda s: s["windows"] == 1, "file picker did not close")
+
+        up(ours)
+        hands.click(place(ours, "runnerTab", "Runner missing"))
+        wait_for(ours, lambda s: s["runnerCard"]["model"] == path and "files missing" in s["runnerCard"]["studio"]["models"][0][1],
+                 "missing profile did not appear")
+        with open(path, "wb") as f:
+            f.write(b"GGUF")
+        choices["models"] = [dict(model, complete=True, bytes=4)]
+        sup.previews[json.dumps(dict(profile_id="saved"))] = dict(
+            answer="fits", question=dict(model_path=path), fit=dict(model={}), steps=[], estimated_bars=[], missing=[])
+        pick("restored")
+        wait_for(ours, lambda s: s["runnerCard"]["model"] == path and "files missing" not in
+                 s["runnerCard"]["studio"]["models"][0][1], "the restored file stayed missing", seconds=5)
+        wait_for(ours, lambda s: dict(profile_id="saved") in sup.asked("fit.preview"), "restored profile was not checked")
+        if sup.asked("profile.save") or sup.asked("role.set"):
+            failed("relinking changed the saved profile or default")
+        print("%s: the picker refreshed a restored file without duplicating its profile" % NAME)
+    finally:
+        RUNNING[:] = []
+        end(shown)
+        sup.close()
+
+
 def card(dojo, env, display, folder, hands, port):
     """The card above the rows: what opening the tab watches, the explicit list, fits and save, and that a choice
     changes nothing."""
@@ -1439,6 +1498,7 @@ def main():
         with_a_link(dojo, env, display, folder, hands, port)
         starting(dojo, env, display, folder, hands, port)
         managing(dojo, env, display, folder, hands, port)
+        model_files(dojo, env, display, folder, hands, port)
         card(dojo, env, display, folder, hands, port)
         # The previous selection is our own fixture. Only remove it after
         # confirming that the window left it and its folder unchanged.
