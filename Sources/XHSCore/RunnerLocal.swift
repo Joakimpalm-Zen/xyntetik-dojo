@@ -1297,7 +1297,11 @@ public struct RunnerLocal: Sendable {
     }
 
     func studio(at now: Date, controls: Bool) -> Studio {
-        let count = choices.map { c in String(c.models.count) + (c.models.count == 1 ? " model" : " models") + " on this computer" } ?? ""
+        let count = choices.map { c in
+            let available = c.models.filter(\.complete).count
+            let missing = c.models.count - available
+            return "\(available) available" + (missing == 0 ? "" : " · \(missing) missing")
+        } ?? ""
         func folder(_ path: String?, file: Bool) -> URL? {
             guard let path, path.hasPrefix("/"), path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
             let url = URL(fileURLWithPath: path, isDirectory: !file)

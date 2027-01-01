@@ -592,7 +592,13 @@ import Testing
         #expect(models[0].detail == "org/big · trained for 131072 tokens · Fits on GPU · fits, Auto 32768" && models[0].mood == .good && models[0].size == "60.0 GiB")
         #expect(models[1].selected && models[1].mood == .muted && models[1].detail == "org/coder · fit not checked")
         #expect(models[2].mood == .warn && models[2].size == "size not known")
-        #expect(card.view().studio.modelsCount == "3 models on this computer")
+        #expect(card.view().studio.modelsCount == "2 available · 1 missing")
+        let missing = try #require(card.choices?.models.first { !$0.complete })
+        card.choices = try Self.decode(RunnerLocal.Choices.self, [
+            "models": [["path": missing.path, "complete": false, "in_cache": false, "profiles": missing.profiles]],
+            "profiles": [], "errors": []
+        ])
+        #expect(card.view().studio.modelsCount == "0 available · 1 missing")
     }
 
     @Test func unifiedMemoryIsOneTileAndOneMeter() throws {
